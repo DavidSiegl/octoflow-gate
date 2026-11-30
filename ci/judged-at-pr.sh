@@ -11,7 +11,8 @@
 # (scripts/gate's header), which are HEAD^1's, the rules this build would judge by, when HEAD^1 came to main as a
 # merge: a head containing that merge was built after main reached HEAD^1, and main stayed there until HEAD. A
 # HEAD^1 pushed to main by a fast-forward may have been in the head before main had it, so the rules it brings need
-# not have judged the head (TODO.md).
+# not have judged the head: a known gap, reachable only by a push to main that bypasses pull requests. Closing it
+# needs the build of main to learn from Jenkins which judge the pull request build used, and to require HEAD^1's.
 # Only Jenkins can post as $PR_STATUS_CREATOR, its own GitHub App: a status the agents post with their token never
 # counts. The heads tried are those of the pull requests GitHub associates with HEAD whose base is main, the only
 # ones built against main.

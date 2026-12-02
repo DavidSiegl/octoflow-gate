@@ -1,6 +1,7 @@
 //! The test-integrity check: tests a change removed, skipped, stripped of assertions or wrapped in a swallowed error,
 //! tests it added with no assertion, assertions it added that cannot fail, and the expected values it changed together
-//! with the code under test, for the languages whose front ends give the model; docs/quality-gate.md, "Test integrity", says what each finding means.
+//! with the code under test, for the languages whose front ends give the model; docs/quality-gate.md, "Test
+//! integrity", says what each finding means.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -17,14 +18,15 @@ const CHECK: &str = "test-integrity";
 ///   in turn, else by body anywhere, as a test renamed or moved; an inline module or test class whose tests are all
 ///   gone is one finding, and a file deleted, or left with no source of the language, one;
 /// - fewer-assertions: a test kept with fewer assertions than at the base;
-/// - no-assertions: a test the change added, one [`Matching::added`] holds, with no assertion that is no benchmark
-///   ([`Test::is_benchmark`]);
+/// - no-assertions: a test the change added, as [`added_tests`] tells, with no assertion of its own or of a test it
+///   holds;
 /// - expected-value-changed, when `code_changed`: an assertion of a kept test whose literals changed while the rest of
 ///   it stayed, the assertions of the two sides aligned as [`changed_literals`] says; and a constant of the
 ///   file's base ([`model::Constant`]) that a kept test's assertions name on both sides and that the change edited or
 ///   made no constant, at the first assertion now naming it;
-/// - skip, platform-only, swallowed-error and tautology: each [`model::Weakening`] whose code the change added a line to, at the
-///   first such line, but for one that a test kept, renamed or moved already carried, as [`carried_weakenings`] tells;
+/// - skip, platform-only, swallowed-error and tautology: each [`model::Weakening`] whose code the change added a line
+///   to, at the first such line, but for one that a test kept, renamed or moved already carried, as
+///   [`carried_weakenings`] tells;
 /// - unreadable: a test file, one the settings place among the tests or with test code on a side, that its front end
 ///   could not read as a whole on a side ([`model::Unreadable`] with no line, as for one that is not UTF-8), which is
 ///   all the check says of it: which tests the change removed or weakened cannot be told;
@@ -91,17 +93,26 @@ fn kept_tests(files: &[ChangedFile], kept: &[(&Keyed, &Keyed)], code_changed: bo
     out
 }
 
-/// The no-assertions findings on `added`, tests of `files` the change added, at each that has no assertion and is no
-/// benchmark.
+/// The no-assertions findings on `added`, the tests of `files` that match none at the base ([`Matching::added`]): one
+/// at each that is no benchmark ([`Test::is_benchmark`]) and holds no assertion, of its own or of a test whose line
+/// lies within its lines, as a Go test's subtests. None in a file whose base its front end could not read, whose tests
+/// all match none without the change adding them.
 fn added_tests(files: &[ChangedFile], added: &[&Keyed]) -> Vec<Finding> {
-    let bare = added.iter().filter(|t| t.test.assertions.is_empty() && !t.test.is_benchmark);
-    bare.map(|t| {
-        let path = files[t.file].after.as_ref().map(|a| &a.path);
-        let message =
-            format!("`{}` has no assertion, so it checks only that the code it runs does not fail.", t.test.name);
-        Finding::of(CHECK, "no-assertions", false, path, Some(t.test.line), message)
-    })
-    .collect()
+    let mut out = vec![];
+    for t in added {
+        let file = &files[t.file];
+        let (Some(now), Some(side)) = (file.now(), &file.after) else { continue };
+        let base_read = file.before.as_ref().is_none_or(|b| b.source.is_ok());
+        let asserts = |u: &Test| t.test.lines.holds(u.line) && !u.assertions.is_empty();
+        if base_read && !t.test.is_benchmark && !now.tests.iter().any(asserts) {
+            let message = format!(
+                "`{}` holds no assertion the gate counts, so it may check only that the code it runs does not fail.",
+                t.test.name
+            );
+            out.push(Finding::of(CHECK, "no-assertions", false, Some(&side.path), Some(t.test.line), message));
+        }
+    }
+    out
 }
 
 /// The unreadable finding on `file` when a side of it is one its front end could not read as a whole and it is a test
@@ -178,7 +189,7 @@ struct Matching<'k, 't> {
     moved: Vec<(&'k Keyed<'t>, &'k Keyed<'t>)>,
     /// The tests of the base that match none: removed.
     removed: Vec<&'k Keyed<'t>>,
-    /// The tests of the working tree that match none: added.
+    /// The tests of the working tree that match none: added, in the working tree's order.
     added: Vec<&'k Keyed<'t>>,
 }
 
@@ -203,7 +214,10 @@ impl<'k, 't> Matching<'k, 't> {
                 None => removed.push(t),
             }
         }
-        let added = new.into_values().flatten().collect();
+        let renamed: HashSet<*const Keyed> = moved.iter().map(|(_, again)| *again as *const Keyed).collect();
+        let added = (after.iter())
+            .filter(|t| !at_base.contains_key(&t.key()) && !renamed.contains(&(*t as *const Keyed)))
+            .collect();
         Matching { kept, moved, removed, added }
     }
 }

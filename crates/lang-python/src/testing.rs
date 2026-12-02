@@ -386,16 +386,6 @@ fn is_true(node: Node, text: Text) -> bool {
 /// Whether `x` and `y` are written with the same tokens and neither holds a call, so that they are the same value
 /// whatever the code under test does.
 fn alike(x: Node, y: Node, text: Text) -> bool {
-    let holds_call = |node: Node| {
-        let mut todo = vec![node];
-        while let Some(node) = todo.pop() {
-            if node.kind() == "call" {
-                return true;
-            }
-            todo.extend(named(node));
-        }
-        false
-    };
     !holds_call(x) && !holds_call(y) && digest(x, text) == digest(y, text)
 }
 

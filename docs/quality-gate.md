@@ -144,7 +144,8 @@ change cannot weaken its tests unseen. Each of these is a finding:
 - `swallowed-error`: a bare `except:`, or an `except Exception:` that does nothing, on an added line;
 - `no-assertions`: a test the change added, neither kept nor renamed or moved, with none of the assertions
   `fewer-assertions` counts, so that it checks only that the code it runs does not raise. It is one to weigh, like
-  `removed-test`: a smoke test may be what the spec asks for;
+  `removed-test`: a smoke test may be what the spec asks for. In a file whose base does not parse, no test counts as
+  added;
 - `tautology`: on an added line, an assertion that holds whatever the code under test does: an `assert` or a
   `self.assertTrue` of a literal that is true (`True`, a number other than zero, a string with text), or an `assert` of
   `==`, `is`, `<=` or `>=` between two operands written with the same tokens, or a `self.assert*Equal`,
@@ -311,11 +312,11 @@ of Go:
   top-level function that holds a failing call or a testify assertion outside any test, or calls another helper so. A
   helper of another file, a method, or a `func` value is not followed. Each case of a table of cases in the test's body
   is an assertion too (`expected-value-changed` below), so a case removed is one fewer;
-- `no-assertions`: as Python's, a test the change added with none of those assertions; a benchmark, `BenchmarkX`,
-  which measures rather than checks, needs none;
+- `no-assertions`: as Python's, a test the change added with none of those assertions, its own or its subtests'; a
+  benchmark, `BenchmarkX`, which measures rather than checks, and its sub-benchmarks need none;
 - `tautology`: on an added line anywhere in the file, a testify assertion of `True` of `true`, or of `Equal`,
   `EqualValues`, `Exactly`, `Same`, `ElementsMatch`, `Subset`, `LessOrEqual` or `GreaterOrEqual`, or their `f` forms, of
-  two operands of the same tokens, neither holding a call, as Python's. An `if x != x { t.Error(...) }` that cannot
+  two operands of the same tokens, neither holding a call or a channel receive (`<-ch`), as Python's. An `if x != x { t.Error(...) }` that cannot
   fail is not seen;
 - `swallowed-error`: on an added line anywhere in the file, `_ = err`, or an `if err != nil {}` whose block holds no
   statement, its lines those from the `if` to the block's `{`, `err` being a name Go gives an error by habit: `err`,

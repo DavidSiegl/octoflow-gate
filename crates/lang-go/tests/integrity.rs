@@ -652,10 +652,59 @@ func BenchmarkAdd(b *testing.B) {
     let mut expected = vec![at(9, "no-assertions")];
     expected.extend([15, 16, 18, 19].map(|n| at(n, "tautology")));
     assert_eq!(wheres(&found), expected);
-    assert_eq!(found[0].message, "`TestCalls` has no assertion, so it checks only that the code it runs does not fail.");
+    assert_eq!(
+        found[0].message,
+        "`TestCalls` holds no assertion the gate counts, so it may check only that the code it runs does not fail."
+    );
     assert_eq!(found[1].message, "`assert.Equal(t, x, x)` added: it holds whatever the code under test does.");
     let kept = edit(CALC_TEST, "\t\trequire.Equal(t, -2, Add(-1, -1))\n", "\t\trequire.Equal(t, -2, Add(-1, -1))\n\t\trequire.Equal(t, -2, -2)\n");
     assert_eq!(wheres(&check(&[edited(TEST_PATH, CALC_TEST, &kept)])), [at(15, "tautology")]);
+}
+
+#[test]
+fn an_added_test_checks_through_its_subtests_and_its_helpers_and_a_sub_benchmark_needs_no_assertion() {
+    let source = r#"package calc
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestTable(t *testing.T) {
+	t.Run("small", func(t *testing.T) {
+		assert.Equal(t, 3, Add(1, 2))
+	})
+	t.Run("b", func(t *testing.T) {}); t.Run("a", func(t *testing.T) {})
+}
+
+func TestHelped(t *testing.T) {
+	check(t, Add(1, 2), 3)
+}
+
+func TestReceives(t *testing.T) {
+	results := make(chan int, 2)
+	assert.Equal(t, <-results, <-results)
+}
+
+func BenchmarkSizes(b *testing.B) {
+	b.Run("small", func(b *testing.B) {
+		for range b.N {
+			Add(1, 2)
+		}
+	})
+}
+
+func check(t *testing.T, got, want int) {
+	if got != want {
+		t.Errorf("got %d, want %d", got, want)
+	}
+}
+"#;
+    let found = check(&[added(TEST_PATH, source)]);
+    assert_eq!(wheres(&found), [at(13, "no-assertions"), at(13, "no-assertions")]);
+    let names: Vec<&str> = found.iter().map(|f| f.message.split('`').nth(1).unwrap_or_default()).collect();
+    assert_eq!(names, ["TestTable/b", "TestTable/a"], "in the order written");
 }
 
 #[test]

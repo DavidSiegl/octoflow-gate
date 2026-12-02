@@ -306,11 +306,16 @@ fn an_added_test_with_no_assertion_is_found_and_one_with_an_assertion_not() {
     let (place, messages) = found(&[added("tests/test_new.py", tests)]);
     let new = "tests/test_new.py";
     assert_eq!(place, [at(new, 1, "no-assertions"), at(new, 9, "no-assertions")]);
-    assert_eq!(messages[0], "`test_calls` has no assertion, so it checks only that the code it runs does not fail.");
+    assert_eq!(
+        messages[0],
+        "`test_calls` holds no assertion the gate counts, so it may check only that the code it runs does not fail."
+    );
     let renamed = edited(OTHER_PATH, OTHER_TESTS, &OTHER_TESTS.replace("test_b", "test_bee"));
     let emptied = edited(CALC_PATH, CALC_TESTS, &replaced(CALC_TESTS, "    assert add(2, 2) == 4\n", "    add(2, 2)\n"));
     let (place, _) = found(&[renamed, emptied]);
     assert_eq!(place, [at(CALC_PATH, 24, "fewer-assertions")], "a kept or renamed test has none of its own");
+    let fixed = edited("tests/test_fixed.py", "def test_smoke(:\n    run()\n", "def test_smoke():\n    run()\n");
+    assert_eq!(found(&[fixed]).0, [], "a base that does not parse tells no test added");
 }
 
 #[test]

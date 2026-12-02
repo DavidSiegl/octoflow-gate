@@ -367,7 +367,10 @@ fn an_added_test_with_no_assertion_or_one_that_cannot_fail_is_found() {
     let mut expected = vec![at(path, Some(4), "no-assertions")];
     expected.extend([11, 12, 13, 14, 15].map(|n| at(path, Some(n), "tautology")));
     assert_eq!(wheres(&found), expected);
-    assert_eq!(found[0].message, "`calls` has no assertion, so it checks only that the code it runs does not fail.");
+    assert_eq!(
+        found[0].message,
+        "`calls` holds no assertion the gate counts, so it may check only that the code it runs does not fail."
+    );
     assert_eq!(found[2].message, "`assert_eq!(x, x)` added: it holds whatever the code under test does.");
     let it = edit(IT, "    assert_eq!(add(-1, -1), -2);\n", "    assert_eq!(add(-1, -1), -2);\n    assert!(true);\n");
     assert_eq!(wheres(&check(&[edited(IT_PATH, IT, &it)])), vec![at(IT_PATH, Some(6), "tautology")]);

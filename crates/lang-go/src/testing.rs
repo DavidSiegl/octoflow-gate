@@ -59,7 +59,7 @@ const HOLD_FOR_SAME: &[&str] =
 ///   `err` then a capital or a digit, as `errClose`, or a name ending in `Err`. A parser knows no types, so an error
 ///   thrown away under any other name, or as `v, _ := f()`, is not seen. A testify assertion that cannot fail is one
 ///   too ([`WeakeningKind::Tautology`]): `True` of `true`, or one of [`HOLD_FOR_SAME`] of two operands of the same
-///   tokens neither holding a call, as `assert.Equal(t, x, x)`.
+///   tokens neither holding a call or a channel receive, as `assert.Equal(t, x, x)`.
 pub fn read(root: Node, text: Text) -> (Vec<Test>, Vec<Weakening>) {
     let imports = Imports::of(root, text);
     let mut walk = Walk {
@@ -306,10 +306,23 @@ impl<'t> Walk<'t> {
         match operands {
             [x, ..] if assertion == "True" => self.text.of(*x) == "true",
             [x, y, ..] if HOLD_FOR_SAME.contains(&assertion) => {
-                !holds_call(*x) && !holds_call(*y) && digest(*x, self.text) == digest(*y, self.text)
+                !self.may_differ(*x) && !self.may_differ(*y) && digest(*x, self.text) == digest(*y, self.text)
             }
             _ => false,
         }
+    }
+
+    /// Whether two evaluations of `node` may give different values: it is or holds a call or a channel receive, `<-ch`.
+    fn may_differ(&self, node: Node) -> bool {
+        let mut pending = vec![node];
+        while let Some(node) = pending.pop() {
+            let operator = node.child_by_field_name("operator").map(|o| self.text.of(o));
+            if node.kind() == "call_expression" || (node.kind() == "unary_expression" && operator == Some("<-")) {
+                return true;
+            }
+            pending.extend(named(node));
+        }
+        false
     }
 
     /// Whether `node` is a call of testify's `New`, under a name the file imports `assert` or `require` by.
@@ -353,7 +366,7 @@ impl<'t> Walk<'t> {
             lines: Lines { first: line(node), last: end_line(node) },
             body: digest(body, self.text),
             assertions: vec![],
-            is_benchmark: false,
+            is_benchmark: self.tests[parent].is_benchmark,
         });
         self.node(*literal);
         self.owner = Some(parent);

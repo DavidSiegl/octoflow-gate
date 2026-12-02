@@ -69,7 +69,8 @@ pub fn surviving_mutants(sources: &Sources, mutmut: &Mutmut, budget: u64) -> (Ve
     let unjudged = "the change's functions were not mutation-tested";
     out.extend(in_working_tree_copy(sources.rust.change, "not-run", unjudged, runs));
     sort_by_place(&mut out);
-    (out, times.spent(&budget))
+    let spent = times.spent(&budget, &out);
+    (out, spent)
 }
 
 /// A function the change edits, which the mutation tool of its language mutates.

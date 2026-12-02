@@ -169,8 +169,8 @@ fn judge_checks(
 ) -> Result<Vec<Finding>, Unjudged> {
     let mut found = vec![];
     let mut laps = Laps::start();
-    // Each check's findings, kept until all have run, and its time, from the end of the one before to the end of its
-    // own, its findings being the arguments evaluated before the call.
+    // Each check's findings, kept until all have run, and its step (timings::Step::seconds says what its time holds):
+    // `findings` is evaluated before the call, so the lap ends after the check.
     let mut ran = |check: &str, findings: Vec<Finding>, budget| {
         steps.push(Step::check(check, laps.lap(), findings.len(), budget));
         found.push(findings);

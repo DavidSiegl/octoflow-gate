@@ -169,15 +169,17 @@ impl LanguageTimes {
         })
     }
 
-    /// What the check spent of `budget`, the whole of it as the check began, with the times recorded so far.
-    pub fn spent(self, budget: &Budget) -> BudgetSpent {
-        BudgetSpent {
-            seconds: budget.seconds,
-            reached: Instant::now() >= budget.deadline,
-            languages: self.0.into_inner(),
-        }
+    /// What the check spent of `budget`, the whole of it as the check began, with the times recorded so far;
+    /// `findings` are the check's, each rule its own, without the check's name.
+    pub fn spent(self, budget: &Budget, findings: &[Finding]) -> BudgetSpent {
+        let reached = findings.iter().any(|f| f.rule == BUDGET_REACHED);
+        BudgetSpent { seconds: budget.seconds, reached, languages: self.0.into_inner() }
     }
 }
+
+/// The rule of a budgeted check's finding that its budget, or a language's share of it, stopped a run or left one
+/// unstarted; each such stop raises one.
+pub const BUDGET_REACHED: &str = "budget-reached";
 
 /// Puts `findings` in the order a check gives them: by path and line, a finding on no path or line first.
 pub fn sort_by_place(findings: &mut [Finding]) {
@@ -397,15 +399,17 @@ mod tests {
     use crate::scratch::ScratchDir;
 
     #[test]
-    fn a_budget_of_nothing_is_reached_and_each_run_is_timed_as_its_language_s() {
+    fn a_budget_is_reached_when_a_finding_says_so_and_each_run_is_timed_as_its_language_s() {
         let times = LanguageTimes::default();
         let copy = ScratchCopy { tree: "/nonexistent".into(), scratch: "/nonexistent".into() };
         let found = times.timing("go", Box::new(|_| vec![]))(&copy);
         assert!(found.is_empty());
-        let spent = times.spent(&Budget::starting_now(0));
+        let stopped = [finding(None, None, BUDGET_REACHED, "m".into())];
+        let spent = times.spent(&Budget::starting_now(60), &stopped);
         assert!(spent.reached);
         assert_eq!(spent.languages.keys().collect::<Vec<_>>(), [&"go"]);
-        assert!(!LanguageTimes::default().spent(&Budget::starting_now(60)).reached);
+        let others = [finding(None, None, "not-run", "m".into())];
+        assert!(!LanguageTimes::default().spent(&Budget::starting_now(0), &others).reached);
     }
 
     #[test]

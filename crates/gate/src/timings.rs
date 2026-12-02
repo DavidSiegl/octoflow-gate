@@ -22,9 +22,12 @@ pub struct Timings {
 /// One step of the judgement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Step {
+    /// What ran: a test command, a linter or a check.
     kind: StepKind,
     /// The test command's name in gate.toml, the linter's or the check's, as findings name them.
     pub name: String,
+    /// How long it ran. A check's time runs from the end of the check before it, so it holds the work between
+    /// them, such as naming its findings (judge::judge_checks).
     #[serde(serialize_with = "seconds")]
     seconds: Duration,
     /// How many findings a linter or a check raised: all of a linter's, not only those on lines the change added
@@ -58,6 +61,7 @@ impl Step {
 enum StepKind {
     /// One of gate.toml's `[[test]]` commands.
     Test,
+    /// One of the linters (linters::LINTERS).
     Linter,
     /// A check beside the linters.
     Check,
@@ -68,8 +72,8 @@ enum StepKind {
 pub struct BudgetSpent {
     /// The budget given, in whole seconds, as `--mutation-budget` or `--base-run-budget` or gate.toml gave it.
     pub seconds: u64,
-    /// Whether its deadline had passed when the check ended: always for a budget of 0, and when the deadline stopped
-    /// a run.
+    /// Whether the budget, or a language's share of it, stopped a run or left one unstarted, as the check's
+    /// `budget-reached` finding says (copies::BUDGET_REACHED).
     pub reached: bool,
     /// For each language whose run the check made, by lowercase name ("python", "rust", "go"), the time that run took
     /// on the check's copy of the tree. Making the copy, and what readies a run before it, count in the step's seconds
@@ -82,6 +86,7 @@ pub struct BudgetSpent {
 pub struct Laps(Instant);
 
 impl Laps {
+    /// A clock whose first lap starts now.
     pub fn start() -> Laps {
         Laps(Instant::now())
     }

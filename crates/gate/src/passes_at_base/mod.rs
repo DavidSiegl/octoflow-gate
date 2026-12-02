@@ -12,7 +12,7 @@ use std::ffi::OsStr;
 use checks::Finding;
 use model::Unreadable;
 
-use crate::copies::{finding, in_base_copy, sort_by_place, Budget, LanguageTimes};
+use crate::copies::{finding, in_base_copy, sort_by_place, Budget, LanguageTimes, BUDGET_REACHED};
 use crate::sources::Sources;
 use crate::timings::BudgetSpent;
 
@@ -61,7 +61,8 @@ pub fn passes_at_base(sources: &Sources, budget: u64) -> (Vec<Finding>, BudgetSp
     let unjudged = "the changed tests were not run at the base";
     out.extend(in_base_copy(sources.rust.change, beside, "not-run", unjudged, runs));
     sort_by_place(&mut out);
-    (out, times.spent(&budget))
+    let spent = times.spent(&budget, &out);
+    (out, spent)
 }
 
 /// The check's finding that `budget` ran out `when`, a clause such as "while it collected the changed tests",
@@ -71,7 +72,7 @@ fn budget_reached(budget: &Budget, runner: &str, when: &str) -> Finding {
         "{runner} was stopped at {} seconds (`--base-run-budget`) {when}, so none of them was judged.",
         budget.seconds
     );
-    finding(None, None, "budget-reached", message)
+    finding(None, None, BUDGET_REACHED, message)
 }
 
 /// The `not-run` finding on `place`, a Cargo target or a Go package as findings name it, whose changed tests `budget`

@@ -136,10 +136,11 @@
                 "required": ["seconds", "reached", "languages"],
                 "properties": {
                   "seconds": {"description": "The budget given, --mutation-budget or --base-run-budget or gate.toml's.", "type": "integer", "minimum": 0},
-                  "reached": {"description": "Whether its deadline had passed when the check ended.", "type": "boolean"},
+                  "reached": {"description": "Whether the budget, or a language's share of it, stopped a run or left one unstarted: the check then has a budget-reached finding.", "type": "boolean"},
                   "languages": {
                     "description": "For each language the check ran its tool for (python, rust, go), the seconds that run took; making the check's copy of the tree, and readying a run, count in the step's seconds alone.",
                     "type": "object",
+                    "propertyNames": {"enum": ["python", "rust", "go"]},
                     "additionalProperties": {"type": "number", "minimum": 0}
                   }
                 }

@@ -2,7 +2,8 @@
 # Put the pinned releases below into <dir> and exit 0; exit non-zero, saying why on standard error, when one cannot be
 # downloaded or its archive does not match its pinned sha256. A tool <dir> already holds from the same pinned archive
 # is kept, not downloaded again; one from another pin is replaced. scripts/gate runs it, with .tools/bin, which it then
-# puts first on PATH, when one of them is not on PATH, as on the Jenkins agent, whose image does not provide them:
+# puts first on PATH, when one of them is not on PATH, as on the Jenkins agent, whose image does not provide them; the
+# Jenkinsfile's Package stage runs it with the same directory, for the gitleaks its smoke check's gate runs:
 #
 # - cargo-llvm-cov and cargo-nextest, with which the gate's cargo-nextest command (gate.toml) runs the workspace's
 #   tests and measures their coverage, and which the gate's passes-at-base check runs a change's Rust tests with.

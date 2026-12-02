@@ -64,7 +64,8 @@ static SYNTAXES: [Syntax; 4] = [
 ];
 
 /// The (path, line, text) of each added line, in the working tree at `root`, that silences something the gate runs,
-/// in path and line order, the text stripped and cut to 160 characters. `changed` is the lines the change added, as
+/// in path and line order, the text stripped and cut to 160 characters, or only `gitleaks:allow` for a line that holds
+/// [`GITLEAKS_ALLOW`], which may hold a secret. `changed` is the lines the change added, as
 /// diff::changed_lines gives them. A file's suppressions are those of its kind: Python's
 /// ([`python_suppressions`]) for a `.py` file or a script whose `#!` line names python, whatever else its name says,
 /// and otherwise those of the first of [`SYNTAXES`] that holds it; in every file, also a line that holds
@@ -83,9 +84,16 @@ pub fn added_suppressions(root: &Path, changed: &ChangedLines) -> Result<Vec<(Os
             BTreeSet::new()
         };
         let allowing = |n: &u32| lines.get(*n as usize - 1).is_some_and(|l| contains(l, GITLEAKS_ALLOW));
-        suppressing.extend(added.iter().filter(|n| allowing(n)));
+        let allowed: BTreeSet<u32> = added.iter().copied().filter(allowing).collect();
+        suppressing.extend(&allowed);
         for n in suppressing {
-            out.push((path.clone(), n, crate::text::py_strip(&text(n)).chars().take(160).collect()));
+            // The secret a gitleaks:allow line may hold is never quoted: its text is the marker alone.
+            let shown = if allowed.contains(&n) {
+                String::from_utf8_lossy(GITLEAKS_ALLOW).into_owned()
+            } else {
+                crate::text::py_strip(&text(n)).chars().take(160).collect()
+            };
+            out.push((path.clone(), n, shown));
         }
     }
     Ok(out)

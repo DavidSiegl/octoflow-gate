@@ -5,10 +5,13 @@
 //! the tree's top, else gitleaks' default rules. The fingerprints a `.gitleaksignore` at the top lists are left out,
 //! and so is a line that holds `gitleaks:allow`, which suppressions::added_suppressions lists. No configuration from
 //! outside the tree, which no change shows, such as gitleaks' GITLEAKS_CONFIG variable, changes the findings. A
-//! finding never quotes the secret: gitleaks redacts it, and the gate keeps only the rule's description.
+//! finding never quotes the secret: gitleaks redacts it, and the gate keeps only the rule's description and the
+//! finding's fingerprint, the `path:rule:line` a `.gitleaksignore` lists to leave it out.
 //!
 //! gitleaks scans a directory, not a list of files, so the gate scans a copy of the files it is given, in a directory
-//! of its own, at their paths from the tree's top: the tree's other files, such as a build's output, are left out.
+//! of its own under the system's temporary directory, at their paths from the tree's top: the tree's other files, such
+//! as a build's output, are left out. The copy is hard links where the temporary directory shares the tree's
+//! filesystem, and otherwise a full copy, as the copies of other checks are (copies.rs).
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -37,14 +40,17 @@ struct Leak {
     start_line: u32,
     /// From the top of the directory it scanned.
     file: String,
+    /// What a `.gitleaksignore` lists to leave the finding out, `file:rule:line`.
+    fingerprint: String,
 }
 
 /// gitleaks' findings over `files`, the judged files it reads, in the tree whose top level is `root`, and the failed
 /// conditions it caused, as linters::Linter::run says, `name` being the linter's. Each finding is an `error` named
-/// `gitleaks <rule>`, whose message is the rule's description. A file that is not a regular file, such as a symbolic
-/// link, is not scanned, as gitleaks does not follow one; the file it names is scanned when it is among `files`. A
-/// file that cannot be copied to be scanned, or a directory to copy them into that cannot be made or removed, is a
-/// failed condition.
+/// `gitleaks <rule>`, whose message is the rule's description and the finding's fingerprint. The judged
+/// [`CONFIG_FILES`] apply whether or not they are among `files`. A file that is not a regular file, such as a symbolic
+/// link, is not scanned, as gitleaks does not follow one; the file it names is scanned when it is among `files`; nor
+/// is one the working tree no longer holds. A file that cannot be copied to be scanned, or a directory to copy them
+/// into that cannot be made or removed, is a failed condition.
 pub fn run(name: &str, root: &Path, files: &[OsString], judged: &JudgedFiles) -> (Vec<Finding>, Vec<String>) {
     let dir = match ScratchDirectory::new(&std::env::temp_dir()) {
         Ok(dir) => dir,
@@ -71,9 +77,15 @@ fn scan(
     scratch: &Path,
 ) -> Result<Vec<Finding>, String> {
     let copy = scratch.join("tree");
-    for f in files {
-        copy_file(&root.join(f), &copy.join(f)).map_err(|e| {
-            format!("`{name}` did not run: could not copy `{}` to scan it: {e}.", crate::text::shown_path(f))
+    std::fs::create_dir(&copy)
+        .map_err(|e| format!("`{name}` did not run: could not make the directory to scan: {e}."))?;
+    // The configuration is the project's whatever files gate.toml narrows gitleaks to; a finding in it is reported only
+    // when gitleaks reads it.
+    let config_files =
+        CONFIG_FILES.iter().map(OsString::from).filter(|c| judged.listed.contains(c) && !files.contains(c));
+    for f in files.iter().cloned().chain(config_files) {
+        copy_file(&root.join(&f), &copy.join(&f)).map_err(|e| {
+            format!("`{name}` did not run: could not copy `{}` to scan it: {e}.", crate::text::shown_path(&f))
         })?;
     }
     let own = copy.join(CONFIG_FILES[0]);
@@ -98,23 +110,27 @@ fn scan(
     let leaks: Vec<Leak> = serde_json::from_slice(&done.stdout)
         .map_err(|e| format!("`{name}` wrote no report the gate could read ({e}): {}", done.said()))?;
     let found = leaks.into_iter().filter_map(|leak| {
+        let path = judged.name_of(leak.file.as_bytes(), &copy).filter(|p| files.contains(p))?;
         Some(Finding {
-            path: Some(judged.name_of(leak.file.as_bytes(), &copy)?),
+            path: Some(path),
             line: Some(leak.start_line),
             severity: "error".into(),
             rule: format!("{name} {}", leak.rule_id),
-            message: leak.description,
+            message: format!("{} (fingerprint `{}`)", leak.description, leak.fingerprint),
         })
     });
     Ok(found.collect())
 }
 
 /// Puts a copy of the regular file at `src` at `dst`, making the directories above it: a hard link where one can be
-/// made, so that a large tree is not copied byte by byte. Does nothing for anything else at `src`, such as a symbolic
-/// link. Errs when `src` cannot be read or `dst` cannot be made.
+/// made, so that a tree on the same filesystem is not copied byte by byte. Does nothing for anything else at `src`,
+/// such as a symbolic link, nor when nothing is there. Errs when `src` cannot be read or `dst` cannot be made.
 fn copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if !std::fs::symlink_metadata(src)?.is_file() {
-        return Ok(());
+    match std::fs::symlink_metadata(src) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(()),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(()),
+        Err(e) => return Err(e),
     }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
@@ -134,5 +150,6 @@ mod tests {
         let leak = &leaks[0];
         assert_eq!((leak.rule_id.as_str(), leak.description.as_str()), ("aws-access-token", "AWS key"));
         assert_eq!((leak.start_line, leak.file.as_str()), (3, "a/b.py"));
+        assert_eq!(leak.fingerprint, "a/b.py:aws-access-token:3");
     }
 }

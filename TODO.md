@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **The copies the gate's checks run in are full copies when the temporary directory is on another filesystem.** As
+  cross-review 53 put it (R1-7, 2026-12-02): "`hard_link` fails across filesystems (EXDEV), and the fallback `fs::copy`
+  then duplicates the whole judged tree … A repo with large tracked assets can fill it, and the ENOSPC becomes 'could
+  not copy … to scan it'". gitleaks' copy (`crates/gate/src/gitleaks.rs`) falls back to a copy there; the copies of
+  the working tree and the base (`crates/gate/src/copies.rs`) always copy byte by byte, wherever they are. Both make
+  them under `std::env::temp_dir()`, and `scripts/gate` and Jenkins put TMPDIR in the workspace. Closes with one place
+  for them on the tree's filesystem, as under the git directory, taken by all of them together.
 - **The octoflow stage downloads all of octoflow's CI tools where its scenario needs only gitleaks.** As
   cross-review 43 put it (F6, 2026-11-18): "octoflow-ai's `ci/install-tools.sh` also downloads cargo-llvm-cov,
   cargo-nextest, cargo-mutants and cargo-about. That is four more GitHub downloads per build, any of which can fail

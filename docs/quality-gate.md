@@ -103,13 +103,17 @@ for that one to finish, within its timeout, rather than fail with "parallel gola
 gitleaks looks for secrets, such as an API key or a private key, in the files as the working tree holds them, not in
 git's history. It scans a directory rather than a list of files, so it runs as `gitleaks dir . --config FILE --redact
 --report-format json --report-path - --exit-code 0` in a copy of the files it reads, made in a directory of the gate's
-own (`crates/gate/src/gitleaks.rs`); a symbolic link is not followed, as gitleaks does not follow one. Which secrets it
+own under the system's temporary directory (`crates/gate/src/gitleaks.rs`), of hard links where that shares the tree's
+filesystem and a full copy otherwise; a symbolic link is not followed, as gitleaks does not follow one. Which secrets it
 looks for is the project's own choice, as clippy's lints are the workspace's: `--config` names the `.gitleaks.toml` at
-the tree's top, else a configuration of gitleaks' default rules, so that a `GITLEAKS_CONFIG` the gate inherits, which
-no change shows, cannot change the findings. The fingerprints the `.gitleaksignore` at the top lists are left out, and
-an edit to either file is noted under build configuration. Each finding is an `error` named by its rule, as `gitleaks
-aws-access-token`, its message the rule's description: the secret is redacted, and no report quotes it. A run that
-exits with any status but 0, or prints no JSON report, is a failed condition quoting what it said.
+the tree's top, else a configuration of gitleaks' default rules, so that a `GITLEAKS_CONFIG` the gate inherits, which no
+change shows, cannot change the findings. The fingerprints the `.gitleaksignore` at the top lists are left out, and an
+edit to either file is noted under build configuration. Each finding is an `error` named by its rule, as `gitleaks
+aws-access-token`, its message the rule's description and then the finding's fingerprint, as ``(fingerprint
+`notes.txt:aws-access-token:2`)``, the line a `.gitleaksignore` takes to leave it out: the secret is redacted, and no
+report quotes it, nor the text of a `gitleaks:allow` line. The judged `.gitleaks.toml` and `.gitleaksignore` apply
+whatever files `[linters]` narrows gitleaks to. A run that exits with any status but 0, or prints no JSON report, is a
+failed condition quoting what it said.
 
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
 `dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there; shellcheck, actionlint, cargo
@@ -891,7 +895,8 @@ as one list, issues first, at most 50 in all, then a count:
   `//`, staticcheck's `//lint:ignore` and `//lint:file-ignore`, and the generated-code header
   `// Code generated ... DO NOT EDIT.`, which takes the whole file out of the checks that read Go
   ([reading the source](#reading-the-source)). Any other file has none of these. In every file, a line that holds
-  `gitleaks:allow`, anywhere on it, is listed too, since gitleaks leaves out what it finds on it.
+  `gitleaks:allow`, anywhere on it, is listed too, since gitleaks leaves out what it finds on it; its text is shown as
+  `gitleaks:allow` alone, since the rest of it may be the secret.
 - **Build configuration**: an edit to `pyproject.toml` or `uv.lock` (`BUILD_CONFIG_FILES`), to the `gate.toml` at the
   top level, or to a file the settings add with a note of their own is noted, since each can change how the change was
   judged, as is one to a file anywhere in the tree that clippy takes its rules or its toolchain from

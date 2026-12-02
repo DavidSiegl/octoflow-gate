@@ -5,7 +5,7 @@ use common::Repo;
 
 mod common;
 
-/// A finding of the check: its path, line, own rule without the check's name, and severity.
+/// A finding of the check: its path, line (0 for none), own rule without the check's name, and severity.
 type Found = (String, u32, String, String);
 
 /// The check's findings on the change from HEAD to the working tree of `repo`, every file in it tracked, in the
@@ -26,7 +26,7 @@ fn findings_given(repo: &Repo, args: &[&str]) -> (Vec<Found>, String) {
     let (mut out, mut said) = (vec![], String::new());
     for f in report["findings"].as_array().unwrap() {
         let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("never-ran ") else { continue };
-        let line = u32::try_from(f["line"].as_u64().unwrap()).unwrap();
+        let line = u32::try_from(f["line"].as_u64().unwrap_or(0)).unwrap();
         out.push((f["path"].as_str().unwrap().into(), line, rule.into(), f["severity"].as_str().unwrap().into()));
         said.push_str(&format!("{}\n", f["message"].as_str().unwrap()));
     }
@@ -186,8 +186,8 @@ fn mixed_repo(cases: &str) -> Repo {
         ("tests/test_calc.py", b"def test_add():\n    assert True\n"),
         ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
         ("sub/calc.go", b"package calc\n"),
-        ("tools/go.mod", b"module example.com/calc/tools\n\ngo 1.22\n"),
-        ("tools/tool.go", b"package tools\n"),
+        ("tools/x.y/go.mod", b"module example.com/calc/tools/x.y\n\ngo 1.22\n"),
+        ("tools/x.y/tool.go", b"package tool\n"),
     ]);
     repo.put("tests/check_calc.py", b"from calc import add\n\n\ndef test_unseen():\n    assert add(1, 2) == 3\n");
     repo.put("sub/calc_test.go", b"package calc\n\nimport \"testing\"\n\nfunc TestUnseen(t *testing.T) {\n\tt.Log(1)\n}\n");
@@ -205,8 +205,8 @@ fn mixed_repo(cases: &str) -> Repo {
 
 #[test]
 fn cases_of_another_runner_or_of_a_nested_go_module_do_not_make_a_test_unreported() {
-    // cargo-nextest's case of a library's top-level test, and a case of the Go module in tools/.
-    let repo = mixed_repo("calc.adds\nexample.com/calc/tools.TestTool");
+    // cargo-nextest's case of a library's top-level test, and a case of the Go module in tools/x.y/.
+    let repo = mixed_repo("calc.adds\nexample.com/calc/tools/x.y.TestTool");
     let report = repo.outside.join("junit.xml");
     let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
     assert_eq!(found, [], "{said}");
@@ -236,4 +236,32 @@ junit = ["junit.xml"]
     repo.put("gate.toml", format!("{linters}\n{one}\n{two}").as_bytes());
     let (found, said) = findings(&repo);
     assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_skip_on_a_class_turns_off_its_own_tests_only() {
+    let repo = mixed_repo("tests.test_calc.test_add");
+    let tests = "import pytest\n\n\n@pytest.mark.skip\nclass TestOld:\n    def test_old(self):\n        assert True\n\n\n\
+                 def test_new():\n    assert True\n";
+    repo.put("tests/check_calc.py", tests.as_bytes());
+    let report = repo.outside.join("junit.xml");
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    let path = "tests/check_calc.py";
+    // The report holds no Go case, so the Go test is not judged.
+    let expected = [
+        at(path, line_of(&repo, path, "def test_new"), "unreported", "error"),
+        at(path, line_of(&repo, path, "def test_old"), "skipped", "warning"),
+    ];
+    assert_eq!(found, expected, "{said}");
+}
+
+#[test]
+fn a_cargo_toml_that_cannot_be_parsed_leaves_its_package_unjudged() {
+    let repo = mixed_repo("tests.test_calc.test_add");
+    repo.put("crates/x/Cargo.toml", b"[package\n");
+    repo.put("crates/x/tests/a.rs", b"#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n");
+    let report = repo.outside.join("junit.xml");
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    assert!(found.contains(&("crates/x/Cargo.toml".into(), 0, "not-run".into(), "warning".into())), "{found:?}\n{said}");
+    assert!(said.contains("cannot parse crates/x/Cargo.toml: "), "{said}");
 }

@@ -154,8 +154,8 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 /// some are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the seconds `budgets`
 /// gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names. Appends to
 /// `conditions` a failed condition for each check with findings of severity "error", in that order, and to `issues`
-/// those findings; returns the others, to weigh. Errs as [`dependency_cycles`], [`duplicated_blocks`] and
-/// [`never_ran`] do, having appended nothing.
+/// those findings; returns the others, to weigh. Errs as [`dependency_cycles`] and [`duplicated_blocks`] do, having
+/// appended nothing.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -169,7 +169,7 @@ fn judge_checks(
         too_complex(sources),
         dependency_cycles(sources)?,
         duplicated_blocks(sources)?,
-        cases.map_or(Ok(vec![]), |cases| never_ran(sources, cases))?,
+        cases.map_or(vec![], |cases| never_ran(sources, cases)),
         named("flaky-tests", flaky_tests(sources)),
         named("surviving-mutants", surviving_mutants(sources, mutmut, mutation_budget)),
         named("passes-at-base", passes_at_base(sources, base_run_budget)),

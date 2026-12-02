@@ -16,7 +16,6 @@ use crate::pytest;
 use crate::report::Finding;
 use crate::sources::{go_module_path, project_dir, Sources, GO_MANIFEST};
 use crate::test_commands::Case;
-use crate::Unjudged;
 
 /// The never-ran check's findings on the tests `sources` adds or edits, judged by `cases`, every case of the JUnit
 /// reports the gate read; by path and line. A finding's rule is the check's name and its own, as "never-ran
@@ -41,13 +40,14 @@ use crate::Unjudged;
 /// counting for its test. Two tests whose files share a name in Python, or that share a path in their files in one
 /// Rust package, can be taken for each other, which lets a test pass unreported but never fails one that ran.
 ///
-/// Errs when the Cargo.toml or go.mod of a changed Rust or Go test's project cannot be read, or the Cargo.toml parsed.
-pub fn never_ran(sources: &Sources, cases: &[Case]) -> Result<Vec<Finding>, Unjudged> {
+/// A Cargo.toml or go.mod of a changed Rust or Go test's project that cannot be read, or a Cargo.toml parsed, leaves
+/// that project's tests unjudged, and is a `not-run` finding, a "warning", at the manifest.
+pub fn never_ran(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
     let mut out = python_findings(sources, cases);
-    out.extend(rust_findings(sources, cases)?);
-    out.extend(go_findings(sources, cases)?);
+    out.extend(rust_findings(sources, cases));
+    out.extend(go_findings(sources, cases));
     sort_by_place(&mut out);
-    Ok(out)
+    out
 }
 
 /// The finding on the test `name`, at `line` of `path`, whose cases are `of_it`; `off` the code in its file that turns
@@ -85,20 +85,50 @@ fn check_finding(path: &OsStr, line: u32, rule: &str, severity: &str, message: S
 }
 
 /// The code of `source` that turns `test` off, as a test of it: a skip or platform-only weakening in its lines, or in
-/// none of the file's tests' or functions' lines, as a whole file's, such as a `pytestmark`, a `//go:build` or a
-/// module's `#[cfg]`. One in a helper or a fixture turns off only the tests that call it, which the model does not
-/// tell, so it turns off none.
+/// none of the file's tests' or functions' lines, so of the class or module that holds it most closely, as a
+/// decorator of a class or a module's `#[cfg]`, when that holds `test`, else of the whole file, as a `pytestmark` or
+/// a `//go:build`. One in a helper or a fixture turns off only the tests that call it, which the model does not tell,
+/// so it turns off none.
 fn turned_off<'s>(source: &'s SourceFile, test: &Test) -> Option<&'s str> {
     let turns_off = |kind: WeakeningKind| matches!(kind, WeakeningKind::Skip | WeakeningKind::PlatformOnly);
     let in_code = |first: u32| {
         source.tests.iter().any(|t| t.lines.holds(first)) || source.functions.iter().any(|f| f.lines.holds(first))
     };
+    let covers_test = |first: u32| {
+        let groups = source.test_groups.iter().filter(|g| g.lines.holds(first));
+        groups.min_by_key(|g| g.lines.last - g.lines.first).is_none_or(|g| g.lines.holds(test.line))
+    };
     source
         .weakenings
         .iter()
         .filter(|w| turns_off(w.kind))
-        .find(|w| test.lines.holds(w.lines.first) || !in_code(w.lines.first))
+        .find(|w| test.lines.holds(w.lines.first) || (!in_code(w.lines.first) && covers_test(w.lines.first)))
         .map(|w| w.code.as_str())
+}
+
+/// The name of the project in the directory `dir`, from the tree's top, as `read` gives it from its manifest
+/// `manifest`, None when it names none; kept in `names`, so `read` runs once per directory. When `read` errs, with a
+/// clause such as "cannot read …", the project is not judged: None, and a `not-run` finding at the manifest pushed
+/// to `out`, once.
+fn project_name(
+    names: &mut HashMap<PathBuf, Option<String>>,
+    dir: &Path,
+    manifest: &str,
+    read: impl FnOnce() -> Result<Option<String>, String>,
+    out: &mut Vec<Finding>,
+) -> Option<String> {
+    if let Some(name) = names.get(dir) {
+        return name.clone();
+    }
+    let name = read().unwrap_or_else(|e| {
+        let message = format!("{e}, so the changed tests of its project were not judged.");
+        let path = dir.join(manifest).into_os_string();
+        let rule = "never-ran not-run".to_string();
+        out.push(Finding { path: Some(path), line: None, severity: "warning".into(), rule, message });
+        None
+    });
+    names.insert(dir.to_path_buf(), name.clone());
+    name
 }
 
 /// The model of the working tree's side of the file at `path` among `files`, when its front end could read it.
@@ -177,23 +207,16 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
         .collect()
 }
 
-/// [`never_ran`]'s findings on the Rust tests of `sources`; errs as it does.
-fn rust_findings(sources: &Sources, cases: &[Case]) -> Result<Vec<Finding>, Unjudged> {
+/// [`never_ran`]'s findings on the Rust tests of `sources`.
+fn rust_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
     let (tests, _) = changed_tests(sources.change, &sources.rust.files, |_| true);
     let root = &sources.change.root;
     let mut packages: HashMap<PathBuf, Option<String>> = HashMap::new();
     let mut out = vec![];
     for t in tests {
         let Some(dir) = project_dir(&t.path, "Cargo.toml", |manifest| root.join(manifest).is_file()) else { continue };
-        let package = match packages.get(dir) {
-            Some(package) => package.clone(),
-            None => {
-                let package = package_name(&root.join(dir))?;
-                packages.insert(dir.to_path_buf(), package.clone());
-                package
-            }
-        };
-        let Some(package) = package else { continue };
+        let read = || package_name(root, dir);
+        let Some(package) = project_name(&mut packages, dir, "Cargo.toml", read, &mut out) else { continue };
         // A binary id is the package's name, then `::<target>` for a target but the library.
         let of_package: Vec<(&str, &Case)> = cases
             .iter()
@@ -215,21 +238,22 @@ fn rust_findings(sources: &Sources, cases: &[Case]) -> Result<Vec<Finding>, Unju
         let why = "its module is not declared, its target is not built, or no test command runs it";
         out.extend(judge(&t.path, t.line, &t.name, &of_it, off, why));
     }
-    Ok(out)
+    out
 }
 
-/// The `[package]` name of the Cargo.toml in the directory `dir`; None when it has none, as a workspace's own
-/// manifest. Errs when it cannot be read or parsed.
-fn package_name(dir: &Path) -> Result<Option<String>, Unjudged> {
+/// The `[package]` name of the Cargo.toml in the directory `dir`, from the top of the tree at `root`; None when it has
+/// none, as a workspace's own manifest. Errs, "cannot read …" or "cannot parse …" and its path from the top, when it
+/// cannot be read or parsed.
+fn package_name(root: &Path, dir: &Path) -> Result<Option<String>, String> {
     let path = dir.join("Cargo.toml");
     let shown = || crate::text::shown_path(path.as_os_str());
-    let read = std::fs::read_to_string(&path).map_err(|e| Unjudged(format!("cannot read {}: {e}", shown())))?;
-    let manifest: toml::Table = read.parse().map_err(|e| Unjudged(format!("cannot parse {}: {e}", shown())))?;
+    let read = std::fs::read_to_string(root.join(&path)).map_err(|e| format!("cannot read {}: {e}", shown()))?;
+    let manifest: toml::Table = read.parse().map_err(|e| format!("cannot parse {}: {e}", shown()))?;
     Ok(manifest.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()).map(String::from))
 }
 
-/// [`never_ran`]'s findings on the Go tests of `sources`; errs as it does.
-fn go_findings(sources: &Sources, cases: &[Case]) -> Result<Vec<Finding>, Unjudged> {
+/// [`never_ran`]'s findings on the Go tests of `sources`.
+fn go_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
     let root = &sources.change.root;
     let holds_go_mod = |manifest: &Path| root.join(manifest).is_file();
     let mut modules: HashMap<PathBuf, Option<String>> = HashMap::new();
@@ -239,19 +263,13 @@ fn go_findings(sources: &Sources, cases: &[Case]) -> Result<Vec<Finding>, Unjudg
     });
     for t in tests.into_iter().filter(|t| lang_go::among_tests(t.path.as_bytes())) {
         let Some(dir) = project_dir(&t.path, GO_MANIFEST, holds_go_mod) else { continue };
-        let module = match modules.get(dir) {
-            Some(module) => module.clone(),
-            None => {
-                let go_mod = root.join(dir).join(GO_MANIFEST);
-                let read = std::fs::read(&go_mod).map_err(|e| {
-                    Unjudged(format!("cannot read {}: {e}", crate::text::shown_path(go_mod.as_os_str())))
-                })?;
-                let module = go_module_path(&read).map(|m| String::from_utf8_lossy(&m).into_owned());
-                modules.insert(dir.to_path_buf(), module.clone());
-                module
-            }
+        let read = || {
+            let go_mod = dir.join(GO_MANIFEST);
+            let read = std::fs::read(root.join(&go_mod))
+                .map_err(|e| format!("cannot read {}: {e}", crate::text::shown_path(go_mod.as_os_str())))?;
+            Ok(go_module_path(&read).map(|m| String::from_utf8_lossy(&m).into_owned()))
         };
-        let Some(module) = module else { continue };
+        let Some(module) = project_name(&mut modules, dir, GO_MANIFEST, read, &mut out) else { continue };
         // gotestsum names a case by its package's import path, a dot and the test's name, `/` and a subtest's after.
         // A package below the module's directory is the module's unless a go.mod nearer it makes it another's.
         let of_module_dir = |within: &str| {
@@ -264,7 +282,7 @@ fn go_findings(sources: &Sources, cases: &[Case]) -> Result<Vec<Finding>, Unjudg
                 case.starts_with(&format!("{module}."))
                     || case
                         .strip_prefix(&format!("{module}/"))
-                        .is_some_and(|rest| of_module_dir(rest.split_once('.').map_or(rest, |(package, _)| package)))
+                        .is_some_and(|rest| of_module_dir(go_case_package(rest)))
             })
             .collect();
         if of_module.is_empty() {
@@ -288,7 +306,17 @@ fn go_findings(sources: &Sources, cases: &[Case]) -> Result<Vec<Finding>, Unjudg
         let why = "its file does not build on this platform, or no test command runs its package";
         out.extend(judge(&t.path, t.line, &t.name, &of_it, off.as_deref(), why));
     }
-    Ok(out)
+    out
+}
+
+/// The package directory, from its module's, of `rest`, what follows a module's path and `/` in a gotestsum case
+/// (`sub/x.y.TestAdd/one` → `sub/x.y`): up to the first `.` that a `Test`, `Fuzz` or `Example` follows, as a test's
+/// name opens, else to the first `.`. A directory a dot and one of those open, as `x.Testdata`, is cut there.
+fn go_case_package(rest: &str) -> &str {
+    let opens_test = |k: usize| ["Test", "Fuzz", "Example"].iter().any(|p| rest[k + 1..].starts_with(p));
+    let k = rest.match_indices('.').map(|(k, _)| k).find(|&k| opens_test(k));
+    let k = k.or_else(|| rest.find('.'));
+    k.map_or(rest, |k| &rest[..k])
 }
 
 /// The `unreported` findings on the functions of the `_test.go` files among `files` that the change added lines to,

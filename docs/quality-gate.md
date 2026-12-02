@@ -124,7 +124,7 @@ committed by accident. Deleting such files is no fault.
 | `cognitive-complexity` | yes | functions the change edits or adds that it takes over a cognitive complexity of 15 |
 | `dependency-cycles` | yes | imports the change adds that close a cycle of imports between the project's Python or Rust modules |
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
-| `never-ran` | yes, but for skipped tests | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
+| `never-ran` | yes, but for skipped tests and unreadable manifests | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
 | `flaky-tests` | no | tests the change adds or edits that pass in one order and fail in another |
 | `surviving-mutants` | no | changes to the functions the change edits that no test notices |
 | `passes-at-base` | no | tests the change adds or edits that pass without the rest of the change |
@@ -468,8 +468,9 @@ these is a finding:
   signature go test does not take, as `func TestX(t testing.T)`, whatever the reports hold.
 - `skipped`: every case of the test was skipped, the skip's reason quoted; or no case is the test, but something in
   its file turns it off: a skip, `#[ignore]`, a platform-only `#[cfg]` or Go build constraint (the code
-  `test-integrity` reads as such, in the test or outside every test and function of its file, as a `pytestmark`, a
-  `//go:build` or a module's `#[cfg]`, but not a skip in a helper or fixture), or a Go file name's platform suffix.
+  `test-integrity` reads as such: in the test; outside every test and function, on or in the class or module that
+  holds it most closely, as a class's skip decorator or a module's `#[cfg]`; or outside every class and module too,
+  as a `pytestmark` or a `//go:build`; but not a skip in a helper or fixture), or a Go file name's platform suffix.
   It is one to weigh: a test that needs a network or another platform can be meant to skip here.
 
 A parametrized test or a Go test with subtests counts as run when any of its cases ran; an xfail ran. The scope of
@@ -481,10 +482,12 @@ classes), a module skipped or not collected whole counting for its tests; Rust's
 cargo-nextest's binary id starts with, and its path in its file, which the case's name ends with; Go's by its
 package's import path and its name, as gotestsum writes them. A case is of the tree's Python tests when it opens with
 the module path of a `test_*.py` or `*_test.py` file or of a changed test's file, of a Go module when its package
-lies in the module's directory and in no module nested there. `TestMain` is a package's entry point, not a test, and
-`ExampleX` is left out: go test runs one only with an output comment. A Cargo.toml or go.mod of a changed test's
-project that cannot be read, or a Cargo.toml parsed, leaves the change unjudged. Two Python test files that share a name, or two Rust tests of one package that share a path in their
-files, can be taken for each other, which can let a test pass unreported but never fails one that ran.
+lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
+`Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test
+runs one only with an output comment. Two Python test files that share a name, or two Rust tests of one package that
+share a path in their files, can be taken for each other, which can let a test pass unreported but never fails one
+that ran. A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that
+project's tests unjudged, and is a `not-run` finding to weigh at the manifest.
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of
 the order is caught. A test counts when the change adds or removes a line of it in a test file outside `mutants/`, as

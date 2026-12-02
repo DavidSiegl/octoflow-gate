@@ -21,6 +21,7 @@ mod gotest;
 mod judge;
 mod junit;
 mod linters;
+mod never_ran;
 mod parser_checks;
 mod passes_at_base;
 mod paths;

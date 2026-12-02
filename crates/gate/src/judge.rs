@@ -11,6 +11,7 @@ use crate::coverage::new_coverage;
 use crate::diff::ChangedLines;
 use crate::flaky_tests::flaky_tests;
 use crate::linters::{JudgedFiles, Linter, LINTERS};
+use crate::never_ran::never_ran;
 use crate::surviving_mutants::surviving_mutants;
 use crate::parser_checks::{dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests};
 use crate::passes_at_base::passes_at_base;
@@ -20,7 +21,7 @@ use crate::report::{Finding, QualityReport};
 use crate::sources::{RustChange, Sources};
 use crate::settings::JudgedBy;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
-use crate::test_commands::test_results;
+use crate::test_commands::{test_results, Case};
 use crate::text::{self, series};
 use crate::{git, Unjudged};
 
@@ -114,10 +115,13 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let test_contexts = given.test_contexts.as_deref().map(crate::paths::abs_path);
     let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
     let sources = Sources::read(&change)?;
-    let to_weigh = judge_checks(&sources, &mutmut, budgets, &mut conditions, &mut issues)?;
+    // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
+    let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
+    let to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues)?;
 
+    let failing = tests.failing();
     conditions.extend(tests.problems);
-    if let Some(failing) = tests.failing.as_ref().filter(|failing| !failing.is_empty()) {
+    if let Some(failing) = failing.as_ref().filter(|failing| !failing.is_empty()) {
         conditions.push(format!("{} tests fail; each is listed below.", failing.len()));
     }
     let coverage = match tests.coverage.is_empty() {
@@ -134,7 +138,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         elsewhere,
         issues,
         to_weigh,
-        failing_tests: tests.failing,
+        failing_tests: failing,
         coverage,
         suppressions: added_suppressions(&root, changed)?,
         edited_config: edited_config(&touched, &change.settings),
@@ -146,13 +150,15 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 }
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, cognitive-complexity,
-/// dependency-cycles, duplicated-blocks, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within
-/// the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names. Appends to
+/// dependency-cycles, duplicated-blocks, never-ran, by `cases`, the cases of the JUnit reports read, and only when
+/// some are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the seconds `budgets`
+/// gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names. Appends to
 /// `conditions` a failed condition for each check with findings of severity "error", in that order, and to `issues`
 /// those findings; returns the others, to weigh. Errs as [`dependency_cycles`] and [`duplicated_blocks`] do, having
 /// appended nothing.
 fn judge_checks(
     sources: &Sources,
+    cases: Option<&[Case]>,
     mutmut: &Mutmut,
     (mutation_budget, base_run_budget): (u64, u64),
     conditions: &mut Vec<String>,
@@ -163,6 +169,7 @@ fn judge_checks(
         too_complex(sources),
         dependency_cycles(sources)?,
         duplicated_blocks(sources)?,
+        cases.map_or(vec![], |cases| never_ran(sources, cases)),
         named("flaky-tests", flaky_tests(sources)),
         named("surviving-mutants", surviving_mutants(sources, mutmut, mutation_budget)),
         named("passes-at-base", passes_at_base(sources, base_run_budget)),

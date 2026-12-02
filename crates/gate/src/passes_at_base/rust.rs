@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::copies::{failed, finding, Budget, OnCopy, ScratchCopy};
-use crate::junit::{junit_outcomes, Outcome};
+use crate::junit::{junit_outcomes, nextest_case, Outcome};
 use crate::process::{run_with, Extras};
 use crate::sources::{project_dir, RustChange};
 use crate::{text, Unjudged};
@@ -488,11 +488,11 @@ fn run_target(run: &Run, target: &Target, named: &[&str], budget: &Budget) -> Ra
             ))
         }
     };
-    // junit_outcomes names a case by its binary's id, a dot and the test's name. A name the target builds into
-    // several binaries, as --bins can, or that two tests of one module share under cfgs, passed only if each passed.
+    // A name the target builds into several binaries, as --bins can, or that two tests of one module share under
+    // cfgs, passed only if each passed.
     let mut passed: BTreeMap<String, bool> = BTreeMap::new();
     for (case, outcome, _) in cases {
-        let name = case.rsplit_once('.').map_or(case.as_str(), |(_, name)| name).to_string();
+        let name = nextest_case(&case).map_or(case.as_str(), |(_, name)| name).to_string();
         *passed.entry(name).or_insert(true) &= outcome == Outcome::Passed;
     }
     Ran::Outcomes(named.iter().map(|&t| passed.get(t) == Some(&true)).collect())

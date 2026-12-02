@@ -17,8 +17,8 @@ pub enum Outcome {
     Passed,
 }
 
-/// (test, outcome, what failed) for each test case of the JUnit report at `report`, the test named
-/// `classname.name`; "" for an outcome other than Failed.
+/// (test, outcome, what failed or why it was skipped) for each test case of the JUnit report at `report`, the test
+/// named `classname.name`; "" for Passed, and for a skip whose reason the report does not give.
 ///
 /// What failed is a failure's or an error's message, else, when the message is blank, its text. A message that the
 /// text opens with gives way to the text, which says more: cargo-nextest's message is only a panic's first line,
@@ -27,7 +27,9 @@ pub enum Outcome {
 /// `Failed`, gives way to the text without the lines `go test -v` frames a test's output with (`=== RUN`, `--- FAIL:`
 /// and the like), unless nothing but whitespace is left of it, as of a `t.Fail()` that logged nothing: so it opens
 /// with the test's own first line, such as a `t.Errorf`'s or, for a package that does not compile, gotestsum's
-/// `FAIL <package> [build failed]`. Errs when the report cannot be read or parsed.
+/// `FAIL <package> [build failed]`. Why a test was skipped is the skip's message, else its text, either without
+/// `go test -v`'s framing, as gotestsum puts a `t.Skip`'s output in the message, and trimmed. Errs when the report
+/// cannot be read or parsed.
 pub fn junit_outcomes(report: &Path) -> Result<Vec<(String, Outcome, String)>, Unjudged> {
     let shown = || crate::text::shown_path(report.as_os_str());
     let doc = xml::parse_file(report).map_err(|e| Unjudged(format!("cannot read the test report {}: {e}", shown())))?;
@@ -40,12 +42,21 @@ pub fn junit_outcomes(report: &Path) -> Result<Vec<(String, Outcome, String)>, U
             out.push((name, Outcome::Failed, detail));
         } else if let Some(skipped) = case.child("skipped") {
             let xfail = skipped.get("type") == Some("pytest.xfail");
-            out.push((name, if xfail { Outcome::Xfailed } else { Outcome::Skipped }, String::new()));
+            let why = skip_reason(skipped.get("message").unwrap_or(""), &skipped.text);
+            out.push((name, if xfail { Outcome::Xfailed } else { Outcome::Skipped }, why));
         } else {
             out.push((name, Outcome::Passed, String::new()));
         }
     }
     Ok(out)
+}
+
+/// (binary id, the test's path in its target) of `case`, a test case of cargo-nextest's JUnit report as
+/// [`junit_outcomes`] names it: `calc::cli.tests::parses` is the test `tests::parses` of the binary `calc::cli`, the
+/// target `cli` of the package `calc`, and `calc.adds` the test `adds` of `calc`'s library. None for a case with no
+/// binary id, which no nextest report holds.
+pub fn nextest_case(case: &str) -> Option<(&str, &str)> {
+    case.rsplit_once('.')
 }
 
 /// What failed, of a failing test case whose failure or error has `message` and `text`, "" for one it lacks, as
@@ -64,6 +75,12 @@ fn what_failed(message: &str, text: &str) -> String {
     message.to_string()
 }
 
+/// Why a test was skipped, by its skip's `message` and `text`, "" for one it lacks, as [`junit_outcomes`] gives it.
+fn skip_reason(message: &str, text: &str) -> String {
+    let said = if message.trim().is_empty() { text } else { message };
+    without_go_test_framing(said).trim().to_string()
+}
+
 /// `output` without the lines with which `go test -v` announces a test or its result: `=== RUN`, `=== PAUSE`,
 /// `=== CONT`, `=== NAME`, and `--- FAIL:`, `--- PASS:`, `--- SKIP:` with any indentation a subtest gives them.
 fn without_go_test_framing(output: &str) -> String {
@@ -72,20 +89,24 @@ fn without_go_test_framing(output: &str) -> String {
     output.split_inclusive('\n').filter(|line| !FRAMING.iter().any(|f| line.trim_start().starts_with(f))).collect()
 }
 
-/// (test, what failed) for each failing or erroring test case of the JUnit report at `report`. Errs as
-/// [`junit_outcomes`] does.
-pub fn failing_tests(report: &Path) -> Result<Vec<(String, String)>, Unjudged> {
-    Ok(junit_outcomes(report)?
-        .into_iter()
-        .filter(|(_, outcome, _)| *outcome == Outcome::Failed)
-        .map(|(name, _, detail)| (name, detail))
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scratch::ScratchDir;
+    use crate::test_commands::TestResults;
+
+    /// (test, what failed) of each failing case of the report at `report`, as TestResults::failing gives them.
+    fn failing_tests(report: &Path) -> Result<Vec<(String, String)>, Unjudged> {
+        let results = TestResults { cases: Some(junit_outcomes(report)?), ..TestResults::default() };
+        Ok(results.failing().unwrap_or_default())
+    }
+
+    #[test]
+    fn a_nextest_case_is_its_binary_id_and_its_test_s_path() {
+        assert_eq!(nextest_case("calc::cli.tests::parses"), Some(("calc::cli", "tests::parses")));
+        assert_eq!(nextest_case("calc.adds"), Some(("calc", "adds")));
+        assert_eq!(nextest_case("adds"), None);
+    }
 
     #[test]
     fn each_case_s_outcome() {
@@ -98,6 +119,11 @@ mod tests {
             <testcase classname="t.T" name="b"><error>only text</error></testcase>
             <testcase name="c"><skipped type="pytest.xfail"/></testcase>
             <testcase classname="t" name="d"><skipped/></testcase>
+            <testcase classname="t" name="f">
+                <skipped type="pytest.skip" message="no network">t.py:3: no network</skipped></testcase>
+            <testcase classname="m" name="TestG"><skipped
+                message="=== RUN   TestG&#xA;    g_test.go:5: later&#xA;--- SKIP: TestG (0.00s)&#xA;"></skipped></testcase>
+            <testcase classname="t" name="h"><skipped>only text</skipped></testcase>
             <testcase classname="t" name="e"/>
             </testsuite></testsuites>"#,
         )
@@ -110,6 +136,9 @@ mod tests {
                 ("t.T.b".into(), Outcome::Failed, "only text".into()),
                 ("c".into(), Outcome::Xfailed, "".into()),
                 ("t.d".into(), Outcome::Skipped, "".into()),
+                ("t.f".into(), Outcome::Skipped, "no network".into()),
+                ("m.TestG".into(), Outcome::Skipped, "g_test.go:5: later".into()),
+                ("t.h".into(), Outcome::Skipped, "only text".into()),
                 ("t.e".into(), Outcome::Passed, "".into()),
             ]
         );

@@ -118,35 +118,8 @@ fn python_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
     if tests.is_empty() {
         return vec![];
     }
-    // The cases of pytest's, by their tests' dotted names without parameters: those that hold no Rust or Go path and
-    // open with the last parts of the module path of a Python test file of the tree, one pytest collects by its
-    // default names or one the changed tests are in. Not of any Python file: cargo-nextest's `calc.adds` would pass
-    // for a case of a `calc.py`.
-    let test_file = |p: &OsStr| {
-        let name = Path::new(p).file_name().map_or(&b""[..], |n| n.as_bytes());
-        (name.starts_with(b"test_") && name.ends_with(b".py")) || name.ends_with(b"_test.py")
-    };
     let changed_files: HashSet<&OsStr> = tests.iter().map(|((path, _), _)| path.as_os_str()).collect();
-    let mut module_ends: HashSet<String> = HashSet::new();
-    for path in sources.change.judged.iter().filter(|p| test_file(p.as_os_str()) || changed_files.contains(p.as_os_str())) {
-        let module = pytest::junit_case(path);
-        let mut end = module.as_str();
-        loop {
-            module_ends.insert(end.to_string());
-            match end.split_once('.') {
-                Some((_, rest)) => end = rest,
-                None => break,
-            }
-        }
-    }
-    let pytest_cases: Vec<(&str, &Case)> = cases
-        .iter()
-        .map(|case| (case.0.split('[').next().unwrap_or(""), case))
-        .filter(|(name, _)| !name.contains("::") && !name.contains('/'))
-        .filter(|(name, _)| {
-            name.match_indices('.').any(|(k, _)| module_ends.contains(&name[..k])) || module_ends.contains(*name)
-        })
-        .collect();
+    let pytest_cases = pytest_cases(sources, &changed_files, cases);
     if pytest_cases.is_empty() {
         return vec![];
     }
@@ -169,6 +142,39 @@ fn python_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
         out.extend(judge(&path, line, &name, &of_it, off, why));
     }
     out
+}
+
+/// The cases of `cases` that are pytest's, each with its test's dotted name without parameters: those that hold no
+/// Rust or Go path and open with the last parts of the module path of a Python test file of `sources`' tree, one
+/// pytest collects by its default names or one of `changed_files`. Not of any Python file: cargo-nextest's
+/// `calc.adds` would pass for a case of a `calc.py`.
+fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &'c [Case]) -> Vec<(&'c str, &'c Case)> {
+    let test_file = |p: &OsStr| {
+        let name = Path::new(p).file_name().map_or(&b""[..], |n| n.as_bytes());
+        (name.starts_with(b"test_") && name.ends_with(b".py")) || name.ends_with(b"_test.py")
+    };
+    let mut module_ends: HashSet<String> = HashSet::new();
+    for path in
+        sources.change.judged.iter().filter(|p| test_file(p.as_os_str()) || changed_files.contains(p.as_os_str()))
+    {
+        let module = pytest::junit_case(path);
+        let mut end = module.as_str();
+        loop {
+            module_ends.insert(end.to_string());
+            match end.split_once('.') {
+                Some((_, rest)) => end = rest,
+                None => break,
+            }
+        }
+    }
+    cases
+        .iter()
+        .map(|case| (case.0.split('[').next().unwrap_or(""), case))
+        .filter(|(name, _)| !name.contains("::") && !name.contains('/'))
+        .filter(|(name, _)| {
+            name.match_indices('.').any(|(k, _)| module_ends.contains(&name[..k])) || module_ends.contains(*name)
+        })
+        .collect()
 }
 
 /// [`never_ran`]'s findings on the Rust tests of `sources`; errs as it does.
@@ -256,9 +262,9 @@ fn go_findings(sources: &Sources, cases: &[Case]) -> Result<Vec<Finding>, Unjudg
             .iter()
             .filter(|(case, _, _)| {
                 case.starts_with(&format!("{module}."))
-                    || case.strip_prefix(&format!("{module}/")).is_some_and(|rest| {
-                        of_module_dir(rest.split_once('.').map_or(rest, |(package, _)| package))
-                    })
+                    || case
+                        .strip_prefix(&format!("{module}/"))
+                        .is_some_and(|rest| of_module_dir(rest.split_once('.').map_or(rest, |(package, _)| package)))
             })
             .collect();
         if of_module.is_empty() {

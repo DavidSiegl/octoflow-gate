@@ -1,5 +1,6 @@
 //! The linters the gate runs over the files a tree tracks, and how it reads what they print: ruff, mypy, pymarkdown,
-//! shellcheck and actionlint, which print a finding a line, clippy (clippy.rs) and golangci-lint (golangci.rs).
+//! shellcheck and actionlint, which print a finding a line, clippy (clippy.rs), golangci-lint (golangci.rs) and
+//! gitleaks (gitleaks.rs).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -52,10 +53,12 @@ enum Kind {
     Clippy,
     /// golangci-lint over the modules of the go.mod files among the files, as [`golangci::run`] runs it.
     GolangciLint,
+    /// gitleaks over a copy of the files, as [`gitleaks::run`] runs it.
+    Gitleaks,
 }
 
 /// The linters, in the order the gate runs them.
-pub static LINTERS: [Linter; 7] = [
+pub static LINTERS: [Linter; 8] = [
     Linter {
         name: "ruff",
         globs: &["**/*.py"],
@@ -144,6 +147,9 @@ pub static LINTERS: [Linter; 7] = [
         line_ends: &[],
         kind: Kind::GolangciLint,
     },
+    // gitleaks numbers lines at "\n" alone: observed with gitleaks 8.30.1, whose finding below a line holding a "\r",
+    // NEL, U+2028 and U+2029 was on git's line.
+    Linter { name: "gitleaks", globs: &["**/*"], line_ends: &[], kind: Kind::Gitleaks },
 ];
 
 /// `words`, then `path` when given, then `more`, then `files`, as an argv.
@@ -227,6 +233,7 @@ impl Linter {
             Kind::Lines { command, apart, detail } => (command, apart, detail),
             Kind::Clippy => return crate::clippy::run(self.name, root, files, judged),
             Kind::GolangciLint => return crate::golangci::run(self.name, root, files, judged),
+            Kind::Gitleaks => return crate::gitleaks::run(self.name, root, files, judged),
         };
         let name = self.name;
         if !apart {

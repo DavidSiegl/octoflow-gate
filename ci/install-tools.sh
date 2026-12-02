@@ -9,15 +9,17 @@
 #   cargo-llvm-cov also needs rustup's llvm-tools component, which the agent image provides.
 # - cargo-mutants, with which the gate's surviving-mutants check mutation-tests the Rust a change edits. The tests of
 #   those two checks fail, rather than skip, without them.
+# - gitleaks, a linter the gate runs over every file, which it fails without, as do its tests.
 #
 # Go's tools are not among them: the agent image provides go, gotestsum, golangci-lint and gremlins on PATH, as it
 # provides rustup's components, and the tests of the gate's Go linter, Go coverage and Go mutants fail, rather than
 # skip, without them.
 #
-# Each is pinned to the sha256 of its linux x86_64 archive as its release publishes it: cargo-nextest's in the .sha256
-# file beside the archive, and cargo-llvm-cov's and cargo-mutants' as the asset's digest on its GitHub release page,
-# as neither publishes a checksums file. The musl builds of cargo-llvm-cov and cargo-nextest are static, so they run
-# whatever C library the agent image has; cargo-mutants releases only a glibc build for linux x86_64.
+# Each is pinned to the sha256 of its linux x86_64 archive as its release publishes it: gitleaks's in
+# gitleaks_<version>_checksums.txt, cargo-nextest's in the .sha256 file beside the archive, and cargo-llvm-cov's and
+# cargo-mutants' as the asset's digest on its GitHub release page, as neither publishes a checksums file. The musl
+# builds of cargo-llvm-cov and cargo-nextest are static, as gitleaks's is, so they run whatever C library the agent
+# image has; cargo-mutants releases only a glibc build for linux x86_64.
 set -eu
 
 [ $# -eq 1 ] || { echo "usage: install-tools.sh <dir>" >&2; exit 2; }
@@ -60,3 +62,9 @@ fetch_tool cargo-mutants "$version" \
     "https://github.com/sourcefrog/cargo-mutants/releases/download/v$version/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz" \
     dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e
 "$dir/cargo-mutants" mutants --version
+
+version=8.30.1
+fetch_tool gitleaks "$version" \
+    "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_x64.tar.gz" \
+    551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+"$dir/gitleaks" version

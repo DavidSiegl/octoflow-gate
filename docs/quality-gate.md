@@ -42,7 +42,7 @@ It first runs the tests, with the commands the project's `gate.toml` lists as `[
 workspace's tests and measures their coverage and takes [cargo-llvm-cov and
 cargo-nextest](#rust-tests-and-coverage).
 
-It runs seven linters over the working tree's files outside `mutants/` (below), each over the files it reads, and keeps
+It runs eight linters over the working tree's files outside `mutants/` (below), each over the files it reads, and keeps
 only the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are
 counted, never listed and never held against the change, so the gate judges the change rather than the codebase.
 The files in the table are each linter's default, which a project's [settings](#the-gates-settings) can replace.
@@ -56,6 +56,7 @@ The files in the table are each linter's default, which a project's [settings](#
 | actionlint | `.github/workflows/*.yml`, `*.yaml` | its defaults |
 | clippy | `**/*.rs` and `**/Cargo.toml`, in each Cargo workspace, here the one at the top level | the workspace's `[lints]` and `clippy.toml` |
 | golangci-lint | `**/*.go` and `**/go.mod`, in each Go module | the module's `.golangci.yml`, `.yaml`, `.toml` or `.json`, the nearest inside the tree |
+| gitleaks | `**/*` | `.gitleaks.toml` and `.gitleaksignore` at the top level, else its default rules |
 
 ruff's rules include the coding rules the agents are given as prose that a linter can apply, so that every harness
 gets them, every time: a docstring on every public module, class, method and function (`D100`-`D104`, `D106`,
@@ -99,9 +100,21 @@ a configuration it cannot read, is a failed condition quoting what it said. Anot
 `TMPDIR`, where golangci-lint keeps its lock, as another gate's on a CI agent whose executors share one, makes it wait
 for that one to finish, within its timeout, rather than fail with "parallel golangci-lint is running".
 
+gitleaks looks for secrets, such as an API key or a private key, in the files as the working tree holds them, not in
+git's history. It scans a directory rather than a list of files, so it runs as `gitleaks dir . --config FILE --redact
+--report-format json --report-path - --exit-code 0` in a copy of the files it reads, made in a directory of the gate's
+own (`crates/gate/src/gitleaks.rs`); a symbolic link is not followed, as gitleaks does not follow one. Which secrets it
+looks for is the project's own choice, as clippy's lints are the workspace's: `--config` names the `.gitleaks.toml` at
+the tree's top, else a configuration of gitleaks' default rules, so that a `GITLEAKS_CONFIG` the gate inherits, which
+no change shows, cannot change the findings. The fingerprints the `.gitleaksignore` at the top lists are left out, and
+an edit to either file is noted under build configuration. Each finding is an `error` named by its rule, as `gitleaks
+aws-access-token`, its message the rule's description: the secret is redacted, and no report quotes it. A run that
+exits with any status but 0, or prints no JSON report, is a failed condition quoting what it said.
+
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
 `dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there; shellcheck, actionlint, cargo
-and clippy come from the machine, in Jenkins the agent image, and so do go and golangci-lint.
+and clippy come from the machine, in Jenkins the agent image, and so do go and golangci-lint. gitleaks comes from the
+machine where it is on `PATH`, else `ci/install-tools.sh` downloads it, pinned, as Jenkins's agent image has none.
 
 After the linters come the checks in the table below, in its order, which judge what the change did rather than how
 the tree reads. Each either fails the gate or only reports: a failing check's findings are issues,
@@ -877,7 +890,8 @@ as one list, issues first, at most 50 in all, then a count:
   pymarkdown reads one; the attributes in Rust; in Go, golangci-lint's `//nolint`, with or without a space after the
   `//`, staticcheck's `//lint:ignore` and `//lint:file-ignore`, and the generated-code header
   `// Code generated ... DO NOT EDIT.`, which takes the whole file out of the checks that read Go
-  ([reading the source](#reading-the-source)). Any other file has none.
+  ([reading the source](#reading-the-source)). Any other file has none of these. In every file, a line that holds
+  `gitleaks:allow`, anywhere on it, is listed too, since gitleaks leaves out what it finds on it.
 - **Build configuration**: an edit to `pyproject.toml` or `uv.lock` (`BUILD_CONFIG_FILES`), to the `gate.toml` at the
   top level, or to a file the settings add with a note of their own is noted, since each can change how the change was
   judged, as is one to a file anywhere in the tree that clippy takes its rules or its toolchain from
@@ -888,7 +902,8 @@ as one list, issues first, at most 50 in all, then a count:
   a module by, its `replace` directives swapping a dependency for other code, a file under the `vendor` directory of a
   Go module (one beside a go.mod), which the go tool builds in place of the dependency's download without checking it
   against go.sum, or golangci-lint's `.golangci.yml`, `.yaml`, `.toml` or `.json` (`GO_CONFIG_NAMES` and `tool_config`,
-  beside clippy's).
+  beside clippy's); and gitleaks' `.gitleaks.toml` and `.gitleaksignore` at the top level, the only place it reads
+  them.
 
 ### Rust tests and coverage
 
@@ -1056,7 +1071,7 @@ trailing `/**` for all below.
 | `duplicated-blocks.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/*_test.go`, `**/testdata/**`, `**/fixtures/**` | files duplicated-blocks neither judges nor matches a block against |
 | `duplicated-blocks.min-tokens` | 50 | the fewest tokens a block duplicated-blocks reports may hold, a whole number, at least 1 |
 | `build-config` | none | a table of file to note, a sentence the quality file gives after "The change edits `file`." |
-| `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy` or `golangci-lint`; `[]` runs it on none. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
+| `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy`, `golangci-lint` or `gitleaks`; `[]` runs it on none. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |
 | `budgets.base-run` | 120 | seconds, as `--base-run-budget`, which replaces it |
 | `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level). The gate runs them, as [running the tests](#running-the-tests) says |
@@ -1106,8 +1121,8 @@ that `main` pins, so a change cannot loosen the rules it is judged by.
 pymarkdown runs in an empty directory of the gate's own, on absolute paths: given a configuration with `--config`,
 it still adds what a `pyproject.toml` or `.pymarkdown` in its current directory says, so at the tree's top level the
 tree's own `[tool.pymarkdown]` could turn a rule off.
-golangci-lint has none there either: like clippy's, its rules are the module's own configuration whatever
-`--config` names, and an edit to one is noted under build configuration.
+golangci-lint and gitleaks have none there either: like clippy's, their rules are the module's or the tree's own
+configuration whatever `--config` names, and an edit to one is noted under build configuration.
 shellcheck and actionlint have no table there; they run on their defaults, with `--norc` and an empty config file
 so that a `.shellcheckrc` or `.github/actionlint.yaml` added to the tree cannot loosen them either. What a
 snapshot still controls is visible in its quality file: tool versions through `uv.lock` (noted under build

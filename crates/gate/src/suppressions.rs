@@ -23,10 +23,14 @@ struct Syntax {
     pattern: &'static str,
 }
 
+/// What silences gitleaks on a line of any file, wherever on the line it stands, in a string too (gitleaks 8.30.1's
+/// `detect.go`). It is a suppression beside those of the file's kind.
+const GITLEAKS_ALLOW: &[u8] = b"gitleaks:allow";
+
 /// Matches a Python comment that silences ruff, mypy, coverage.py or mutmut.
 const PYTHON_SUPPRESSION: &str = r"#.*\b(?:noqa|type:\s*ignore|pragma:\s*no\s*(?:cover|branch|mutate))\b";
 
-/// The kinds of file, the first that holds a file deciding; a file of none holds no suppression the gate knows.
+/// The kinds of file, the first that holds a file deciding; a file of none holds only [`GITLEAKS_ALLOW`].
 static SYNTAXES: [Syntax; 4] = [
     // A comment for shellcheck.
     Syntax {
@@ -63,21 +67,23 @@ static SYNTAXES: [Syntax; 4] = [
 /// in path and line order, the text stripped and cut to 160 characters. `changed` is the lines the change added, as
 /// diff::changed_lines gives them. A file's suppressions are those of its kind: Python's
 /// ([`python_suppressions`]) for a `.py` file or a script whose `#!` line names python, whatever else its name says,
-/// and otherwise those of the first of [`SYNTAXES`] that holds it. Errs when a file the change adds lines to cannot
-/// be read.
+/// and otherwise those of the first of [`SYNTAXES`] that holds it; in every file, also a line that holds
+/// [`GITLEAKS_ALLOW`]. Errs when a file the change adds lines to cannot be read.
 pub fn added_suppressions(root: &Path, changed: &ChangedLines) -> Result<Vec<(OsString, u32, String)>, Unjudged> {
     static PATTERNS: LazyLock<Vec<Regex>> =
         LazyLock::new(|| SYNTAXES.iter().map(|s| Regex::new(s.pattern).expect("a valid regex")).collect());
     let mut out = vec![];
     for (path, added, lines) in files_with_added_lines(root, changed)? {
         let text = |n: u32| lines.get(n as usize - 1).map(|l| String::from_utf8_lossy(l)).unwrap_or_default();
-        let suppressing: Vec<u32> = if lang_python::is_python(path.as_bytes(), || lines[0].clone()) {
+        let mut suppressing: BTreeSet<u32> = if lang_python::is_python(path.as_bytes(), || lines[0].clone()) {
             python_suppressions(&lines).into_iter().filter(|n| added.contains(n)).collect()
         } else if let Some(k) = SYNTAXES.iter().position(|s| (s.holds)(path.as_bytes())) {
             added.iter().copied().filter(|&n| PATTERNS[k].is_match(&text(n))).collect()
         } else {
-            continue;
+            BTreeSet::new()
         };
+        let allowing = |n: &u32| lines.get(*n as usize - 1).is_some_and(|l| contains(l, GITLEAKS_ALLOW));
+        suppressing.extend(added.iter().filter(|n| allowing(n)));
         for n in suppressing {
             out.push((path.clone(), n, crate::text::py_strip(&text(n)).chars().take(160).collect()));
         }

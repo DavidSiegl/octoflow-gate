@@ -95,8 +95,8 @@ fn kept_tests(files: &[ChangedFile], kept: &[(&Keyed, &Keyed)], code_changed: bo
 
 /// The no-assertions findings on `added`, the tests of `files` that match none at the base ([`Matching::added`]): one
 /// at each that is no benchmark ([`Test::is_benchmark`]) and holds no assertion, of its own or of one of its subtests:
-/// a test named after it as [`Test::name`] says, starting within its lines, since a subtest's own name may hold a `/`. None in a file whose base its front end could not read, whose tests
-/// all match none without the change adding them.
+/// a test named after it as [`Test::name`] says, starting within its lines. None in a file whose base its front end
+/// could not read, whose tests all match none without the change adding them.
 fn added_tests(files: &[ChangedFile], added: &[&Keyed]) -> Vec<Finding> {
     let mut out = vec![];
     for t in added {

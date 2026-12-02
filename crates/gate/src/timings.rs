@@ -72,8 +72,8 @@ enum StepKind {
 pub struct BudgetSpent {
     /// The budget given, in whole seconds, as `--mutation-budget` or `--base-run-budget` or gate.toml gave it.
     pub seconds: u64,
-    /// Whether the budget, or a language's share of it, stopped a run or left one unstarted, as the check's
-    /// `budget-reached` finding says (copies::BUDGET_REACHED).
+    /// Whether the check raised a `budget-reached` finding, as nearly every stop by the budget, or by a language's
+    /// share of it, does (copies::BUDGET_REACHED names the exception).
     pub reached: bool,
     /// For each language whose run the check made, by lowercase name ("python", "rust", "go"), the time that run took
     /// on the check's copy of the tree. Making the copy, and what readies a run before it, count in the step's seconds

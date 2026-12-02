@@ -178,7 +178,8 @@ impl LanguageTimes {
 }
 
 /// The rule of a budgeted check's finding that its budget, or a language's share of it, stopped a run or left one
-/// unstarted; each such stop raises one.
+/// unstarted. Each such stop raises one, but for a cargo-mutants run stopped after it wrote outcomes saying its
+/// baseline failed or that the gate cannot read: that run raises a `not-run` finding alone.
 pub const BUDGET_REACHED: &str = "budget-reached";
 
 /// Puts `findings` in the order a check gives them: by path and line, a finding on no path or line first.

@@ -17,10 +17,10 @@ use crate::syntax::{
 const SKIP_NAMES: [&str; 8] =
     ["skip", "skipIf", "skipUnless", "skipif", "skipTest", "SkipTest", "xfail", "expectedFailure"];
 
-/// The tests of the module `root`, and the classes that hold tests: a module-level def named `test*`; a method named
-/// `test*` directly in a module-level class, as `Class.test_x`; and as groups, each module-level class with such a
-/// method or named `Test*`. `spellings` are the module's own dotted names ([`module_spellings`]), by which an
-/// assertion can name its constants.
+/// The tests of the module `root`, and the classes that can hold tests: a module-level def named `test*`; a method
+/// named `test*` directly in a module-level class, as `Class.test_x`; and as groups, every module-level class.
+/// `spellings` are the module's own dotted names ([`module_spellings`]), by which an assertion can name its
+/// constants.
 pub fn tests(root: Node, spellings: &HashSet<String>, text: Text) -> (Vec<Test>, Vec<TestGroup>) {
     let is_test = |definition: &Node| {
         definition.kind() == "function_definition" && name(*definition, text).starts_with("test")
@@ -43,10 +43,8 @@ pub fn tests(root: Node, spellings: &HashSet<String>, text: Text) -> (Vec<Test>,
             let class = name(definition, text);
             let body = definition.child_by_field_name("body").map(named).unwrap_or_default();
             let methods: Vec<Node> = body.into_iter().map(undecorated).filter(is_test).collect();
-            if !methods.is_empty() || class.starts_with("Test") {
-                let lines = Lines { first: line(decorated(definition)), last: end_line(definition) };
-                groups.push(TestGroup { name: class.to_string(), line: line(definition), lines });
-            }
+            let lines = Lines { first: line(decorated(definition)), last: end_line(definition) };
+            groups.push(TestGroup { name: class.to_string(), line: line(definition), lines });
             tests.extend(methods.into_iter().map(|m| test(m, format!("{class}.{}", name(m, text)))));
         }
     }

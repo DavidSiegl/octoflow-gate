@@ -25,10 +25,12 @@ use crate::test_commands::Case;
 ///   project: a Python test file of the tree, a Rust test of its Cargo package, a Go test of its module. Its file is
 ///   not collected or not built, or no command runs it. A Go function in a `_test.go` file named as a test, `TestX`
 ///   or `FuzzX`, whose signature go test does not take is one too, whatever the reports hold.
-/// - `skipped`, "warning": every case of the test that `cases` holds was skipped, the skip's reason quoted; or none
-///   is the test, but a skip or a platform-only cfg or build constraint in its file turns it off
-///   (model::SourceFile::weakenings, in the test's lines or outside every test and function), or, in Go, its file's
-///   platform suffix. A skip can be meant, as for a test that needs a network.
+/// - `skipped`, "warning": every case of the test that `cases` holds was skipped, the skip's reason quoted; or none is
+///   the test, but a skip or a platform-only cfg or build constraint in its file turns it off
+///   (model::SourceFile::weakenings: one in the test's lines; or one outside every test and function, which turns off
+///   the tests of the innermost test group holding it, as a class's decorator or a module's `#[cfg]`, or, held by no
+///   group, the whole file's), or, in Go, its file's platform suffix. A skip can be meant, as for a test that needs a
+///   network.
 ///
 /// The changed tests are those flaky-tests and passes-at-base run: Python's as pytest::changed_tests gives them, of
 /// those pytest collects by its default names (`test*` functions, `test*` methods of `Test*` classes); Rust's and
@@ -50,16 +52,16 @@ pub fn never_ran(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
     out
 }
 
-/// The finding on the test `name`, at `line` of `path`, whose cases are `of_it`; `off` the code in its file that turns
-/// it off, if any, and `why` the clause saying how a test of its language comes to be unreported. None when a case
-/// of it ran.
+/// The finding on the test `name`, at `line` of `path`, whose cases are `of_it`; `off` what in its file turns it off,
+/// if anything, as a noun phrase such as "the skip on line 4", and `why` the clause saying how a test of its language
+/// comes to be unreported. None when a case of it ran.
 fn judge(path: &OsStr, line: u32, name: &str, of_it: &[&Case], off: Option<&str>, why: &str) -> Option<Finding> {
     let (rule, severity, message) = if of_it.is_empty() {
         match off {
-            Some(code) => (
+            Some(off) => (
                 "skipped",
                 "warning",
-                format!("No JUnit report lists `{name}`, which `{code}` turns off, so it judged nothing."),
+                format!("No JUnit report lists `{name}`, which {off} turns off, so it judged nothing."),
             ),
             None => (
                 "unreported",
@@ -84,12 +86,12 @@ fn check_finding(path: &OsStr, line: u32, rule: &str, severity: &str, message: S
     Finding { path: Some(path.to_os_string()), line: Some(line), severity: severity.into(), rule, message }
 }
 
-/// The code of `source` that turns `test` off, as a test of it: a skip or platform-only weakening in its lines, or in
-/// none of the file's tests' or functions' lines, so of the class or module that holds it most closely, as a
-/// decorator of a class or a module's `#[cfg]`, when that holds `test`, else of the whole file, as a `pytestmark` or
-/// a `//go:build`. One in a helper or a fixture turns off only the tests that call it, which the model does not tell,
-/// so it turns off none.
-fn turned_off<'s>(source: &'s SourceFile, test: &Test) -> Option<&'s str> {
+/// What in `source` turns `test` off, as a noun phrase naming its kind and first line, "the skip on line 4": a skip or
+/// platform-only weakening in its lines, or in none of the file's tests' or functions' lines, so of the class or module
+/// that holds it most closely, as a decorator of a class or a module's `#[cfg]`, when that holds `test`, else of the
+/// whole file, as a `pytestmark` or a `//go:build`. One in a helper or a fixture turns off only the tests that call it,
+/// which the model does not tell, so it turns off none.
+fn turned_off(source: &SourceFile, test: &Test) -> Option<String> {
     let turns_off = |kind: WeakeningKind| matches!(kind, WeakeningKind::Skip | WeakeningKind::PlatformOnly);
     let in_code = |first: u32| {
         source.tests.iter().any(|t| t.lines.holds(first)) || source.functions.iter().any(|f| f.lines.holds(first))
@@ -103,7 +105,10 @@ fn turned_off<'s>(source: &'s SourceFile, test: &Test) -> Option<&'s str> {
         .iter()
         .filter(|w| turns_off(w.kind))
         .find(|w| test.lines.holds(w.lines.first) || (!in_code(w.lines.first) && covers_test(w.lines.first)))
-        .map(|w| w.code.as_str())
+        .map(|w| {
+            let what = if w.kind == WeakeningKind::Skip { "skip" } else { "platform-only cfg or build constraint" };
+            format!("the {what} on line {}", w.lines.first)
+        })
 }
 
 /// The name of the project in the directory `dir`, from the tree's top, as `read` gives it from its manifest
@@ -169,7 +174,7 @@ fn python_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
         let source = source_now(&sources.python.files, &path);
         let off = source.and_then(|s| s.tests.iter().find(|t| t.name == name).and_then(|t| turned_off(s, t)));
         let why = "pytest does not collect its file or its class, or no test command runs it";
-        out.extend(judge(&path, line, &name, &of_it, off, why));
+        out.extend(judge(&path, line, &name, &of_it, off.as_deref(), why));
     }
     out
 }
@@ -236,7 +241,7 @@ fn rust_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
         let source = source_now(&sources.rust.files, &t.path);
         let off = source.and_then(|s| s.tests.iter().find(|m| m.line == t.line).and_then(|m| turned_off(s, m)));
         let why = "its module is not declared, its target is not built, or no test command runs it";
-        out.extend(judge(&t.path, t.line, &t.name, &of_it, off, why));
+        out.extend(judge(&t.path, t.line, &t.name, &of_it, off.as_deref(), why));
     }
     out
 }
@@ -302,7 +307,7 @@ fn go_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
         let source = source_now(&sources.go.files, &t.path);
         let suffix = lang_go::narrowing_platform_suffix(None, t.path.as_bytes());
         let off = source.and_then(|s| s.tests.iter().find(|m| m.line == t.line).and_then(|m| turned_off(s, m)));
-        let off = off.map(str::to_string).or(suffix.map(|s| format!("{s}_test.go")));
+        let off = off.or(suffix.map(|s| format!("its name's `{s}_test.go`")));
         let why = "its file does not build on this platform, or no test command runs its package";
         out.extend(judge(&t.path, t.line, &t.name, &of_it, off.as_deref(), why));
     }

@@ -128,7 +128,9 @@ fn rust_tests_of_undeclared_modules_and_unbuilt_targets_are_found() {
         ],
         "{said}"
     );
-    assert!(said.contains("No JUnit report lists `tests::ignored`, which `#[ignore]` turns off"), "{said}");
+    let ignore = line_of(&repo, "src/lib.rs", "#[ignore]");
+    let message = format!("No JUnit report lists `tests::ignored`, which the skip on line {ignore} turns off");
+    assert!(said.contains(&message), "{said}");
 }
 
 #[test]
@@ -174,6 +176,7 @@ fn go_tests_that_skip_never_build_or_are_not_tests_are_found() {
         "{said}"
     );
     assert!(said.contains("`TestSkips` ran skipped (calc_test.go:"), "{said}");
+    assert!(said.contains("which its name's `_windows_test.go` turns off"), "{said}");
 }
 
 /// A repository of a Python module and a Go module with a module nested in it, changed by a test file pytest does
@@ -252,6 +255,21 @@ fn a_skip_on_a_class_turns_off_its_own_tests_only() {
         at(path, line_of(&repo, path, "def test_new"), "unreported", "error"),
         at(path, line_of(&repo, path, "def test_old"), "skipped", "warning"),
     ];
+    assert_eq!(found, expected, "{said}");
+    let skip = line_of(&repo, path, "@pytest.mark.skip");
+    assert!(said.contains(&format!("`TestOld.test_old`, which the skip on line {skip} turns off")), "{said}");
+}
+
+#[test]
+fn a_skip_on_a_class_that_holds_no_test_turns_off_no_test() {
+    let repo = mixed_repo("tests.test_calc.test_add");
+    let tests = "import pytest\n\n\n@pytest.mark.skipif(True, reason=\"db\")\nclass DbCase:\n    def connect(self):\n        \
+                 return None\n\n\ndef test_new():\n    assert True\n";
+    repo.put("tests/check_calc.py", tests.as_bytes());
+    let report = repo.outside.join("junit.xml");
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    let path = "tests/check_calc.py";
+    let expected = [at(path, line_of(&repo, path, "def test_new"), "unreported", "error")];
     assert_eq!(found, expected, "{said}");
 }
 

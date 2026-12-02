@@ -37,7 +37,7 @@ use syntax::{children, decorated, digest, end_line, fields, line, line_of, named
 ///   [`flow::flow`] says;
 /// - a [`model::Test`] is a module-level def named `test*` or such a method directly in a module-level class, its
 ///   assertions the `assert` statements, `self.assert*(...)` and `pytest.raises(...)` calls anywhere in it, and a
-///   [`model::TestGroup`] a module-level class that holds such methods or is named `Test*`;
+///   [`model::TestGroup`] every module-level class, as each can hold tests;
 /// - a weakening is a name that skips a test or expects it to fail, as `skipIf` or `pytest.mark.xfail`, or an
 ///   `except` that catches everything and does nothing;
 /// - a binding is a name bound by an assignment (to a name or to an attribute of `self` or `cls`), as a parameter, by

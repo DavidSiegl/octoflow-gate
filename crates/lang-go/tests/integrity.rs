@@ -617,6 +617,48 @@ fn a_test_file_that_no_longer_parses_is_unparsable() {
 }
 
 #[test]
+fn an_added_test_with_no_assertion_or_one_that_cannot_fail_is_found_but_a_benchmark_needs_none() {
+    let source = r#"package calc
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestCalls(t *testing.T) {
+	Add(1, 2)
+}
+
+func TestSame(t *testing.T) {
+	x := Add(1, 2)
+	assert.Equal(t, x, x)
+	assert.True(t, true)
+	a := assert.New(t)
+	a.Equal(x /* same */, x)
+	assert.GreaterOrEqual(t, x, x)
+	assert.Equal(t, Add(1, 2), Add(1, 2))
+	assert.NotEqual(t, x, x)
+	assert.Equal(t, 3, x)
+}
+
+func BenchmarkAdd(b *testing.B) {
+	for range b.N {
+		Add(1, 2)
+	}
+}
+"#;
+    let found = check(&[added(TEST_PATH, source)]);
+    let mut expected = vec![at(9, "no-assertions")];
+    expected.extend([15, 16, 18, 19].map(|n| at(n, "tautology")));
+    assert_eq!(wheres(&found), expected);
+    assert_eq!(found[0].message, "`TestCalls` has no assertion, so it checks only that the code it runs does not fail.");
+    assert_eq!(found[1].message, "`assert.Equal(t, x, x)` added: it holds whatever the code under test does.");
+    let kept = edit(CALC_TEST, "\t\trequire.Equal(t, -2, Add(-1, -1))\n", "\t\trequire.Equal(t, -2, Add(-1, -1))\n\t\trequire.Equal(t, -2, -2)\n");
+    assert_eq!(wheres(&check(&[edited(TEST_PATH, CALC_TEST, &kept)])), [at(15, "tautology")]);
+}
+
+#[test]
 fn a_new_test_file_s_tests_are_no_finding() {
     assert_eq!(check(&[added(TEST_PATH, CALC_TEST)]), vec![]);
 }

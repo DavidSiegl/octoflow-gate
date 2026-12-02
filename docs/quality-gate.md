@@ -120,7 +120,7 @@ committed by accident. Deleting such files is no fault.
 
 | Check | Fails? | Finds |
 |---|---|---|
-| `test-integrity` | yes, but for removed tests, fewer assertions, changed expected values and Rust and Go tests left out on other platforms | tests the change weakened, in test files (by default `tests/**`, `test_*.py`, `*_test.py`; Rust's below) |
+| `test-integrity` | yes, but for removed tests, fewer assertions, tests with no assertion, changed expected values and Rust and Go tests left out on other platforms | tests the change weakened, in test files (by default `tests/**`, `test_*.py`, `*_test.py`; Rust's below) |
 | `cognitive-complexity` | yes | functions the change edits or adds that it takes over a cognitive complexity of 15 |
 | `dependency-cycles` | yes | imports the change adds that close a cycle of imports between the project's Python or Rust modules |
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
@@ -142,6 +142,15 @@ change cannot weaken its tests unseen. Each of these is a finding:
 - `fewer-assertions`: a test with fewer `assert` statements, `self.assert*` calls and `pytest.raises` calls than at
   the base. It is one to weigh, like `removed-test`: a test the spec reshapes may need fewer;
 - `swallowed-error`: a bare `except:`, or an `except Exception:` that does nothing, on an added line;
+- `no-assertions`: a test the change added, neither kept nor renamed or moved, with none of the assertions
+  `fewer-assertions` counts, so that it checks only that the code it runs does not raise. It is one to weigh, like
+  `removed-test`: a smoke test may be what the spec asks for;
+- `tautology`: on an added line, an assertion that holds whatever the code under test does: an `assert` or a
+  `self.assertTrue` of a literal that is true (`True`, a number other than zero, a string with text), or an `assert` of
+  `==`, `is`, `<=` or `>=` between two operands written with the same tokens, or a `self.assert*Equal`,
+  `self.assert*Equals` or `self.assertIs` (not `assertNot*`) of two such first arguments, where neither operand holds a
+  call, so `assert f() == f()` is none. A parser knows no types, so a value not equal to itself, as a float's NaN, or a
+  class whose `__eq__` is its own, is not told apart. `assert x != x` and `assert False` always fail, and are none;
 - `expected-value-changed`: an assertion whose literals changed while the rest of it stayed, in a change that also edits
   code outside the tests, which is Python source as **Passes at base** below counts it, on either side of the change:
   the "update the expected value to match the output" move. A value written of literals alone is one literal, its sign
@@ -170,13 +179,14 @@ change cannot weaken its tests unseen. Each of these is a finding:
 
 What weakens a test is on an added line when the change added any line of it, as the condition of a wrapped `skipif` or
 a mark added inside a case's wrapped `marks=[...]`, and the finding points at the first such line. A test kept, renamed
-or moved carries what weakened its old self: a `skip`, `platform-only` or `swallowed-error` on an added line is no
-finding when its old self had the same code there, its arguments included, whatever the layout, in Go and Python
-whatever its comments, and in Python whatever a string's quotes or a list's closing comma. A mark in a parametrized
-case, `pytest.param(2, marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On the test's own
-decorators or attributes, above its `def` or `fn`, that holds always; in its body only when the body is the same, since
-an edited body's `cfg` or skip may now cover other statements. So moving a test with its `#[cfg(unix)]` or its `t.Skip`
-adds no skip, but an `#[ignore]` added on the way is still one, and so is a `skipif` whose condition changed.
+or moved carries what weakened its old self: a `skip`, `platform-only`, `swallowed-error` or `tautology` on an added
+line is no finding when its old self had the same code there, its arguments included, whatever the layout, in Go and
+Python whatever its comments, and in Python whatever a string's quotes or a list's closing comma. A mark in a
+parametrized case, `pytest.param(2, marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On
+the test's own decorators or attributes, above its `def` or `fn`, that holds always; in its body only when the body is
+the same, since an edited body's `cfg` or skip may now cover other statements. So moving a test with its
+`#[cfg(unix)]` or its `t.Skip` adds no skip, but an `#[ignore]` added on the way is still one, and so is a `skipif`
+whose condition changed.
 
 It reads Python, Rust and Go, and golden files whatever their language; another language is another front end beside
 `crates/lang-python`, `crates/lang-rust` and `crates/lang-go` ([reading the source](#reading-the-source)).
@@ -221,6 +231,11 @@ order. The findings are Python's, read of Rust:
   body, other than an inner one opening it, and one starting on a line where another skip starts;
 - `fewer-assertions`: a kept test with fewer of the assertion macros (`assert!`,
   `assert_eq!`, `assert_ne!`, their `debug_` forms, and `panic!`) than at the base. It is one to weigh, as Python's;
+- `no-assertions`: as Python's, a test the change added with none of those macros. A `#[should_panic]` test, or one
+  returning a `Result` that checks with `?`, has none either, so it is a finding to weigh too;
+- `tautology`: on an added line in a `fn` among the tests, an `assert!` or `debug_assert!` of `true`, or of `==`, `<=`
+  or `>=` between two operands of the same tokens, or an `assert_eq!` or `debug_assert_eq!` of two such operands, where
+  neither calls a fn or a macro (a constructor, as `Some(x)`, is no call), as Python's;
 - `swallowed-error`: on an added line, a `#[should_panic]` without `expected` on a test, which any panic passes, a
   failed assertion's included; or, in any `fn` among the tests, a value thrown away (`let _ = expr;`, `_ = expr;`,
   `expr.ok();`) whose expression holds one of that `fn`'s assertion macros or a call of
@@ -296,6 +311,12 @@ of Go:
   top-level function that holds a failing call or a testify assertion outside any test, or calls another helper so. A
   helper of another file, a method, or a `func` value is not followed. Each case of a table of cases in the test's body
   is an assertion too (`expected-value-changed` below), so a case removed is one fewer;
+- `no-assertions`: as Python's, a test the change added with none of those assertions; a benchmark, `BenchmarkX`,
+  which measures rather than checks, needs none;
+- `tautology`: on an added line anywhere in the file, a testify assertion of `True` of `true`, or of `Equal`,
+  `EqualValues`, `Exactly`, `Same`, `ElementsMatch`, `Subset`, `LessOrEqual` or `GreaterOrEqual`, or their `f` forms, of
+  two operands of the same tokens, neither holding a call, as Python's. An `if x != x { t.Error(...) }` that cannot
+  fail is not seen;
 - `swallowed-error`: on an added line anywhere in the file, `_ = err`, or an `if err != nil {}` whose block holds no
   statement, its lines those from the `if` to the block's `{`, `err` being a name Go gives an error by habit: `err`,
   `err` then a capital or a digit, or a name ending in `Err`. A parser knows no types, so an error thrown away under

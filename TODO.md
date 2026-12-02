@@ -8,6 +8,20 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **Some tests that check nothing pass the test-integrity check unseen, and some that check are taken for none.**
+  Found while writing `no-assertions` and `tautology` (gate-additions/03, 2026-12-02). A Rust test that checks by
+  `#[should_panic]` or by returning `Err` through `?` holds no assertion macro, so it is a `no-assertions` finding,
+  one to weigh; Go's `if x != x { t.Error(...) }` and a Python `assert` of a name bound to `True` cannot fail and are
+  no `tautology`, which only reads literals and testify's or unittest's calls. Closes with the front ends counting a
+  `#[should_panic]` with `expected` and a `?` in a test as assertions, and with `tautology` reading an `if`'s
+  condition as Go's assertions already do.
+- **The never-ran check weighs an xfail test in an uncollected file as skipped rather than failing it as
+  unreported.** Raised in cross-review 50 round 4 (gate-additions/02) and not fixed there: an `xfail` is a
+  `WeakeningKind::Skip`, so a test marked xfail in a file pytest never collects is `skipped`, a finding to weigh,
+  though it never ran; so is every test of a file with a module-level `requires_db = pytest.mark.skipif(...)`, which
+  counts as the whole file's skip. Closes with `never-ran` telling a skip that keeps a test from running from an
+  expected failure, which runs.
+
 - **The octoflow stage downloads all of octoflow's CI tools where its scenario needs only gitleaks.** As
   cross-review 43 put it (F6, 2026-11-18): "octoflow-ai's `ci/install-tools.sh` also downloads cargo-llvm-cov,
   cargo-nextest, cargo-mutants and cargo-about. That is four more GitHub downloads per build, any of which can fail

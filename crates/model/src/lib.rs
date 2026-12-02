@@ -21,8 +21,8 @@ pub struct SourceFile {
     /// The lines that are test code rather than the code under test, such as a Rust `#[cfg(test)]` module's: the
     /// whole file when the project's settings place it among the tests. An edit outside them is an edit of the code.
     pub test_lines: Vec<Lines>,
-    /// What weakens a test wherever it stands in the file: skips, platform-only cfgs and swallowed errors. The
-    /// test-integrity check reports those on lines a change added.
+    /// What weakens a test wherever it stands in the file: skips, platform-only cfgs, swallowed errors and assertions
+    /// that cannot fail. The test-integrity check reports those on lines a change added.
     pub weakenings: Vec<Weakening>,
     /// Every name the file binds, in the order they are written.
     pub bindings: Vec<Binding>,
@@ -122,6 +122,9 @@ pub struct Test {
     pub body: String,
     /// Its assertions, in the order they are written.
     pub assertions: Vec<Assertion>,
+    /// Whether it is a benchmark, run to measure the code rather than to check it, so that it asserts nothing by
+    /// design, as Go's `BenchmarkX`.
+    pub is_benchmark: bool,
 }
 
 /// One assertion of a test, or a case of a table of cases its body holds where the front end reads such a case as
@@ -192,6 +195,11 @@ pub enum WeakeningKind {
     PlatformOnly,
     /// It throws away the failure that would fail the test.
     SwallowedError,
+    /// An assertion that holds whatever the code under test does: its condition a literal that is true, or a
+    /// comparison, by equality or an order that holds for equals, of two operands written with the same tokens, neither
+    /// holding a call, whose results could differ. A value that is not equal to itself, as a float's NaN, or a type
+    /// whose equality is its own code, is not told from one that is.
+    Tautology,
 }
 
 impl WeakeningKind {
@@ -201,6 +209,7 @@ impl WeakeningKind {
             WeakeningKind::Skip => "skip",
             WeakeningKind::PlatformOnly => "platform-only",
             WeakeningKind::SwallowedError => "swallowed-error",
+            WeakeningKind::Tautology => "tautology",
         }
     }
 }

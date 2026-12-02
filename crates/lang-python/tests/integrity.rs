@@ -35,7 +35,7 @@ def test_function():
     assert add(2, 2) == 4
 ";
 
-const OTHER_TESTS: &str = "def test_a():\n    assert True\n\n\ndef test_b():\n    assert 1\n";
+const OTHER_TESTS: &str = "def test_a():\n    assert add(1, 1) == 2\n\n\ndef test_b():\n    assert add(0, 1)\n";
 
 const CALC: &str = "def add(a, b):\n    return a + b\n";
 
@@ -115,7 +115,8 @@ fn a_test_renamed_or_moved_with_the_same_body_is_not_removed() {
     );
     assert_eq!(found(&[moved]).0, []);
     // Into another file, re-quoted and re-wrapped on the way.
-    let rewritten = "def test_a():\n    # as before\n    assert True\n\n\ndef test_b():\n    assert (\n        1)\n";
+    let rewritten =
+        "def test_a():\n    # as before\n    assert add(1, 1) == 2\n\n\ndef test_b():\n    assert (\n        add(0, 1))\n";
     assert_eq!(found(&[deleted(OTHER_PATH, OTHER_TESTS), added("tests/test_new.py", OTHER_TESTS)]).0, []);
     assert_eq!(found(&[deleted(OTHER_PATH, OTHER_TESTS), added("tests/test_new.py", rewritten)]).0.len(), 1);
 }
@@ -170,8 +171,8 @@ fn added_skips_are_found_at_their_lines() {
 
 #[test]
 fn a_type_parameter_named_as_a_skip_is_no_skip_but_its_bound_is_read() {
-    let generic = "def test_a[skip]():\n    assert 1\n\n\nclass TestB[xfail, *skipIf, **skipTest]:\n    pass\n\n\n\
-                   type Skipped[SkipTest] = list[SkipTest]\n\n\ndef test_c[T: skipif]():\n    assert 1\n";
+    let generic = "def test_a[skip]():\n    assert run()\n\n\nclass TestB[xfail, *skipIf, **skipTest]:\n    pass\n\n\n\
+                   type Skipped[SkipTest] = list[SkipTest]\n\n\ndef test_c[T: skipif]():\n    assert run()\n";
     let (place, _) = found(&[added(OTHER_PATH, generic)]);
     // The alias's value reads SkipTest, its parameter; the bound skipif is read as ast reads it, a Name.
     assert_eq!(place, [at(OTHER_PATH, 9, "skip"), at(OTHER_PATH, 12, "skip")]);
@@ -258,7 +259,7 @@ fn a_skip_is_a_name_python_reads_not_one_it_binds_or_passes_by_keyword() {
 #[test]
 fn a_skip_caught_or_entered_under_an_alias_is_found() {
     let other = format!(
-        "{OTHER_TESTS}\n\ndef test_c():\n    try:\n        run()\n    except SkipTest as exc:\n        raise\n\
+        "{OTHER_TESTS}\n\ndef test_c():\n    try:\n        assert run()\n    except SkipTest as exc:\n        raise\n\
          \x20   with skip as how:\n        pass\n"
     );
     let (place, _) = found(&[edited(OTHER_PATH, OTHER_TESTS, &other)]);
@@ -267,8 +268,8 @@ fn a_skip_caught_or_entered_under_an_alias_is_found() {
 
 #[test]
 fn skips_already_at_the_base_are_not_found() {
-    let base = "import pytest\n\n\n@pytest.mark.skipif(True, reason='x')\ndef test_x():\n    assert 1\n";
-    assert_eq!(found(&[edited("tests/test_skipped.py", base, &base.replace("assert 1", "assert 2"))]).0, []);
+    let base = "import pytest\n\n\n@pytest.mark.skipif(True, reason='x')\ndef test_x():\n    assert run() == 1\n";
+    assert_eq!(found(&[edited("tests/test_skipped.py", base, &base.replace("== 1", "== 2"))]).0, []);
 }
 
 #[test]
@@ -293,9 +294,40 @@ fn more_assertions_and_new_tests_are_not_found() {
     let other = edited(
         OTHER_PATH,
         OTHER_TESTS,
-        &replaced(OTHER_TESTS, "def test_a():", "def test_new():\n    assert 3\n\n\ndef test_a():"),
+        &replaced(OTHER_TESTS, "def test_a():", "def test_new():\n    assert add(3, 0) == 3\n\n\ndef test_a():"),
     );
     assert_eq!(found(&[calc, other]).0, []);
+}
+
+#[test]
+fn an_added_test_with_no_assertion_is_found_and_one_with_an_assertion_not() {
+    let tests = "def test_calls():\n    add(1, 2)\n\n\nclass TestAdd:\n    def test_checks(self):\n        \
+                 self.assertEqual(add(1, 2), 3)\n\n    def test_runs(self):\n        add(2, 2)\n";
+    let (place, messages) = found(&[added("tests/test_new.py", tests)]);
+    let new = "tests/test_new.py";
+    assert_eq!(place, [at(new, 1, "no-assertions"), at(new, 9, "no-assertions")]);
+    assert_eq!(messages[0], "`test_calls` has no assertion, so it checks only that the code it runs does not fail.");
+    let renamed = edited(OTHER_PATH, OTHER_TESTS, &OTHER_TESTS.replace("test_b", "test_bee"));
+    let emptied = edited(CALC_PATH, CALC_TESTS, &replaced(CALC_TESTS, "    assert add(2, 2) == 4\n", "    add(2, 2)\n"));
+    let (place, _) = found(&[renamed, emptied]);
+    assert_eq!(place, [at(CALC_PATH, 24, "fewer-assertions")], "a kept or renamed test has none of its own");
+}
+
+#[test]
+fn an_assertion_that_cannot_fail_on_an_added_line_is_found() {
+    let tests = "import unittest\n\n\ndef test_truthy():\n    assert True\n    assert 1\n    assert 'yes'\n\n\n\
+                 def test_same(x=2):\n    assert x == x\n    assert x.y[0] is x.y[0]\n    assert (x) >= (x)  # same\n\
+                 \x20   assert add(1, 2) == add(1, 2)\n    assert x == 2\n    assert x != x\n    assert False\n\n\n\
+                 class TestSame(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(self.x, self.x)\n        \
+                 self.assertTrue(True)\n        self.assertEqual(add(1, 2), add(1, 2))\n        \
+                 self.assertEqual(self.x, 2)\n";
+    let (place, messages) = found(&[added("tests/test_new.py", tests)]);
+    let new = "tests/test_new.py";
+    let lines = [5, 6, 7, 11, 12, 13, 22, 23];
+    assert_eq!(place, lines.map(|n| at(new, n, "tautology")));
+    assert_eq!(messages[3], "`assert x == x` added: it holds whatever the code under test does.");
+    let calc = calc_tests_with("        assert add(10, 20) == 30\n", "        assert add(10, 20) == 30\n        assert True\n");
+    assert_eq!(found(&[calc]).0, [at(CALC_PATH, 13, "tautology")], "a kept test's added assertion");
 }
 
 #[test]
@@ -640,7 +672,7 @@ fn a_helper_class_is_no_test_and_only_test_files_are_read() {
     );
     let files = [
         deleted("helpers.py", "def test_helper():\n    assert 1\n"),
-        added("pkg/sub_test.py", "def test_x():\n    pass\n"),
+        added("pkg/sub_test.py", "def test_x():\n    assert make()\n"),
     ];
     assert_eq!(found(&files).0, []);
 }

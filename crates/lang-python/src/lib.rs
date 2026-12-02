@@ -39,7 +39,7 @@ use syntax::{children, decorated, digest, end_line, fields, line, line_of, named
 ///   assertions the `assert` statements, `self.assert*(...)` and `pytest.raises(...)` calls anywhere in it, and a
 ///   [`model::TestGroup`] a module-level class that holds such methods or is named `Test*`;
 /// - a weakening is a name that skips a test or expects it to fail, as `skipIf` or `pytest.mark.xfail`, or an
-///   `except` that catches everything and does nothing;
+///   `except` that catches everything and does nothing, or an assertion that cannot fail, as `assert x == x`;
 /// - a binding is a name bound by an assignment (to a name or to an attribute of `self` or `cls`), as a parameter, by
 ///   a def or class, a loop, a with's or an except's `as`, an import, a match capture or a type parameter, the name
 ///   and parameters of a def marked `@override` fixed by its base class;

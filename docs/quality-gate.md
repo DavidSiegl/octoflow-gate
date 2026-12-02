@@ -143,7 +143,7 @@ change cannot weaken its tests unseen. Each of these is a finding:
   the base. It is one to weigh, like `removed-test`: a test the spec reshapes may need fewer;
 - `swallowed-error`: a bare `except:`, or an `except Exception:` that does nothing, on an added line;
 - `no-assertions`: a test the change added, neither kept nor renamed or moved, with none of the assertions
-  `fewer-assertions` counts, so that it checks only that the code it runs does not raise. It is one to weigh, like
+  `fewer-assertions` counts, so that it may check only that the code it runs does not raise. It is one to weigh, like
   `removed-test`: a smoke test may be what the spec asks for. In a file whose base does not parse, no test counts as
   added;
 - `tautology`: on an added line, an assertion that holds whatever the code under test does: an `assert` or a
@@ -316,8 +316,8 @@ of Go:
   benchmark, `BenchmarkX`, which measures rather than checks, and its sub-benchmarks need none;
 - `tautology`: on an added line anywhere in the file, a testify assertion of `True` of `true`, or of `Equal`,
   `EqualValues`, `Exactly`, `Same`, `ElementsMatch`, `Subset`, `LessOrEqual` or `GreaterOrEqual`, or their `f` forms, of
-  two operands of the same tokens, neither holding a call or a channel receive (`<-ch`), as Python's. An `if x != x { t.Error(...) }` that cannot
-  fail is not seen;
+  two operands of the same tokens, neither holding a call or a channel receive (`<-ch`), as Python's. An
+  `if x != x { t.Error(...) }` that cannot fail is not seen;
 - `swallowed-error`: on an added line anywhere in the file, `_ = err`, or an `if err != nil {}` whose block holds no
   statement, its lines those from the `if` to the block's `{`, `err` being a name Go gives an error by habit: `err`,
   `err` then a capital or a digit, or a name ending in `Err`. A parser knows no types, so an error thrown away under

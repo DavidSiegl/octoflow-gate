@@ -94,8 +94,8 @@ fn kept_tests(files: &[ChangedFile], kept: &[(&Keyed, &Keyed)], code_changed: bo
 }
 
 /// The no-assertions findings on `added`, the tests of `files` that match none at the base ([`Matching::added`]): one
-/// at each that is no benchmark ([`Test::is_benchmark`]) and holds no assertion, of its own or of a test whose line
-/// lies within its lines, as a Go test's subtests. None in a file whose base its front end could not read, whose tests
+/// at each that is no benchmark ([`Test::is_benchmark`]) and holds no assertion, of its own or of one of its subtests,
+/// named after it as [`Test::name`] says. None in a file whose base its front end could not read, whose tests
 /// all match none without the change adding them.
 fn added_tests(files: &[ChangedFile], added: &[&Keyed]) -> Vec<Finding> {
     let mut out = vec![];
@@ -103,7 +103,8 @@ fn added_tests(files: &[ChangedFile], added: &[&Keyed]) -> Vec<Finding> {
         let file = &files[t.file];
         let (Some(now), Some(side)) = (file.now(), &file.after) else { continue };
         let base_read = file.before.as_ref().is_none_or(|b| b.source.is_ok());
-        let asserts = |u: &Test| t.test.lines.holds(u.line) && !u.assertions.is_empty();
+        let subtest = |u: &Test| u.name.strip_prefix(&t.test.name).is_some_and(|rest| rest.starts_with('/'));
+        let asserts = |u: &Test| (std::ptr::eq(u, t.test) || subtest(u)) && !u.assertions.is_empty();
         if base_read && !t.test.is_benchmark && !now.tests.iter().any(asserts) {
             let message = format!(
                 "`{}` holds no assertion the gate counts, so it may check only that the code it runs does not fail.",

@@ -306,23 +306,10 @@ impl<'t> Walk<'t> {
         match operands {
             [x, ..] if assertion == "True" => self.text.of(*x) == "true",
             [x, y, ..] if HOLD_FOR_SAME.contains(&assertion) => {
-                !self.may_differ(*x) && !self.may_differ(*y) && digest(*x, self.text) == digest(*y, self.text)
+                !may_differ(*x, self.text) && !may_differ(*y, self.text) && digest(*x, self.text) == digest(*y, self.text)
             }
             _ => false,
         }
-    }
-
-    /// Whether two evaluations of `node` may give different values: it is or holds a call or a channel receive, `<-ch`.
-    fn may_differ(&self, node: Node) -> bool {
-        let mut pending = vec![node];
-        while let Some(node) = pending.pop() {
-            let operator = node.child_by_field_name("operator").map(|o| self.text.of(o));
-            if node.kind() == "call_expression" || (node.kind() == "unary_expression" && operator == Some("<-")) {
-                return true;
-            }
-            pending.extend(named(node));
-        }
-        false
     }
 
     /// Whether `node` is a call of testify's `New`, under a name the file imports `assert` or `require` by.
@@ -639,7 +626,7 @@ pub fn constants(root: Node, text: Text) -> Vec<Constant> {
     let mut out = vec![];
     for spec in specs {
         for (name, initializer) in fields(spec, "name").into_iter().zip(initializers(spec)) {
-            if text.of(name) != "_" && !holds_call(initializer) {
+            if text.of(name) != "_" && !may_differ(initializer, text) {
                 let expression = digest(initializer, text);
                 out.push(Constant { name: text.of(name).into(), line: line(spec), expression });
             }
@@ -781,11 +768,12 @@ fn initializers(node: Node) -> Vec<Node> {
     written.into_iter().filter(|v| v.kind() != "comment").collect()
 }
 
-/// Whether `node` is or holds a call.
-fn holds_call(node: Node) -> bool {
+/// Whether two evaluations of `node` may give different values: it is or holds a call or a channel receive, `<-ch`.
+fn may_differ(node: Node, text: Text) -> bool {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
-        if node.kind() == "call_expression" {
+        let operator = node.child_by_field_name("operator").map(|o| text.of(o));
+        if node.kind() == "call_expression" || (node.kind() == "unary_expression" && operator == Some("<-")) {
             return true;
         }
         pending.extend(named(node));

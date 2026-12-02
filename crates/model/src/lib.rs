@@ -112,7 +112,8 @@ pub enum Flow {
 /// A test: a function its language's test runner runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Test {
-    /// Its name, qualified as [`Function::name`] is; a test is matched with its old self by it.
+    /// Its name, qualified as [`Function::name`] is; a test is matched with its old self by it. A subtest, as one Go's
+    /// `t.Run` starts, is named after the test holding it, then `/` and its own name: `TestAdd/small`.
     pub name: String,
     /// The line of its `def` or `fn`.
     pub line: u32,

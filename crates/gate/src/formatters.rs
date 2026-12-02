@@ -125,14 +125,15 @@ impl Formatter {
         }
     }
 
-    /// Whether a run that exited with `status`, having written `stderr`, failed rather than said what it would
+    /// Whether a run that exited with `exit_status`, having written `stderr`, failed rather than said what it would
     /// rewrite. Each exits 1 when it would rewrite something; ruff's formatter exits 2 when it fails, and writes a
     /// count of the files it would rewrite to standard error, where rustfmt and gofmt write only why they failed.
-    fn failed(self, status: i32, stderr: &[u8]) -> bool {
+    fn failed(self, exit_status: i32, stderr: &[u8]) -> bool {
+        let found_or_none = matches!(exit_status, 0 | 1);
         match self {
-            Formatter::RuffFormat => !matches!(status, 0 | 1),
+            Formatter::RuffFormat => !found_or_none,
             Formatter::Rustfmt | Formatter::Gofmt => {
-                !matches!(status, 0 | 1) || !crate::text::py_strip(&String::from_utf8_lossy(stderr)).is_empty()
+                !found_or_none || !crate::text::py_strip(&String::from_utf8_lossy(stderr)).is_empty()
             }
         }
     }
@@ -171,7 +172,7 @@ fn edition(root: &Path, file: &Path) -> String {
 fn unified_hunks(output: &[u8]) -> Vec<Hunk> {
     let mut out: Vec<Hunk> = vec![];
     let mut path: Option<Vec<u8>> = None;
-    let mut lines = output.split(|&b| b == b'\n').peekable();
+    let mut lines = output.split(|&b| b == b'\n');
     while let Some(line) = lines.next() {
         if let Some(name) = line.strip_prefix(b"+++ ") {
             // gofmt and ruff name the file as they were given it; a tab would start a timestamp.
@@ -179,24 +180,35 @@ fn unified_hunks(output: &[u8]) -> Vec<Hunk> {
             continue;
         }
         let (Some(path), Some(header)) = (&path, line.strip_prefix(b"@@ -")) else { continue };
-        let Some((old_start, old_count, new_count)) = hunk_header(header) else { continue };
-        let (mut old_left, mut new_left) = (old_count, new_count);
-        let mut walk = Walk::at(old_start);
-        while old_left + new_left > 0 {
-            let Some(line) = lines.next() else { break };
-            match line.first() {
-                Some(b'-') => old_left = old_left.saturating_sub(1),
-                Some(b'+') => new_left = new_left.saturating_sub(1),
-                Some(b'\\') => continue,
-                _ => (old_left, new_left) = (old_left.saturating_sub(1), new_left.saturating_sub(1)),
-            }
-            walk.step(line.first().copied());
-        }
-        if !walk.lines.is_empty() {
-            out.push(Hunk { path: path.clone(), lines: walk.lines });
+        let Some(header) = hunk_header(header) else { continue };
+        let rewritten = hunk_lines(&mut lines, header);
+        if !rewritten.is_empty() {
+            out.push(Hunk { path: path.clone(), lines: rewritten });
         }
     }
     out
+}
+
+/// The old file's lines that the hunk whose header gave `(old start, old count, new count)` rewrites, as [`Walk`]
+/// keeps them, taking its lines from `lines` up to its last, which the counts say.
+fn hunk_lines<'a>(
+    lines: &mut impl Iterator<Item = &'a [u8]>,
+    (old_start, old_count, new_count): (u32, u32, u32),
+) -> BTreeSet<u32> {
+    let (mut old_left, mut new_left) = (old_count, new_count);
+    let mut walk = Walk::at(old_start);
+    while old_left + new_left > 0 {
+        let Some(line) = lines.next() else { break };
+        match line.first() {
+            Some(b'-') => old_left = old_left.saturating_sub(1),
+            Some(b'+') => new_left = new_left.saturating_sub(1),
+            // "\ No newline at end of file" belongs to neither side.
+            Some(b'\\') => continue,
+            _ => (old_left, new_left) = (old_left.saturating_sub(1), new_left.saturating_sub(1)),
+        }
+        walk.step(line.first().copied());
+    }
+    walk.lines
 }
 
 /// The old start and count, and the new count, of a hunk header after its `@@ -`: `a[,b] +c[,d] @@…`, a count left

@@ -21,6 +21,25 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   case matches a changed test of that package. Each one gets an extra `unreported` error that blames the platform or
   the test command, beside the failing `[build failed]` test." The gate fails either way. Closes by reading the
   package from that case's `FAIL <package> [build failed]` text and leaving that package's tests unjudged.
+- **never-ran takes an `xfail`, and a mark bound to a module-level name, for skips.** As cross-review 50 put it
+  (round 4, raised and not recorded, 2026-12-02): "lang-python gives `xfail` and `expectedFailure`
+  WeakeningKind::Skip, so an `@pytest.mark.xfail` test in a file pytest does not collect gets a `skipped` warning
+  instead of the gate-failing `unreported` error, although an xfail test runs", and "a module-level
+  `requires_db = pytest.mark.skipif(...)` assignment, held by no group, counts as the whole file's skip until a test
+  uses it. Same cause as the above: weakenings do not say what they apply to." Closes with weakenings saying what
+  they apply to, and lang-python telling an `xfail` from a skip.
+- **A `tautology` finding says an identity check of two fresh objects always holds, though it never does.** As
+  cross-review 52 put it (F9, 2026-12-02): "`assert [] is []` or `assert.Same(t, &T{}, &T{})` gets a `tautology`
+  saying it 'holds whatever the code under test does'; it builds two objects and always fails. The gate fails such a
+  test anyway, so only the message is wrong." Closes with `is`, `assertIs` and `Same` leaving out operands that build
+  an object (a list, dict or set display, a comprehension, a composite literal, `&`).
+- **Some tests that check nothing pass the test-integrity check unseen, and some that check are taken for none.**
+  Found while writing `no-assertions` and `tautology` (gate-additions/03, 2026-12-02). A Rust test that checks by
+  `#[should_panic]` or by returning `Err` through `?` holds no assertion macro, so it is a `no-assertions` finding,
+  one to weigh; Go's `if x != x { t.Error(...) }` and a Python `assert` of a name bound to `True` cannot fail and are
+  no `tautology`, which only reads literals and testify's or unittest's calls. Closes with the front ends counting a
+  `#[should_panic]` with `expected` and a `?` in a test as assertions, and with `tautology` reading an `if`'s
+  condition as Go's assertions already do.
 - **The octoflow stage downloads all of octoflow's CI tools where its scenario needs only gitleaks.** As
   cross-review 43 put it (F6, 2026-11-18): "octoflow-ai's `ci/install-tools.sh` also downloads cargo-llvm-cov,
   cargo-nextest, cargo-mutants and cargo-about. That is four more GitHub downloads per build, any of which can fail

@@ -6,7 +6,8 @@
 //! and so is a line that holds `gitleaks:allow`, which suppressions::added_suppressions lists. No configuration from
 //! outside the tree, which no change shows, such as gitleaks' GITLEAKS_CONFIG variable, changes the findings. A
 //! finding never quotes the secret: gitleaks redacts it, and the gate keeps only the rule's description and the
-//! finding's fingerprint, the `path:rule:line` a `.gitleaksignore` lists to leave it out.
+//! finding's fingerprint, the `path:rule:line` a `.gitleaksignore` lists to leave it out. A suppression of another
+//! linter's on the same line is quoted as any is (suppressions::added_suppressions).
 //!
 //! gitleaks scans a directory, not a list of files, so the gate scans a copy of the files it is given, in a directory
 //! of its own under the system's temporary directory, at their paths from the tree's top: the tree's other files, such
@@ -40,7 +41,7 @@ struct Leak {
     start_line: u32,
     /// From the top of the directory it scanned.
     file: String,
-    /// What a `.gitleaksignore` lists to leave the finding out, `file:rule:line`.
+    /// What a `.gitleaksignore` lists to leave the finding out, `path:rule:line`.
     fingerprint: String,
 }
 
@@ -79,8 +80,8 @@ fn scan(
     let copy = scratch.join("tree");
     std::fs::create_dir(&copy)
         .map_err(|e| format!("`{name}` did not run: could not make the directory to scan: {e}."))?;
-    // The configuration is the project's whatever files gate.toml narrows gitleaks to; a finding in it is reported only
-    // when gitleaks reads it.
+    // The configuration is the project's whatever files gate.toml narrows gitleaks to, though a file it extends is
+    // copied only when among `files`; a finding in it is reported only when gitleaks reads it.
     let config_files =
         CONFIG_FILES.iter().map(OsString::from).filter(|c| judged.listed.contains(c) && !files.contains(c));
     for f in files.iter().cloned().chain(config_files) {

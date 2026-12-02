@@ -111,8 +111,10 @@ change shows, cannot change the findings. The fingerprints the `.gitleaksignore`
 edit to either file is noted under build configuration. Each finding is an `error` named by its rule, as `gitleaks
 aws-access-token`, its message the rule's description and then the finding's fingerprint, as ``(fingerprint
 `notes.txt:aws-access-token:2`)``, the line a `.gitleaksignore` takes to leave it out: the secret is redacted, and no
-report quotes it, nor the text of a `gitleaks:allow` line. The judged `.gitleaks.toml` and `.gitleaksignore` apply
-whatever files `[linters]` narrows gitleaks to. A run that exits with any status but 0, or prints no JSON report, is a
+finding quotes it, nor does the listing of a `gitleaks:allow` line; a line that holds another suppression, as `# noqa`,
+is quoted under suppressions added as any is, a secret on it included. The judged `.gitleaks.toml` and `.gitleaksignore`
+apply whatever files `[linters]` narrows gitleaks to, but a file the `.gitleaks.toml` extends by `[extend] path` is read
+from the copy, so narrowed globs must take it in. A run that exits with any status but 0, or prints no JSON report, is a
 failed condition quoting what it said.
 
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's

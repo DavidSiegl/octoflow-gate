@@ -87,7 +87,6 @@ pub fn added_suppressions(root: &Path, changed: &ChangedLines) -> Result<Vec<(Os
         let allowed: BTreeSet<u32> = added.iter().copied().filter(allowing).collect();
         suppressing.extend(&allowed);
         for n in suppressing {
-            // The secret a gitleaks:allow line may hold is never quoted: its text is the marker alone.
             let shown = if allowed.contains(&n) {
                 String::from_utf8_lossy(GITLEAKS_ALLOW).into_owned()
             } else {

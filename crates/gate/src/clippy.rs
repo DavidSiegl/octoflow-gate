@@ -28,10 +28,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::linters::{tool_process, JudgedFiles};
 use crate::paths::{normpath, rel_path};
 use crate::report::Finding;
 use crate::text;
+use crate::tool::{tool_process, JudgedFiles};
 
 /// clippy's findings over `files`, the judged files it reads, in the tree whose top level is `root`, and the failed
 /// conditions it caused, as linters::Linter::run says, `name` being the linter's. Of `files` only the manifests play

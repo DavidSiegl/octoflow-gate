@@ -19,16 +19,13 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::linters::{tool_process, JudgedFiles};
+use crate::config_edits::GITLEAKS_CONFIG_NAMES;
 use crate::report::Finding;
 use crate::scratch_directory::ScratchDirectory;
+use crate::tool::{tool_process, JudgedFiles};
 
 /// The configuration that gives gitleaks its default rules, for a tree without a `.gitleaks.toml` of its own.
 const DEFAULT_RULES: &str = "[extend]\nuseDefault = true\n";
-
-/// The name gitleaks takes its rules from, and the one it takes the fingerprints it ignores from, at the top of the
-/// directory it scans.
-pub const CONFIG_FILES: [&str; 2] = [".gitleaks.toml", ".gitleaksignore"];
 
 /// One finding of gitleaks' JSON report, the fields the gate reads.
 #[derive(Deserialize)]
@@ -48,10 +45,10 @@ struct Leak {
 /// gitleaks' findings over `files`, the judged files it reads, in the tree whose top level is `root`, and the failed
 /// conditions it caused, as linters::Linter::run says, `name` being the linter's. Each finding is an `error` named
 /// `gitleaks <rule>`, whose message is the rule's description and the finding's fingerprint. The judged
-/// [`CONFIG_FILES`] apply whether or not they are among `files`. A file that is not a regular file, such as a symbolic
-/// link, is not scanned, as gitleaks does not follow one; the file it names is scanned when it is among `files`; nor
-/// is one the working tree no longer holds. A file that cannot be copied to be scanned, or a directory to copy them
-/// into that cannot be made or removed, is a failed condition.
+/// [`GITLEAKS_CONFIG_NAMES`] apply whether or not they are among `files`. A file that is not a regular file, such as a
+/// symbolic link, is not scanned, as gitleaks does not follow one; the file it names is scanned when it is among
+/// `files`; nor is one the working tree no longer holds. A file that cannot be copied to be scanned, or a directory to
+/// copy them into that cannot be made or removed, is a failed condition.
 pub fn run(name: &str, root: &Path, files: &[OsString], judged: &JudgedFiles) -> (Vec<Finding>, Vec<String>) {
     let dir = match ScratchDirectory::new(&std::env::temp_dir()) {
         Ok(dir) => dir,
@@ -83,13 +80,13 @@ fn scan(
     // The configuration is the project's whatever files gate.toml narrows gitleaks to, though a file it extends is
     // copied only when among `files`; a finding in it is reported only when gitleaks reads it.
     let config_files =
-        CONFIG_FILES.iter().map(OsString::from).filter(|c| judged.listed.contains(c) && !files.contains(c));
+        GITLEAKS_CONFIG_NAMES.iter().map(OsString::from).filter(|c| judged.listed.contains(c) && !files.contains(c));
     for f in files.iter().cloned().chain(config_files) {
         copy_file(&root.join(&f), &copy.join(&f)).map_err(|e| {
             format!("`{name}` did not run: could not copy `{}` to scan it: {e}.", crate::text::shown_path(&f))
         })?;
     }
-    let own = copy.join(CONFIG_FILES[0]);
+    let own = copy.join(GITLEAKS_CONFIG_NAMES[0]);
     let config = if own.is_file() {
         own
     } else {

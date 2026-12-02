@@ -10,7 +10,6 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 
 use crate::diff::ChangedLines;
-use crate::gitleaks;
 use crate::settings::{Settings, BUILD_CONFIG_FILES, SETTINGS_FILE};
 
 /// The files clippy takes its rules or its toolchain from by name, wherever they are, and the names of cargo's
@@ -23,6 +22,10 @@ const CARGO_CONFIG_NAMES: [&str; 2] = ["config", "config.toml"];
 /// golangci-lint's configuration in each format it reads. go.sum and go.work.sum only check what those name.
 const GO_CONFIG_NAMES: [&str; 6] =
     ["go.mod", "go.work", ".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"];
+
+/// The name gitleaks takes its rules from, and the one it takes the fingerprints it ignores from, at the top of the
+/// directory it scans.
+pub const GITLEAKS_CONFIG_NAMES: [&str; 2] = [".gitleaks.toml", ".gitleaksignore"];
 
 /// The files a change edits that one tool takes its rules, its toolchain or its build from, wherever they lie in the
 /// tree, with what they are to it, as the quality file names them.
@@ -37,7 +40,7 @@ pub struct ToolConfig {
 
 /// Those of `touched`, a change's [`touched_paths`], that a tool takes its configuration from, one [`ToolConfig`] for
 /// each tool with any: clippy's ([`clippy_config_files`], `cargo_home` as there), then Go's, then gitleaks': the
-/// [`gitleaks::CONFIG_FILES`] at the tree's top, the only place it reads them. Go's are the files
+/// [`GITLEAKS_CONFIG_NAMES`] at the tree's top, the only place it reads them. Go's are the files
 /// [`GO_CONFIG_NAMES`] names, and each file under the `vendor` directory of a Go module, a dependency's code the go
 /// tool builds in place of the module's download, which go does not check against go.sum. A Go module is a directory
 /// with a go.mod in the working tree at `root`, the tree's top, or with one among `touched`, as a go.mod the change
@@ -54,7 +57,7 @@ pub fn tool_config(root: &Path, touched: &BTreeSet<OsString>, cargo_home: Option
     };
     let go = touched.iter().filter(|p| named_go(Path::new(p)) || vendored(Path::new(p))).cloned().collect();
     let clippy = clippy_config_files(touched, cargo_home);
-    let gitleaks = gitleaks::CONFIG_FILES.into_iter().map(OsString::from).filter(|f| touched.contains(f)).collect();
+    let gitleaks = GITLEAKS_CONFIG_NAMES.into_iter().map(OsString::from).filter(|f| touched.contains(f)).collect();
     [
         (clippy, "clippy takes its rules or its toolchain from; it judged the change by the edited ones"),
         (go, "the go tool builds a module by or with, as a vendored dependency, or golangci-lint takes its rules from"),

@@ -2,23 +2,20 @@
 //! shellcheck and actionlint, which print a finding a line, clippy (clippy.rs), golangci-lint (golangci.rs) and
 //! gitleaks (gitleaks.rs).
 
-use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use regex::bytes::Regex;
 
 use crate::glob::Globs;
 use crate::scratch_directory::ScratchDirectory;
 use crate::change::under_mutmut_state;
-use crate::paths::{normpath, rel_path};
-use crate::process;
 use crate::report::Finding;
 use crate::settings::Settings;
 use crate::text;
+use crate::tool::{tool_process, JudgedFiles};
 
 /// A linter the gate runs: which judged files it reads, and how it runs over them and reads its findings.
 pub struct Linter {
@@ -161,41 +158,6 @@ fn argv(words: &[&str], path: Option<&Path>, more: &[&str], files: &[OsString]) 
     out
 }
 
-/// The files of a tree the gate judges (Change::judged), which the linters read and a path a linter printed is
-/// read against.
-pub struct JudgedFiles {
-    /// By path, in byte order.
-    pub listed: Vec<OsString>,
-    names: HashSet<OsString>,
-    /// Each name that is not UTF-8 by how a tool that prints U+FFFD for what is not shows it; None for a showing two
-    /// names share, which then stands for neither.
-    lossy: HashMap<String, Option<OsString>>,
-}
-
-impl JudgedFiles {
-    /// The files `listed`, by path from the tree's top level, in byte order.
-    pub fn new(listed: Vec<OsString>) -> JudgedFiles {
-        let mut lossy: HashMap<String, Option<OsString>> = HashMap::new();
-        for name in &listed {
-            if let std::borrow::Cow::Owned(shown) = String::from_utf8_lossy(name.as_bytes()) {
-                lossy.entry(shown).and_modify(|was| *was = None).or_insert_with(|| Some(name.clone()));
-            }
-        }
-        JudgedFiles { names: listed.iter().cloned().collect(), listed, lossy }
-    }
-
-    /// The judged file that `shown`, a path a linter printed, absolute or relative to `root`, names; None when it
-    /// names none.
-    pub(crate) fn name_of(&self, shown: &[u8], root: &Path) -> Option<OsString> {
-        let relative = rel_path(&normpath(&root.join(OsStr::from_bytes(shown))), &normpath(root)).into_os_string();
-        if self.names.contains(&relative) {
-            return Some(relative);
-        }
-        let relative = std::str::from_utf8(relative.as_bytes()).ok()?;
-        self.lossy.get(relative).cloned().flatten()
-    }
-}
-
 impl Linter {
     /// Whether the linter reads the file at `path`, by the globs gate.toml gives it, else its own.
     pub fn reads(&self, settings: &Settings, path: &OsStr) -> bool {
@@ -220,7 +182,7 @@ impl Linter {
     /// level is `root`, an absolute path, wherever they are, and the failed conditions it caused, each a sentence;
     /// none when it ran as it should. `rules` is the pyproject.toml whose rules decide, an absolute path, for a
     /// linter that takes them: with None such a linter runs on its defaults. A linter that is missing, fails or does
-    /// not finish within [`process::TOOL_TIMEOUT`] seconds is a condition, as is a directory to run it in that
+    /// not finish within [`crate::process::TOOL_TIMEOUT`] seconds is a condition, as is a directory to run it in that
     /// cannot be made or removed.
     pub fn run(
         &self,
@@ -281,22 +243,6 @@ fn read_run(
         return (vec![], vec![format!("`{name}` reported findings, but none the gate could read: {said}")]);
     }
     (vec![], vec![format!("`{name}` failed with exit status {}: {said}", done.status)])
-}
-
-/// `argv` run in `cwd` for the linter `name`, as [`process::run`] runs it, within [`process::TOOL_TIMEOUT`] seconds:
-/// the finished process, whatever its exit status; or, when it could not be started or did not finish, the failed
-/// condition, a sentence naming the linter.
-pub(crate) fn tool_process(name: &str, argv: &[&OsStr], cwd: &Path) -> Result<process::Finished, String> {
-    match process::run(argv, cwd, Duration::from_secs(process::TOOL_TIMEOUT)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let program = argv.first().map(|p| p.to_string_lossy()).unwrap_or_default();
-            let program = if program == name { "it".to_string() } else { format!("`{program}`") };
-            Err(format!("`{name}` is not installed: {program} is not on PATH."))
-        }
-        Err(e) => Err(format!("`{name}` could not be started: {e}.")),
-        Ok(done) if done.stopped => Err(format!("`{name}` did not finish within {} seconds.", process::TOOL_TIMEOUT)),
-        Ok(done) => Ok(done),
-    }
 }
 
 /// The findings in what the linter `name` printed, `output`, a finding a line whose `detail` is as [`Kind::Lines`]

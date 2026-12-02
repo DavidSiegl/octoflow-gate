@@ -37,6 +37,7 @@ mod suppressions;
 mod surviving_mutants;
 mod test_commands;
 mod text;
+mod tool;
 mod xml;
 
 pub use change::Change;

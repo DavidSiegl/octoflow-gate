@@ -8,6 +8,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
+  `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
+  which removes every `ScratchDirectory` the process holds, so the directories of
+  `git::tests::untracked_files_are_judged_and_diffed_as_added_but_for_ignored_ones_and_a_repository_of_their_own` and
+  `git::tests::an_untracked_file_outside_a_sparse_checkout_s_cone_is_diffed_as_added`, running beside it, vanish
+  (seen 2026-12-02). cargo-nextest, which `gate.toml` and Jenkins run, gives each test a process of its own, so neither
+  sees it. Closes with the git tests taking the tests' `scratch::ScratchDir`, which the sweep leaves alone, or the
+  sweep's test running in a child process.
 - **The copies the gate's checks run in are full copies when the temporary directory is on another filesystem.** As
   cross-review 53 put it (R1-7, 2026-12-02): "`hard_link` fails across filesystems (EXDEV), and the fallback `fs::copy`
   then duplicates the whole judged tree … A repo with large tracked assets can fill it, and the ENOSPC becomes 'could

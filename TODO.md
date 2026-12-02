@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **Two tests fail under load.** `gremlins_finds_none_of_mutmut_s_state_in_the_copy`
+  (`crates/gate/tests/python_mutants.rs`) runs mutmut, then gremlins, within the 60 seconds its `findings` helper gives
+  `--mutation-budget`; in a full `cargo nextest run --workspace` on a loaded host mutmut's run took the whole budget, so
+  gremlins was never reached and its stub wrote nothing to read (seen 2026-12-02, 58.9 s; 36 s alone).
+  `a_server_a_test_leaves_holding_the_output_does_not_hold_up_the_reruns` (`crates/gate/tests/flaky_tests.rs`) failed
+  the same way, two gate runs sharing the host (64 s and 71 s; 41 s and 49 s alone). Closes with bounds the tests cannot
+  use up on a loaded host, or stub tools in place of the real ones.
 - **The octoflow stage downloads all of octoflow's CI tools where its scenario needs only gitleaks.** As
   cross-review 43 put it (F6, 2026-11-18): "octoflow-ai's `ci/install-tools.sh` also downloads cargo-llvm-cov,
   cargo-nextest, cargo-mutants and cargo-about. That is four more GitHub downloads per build, any of which can fail

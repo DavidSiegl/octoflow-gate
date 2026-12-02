@@ -8,6 +8,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **How each runner names a JUnit case is known in more than one place.** cargo-nextest's "binary id, a dot, the
+  test's path in its target" is read by `run_target` (`crates/gate/src/passes_at_base/rust.rs`) and by
+  `rust_findings` (`crates/gate/src/never_ran.rs`), and gotestsum's "import path, a dot, the test" by
+  `go_findings` there, beside pytest's, which `pytest::junit_case` owns. Found while adding never-ran
+  (gate-additions/02, 2026-12-02). Closes with one function per runner, beside `pytest::junit_case`, that tells
+  whether a case is a given test, which both checks call.
 - **The octoflow stage downloads all of octoflow's CI tools where its scenario needs only gitleaks.** As
   cross-review 43 put it (F6, 2026-11-18): "octoflow-ai's `ci/install-tools.sh` also downloads cargo-llvm-cov,
   cargo-nextest, cargo-mutants and cargo-about. That is four more GitHub downloads per build, any of which can fail

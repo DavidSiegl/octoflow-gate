@@ -1,0 +1,162 @@
+//! The never-ran check over real git repositories whose tests a gate.toml `[[test]]` command runs with the real
+//! runner, pytest (common::python), cargo-nextest and gotestsum, through the `gate` binary and its quality.json.
+
+use common::Repo;
+
+mod common;
+
+/// A finding of the check: its path, line, own rule without the check's name, and severity.
+type Found = (String, u32, String, String);
+
+/// The check's findings on the change from HEAD to the working tree of `repo`, every file in it tracked, in the
+/// order quality.json lists them, and their messages joined, for a failed assertion to show.
+fn findings(repo: &Repo) -> (Vec<Found>, String) {
+    repo.git(&["add", "-A"]);
+    let json = repo.outside.join("quality.json");
+    let mut command = repo.gate_command("HEAD");
+    command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
+    let done = command.env("CARGO_NET_OFFLINE", "true").output().unwrap();
+    assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    let (mut out, mut said) = (vec![], String::new());
+    for f in report["findings"].as_array().unwrap() {
+        let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("never-ran ") else { continue };
+        let line = u32::try_from(f["line"].as_u64().unwrap()).unwrap();
+        out.push((f["path"].as_str().unwrap().into(), line, rule.into(), f["severity"].as_str().unwrap().into()));
+        said.push_str(&format!("{}\n", f["message"].as_str().unwrap()));
+    }
+    (out, said)
+}
+
+/// A finding as [`findings`] gives it.
+fn at(path: &str, line: u32, rule: &str, severity: &str) -> Found {
+    (path.into(), line, rule.into(), severity.into())
+}
+
+/// The line of the first line of the working tree's `path` that opens with `start`, indentation aside.
+fn line_of(repo: &Repo, path: &str, start: &str) -> u32 {
+    let text = std::fs::read_to_string(repo.repo.join(path)).unwrap();
+    let n = text.lines().position(|l| l.trim_start().starts_with(start)).unwrap();
+    u32::try_from(n + 1).unwrap()
+}
+
+#[test]
+fn python_tests_that_pytest_skips_or_never_collects_are_found() {
+    let python = common::python();
+    let gate_toml = format!(
+        "[linters]\nruff = []\nmypy = []\n\n[[test]]\nname = \"pytest\"\ncommand = [\"{}\", \"-m\", \"pytest\", \
+         \"-p\", \"no:randomly\", \"-p\", \"no:cacheprovider\", \"--junitxml=junit.xml\"]\njunit = [\"junit.xml\"]\n",
+        python.display()
+    );
+    let repo = Repo::with(&[
+        ("gate.toml", gate_toml.as_bytes()),
+        (".gitignore", b"junit.xml\n__pycache__/\n"),
+        ("pytest.ini", b"[pytest]\npythonpath = .\n"),
+        ("calc.py", b"def add(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", b"from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"),
+    ]);
+    let tests = "import pytest\n\nfrom calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n\n\n\
+                 def test_runs():\n    assert add(2, 2) == 4\n\n\n\
+                 def test_skips_at_runtime():\n    pytest.skip(\"needs a network\")\n\n\n\
+                 @pytest.mark.skip(reason=\"later\")\ndef test_marked():\n    assert add(0, 0) == 0\n\n\n\
+                 @pytest.mark.parametrize(\"n\", [1, pytest.param(2, marks=pytest.mark.skip)])\n\
+                 def test_some_cases_run(n):\n    assert add(n, 0) == n\n\n\n\
+                 class TestGroup:\n    def test_in_class(self):\n        assert add(1, 1) == 2\n";
+    repo.put("tests/test_calc.py", tests.as_bytes());
+    // pytest collects test_*.py and *_test.py, so not this file, which gate.toml's test files take in.
+    repo.put("tests/check_calc.py", b"from calc import add\n\n\ndef test_unseen():\n    assert add(1, 2) == 3\n");
+    let (found, said) = findings(&repo);
+    let calc = "tests/test_calc.py";
+    assert_eq!(
+        found,
+        [
+            at("tests/check_calc.py", 4, "unreported", "error"),
+            at(calc, line_of(&repo, calc, "def test_skips_at_runtime"), "skipped", "warning"),
+            at(calc, line_of(&repo, calc, "def test_marked"), "skipped", "warning"),
+        ],
+        "{said}"
+    );
+    assert!(said.contains("`test_skips_at_runtime` ran skipped (needs a network), so it judged nothing."), "{said}");
+    assert!(said.contains("No JUnit report the gate read lists `test_unseen`, so it never ran"), "{said}");
+}
+
+#[test]
+fn rust_tests_of_undeclared_modules_and_unbuilt_targets_are_found() {
+    let nextest = b"[profile.default.junit]\npath = \"junit.xml\"\n";
+    let gate_toml = b"[[test]]\nname = \"nextest\"\ncommand = [\"cargo\", \"nextest\", \"run\", \"--no-fail-fast\"]\n\
+                      junit = [\"target/nextest/default/junit.xml\"]\n";
+    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\nautotests = false\n\n\
+                    [[test]]\nname = \"built\"\npath = \"tests/built.rs\"\n";
+    let lib = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+    let repo = Repo::with(&[
+        ("gate.toml", gate_toml),
+        (".config/nextest.toml", nextest),
+        (".gitignore", b"target/\n"),
+        ("Cargo.toml", manifest.as_bytes()),
+        ("src/lib.rs", lib.as_bytes()),
+        ("tests/built.rs", b"#[test]\nfn adds() {\n    assert_eq!(calc::add(1, 2), 3);\n}\n"),
+    ]);
+    let tests = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn runs() {\n        \
+                 assert_eq!(add(2, 2), 4);\n    }\n\n    #[test]\n    #[ignore]\n    fn ignored() {\n        \
+                 assert_eq!(add(0, 0), 0);\n    }\n}\n";
+    repo.put("src/lib.rs", format!("{lib}{tests}").as_bytes());
+    repo.put(
+        "tests/built.rs",
+        b"#[test]\nfn adds() {\n    assert_eq!(calc::add(1, 2), 3);\n}\n\n#[test]\nfn adds_more() {\n    \
+          assert_eq!(calc::add(2, 2), 4);\n}\n",
+    );
+    // No [[test]] builds this file, and no `mod` takes in the next.
+    repo.put("tests/unbuilt.rs", b"#[test]\nfn never() {\n    assert_eq!(calc::add(1, 2), 3);\n}\n");
+    repo.put("src/orphan.rs", b"#[cfg(test)]\nmod tests {\n    #[test]\n    fn lost() {\n        assert!(1 < 2);\n    }\n}\n");
+    let (found, said) = findings(&repo);
+    assert_eq!(
+        found,
+        [
+            at("src/orphan.rs", 4, "unreported", "error"),
+            at("tests/unbuilt.rs", 2, "unreported", "error"),
+            at("src/lib.rs", line_of(&repo, "src/lib.rs", "fn ignored"), "skipped", "warning"),
+        ],
+        "{said}"
+    );
+    assert!(said.contains("No JUnit report lists `tests::ignored`, which `#[ignore]` turns off"), "{said}");
+}
+
+#[test]
+fn go_tests_that_skip_never_build_or_are_not_tests_are_found() {
+    let gate_toml = b"[linters]\ngolangci-lint = []\n\n[[test]]\nname = \"go\"\n\
+                      command = [\"gotestsum\", \"--junitfile\", \"junit.xml\", \"--\", \"./...\"]\n\
+                      junit = [\"junit.xml\"]\n";
+    let calc = "package calc\n\n// Add adds.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n";
+    let test = "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\
+                \t\tt.Fatal(\"1 + 2 is not 3\")\n\t}\n}\n";
+    let repo = Repo::with(&[
+        ("gate.toml", gate_toml),
+        (".gitignore", b"junit.xml\n"),
+        ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
+        ("sub/calc.go", calc.as_bytes()),
+        ("sub/calc_test.go", test.as_bytes()),
+    ]);
+    let more = "\nfunc TestRuns(t *testing.T) {\n\tif Add(2, 2) != 4 {\n\t\tt.Fatal(\"2 + 2 is not 4\")\n\t}\n}\n\n\
+                func TestSkips(t *testing.T) {\n\tt.Skip(\"later\")\n}\n\n\
+                func TestSubtests(t *testing.T) {\n\tt.Run(\"one\", func(t *testing.T) {\n\t\tif Add(1, 0) != 1 {\n\
+                \t\t\tt.Fatal(\"1 + 0 is not 1\")\n\t\t}\n\t})\n}\n";
+    repo.put("sub/calc_test.go", format!("{test}{more}").as_bytes());
+    let windows = "package calc\n\nimport \"testing\"\n\nfunc TestOnWindows(t *testing.T) {\n\tif Add(1, 1) != 2 {\n\
+                   \t\tt.Fatal(\"1 + 1 is not 2\")\n\t}\n}\n";
+    repo.put("sub/calc_windows_test.go", windows.as_bytes());
+    // In a package of its own: go vet, which go test runs, fails the build of a package that holds it.
+    let not_a_test = "package other\n\nimport \"testing\"\n\nfunc TestNotATest(t testing.T) {\n\t_ = t\n}\n";
+    repo.put("other/other_test.go", not_a_test.as_bytes());
+    let (found, said) = findings(&repo);
+    let path = "sub/calc_test.go";
+    assert_eq!(
+        found,
+        [
+            at("other/other_test.go", 5, "unreported", "error"),
+            at(path, line_of(&repo, path, "func TestSkips"), "skipped", "warning"),
+            at("sub/calc_windows_test.go", 5, "skipped", "warning"),
+        ],
+        "{said}"
+    );
+    assert!(said.contains("`TestSkips` ran skipped (calc_test.go:"), "{said}");
+}

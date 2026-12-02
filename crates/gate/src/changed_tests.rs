@@ -1,5 +1,6 @@
-//! The Rust and Go tests a change adds or edits, as the checks that run them pick them out: passes-at-base's Rust and
-//! Go halves, and flaky-tests' Go half. Python's are pytest::changed_tests, by pytest's own idea of a test.
+//! The Rust and Go tests a change adds or edits, as the checks that run or judge them pick them out: passes-at-base's
+//! Rust and Go halves, flaky-tests' Go half and never-ran. Python's are pytest::changed_tests, by pytest's own idea of
+//! a test.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};

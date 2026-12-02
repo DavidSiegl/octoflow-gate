@@ -1,0 +1,103 @@
+//! The `gate` binary with the real rustfmt, ruff and gofmt on PATH, over repositories of one file of each language:
+//! a line the formatter would rewrite fails the gate when the change added it, and is only counted when it is older.
+
+use common::Repo;
+
+mod common;
+
+/// The exit status and standard output of `gate --base HEAD` in `repo`.
+fn gate(repo: &Repo) -> (i32, String) {
+    let done = repo.gate_command("HEAD").output().unwrap();
+    (done.status.code().unwrap(), String::from_utf8(done.stdout).unwrap())
+}
+
+/// The repository whose base holds `path` as `base`, with `path` as `now` in the working tree.
+fn changed(path: &str, base: &str, now: &str) -> Repo {
+    let repo = Repo::with(&[(path, base.as_bytes())]);
+    repo.put(path, now.as_bytes());
+    repo
+}
+
+/// Asserts that the gate failed on the one finding `listed`, as the quality file lists it.
+fn fails_on(repo: &Repo, listed: &str) {
+    let (exit_code, out) = gate(repo);
+    assert_eq!(exit_code, 1, "{out}");
+    assert!(out.contains("- 1 findings on lines the change added; each is listed below.\n"), "{out}");
+    assert!(out.contains(&format!("\n1. {listed}\n")), "{out}");
+}
+
+/// Asserts that the gate passed, counting one finding not on a line the change added.
+fn counts_one(repo: &Repo) {
+    let (exit_code, out) = gate(repo);
+    assert_eq!(exit_code, 0, "{out}");
+    assert!(out.contains("\n1 other open issues in the project are not on lines this change added"), "{out}");
+}
+
+#[test]
+fn an_added_line_rustfmt_would_rewrite_fails_the_gate() {
+    let repo = changed("a.rs", "fn a() {}\n", "fn a() {}\nfn  b( ) { }\n");
+    fails_on(&repo, "`a.rs:2` error rustfmt: would reformat line 2");
+}
+
+#[test]
+fn an_older_line_rustfmt_would_rewrite_beside_an_added_one_is_counted() {
+    counts_one(&changed("a.rs", "fn  a( ) { }\n", "fn  a( ) { }\nfn b() {}\n"));
+}
+
+#[test]
+fn a_rustfmt_rewrite_of_older_and_added_lines_lies_at_the_first_added_one() {
+    let repo = changed("a.rs", "fn a() {\n    let x=1;\n}\n", "fn a() {\n    let x=1;\n    let y=2;\n}\n");
+    fails_on(&repo, "`a.rs:3` error rustfmt: would reformat lines 2 to 3");
+}
+
+#[test]
+fn rustfmt_takes_its_rules_from_the_tree_s_rustfmt_toml() {
+    // By its default rules, rustfmt would also rewrite the tab, in the same hunk, at line 3.
+    let repo = Repo::with(&[("a.rs", b"fn a() {}\n"), ("rustfmt.toml", b"hard_tabs = true\n")]);
+    repo.put("a.rs", b"fn a() {}\nfn b() {\n\tlet x = 1;\n}\nfn  c( ) { }\n");
+    fails_on(&repo, "`a.rs:5` error rustfmt: would reformat line 5");
+}
+
+#[test]
+fn an_added_line_ruff_would_reformat_fails_the_gate() {
+    let repo = changed("a.py", "x = 1\n", "x = 1\ny=2\n");
+    fails_on(&repo, "`a.py:2` error ruff-format: would reformat line 2");
+}
+
+#[test]
+fn an_older_line_ruff_would_reformat_beside_an_added_one_is_counted() {
+    counts_one(&changed("a.py", "x=1\n", "x=1\ny = 2\n"));
+}
+
+#[test]
+fn a_ruff_rewrite_of_older_and_added_lines_lies_at_the_first_added_one() {
+    let repo = changed("a.py", "x = 1\nz=3\n", "x = 1\nz=3\ny=2\n");
+    fails_on(&repo, "`a.py:3` error ruff-format: would reformat lines 2 to 3");
+}
+
+#[test]
+fn ruff_s_formatter_takes_its_rules_from_the_pyproject_toml() {
+    // mypy, given rules, takes the files it checks from them.
+    let rules = b"[tool.ruff.format]\nquote-style = \"single\"\n\n[tool.mypy]\nfiles = [\"a.py\"]\n";
+    let repo = Repo::with(&[("a.py", b"x = 1\n"), ("pyproject.toml", rules)]);
+    // By ruff's default rules, the formatter would also rewrite the quotes, in the same hunk, at line 2.
+    repo.put("a.py", b"x = 1\ny = 'a'\nz=3\n");
+    fails_on(&repo, "`a.py:3` error ruff-format: would reformat line 3");
+}
+
+#[test]
+fn an_added_line_gofmt_would_rewrite_fails_the_gate() {
+    let repo = changed("a.go", "package a\n\nvar x = 1\n", "package a\n\nvar x = 1\n\nvar y=2\n");
+    fails_on(&repo, "`a.go:5` error gofmt: would reformat line 5");
+}
+
+#[test]
+fn an_older_line_gofmt_would_rewrite_beside_an_added_one_is_counted() {
+    counts_one(&changed("a.go", "package a\n\nvar x=1\n", "package a\n\nvar x=1\n\nvar y = 2\n"));
+}
+
+#[test]
+fn a_gofmt_rewrite_of_older_and_added_lines_lies_at_the_first_added_one() {
+    let repo = changed("a.go", "package a\n\nvar x=1\n", "package a\n\nvar x=1\nvar y=2\n");
+    fails_on(&repo, "`a.go:4` error gofmt: would reformat lines 3 to 4");
+}

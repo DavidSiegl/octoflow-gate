@@ -32,7 +32,8 @@ const USAGE: &str = "usage: gate --base REV [--config FILE] [--coverage XML] [--
 
 const HELP: &str = "
 Judges the change the git working tree around the current directory makes since --base: by ruff, mypy, pymarkdown,
-shellcheck, actionlint, clippy, golangci-lint and gitleaks over the files the repository tracks, the checks
+shellcheck, actionlint, clippy, golangci-lint, gitleaks and the formatters rustfmt, ruff format and gofmt over the
+files the repository tracks, the checks
 test-integrity, cognitive-complexity, vague-names, duplicated-blocks, surviving-mutants and passes-at-base over
 Python, Rust and Go, flaky-tests over Python and Go, dependency-cycles over Python and Rust, gate.toml's [[test]]
 commands, the tests and coverage they report, files committed under mutmut's mutants/, stray line ends, suppressions

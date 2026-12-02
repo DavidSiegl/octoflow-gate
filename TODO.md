@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **This repository's own Rust is not as rustfmt writes it, so a release with the formatters fails nearly every Rust
+  change here.** It has no `rustfmt.toml`, and its lines are wrapped by hand at 120 columns; on 2026-12-02 `rustfmt
+  --check` over its tracked `.rs` files printed 3690 hunks, and `ruff format --check` would reformat 2 Python files.
+  The gate judges only added lines, but an added Rust line formatted by hand rarely matches rustfmt's at the default
+  100 columns. Raising `ci/gate.pin` to a release with `rustfmt` (gate-additions/05) needs a decision first: a
+  `rustfmt.toml` (`max_width = 120` at least) and a one-off reformat of `crates/` and `xtask/`, or `[linters] rustfmt =
+  []` in `gate.toml`.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of

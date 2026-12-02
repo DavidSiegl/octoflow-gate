@@ -93,7 +93,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     for linter in &LINTERS {
         let files = linter.files(&judged, &change.settings);
         if !files.is_empty() {
-            let (found, problems) = linter.run(&root, rules, &files, &judged);
+            let (found, problems) = linter.run(&root, rules, &files, &judged, changed);
             findings.extend(found);
             conditions.extend(problems);
         }

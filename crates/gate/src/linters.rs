@@ -12,6 +12,8 @@ use regex::bytes::Regex;
 use crate::glob::Globs;
 use crate::scratch_directory::ScratchDirectory;
 use crate::change::under_mutmut_state;
+use crate::diff::ChangedLines;
+use crate::formatters::Formatter;
 use crate::report::Finding;
 use crate::settings::Settings;
 use crate::text;
@@ -52,10 +54,12 @@ enum Kind {
     GolangciLint,
     /// gitleaks over a copy of the files, as [`gitleaks::run`] runs it.
     Gitleaks,
+    /// A formatter asked what it would rewrite in the files, as [`formatters::run`] runs it.
+    Formatter(Formatter),
 }
 
 /// The linters, in the order the gate runs them.
-pub static LINTERS: [Linter; 8] = [
+pub static LINTERS: [Linter; 11] = [
     Linter {
         name: "ruff",
         globs: &["**/*.py"],
@@ -147,6 +151,16 @@ pub static LINTERS: [Linter; 8] = [
     // gitleaks numbers lines at "\n" alone: observed with gitleaks 8.30.1, whose finding below a line holding a "\r",
     // NEL, U+2028 and U+2029 was on git's line.
     Linter { name: "gitleaks", globs: &["**/*"], line_ends: &[], kind: Kind::Gitleaks },
+    // The formatters number lines as the linters of their languages do: rustfmt as rustc, ruff's formatter as ruff's
+    // linter, gofmt as the go tool.
+    Linter { name: "rustfmt", globs: &["**/*.rs"], line_ends: &[], kind: Kind::Formatter(Formatter::Rustfmt) },
+    Linter {
+        name: "ruff-format",
+        globs: &["**/*.py"],
+        line_ends: &['\r'],
+        kind: Kind::Formatter(Formatter::RuffFormat),
+    },
+    Linter { name: "gofmt", globs: &["**/*.go"], line_ends: &[], kind: Kind::Formatter(Formatter::Gofmt) },
 ];
 
 /// `words`, then `path` when given, then `more`, then `files`, as an argv.
@@ -181,21 +195,26 @@ impl Linter {
     /// The linter's findings over `files`, the judged files it reads ([`Linter::files`]), in the tree whose top
     /// level is `root`, an absolute path, wherever they are, and the failed conditions it caused, each a sentence;
     /// none when it ran as it should. `rules` is the pyproject.toml whose rules decide, an absolute path, for a
-    /// linter that takes them: with None such a linter runs on its defaults. A linter that is missing, fails or does
-    /// not finish within [`crate::process::TOOL_TIMEOUT`] seconds is a condition, as is a directory to run it in that
-    /// cannot be made or removed.
+    /// linter that takes them: with None such a linter runs on its defaults. `changed`, the lines the change added, is
+    /// where a formatter puts the finding for a rewrite that spans lines of both kinds. A linter that is missing,
+    /// fails or does not finish within [`crate::process::TOOL_TIMEOUT`] seconds is a condition, as is a directory to
+    /// run it in that cannot be made or removed.
     pub fn run(
         &self,
         root: &Path,
         rules: Option<&Path>,
         files: &[OsString],
         judged: &JudgedFiles,
+        changed: &ChangedLines,
     ) -> (Vec<Finding>, Vec<String>) {
         let (command, apart, detail) = match self.kind {
             Kind::Lines { command, apart, detail } => (command, apart, detail),
             Kind::Clippy => return crate::clippy::run(self.name, root, files, judged),
             Kind::GolangciLint => return crate::golangci::run(self.name, root, files, judged),
             Kind::Gitleaks => return crate::gitleaks::run(self.name, root, files, judged),
+            Kind::Formatter(formatter) => {
+                return crate::formatters::run(formatter, self.name, root, rules, files, judged, changed);
+            }
         };
         let name = self.name;
         if !apart {
@@ -406,7 +425,8 @@ mod tests {
         let Kind::Lines { detail, .. } = linter("shellcheck").kind else { unreachable!() };
         let kind = Kind::Lines { command: |_, _| vec!["gate-no-such-program".into()], apart: false, detail };
         let missing = Linter { kind, ..*linter("shellcheck") };
-        let (found, conditions) = missing.run(Path::new("."), None, &[], &JudgedFiles::new(vec![]));
+        let none = JudgedFiles::new(vec![]);
+        let (found, conditions) = missing.run(Path::new("."), None, &[], &none, &ChangedLines::new());
         assert!(found.is_empty());
         assert_eq!(conditions, ["`shellcheck` is not installed: `gate-no-such-program` is not on PATH."]);
         let argv = [OsStr::new("gate-no-such-program")];

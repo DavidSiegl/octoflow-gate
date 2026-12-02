@@ -25,8 +25,9 @@ against it.
 
 - **Linters** over the files git tracks or does not ignore: ruff and mypy for Python, pymarkdown for Markdown,
   shellcheck for shell scripts, actionlint for GitHub workflows, clippy for each Cargo workspace, golangci-lint for
-  each Go module, gitleaks for secrets in every file. Their findings on added lines fail the gate, and so does a linter
-  that is missing or fails, or a Cargo workspace or Go module that does not compile.
+  each Go module, gitleaks for secrets in every file, and the formatters rustfmt, ruff format and gofmt, each over its
+  language's files, whose findings are the lines they would rewrite. Their findings on added lines fail the gate, and
+  so does a linter that is missing or fails, or a Cargo workspace or Go module that does not compile.
 - **Tests and coverage**, from JUnit reports and Cobertura, LCOV or Go coverage reports: a failing test fails the
   gate, and so does coverage below 80% on 20 or more new lines to cover.
 - **Checks of what the change did**: tests it weakened (removed, skipped, fewer assertions, expected values changed
@@ -103,7 +104,8 @@ JUnit and coverage reports they write. A CI that has already run the tests passe
 
 It takes what it runs from the machine and the project: git 2.34 or later and gitleaks, always; ruff, mypy and
 pymarkdown from `PATH`, which `uv run` points at a project's environment, and only for a project that tracks Python
-or Markdown files; shellcheck, actionlint and clippy likewise, for shell scripts, GitHub workflows and Rust files. The
+or Markdown files; shellcheck, actionlint, clippy and rustfmt likewise, for shell scripts, GitHub workflows and Rust
+files, and gofmt for Go files. The
 flaky-tests, passes-at-base and surviving-mutants checks of a change to Python run pytest, pytest-randomly and mutmut
 through the project's Python, which `gate.toml`'s `python` or `--python` names, `python3` without either; those of a
 change to Rust run cargo-nextest and cargo-mutants, and the flaky-tests, passes-at-base and surviving-mutants checks

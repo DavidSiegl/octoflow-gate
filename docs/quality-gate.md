@@ -42,7 +42,7 @@ It first runs the tests, with the commands the project's `gate.toml` lists as `[
 workspace's tests and measures their coverage and takes [cargo-llvm-cov and
 cargo-nextest](#rust-tests-and-coverage).
 
-It runs eight linters over the working tree's files outside `mutants/` (below), each over the files it reads, and keeps
+It runs eleven linters over the working tree's files outside `mutants/` (below), each over the files it reads, and keeps
 only the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are
 counted, never listed and never held against the change, so the gate judges the change rather than the codebase.
 The files in the table are each linter's default, which a project's [settings](#the-gates-settings) can replace.
@@ -57,6 +57,9 @@ The files in the table are each linter's default, which a project's [settings](#
 | clippy | `**/*.rs` and `**/Cargo.toml`, in each Cargo workspace, here the one at the top level | the workspace's `[lints]` and `clippy.toml` |
 | golangci-lint | `**/*.go` and `**/go.mod`, in each Go module | the module's `.golangci.yml`, `.yaml`, `.toml` or `.json`, the nearest inside the tree |
 | gitleaks | `**/*` | `.gitleaks.toml` and `.gitleaksignore` at the top level, else its default rules |
+| rustfmt | `**/*.rs` | the `rustfmt.toml` or `.rustfmt.toml` nearest the file, the edition its package's `Cargo.toml` says |
+| ruff-format | `**/*.py` | `[tool.ruff.format]` in `pyproject.toml` |
+| gofmt | `**/*.go` | none |
 
 ruff's rules include the coding rules the agents are given as prose that a linter can apply, so that every harness
 gets them, every time: a docstring on every public module, class, method and function (`D100`-`D104`, `D106`,
@@ -117,10 +120,23 @@ apply whatever files `[linters]` narrows gitleaks to, but a file the `.gitleaks.
 from the copy, so narrowed globs must take it in. A run that exits with any status but 0, or prints no JSON report, is a
 failed condition quoting what it said.
 
+rustfmt, ruff-format and gofmt are formatters: each is asked what it would rewrite (`rustfmt --check`, `ruff format
+--check --diff`, `gofmt -d`), and each hunk of that rewrite is one `error` named by the formatter, as `rustfmt: would
+reformat lines 3 to 5`. The finding lies at the first of the hunk's lines that the change added, so that a rewrite
+reaching an added line fails the gate, and at the hunk's first line otherwise, where it is only counted; a line it
+would insert counts the two either side of it. rustfmt runs once per edition, each file with its package's (the
+nearest `Cargo.toml` above it with a `[package]`, inheriting `[workspace.package]`'s; 2015, Cargo's default, without
+one), as `cargo fmt` runs it, and takes its rules from the `rustfmt.toml` or `.rustfmt.toml` nearest the file, which
+it may find above the tree too; an edit to one in the tree is noted under build configuration. ruff's formatter takes
+the `pyproject.toml` whose rules decide, as ruff's linter does. A file the formatter cannot read, as one that does not
+parse, is a failed condition quoting what it said: a project that tracks such a file on purpose, as a test fixture,
+leaves it out of the formatter's files in its settings.
+
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
-`dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there; shellcheck, actionlint, cargo
-and clippy come from the machine, in Jenkins the agent image, and so do go and golangci-lint. gitleaks comes from the
-machine where it is on `PATH`, else `ci/install-tools.sh` downloads it, pinned, as Jenkins's agent image has none.
+`dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there, ruff's formatter with ruff;
+shellcheck, actionlint, cargo, clippy and rustfmt come from the machine, in Jenkins the agent image, and so do go, gofmt
+and golangci-lint. gitleaks comes from the machine where it is on `PATH`, else `ci/install-tools.sh` downloads it,
+pinned, as Jenkins's agent image has none.
 
 After the linters come the checks in the table below, in its order, which judge what the change did rather than how
 the tree reads. Each either fails the gate or only reports: a failing check's findings are issues,
@@ -886,19 +902,20 @@ code, the suppressions the change adds, and the build configuration it edits. Is
 as one list, issues first, at most 50 in all, then a count:
 
 - **Suppressions added** (`# noqa`, `# type: ignore`, `# shellcheck disable`, `<!-- pyml disable`, `# pragma: no cover`,
-  `# pragma: no branch`, `# pragma: no mutate`, and Rust's `#[allow(` and `#[expect(`) are listed, not failed, so the
-  reviewer weighs each one. A `# pragma: no cover` or `no branch` is listed because it takes lines or branches out of
-  the coverage condition, and a `# pragma: no mutate` because it takes them out of the surviving-mutants check. Each
-  counts only in the syntax of the files that what it silences reads: in a Python file (a `.py` file or a `#!` python
-  script), only within a comment, so the same words in a string or a docstring are not one, but in a file that does not
-  parse, where the two cannot be told apart, on any line; `# shellcheck disable` in a `.sh` file or a workflow under
-  `.github/workflows/`; in Markdown, a `<!-- pyml disable` pragma that is a line of its own, from its first column, as
-  pymarkdown reads one; the attributes in Rust; in Go, golangci-lint's `//nolint`, with or without a space after the
-  `//`, staticcheck's `//lint:ignore` and `//lint:file-ignore`, and the generated-code header
-  `// Code generated ... DO NOT EDIT.`, which takes the whole file out of the checks that read Go
-  ([reading the source](#reading-the-source)). Any other file has none of these. In every file, a line that holds
-  `gitleaks:allow`, anywhere on it, is listed too, since gitleaks leaves out what it finds on it; its text is shown as
-  `gitleaks:allow` alone, since the rest of it may be the secret.
+  `# pragma: no branch`, `# pragma: no mutate`, ruff's formatter's `# fmt: off` and `# fmt: skip`, and Rust's
+  `#[allow(`, `#[expect(` and `#[rustfmt::skip]`) are listed, not failed, so the reviewer weighs each one. A
+  `# pragma: no cover` or `no branch` is listed because it takes lines or branches out of the coverage condition, a
+  `# pragma: no mutate` because it takes them out of the surviving-mutants check, and a formatter's skip because it
+  takes them out of the formatter's. Each counts only in the syntax of the files that what it silences reads: in a
+  Python file (a `.py` file or a `#!` python script), only within a comment, so the same words in a string or a
+  docstring are not one, but in a file that does not parse, where the two cannot be told apart, on any line;
+  `# shellcheck disable` in a `.sh` file or a workflow under `.github/workflows/`; in Markdown, a `<!-- pyml disable`
+  pragma that is a line of its own, from its first column, as pymarkdown reads one; the attributes in Rust; in Go,
+  golangci-lint's `//nolint`, with or without a space after the `//`, staticcheck's `//lint:ignore` and
+  `//lint:file-ignore`, and the generated-code header `// Code generated ... DO NOT EDIT.`, which takes the whole file
+  out of the checks that read Go ([reading the source](#reading-the-source)). Any other file has none of these. In every
+  file, a line that holds `gitleaks:allow`, anywhere on it, is listed too, since gitleaks leaves out what it finds on
+  it; its text is shown as `gitleaks:allow` alone, since the rest of it may be the secret.
 - **Build configuration**: an edit to `pyproject.toml` or `uv.lock` (`BUILD_CONFIG_FILES`), to the `gate.toml` at the
   top level, or to a file the settings add with a note of their own is noted, since each can change how the change was
   judged, as is one to a file anywhere in the tree that clippy takes its rules or its toolchain from
@@ -909,8 +926,8 @@ as one list, issues first, at most 50 in all, then a count:
   a module by, its `replace` directives swapping a dependency for other code, a file under the `vendor` directory of a
   Go module (one beside a go.mod), which the go tool builds in place of the dependency's download without checking it
   against go.sum, or golangci-lint's `.golangci.yml`, `.yaml`, `.toml` or `.json` (`GO_CONFIG_NAMES` and `tool_config`,
-  beside clippy's); and gitleaks' `.gitleaks.toml` and `.gitleaksignore` at the top level, the only place it reads
-  them.
+  beside clippy's); a `rustfmt.toml` or `.rustfmt.toml` anywhere in the tree (`RUSTFMT_CONFIG_NAMES`); and gitleaks'
+  `.gitleaks.toml` and `.gitleaksignore` at the top level, the only place it reads them.
 
 ### Rust tests and coverage
 
@@ -1078,7 +1095,7 @@ trailing `/**` for all below.
 | `duplicated-blocks.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/*_test.go`, `**/testdata/**`, `**/fixtures/**` | files duplicated-blocks neither judges nor matches a block against |
 | `duplicated-blocks.min-tokens` | 50 | the fewest tokens a block duplicated-blocks reports may hold, a whole number, at least 1 |
 | `build-config` | none | a table of file to note, a sentence the quality file gives after "The change edits `file`." |
-| `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy`, `golangci-lint` or `gitleaks`; `[]` runs it on none. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
+| `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy`, `golangci-lint`, `gitleaks`, `rustfmt`, `ruff-format` or `gofmt`; `[]` runs it on none. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |
 | `budgets.base-run` | 120 | seconds, as `--base-run-budget`, which replaces it |
 | `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level). The gate runs them, as [running the tests](#running-the-tests) says |

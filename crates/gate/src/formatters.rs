@@ -1,0 +1,338 @@
+//! The formatters the gate runs as linters (linters::LINTERS): rustfmt, ruff's formatter and gofmt, each asked what it
+//! would rewrite in the files it is given, as the working tree holds them. A file's lines that a formatter would
+//! rewrite are one finding per hunk of its rewrite, so that a line the change added fails the gate where the
+//! formatter would change it, and an older one is only counted.
+//!
+//! rustfmt takes its rules from the `rustfmt.toml` or `.rustfmt.toml` nearest the file, as `cargo fmt` runs it, and
+//! the edition from the file's package; ruff's formatter from the pyproject.toml whose rules decide, as ruff's linter;
+//! gofmt has none.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use crate::diff::ChangedLines;
+use crate::report::Finding;
+use crate::tool::{tool_process, JudgedFiles};
+
+/// Which formatter a linter is.
+#[derive(Clone, Copy)]
+pub enum Formatter {
+    /// `rustfmt --check`, over `.rs` files.
+    Rustfmt,
+    /// `ruff format --check --diff`, over `.py` files.
+    RuffFormat,
+    /// `gofmt -d`, over `.go` files.
+    Gofmt,
+}
+
+/// One rewrite a formatter would make: a hunk of its diff, in the file at `path` as the formatter printed it.
+struct Hunk {
+    path: Vec<u8>,
+    /// From 1: the lines of the working tree's file the hunk would rewrite or remove, and the two either side of a
+    /// line it would insert.
+    lines: BTreeSet<u32>,
+}
+
+/// The findings of `formatter`, the linter `name`, over `files`, the judged files it reads, in the tree whose top
+/// level is `root`, and the failed conditions it caused, as linters::Linter::run says. Each hunk of what it would
+/// rewrite in one of `files` is one `error` named `name`, at the first of the hunk's lines that `changed`, the lines
+/// the change added, holds, else at the hunk's first line, so that the finding is only counted. `rules` is the
+/// pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its defaults. A formatter that is
+/// missing, does not finish, or says it could not read a file, as one that does not parse, is a failed condition
+/// quoting what it said.
+pub fn run(
+    formatter: Formatter,
+    name: &str,
+    root: &Path,
+    rules: Option<&Path>,
+    files: &[OsString],
+    judged: &JudgedFiles,
+    changed: &ChangedLines,
+) -> (Vec<Finding>, Vec<String>) {
+    let mut found = vec![];
+    for argv in formatter.commands(root, rules, files) {
+        let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
+        let done = match tool_process(name, &argv, root) {
+            Ok(done) => done,
+            Err(problem) => return (vec![], vec![problem]),
+        };
+        if formatter.failed(done.status, &done.stderr) {
+            return (vec![], vec![format!("`{name}` failed with exit status {}: {}", done.status, done.said())]);
+        }
+        let hunks = match formatter {
+            Formatter::Rustfmt => rustfmt_hunks(&done.stdout),
+            Formatter::RuffFormat | Formatter::Gofmt => unified_hunks(&done.stdout),
+        };
+        for hunk in hunks {
+            // rustfmt also reads the modules a file declares, which need not be among `files`.
+            let Some(path) = judged.name_of(&hunk.path, root).filter(|p| files.contains(p)) else { continue };
+            found.push(finding(name, path, &hunk.lines, changed));
+        }
+    }
+    // rustfmt reports a module once for each file among `files` that declares it, and once as itself.
+    found.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    found.dedup_by(|a, b| (&a.path, a.line) == (&b.path, b.line));
+    (found, vec![])
+}
+
+/// The finding of `name` for a hunk that would rewrite `lines`, never empty, of the file `path`: at the first of them
+/// `changed` holds, else at the first.
+fn finding(name: &str, path: OsString, lines: &BTreeSet<u32>, changed: &ChangedLines) -> Finding {
+    let (first, last) = (*lines.first().expect("a hunk rewrites a line"), *lines.last().expect("as above"));
+    let added = changed.get(&path).and_then(|added| lines.iter().find(|n| added.contains(n)));
+    let message = if first == last {
+        format!("would reformat line {first}")
+    } else {
+        format!("would reformat lines {first} to {last}")
+    };
+    Finding {
+        path: Some(path),
+        line: Some(*added.unwrap_or(&first)),
+        severity: "error".into(),
+        rule: name.to_string(),
+        message,
+    }
+}
+
+impl Formatter {
+    /// The command lines that ask the formatter what it would rewrite in `files`, run in `root`: rustfmt once for
+    /// each edition among the files' packages ([`edition`]), the others once.
+    fn commands(self, root: &Path, rules: Option<&Path>, files: &[OsString]) -> Vec<Vec<OsString>> {
+        let argv = |words: Vec<OsString>, files: &[&OsString]| -> Vec<OsString> {
+            words.into_iter().chain(files.iter().map(|f| (*f).clone())).collect()
+        };
+        let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
+        let all: Vec<&OsString> = files.iter().collect();
+        match self {
+            Formatter::Rustfmt => {
+                let mut by_edition: BTreeMap<String, Vec<&OsString>> = BTreeMap::new();
+                for f in files {
+                    by_edition.entry(edition(root, Path::new(f))).or_default().push(f);
+                }
+                let check = |e: &str| words(&["rustfmt", "--check", "--color", "never", "--edition", e]);
+                by_edition.iter().map(|(e, fs)| argv(check(e), fs)).collect()
+            }
+            Formatter::RuffFormat => {
+                let mut check = words(&["ruff", "format", "--check", "--diff", "--no-cache"]);
+                match rules {
+                    Some(rules) => check.extend([OsString::from("--config"), rules.as_os_str().to_owned()]),
+                    None => check.push("--isolated".into()),
+                }
+                vec![argv(check, &all)]
+            }
+            Formatter::Gofmt => vec![argv(words(&["gofmt", "-d"]), &all)],
+        }
+    }
+
+    /// Whether a run that exited with `status`, having written `stderr`, failed rather than said what it would
+    /// rewrite. Each exits 1 when it would rewrite something; ruff's formatter exits 2 when it fails, and writes a
+    /// count of the files it would rewrite to standard error, where rustfmt and gofmt write only why they failed.
+    fn failed(self, status: i32, stderr: &[u8]) -> bool {
+        match self {
+            Formatter::RuffFormat => !matches!(status, 0 | 1),
+            Formatter::Rustfmt | Formatter::Gofmt => {
+                !matches!(status, 0 | 1) || !crate::text::py_strip(&String::from_utf8_lossy(stderr)).is_empty()
+            }
+        }
+    }
+}
+
+/// The edition of the Rust file at `file`, a path relative to `root`: that of the package of the nearest Cargo.toml
+/// above it within the tree that has a `[package]` table, read from its workspace's `[workspace.package]` when it says
+/// `edition.workspace = true`; "2015", Cargo's own default, when there is none, or a manifest cannot be read, which
+/// clippy then reports.
+fn edition(root: &Path, file: &Path) -> String {
+    let read = |dir: &Path| -> Option<toml::Table> {
+        std::fs::read_to_string(root.join(dir).join("Cargo.toml")).ok()?.parse().ok()
+    };
+    let mut dirs = file.ancestors().skip(1);
+    let package = dirs.by_ref().find_map(|d| read(d).filter(|m| m.contains_key("package")).map(|m| (d, m)));
+    let Some((dir, manifest)) = package else { return "2015".into() };
+    let edition = &manifest["package"].get("edition");
+    if let Some(toml::Value::String(e)) = edition {
+        return e.clone();
+    }
+    let inherited = edition.and_then(|e| e.get("workspace")).and_then(toml::Value::as_bool) == Some(true);
+    let workspace = || {
+        let edition = |m: toml::Table| m.get("workspace")?.get("package")?.get("edition")?.as_str().map(String::from);
+        dir.ancestors().find_map(|d| read(d).and_then(edition))
+    };
+    if inherited {
+        workspace().unwrap_or_else(|| "2015".into())
+    } else {
+        "2015".into()
+    }
+}
+
+/// The hunks of a unified diff, as `ruff format --diff` and `gofmt -d` print one: each file's opens with `--- old` and
+/// `+++ new`, the new name being the file's, and each hunk with `@@ -old[,count] +new[,count] @@`, whose counts say
+/// where it ends, so that a removed line that reads like a header stays a line.
+fn unified_hunks(output: &[u8]) -> Vec<Hunk> {
+    let mut out: Vec<Hunk> = vec![];
+    let mut path: Option<Vec<u8>> = None;
+    let mut lines = output.split(|&b| b == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        if let Some(name) = line.strip_prefix(b"+++ ") {
+            // gofmt and ruff name the file as they were given it; a tab would start a timestamp.
+            path = Some(name.split(|&b| b == b'\t').next().unwrap_or_default().to_vec());
+            continue;
+        }
+        let (Some(path), Some(header)) = (&path, line.strip_prefix(b"@@ -")) else { continue };
+        let Some((old_start, old_count, new_count)) = hunk_header(header) else { continue };
+        let (mut old_left, mut new_left) = (old_count, new_count);
+        let mut walk = Walk::at(old_start);
+        while old_left + new_left > 0 {
+            let Some(line) = lines.next() else { break };
+            match line.first() {
+                Some(b'-') => old_left = old_left.saturating_sub(1),
+                Some(b'+') => new_left = new_left.saturating_sub(1),
+                Some(b'\\') => continue,
+                _ => (old_left, new_left) = (old_left.saturating_sub(1), new_left.saturating_sub(1)),
+            }
+            walk.step(line.first().copied());
+        }
+        if !walk.lines.is_empty() {
+            out.push(Hunk { path: path.clone(), lines: walk.lines });
+        }
+    }
+    out
+}
+
+/// The old start and count, and the new count, of a hunk header after its `@@ -`: `a[,b] +c[,d] @@…`, a count left
+/// out being 1.
+fn hunk_header(header: &[u8]) -> Option<(u32, u32, u32)> {
+    let text = std::str::from_utf8(header).ok()?;
+    let (old, rest) = text.split_once(" +")?;
+    let new = rest.split_once(" @@")?.0;
+    let range = |r: &str| -> Option<(u32, u32)> {
+        match r.split_once(',') {
+            Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+            None => Some((r.parse().ok()?, 1)),
+        }
+    };
+    let ((old_start, old_count), (_, new_count)) = (range(old)?, range(new)?);
+    Some((old_start, old_count, new_count))
+}
+
+/// The hunks of what `rustfmt --check` prints: each opens with `Diff in <path>:<line>:`, `<line>` the first of the
+/// file's lines that it shows, and holds lines that open with `-`, `+` or a space, as a unified diff's do.
+fn rustfmt_hunks(output: &[u8]) -> Vec<Hunk> {
+    let mut out: Vec<Hunk> = vec![];
+    let mut open: Option<(Vec<u8>, Walk)> = None;
+    let mut close = |open: Option<(Vec<u8>, Walk)>| {
+        if let Some((path, walk)) = open.filter(|(_, w)| !w.lines.is_empty()) {
+            out.push(Hunk { path, lines: walk.lines });
+        }
+    };
+    for line in output.split(|&b| b == b'\n') {
+        if let Some((path, start)) = rustfmt_header(line) {
+            close(open.take());
+            open = Some((path, Walk::at(start)));
+        } else if let Some((_, walk)) = open.as_mut() {
+            walk.step(line.first().copied());
+        }
+    }
+    close(open);
+    out
+}
+
+/// The path and first line of a `Diff in <path>:<line>:` line; None for any other.
+fn rustfmt_header(line: &[u8]) -> Option<(Vec<u8>, u32)> {
+    let rest = line.strip_prefix(b"Diff in ")?.strip_suffix(b":")?;
+    let colon = rest.iter().rposition(|&b| b == b':')?;
+    let start = std::str::from_utf8(&rest[colon + 1..]).ok()?.parse().ok()?;
+    Some((rest[..colon].to_vec(), start))
+}
+
+/// A walk through a hunk's lines, keeping which of the old file's lines it rewrites.
+struct Walk {
+    /// From 1: the old file's line the next removed or unchanged line of the hunk is.
+    next: u32,
+    /// True when the hunk's last line removed one: a `+` line after it replaces what was removed.
+    replacing: bool,
+    lines: BTreeSet<u32>,
+}
+
+impl Walk {
+    /// A walk of a hunk whose first old line is `start`.
+    fn at(start: u32) -> Walk {
+        Walk { next: start.max(1), replacing: false, lines: BTreeSet::new() }
+    }
+
+    /// Takes the hunk's next line, by its first byte: `-` removes the old line; `+` replaces the lines just removed,
+    /// or else inserts one between the old line and the one before; anything else keeps the old line.
+    fn step(&mut self, first: Option<u8>) {
+        match first {
+            Some(b'-') => {
+                self.lines.insert(self.next);
+                self.next += 1;
+                self.replacing = true;
+            }
+            Some(b'+') if self.replacing => {}
+            Some(b'+') => self.lines.extend([self.next.saturating_sub(1).max(1), self.next]),
+            _ => {
+                self.next += 1;
+                self.replacing = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::ScratchDir;
+
+    fn lines(hunk: &Hunk) -> Vec<u32> {
+        hunk.lines.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_unified_hunk_rewrites_the_lines_it_replaces_and_the_two_beside_an_insertion() {
+        let diff = b"--- a.py\n+++ a.py\n@@ -1,5 +1,8 @@\n import os\n-x=1\n+\n+x = 1\n y = 2\n\
+            -def f( a ):\n-  return a\n+\n+\n+def f(a):\n+    return a\n@@ -9,2 +12,3 @@\n a\n+\n b\n";
+        let found: Vec<_> = unified_hunks(diff).iter().map(|h| (h.path.clone(), lines(h))).collect();
+        assert_eq!(found, [(b"a.py".to_vec(), vec![2, 4, 5]), (b"a.py".to_vec(), vec![9, 10])]);
+    }
+
+    #[test]
+    fn a_removed_line_that_reads_like_a_header_stays_in_its_hunk() {
+        let diff = b"--- a.go.orig\n+++ a.go\n@@ -3,2 +3,2 @@\n--- x\n+-- x\n y\n@@ -9 +9 @@\n-z\n+ z\n";
+        let hunks = unified_hunks(diff);
+        let found: Vec<_> = hunks.iter().map(|h| (h.path.as_slice(), lines(h))).collect();
+        assert_eq!(found, [(&b"a.go"[..], vec![3]), (&b"a.go"[..], vec![9])]);
+    }
+
+    #[test]
+    fn a_rustfmt_hunk_starts_at_the_line_its_header_names_after_a_path_that_may_hold_a_colon() {
+        let output =
+            b"Diff in /r/a:b.rs:7:\n fn ok() {}\n-fn  bad( ) { }\n+fn bad() {}\n \nDiff in /r/c.rs:1:\n-x\n+y\n";
+        let found: Vec<_> = rustfmt_hunks(output).iter().map(|h| (h.path.clone(), lines(h))).collect();
+        assert_eq!(found, [(b"/r/a:b.rs".to_vec(), vec![8]), (b"/r/c.rs".to_vec(), vec![1])]);
+    }
+
+    #[test]
+    fn a_finding_lies_at_the_first_added_line_of_its_hunk_else_at_its_first() {
+        let lines: BTreeSet<u32> = [3, 4, 5].into();
+        let added: ChangedLines = [(OsString::from("a.rs"), [4, 5].into())].into();
+        let at = |path: &str| finding("rustfmt", path.into(), &lines, &added);
+        assert_eq!((at("a.rs").line, at("a.rs").message.as_str()), (Some(4), "would reformat lines 3 to 5"));
+        assert_eq!(at("b.rs").line, Some(3));
+    }
+
+    #[test]
+    fn a_file_s_edition_is_its_package_s_or_its_workspace_s_else_2015() {
+        let root = ScratchDir::new();
+        let put = |path: &str, text: &str| {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        };
+        put("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n\n[workspace.package]\nedition = \"2024\"\n");
+        put("a/Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n");
+        put("b/Cargo.toml", "[package]\nname = \"b\"\nedition.workspace = true\n");
+        assert_eq!(edition(&root, Path::new("a/src/lib.rs")), "2021");
+        assert_eq!(edition(&root, Path::new("b/src/deep/m.rs")), "2024");
+        assert_eq!(edition(&root, Path::new("loose.rs")), "2015");
+    }
+}

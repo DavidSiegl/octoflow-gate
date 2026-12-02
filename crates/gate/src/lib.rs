@@ -16,6 +16,7 @@ mod diff;
 mod flaky_tests;
 mod git;
 mod gitleaks;
+mod formatters;
 mod glob;
 mod golangci;
 mod gotest;

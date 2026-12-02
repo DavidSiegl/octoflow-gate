@@ -11,10 +11,15 @@ type Found = (String, u32, String, String);
 /// The check's findings on the change from HEAD to the working tree of `repo`, every file in it tracked, in the
 /// order quality.json lists them, and their messages joined, for a failed assertion to show.
 fn findings(repo: &Repo) -> (Vec<Found>, String) {
+    findings_given(repo, &[])
+}
+
+/// [`findings`], the gate given `args` too.
+fn findings_given(repo: &Repo, args: &[&str]) -> (Vec<Found>, String) {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
-    command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
+    command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]).args(args);
     let done = command.env("CARGO_NET_OFFLINE", "true").output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
@@ -65,12 +70,17 @@ fn python_tests_that_pytest_skips_or_never_collects_are_found() {
     repo.put("tests/test_calc.py", tests.as_bytes());
     // pytest collects test_*.py and *_test.py, so not this file, which gate.toml's test files take in.
     repo.put("tests/check_calc.py", b"from calc import add\n\n\ndef test_unseen():\n    assert add(1, 2) == 3\n");
+    // A skip in a helper turns off only the tests that call it, so not the file's.
+    let helper = "import pytest\n\n\ndef needs_network():\n    pytest.skip(\"no network\")\n\n\n\
+                  def test_offline():\n    assert True\n";
+    repo.put("tests/check_net.py", helper.as_bytes());
     let (found, said) = findings(&repo);
     let calc = "tests/test_calc.py";
     assert_eq!(
         found,
         [
             at("tests/check_calc.py", 4, "unreported", "error"),
+            at("tests/check_net.py", line_of(&repo, "tests/check_net.py", "def test_offline"), "unreported", "error"),
             at(calc, line_of(&repo, calc, "def test_skips_at_runtime"), "skipped", "warning"),
             at(calc, line_of(&repo, calc, "def test_marked"), "skipped", "warning"),
         ],
@@ -139,11 +149,16 @@ fn go_tests_that_skip_never_build_or_are_not_tests_are_found() {
     let more = "\nfunc TestRuns(t *testing.T) {\n\tif Add(2, 2) != 4 {\n\t\tt.Fatal(\"2 + 2 is not 4\")\n\t}\n}\n\n\
                 func TestSkips(t *testing.T) {\n\tt.Skip(\"later\")\n}\n\n\
                 func TestSubtests(t *testing.T) {\n\tt.Run(\"one\", func(t *testing.T) {\n\t\tif Add(1, 0) != 1 {\n\
-                \t\t\tt.Fatal(\"1 + 0 is not 1\")\n\t\t}\n\t})\n}\n";
+                \t\t\tt.Fatal(\"1 + 0 is not 1\")\n\t\t}\n\t})\n\tt.Run(\"two\", func(t *testing.T) {\n\
+                \t\tt.Skip(\"later\")\n\t})\n}\n";
     repo.put("sub/calc_test.go", format!("{test}{more}").as_bytes());
     let windows = "package calc\n\nimport \"testing\"\n\nfunc TestOnWindows(t *testing.T) {\n\tif Add(1, 1) != 2 {\n\
                    \t\tt.Fatal(\"1 + 1 is not 2\")\n\t}\n}\n";
     repo.put("sub/calc_windows_test.go", windows.as_bytes());
+    // go test runs TestMain as the package's entry point, not as a test.
+    let main = "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n\
+                func TestMain(m *testing.M) {\n\tos.Exit(m.Run())\n}\n";
+    repo.put("sub/main_test.go", main.as_bytes());
     // In a package of its own: go vet, which go test runs, fails the build of a package that holds it.
     let not_a_test = "package other\n\nimport \"testing\"\n\nfunc TestNotATest(t testing.T) {\n\t_ = t\n}\n";
     repo.put("other/other_test.go", not_a_test.as_bytes());
@@ -159,4 +174,66 @@ fn go_tests_that_skip_never_build_or_are_not_tests_are_found() {
         "{said}"
     );
     assert!(said.contains("`TestSkips` ran skipped (calc_test.go:"), "{said}");
+}
+
+/// A repository of a Python module and a Go module with a module nested in it, changed by a test file pytest does
+/// not collect and a Go test, and a JUnit report `junit.xml` outside it that holds `cases`, one `classname.name` per
+/// line.
+fn mixed_repo(cases: &str) -> Repo {
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\nruff = []\nmypy = []\ngolangci-lint = []\n"),
+        ("calc.py", b"def add(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", b"def test_add():\n    assert True\n"),
+        ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
+        ("sub/calc.go", b"package calc\n"),
+        ("tools/go.mod", b"module example.com/calc/tools\n\ngo 1.22\n"),
+        ("tools/tool.go", b"package tools\n"),
+    ]);
+    repo.put("tests/check_calc.py", b"from calc import add\n\n\ndef test_unseen():\n    assert add(1, 2) == 3\n");
+    repo.put("sub/calc_test.go", b"package calc\n\nimport \"testing\"\n\nfunc TestUnseen(t *testing.T) {\n\tt.Log(1)\n}\n");
+    let cases: String = cases
+        .lines()
+        .map(|case| {
+            let (class, name) = case.rsplit_once('.').unwrap();
+            format!("<testcase classname=\"{class}\" name=\"{name}\"/>")
+        })
+        .collect();
+    let report = format!("<testsuites><testsuite>{cases}</testsuite></testsuites>");
+    std::fs::write(repo.outside.join("junit.xml"), report).unwrap();
+    repo
+}
+
+#[test]
+fn cases_of_another_runner_or_of_a_nested_go_module_do_not_make_a_test_unreported() {
+    // cargo-nextest's case of a library's top-level test, and a case of the Go module in tools/.
+    let repo = mixed_repo("calc.adds\nexample.com/calc/tools.TestTool");
+    let report = repo.outside.join("junit.xml");
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    assert_eq!(found, [], "{said}");
+    // Cases their own runners give of the same projects make them unreported.
+    let repo = mixed_repo("tests.test_calc.test_add\nexample.com/calc/other.TestOther");
+    let report = repo.outside.join("junit.xml");
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    let unreported = [at("sub/calc_test.go", 5, "unreported", "error"), at("tests/check_calc.py", 4, "unreported", "error")];
+    assert_eq!(found, unreported, "{said}");
+}
+
+#[test]
+fn a_command_whose_tests_were_not_judged_leaves_the_check_out() {
+    let linters = "[linters]\nruff = []\nmypy = []\ngolangci-lint = []\n";
+    let one = r#"[[test]]
+name = "one"
+command = ["sh", "-c", "printf '<testsuites><testsuite><testcase classname=\"tests.test_calc\" name=\"test_add\"/></testsuite></testsuites>' > junit.xml"]
+junit = ["junit.xml"]
+"#;
+    let repo = mixed_repo("");
+    repo.put(".gitignore", b"junit.xml\n");
+    repo.put("gate.toml", format!("{linters}\n{one}").as_bytes());
+    let (found, said) = findings(&repo);
+    assert_eq!(found, [at("tests/check_calc.py", 4, "unreported", "error")], "{said}");
+    // A second command that writes no report: its cases, which could be the test's, are not there to judge it by.
+    let two = "[[test]]\nname = \"two\"\ncommand = [\"true\"]\njunit = [\"other.xml\"]\n";
+    repo.put("gate.toml", format!("{linters}\n{one}\n{two}").as_bytes());
+    let (found, said) = findings(&repo);
+    assert_eq!(found, [], "{said}");
 }

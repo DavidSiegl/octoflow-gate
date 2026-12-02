@@ -51,6 +51,14 @@ pub fn junit_outcomes(report: &Path) -> Result<Vec<(String, Outcome, String)>, U
     Ok(out)
 }
 
+/// (binary id, the test's path in its target) of `case`, a test case of cargo-nextest's JUnit report as
+/// [`junit_outcomes`] names it: `calc::cli.tests::parses` is the test `tests::parses` of the binary `calc::cli`, the
+/// target `cli` of the package `calc`, and `calc.adds` the test `adds` of `calc`'s library. None for a case with no
+/// binary id, which no nextest report holds.
+pub fn nextest_case(case: &str) -> Option<(&str, &str)> {
+    case.rsplit_once('.')
+}
+
 /// What failed, of a failing test case whose failure or error has `message` and `text`, "" for one it lacks, as
 /// [`junit_outcomes`] gives it.
 fn what_failed(message: &str, text: &str) -> String {
@@ -85,11 +93,19 @@ fn without_go_test_framing(output: &str) -> String {
 mod tests {
     use super::*;
     use crate::scratch::ScratchDir;
+    use crate::test_commands::TestResults;
 
-    /// (test, what failed) of each failing case of the report at `report`, as junit_outcomes gives them.
+    /// (test, what failed) of each failing case of the report at `report`, as TestResults::failing gives them.
     fn failing_tests(report: &Path) -> Result<Vec<(String, String)>, Unjudged> {
-        let cases = junit_outcomes(report)?.into_iter();
-        Ok(cases.filter(|(_, outcome, _)| *outcome == Outcome::Failed).map(|(name, _, why)| (name, why)).collect())
+        let results = TestResults { cases: Some(junit_outcomes(report)?), ..TestResults::default() };
+        Ok(results.failing().unwrap_or_default())
+    }
+
+    #[test]
+    fn a_nextest_case_is_its_binary_id_and_its_test_s_path() {
+        assert_eq!(nextest_case("calc::cli.tests::parses"), Some(("calc::cli", "tests::parses")));
+        assert_eq!(nextest_case("calc.adds"), Some(("calc", "adds")));
+        assert_eq!(nextest_case("adds"), None);
     }
 
     #[test]

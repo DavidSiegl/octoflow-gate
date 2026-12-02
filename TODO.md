@@ -8,12 +8,19 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
-- **How each runner names a JUnit case is known in more than one place.** cargo-nextest's "binary id, a dot, the
-  test's path in its target" is read by `run_target` (`crates/gate/src/passes_at_base/rust.rs`) and by
-  `rust_findings` (`crates/gate/src/never_ran.rs`), and gotestsum's "import path, a dot, the test" by
-  `go_findings` there, beside pytest's, which `pytest::junit_case` owns. Found while adding never-ran
-  (gate-additions/02, 2026-12-02). Closes with one function per runner, beside `pytest::junit_case`, that tells
-  whether a case is a given test, which both checks call.
+- **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the
+  gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
+  `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly
+  weakening is treated the same way. On a Linux agent where no `[[test]]` command runs `sub/`, a new `TestX` in
+  `calc_linux_test.go` should have run there, yet it gets a `skipped` warning" (`go_findings` and `turned_off` in
+  `crates/gate/src/never_ran.rs`). Kept for now because reports `--tests` names can come from another platform, where
+  an `unreported` error would fail a test that was never meant to run. Closes by judging the constraint against the
+  platform of the gate's own `[[test]]` commands, and keeping the warning for `--tests`.
+- **A Go package that does not build adds `unreported` errors to its `[build failed]` failure.** As cross-review 50
+  put it (R1-11, 2026-12-02): "gotestsum reports a build failure as a case `TestMain` with an empty classname, so no
+  case matches a changed test of that package. Each one gets an extra `unreported` error that blames the platform or
+  the test command, beside the failing `[build failed]` test." The gate fails either way. Closes by reading the
+  package from that case's `FAIL <package> [build failed]` text and leaving that package's tests unjudged.
 - **The octoflow stage downloads all of octoflow's CI tools where its scenario needs only gitleaks.** As
   cross-review 43 put it (F6, 2026-11-18): "octoflow-ai's `ci/install-tools.sh` also downloads cargo-llvm-cov,
   cargo-nextest, cargo-mutants and cargo-about. That is four more GitHub downloads per build, any of which can fail

@@ -115,7 +115,8 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let test_contexts = given.test_contexts.as_deref().map(crate::paths::abs_path);
     let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
     let sources = Sources::read(&change)?;
-    let cases = tests.cases.as_deref();
+    // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
+    let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
     let to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues)?;
 
     let failing = tests.failing();
@@ -150,11 +151,11 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, cognitive-complexity,
 /// dependency-cycles, duplicated-blocks, never-ran, by `cases`, the cases of the JUnit reports read, and only when
-/// one was, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the seconds `budgets`
+/// some are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the seconds `budgets`
 /// gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names. Appends to
 /// `conditions` a failed condition for each check with findings of severity "error", in that order, and to `issues`
-/// those findings; returns the others, to weigh. Errs as [`dependency_cycles`] and [`duplicated_blocks`] do, having
-/// appended nothing.
+/// those findings; returns the others, to weigh. Errs as [`dependency_cycles`], [`duplicated_blocks`] and
+/// [`never_ran`] do, having appended nothing.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -168,7 +169,7 @@ fn judge_checks(
         too_complex(sources),
         dependency_cycles(sources)?,
         duplicated_blocks(sources)?,
-        cases.map_or(vec![], |cases| never_ran(sources, cases)),
+        cases.map_or(Ok(vec![]), |cases| never_ran(sources, cases))?,
         named("flaky-tests", flaky_tests(sources)),
         named("surviving-mutants", surviving_mutants(sources, mutmut, mutation_budget)),
         named("passes-at-base", passes_at_base(sources, base_run_budget)),

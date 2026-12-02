@@ -454,8 +454,11 @@ comment suppresses a finding; it is one to weigh.
 
 **Never ran** reads every case of the JUnit reports the gate read, those of gate.toml's `[[test]]` commands or of
 `--tests`, and judges the tests the change adds or edits by them, picked as flaky-tests and passes-at-base pick them
-(below), so a test that judged nothing does not pass unseen. With no JUnit report read there is nothing to judge.
-Each of these is a finding:
+(below), so a test that judged nothing does not pass unseen. With no JUnit report read there is nothing to judge, nor
+when a `[[test]]` command's tests could not be judged: its cases are not read, and the tests only it runs would be
+found unreported. It is a check of its own rather than part of `test-integrity`, which reads only the test files,
+before and after the change, and runs nothing: whether a test ran is known only from the reports of a run. Each of
+these is a finding:
 
 - `unreported`: no case is the test, though the reports hold cases of its language's tests in its project: a case
   of one of the tree's Python files, of its Rust package, or of its Go module. Its file is not collected, as
@@ -465,8 +468,9 @@ Each of these is a finding:
   signature go test does not take, as `func TestX(t testing.T)`, whatever the reports hold.
 - `skipped`: every case of the test was skipped, the skip's reason quoted; or no case is the test, but something in
   its file turns it off: a skip, `#[ignore]`, a platform-only `#[cfg]` or Go build constraint (the code
-  `test-integrity` reads as such, in the test or outside every test of its file), or a Go file name's platform
-  suffix. It is one to weigh: a test that needs a network or another platform can be meant to skip here.
+  `test-integrity` reads as such, in the test or outside every test and function of its file, as a `pytestmark`, a
+  `//go:build` or a module's `#[cfg]`, but not a skip in a helper or fixture), or a Go file name's platform suffix.
+  It is one to weigh: a test that needs a network or another platform can be meant to skip here.
 
 A parametrized test or a Go test with subtests counts as run when any of its cases ran; an xfail ran. The scope of
 `unreported` is the project, not the target or package a command selects: a `[[test]]` command that runs only some
@@ -475,8 +479,11 @@ A test is matched to its cases by name: Python's by its module path dotted and i
 classname ends, among the tests pytest collects by its default names (`test*` functions, `test*` methods of `Test*`
 classes), a module skipped or not collected whole counting for its tests; Rust's by its package's name, which
 cargo-nextest's binary id starts with, and its path in its file, which the case's name ends with; Go's by its
-package's import path and its name, as gotestsum writes them. `ExampleX` is left out: go test runs one only with an
-output comment. Two Python test files that share a name, or two Rust tests of one package that share a path in their
+package's import path and its name, as gotestsum writes them. A case is of the tree's Python tests when it opens with
+the module path of a `test_*.py` or `*_test.py` file or of a changed test's file, of a Go module when its package
+lies in the module's directory and in no module nested there. `TestMain` is a package's entry point, not a test, and
+`ExampleX` is left out: go test runs one only with an output comment. A Cargo.toml or go.mod of a changed test's
+project that cannot be read, or a Cargo.toml parsed, leaves the change unjudged. Two Python test files that share a name, or two Rust tests of one package that share a path in their
 files, can be taken for each other, which can let a test pass unreported but never fails one that ran.
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of

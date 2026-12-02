@@ -60,20 +60,29 @@ fn an_added_gitleaks_allow_is_listed_as_a_suppression_in_any_file_without_quotin
 #[test]
 fn the_project_s_gitleaks_toml_gives_the_rules() {
     let allowlist = "[extend]\nuseDefault = true\n\n[allowlist]\npaths = ['''notes\\.txt''']\n";
-    let repo = Repo::with(&[("notes.txt", b"a note\n"), (".gitleaks.toml", allowlist.as_bytes())]);
+    let repo =
+        Repo::with(&[("notes.txt", b"a note\n"), ("other.txt", b"a note\n"), (".gitleaks.toml", allowlist.as_bytes())]);
     repo.put("notes.txt", &notes_with_key());
+    repo.put("other.txt", &notes_with_key());
     let (exit_code, out) = gate(&repo, None);
-    assert_eq!(exit_code, 0, "{out}");
-    assert!(!out.contains("gitleaks aws-access-token"), "{out}");
+    assert_eq!(exit_code, 1, "{out}");
+    assert!(out.contains("1. `other.txt:2` error gitleaks aws-access-token: "), "{out}");
+    assert!(!out.contains("`notes.txt:2` error gitleaks"), "{out}");
 }
 
 #[test]
 fn a_fingerprint_the_gitleaksignore_lists_is_left_out() {
-    let repo = Repo::with(&[("notes.txt", b"a note\n"), (".gitleaksignore", b"notes.txt:aws-access-token:2\n")]);
+    let repo = Repo::with(&[
+        ("notes.txt", b"a note\n"),
+        ("other.txt", b"a note\n"),
+        (".gitleaksignore", b"notes.txt:aws-access-token:2\n"),
+    ]);
     repo.put("notes.txt", &notes_with_key());
+    repo.put("other.txt", &notes_with_key());
     let (exit_code, out) = gate(&repo, None);
-    assert_eq!(exit_code, 0, "{out}");
-    assert!(!out.contains("gitleaks aws-access-token"), "{out}");
+    assert_eq!(exit_code, 1, "{out}");
+    assert!(out.contains("1. `other.txt:2` error gitleaks aws-access-token: "), "{out}");
+    assert!(!out.contains("`notes.txt:2` error gitleaks"), "{out}");
 }
 
 #[test]

@@ -306,7 +306,8 @@ impl<'t> Walk<'t> {
         match operands {
             [x, ..] if assertion == "True" => self.text.of(*x) == "true",
             [x, y, ..] if HOLD_FOR_SAME.contains(&assertion) => {
-                !may_differ(*x, self.text) && !may_differ(*y, self.text) && digest(*x, self.text) == digest(*y, self.text)
+                let alike = digest(*x, self.text) == digest(*y, self.text);
+                alike && !may_differ(*x, self.text) && !may_differ(*y, self.text)
             }
             _ => false,
         }
@@ -617,9 +618,9 @@ impl<'t> Walk<'t> {
 }
 
 /// The constants of `root`, a Go file's tree, in the order written: each name of a top-level `const` given a value of
-/// its own that calls nothing, as `const want = 3`; a name `_`, and one an `iota` run gives its value implicitly, as
-/// `B` in `const (A = iota; B)`, are left out. The go tool refuses a second top-level declaration of a name in a
-/// package, so each is bound once.
+/// its own that calls nothing ([`may_differ`]; a `const` cannot receive), as `const want = 3`; a name `_`, and one an
+/// `iota` run gives its value implicitly, as `B` in `const (A = iota; B)`, are left out. The go tool refuses a second
+/// top-level declaration of a name in a package, so each is bound once.
 pub fn constants(root: Node, text: Text) -> Vec<Constant> {
     let declarations = named(root).into_iter().filter(|d| d.kind() == "const_declaration");
     let specs = declarations.flat_map(named).filter(|s| s.kind() == "const_spec");

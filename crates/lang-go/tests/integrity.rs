@@ -676,6 +676,10 @@ func TestTable(t *testing.T) {
 		assert.Equal(t, 3, Add(1, 2))
 	})
 	t.Run("c", func(t *testing.T) {}); t.Run("b", func(t *testing.T) {}); t.Run("a", func(t *testing.T) { assert.True(t, Add(1, 2) == 3) })
+	t.Run("d", func(t *testing.T) {})
+	t.Run("d/e", func(t *testing.T) {
+		assert.Equal(t, 3, Add(1, 2))
+	})
 }
 
 func TestHelped(t *testing.T) {
@@ -702,9 +706,10 @@ func check(t *testing.T, got, want int) {
 }
 "#;
     let found = check(&[added(TEST_PATH, source)]);
-    assert_eq!(wheres(&found), [at(13, "no-assertions"), at(13, "no-assertions")]);
+    assert_eq!(wheres(&found), [at(13, "no-assertions"), at(13, "no-assertions"), at(14, "no-assertions")]);
     let names: Vec<&str> = found.iter().map(|f| f.message.split('`').nth(1).unwrap_or_default()).collect();
-    assert_eq!(names, ["TestTable/c", "TestTable/b"], "in the order written, a subtest not credited with a sibling's");
+    let expected = ["TestTable/c", "TestTable/b", "TestTable/d"];
+    assert_eq!(names, expected, "in the order written, a subtest not credited with a sibling's");
 }
 
 #[test]

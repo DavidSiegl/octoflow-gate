@@ -12,8 +12,9 @@ use std::ffi::OsStr;
 use checks::Finding;
 use model::Unreadable;
 
-use crate::copies::{finding, in_base_copy, sort_by_place, Budget};
+use crate::copies::{finding, in_base_copy, sort_by_place, Budget, LanguageTimes};
 use crate::sources::Sources;
+use crate::timings::BudgetSpent;
 
 use go::go_at_base;
 use python::python_at_base;
@@ -35,14 +36,20 @@ use rust::rust_at_base;
 /// file under its package's `testdata/` sees the working tree's, unless a changed Python test runs there too, and then
 /// one that imports it the base's. A copy that cannot be made is a `not-run` finding in place of all their runs,
 /// submodules it leaves empty one more, and a copy that cannot be removed afterwards a `not-removed` one.
-pub fn passes_at_base(sources: &Sources, budget: u64) -> Vec<Finding> {
+///
+/// Gives with the findings how the check spent `budget`, each language's run timed (copies::LanguageTimes).
+pub fn passes_at_base(sources: &Sources, budget: u64) -> (Vec<Finding>, BudgetSpent) {
     let budget = Budget::starting_now(budget);
+    let times = LanguageTimes::default();
     let (mut out, python) = python_at_base(&sources.python, &budget);
     let (rust_found, rust) = rust_at_base(&sources.rust, &budget);
     let (go_found, go) = go_at_base(&sources.go, &budget);
     out.extend(rust_found.into_iter().chain(go_found));
     let (python_runs, rust_runs, go_runs) = (python.is_some(), rust.is_some(), go.is_some());
-    let runs = python.into_iter().chain(rust).chain(go).collect();
+    let runs = (python.map(|run| times.timing("python", run)).into_iter())
+        .chain(rust.map(|run| times.timing("rust", run)))
+        .chain(go.map(|run| times.timing("go", run)))
+        .collect();
     let beside = |p: &OsStr| {
         let support = sources.rust.change.settings.test_support.matches(p);
         let tests = sources.python.beside_tests(p) || sources.rust.beside_tests(p) || sources.go.beside_tests(p);
@@ -54,7 +61,7 @@ pub fn passes_at_base(sources: &Sources, budget: u64) -> Vec<Finding> {
     let unjudged = "the changed tests were not run at the base";
     out.extend(in_base_copy(sources.rust.change, beside, "not-run", unjudged, runs));
     sort_by_place(&mut out);
-    out
+    (out, times.spent(&budget))
 }
 
 /// The check's finding that `budget` ran out `when`, a clause such as "while it collected the changed tests",

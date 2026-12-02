@@ -39,18 +39,18 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 - **`passes-at-base` builds a Rust package's dependencies anew on every run.** `base_run_findings`
   (`crates/gate/src/passes_at_base/rust.rs`) gives each run a target directory in its scratch directory, outside the
   copy, so every gate run compiles the base's dependencies before it runs a test, within `--base-run-budget`; on a
-  package of many crates that may use the whole budget, which is a `budget-reached` finding. Not measured on Jenkins:
-  gate-rust-checks ticket 05 asked for the Gate stage's added time, which needs a Jenkins build of a Rust change on the
-  branch. Decided against for now: the working tree's own `target/`, where the base's build would overwrite the binaries
-  Cargo copies up to `target/debug`. Closes, if the budget runs out on real changes, with a target directory that lasts
+  package of many crates that may use the whole budget, which is a `budget-reached` finding. Not measured on Jenkins
+  yet: quality.json's `timings` (0.17.0) gives the check's seconds and its Rust run's on each build of a Rust change.
+  Decided against for now: the working tree's own `target/`, where the base's build would overwrite the binaries Cargo
+  copies up to `target/debug`. Closes, if the budget runs out on real changes, with a target directory that lasts
   between gate runs outside every workspace, as the lock file of octoflow-ai's `ci/cargo-lock.sh` does. Moved from
   octoflow-ai on 2026-11-05.
 - **`surviving-mutants` splits its budget by language, not by work, and builds Rust anew.** `surviving_mutants`
   (`crates/gate/src/surviving_mutants/mod.rs`) gives mutmut, cargo-mutants and gremlins in turn an equal share of what
   is left of the `--mutation-budget` among the languages still to run, however many functions each language has; and
   cargo-mutants builds into a new target directory outside the check's copy of the working tree on every run, so it
-  compiles the workspace and its dependencies before its baseline. Not measured on Jenkins: gate-rust-checks ticket 06
-  asked for the Gate stage's added time on a Rust change, which needs a Jenkins build on the branch. Found by ticket 06
+  compiles the workspace and its dependencies before its baseline. Not measured on Jenkins yet: quality.json's
+  `timings` (0.17.0) gives each language's seconds and whether the budget was reached, on each build. Found by ticket 06
   (2026-10-30). Closes, if the run metrics show any language starved, with the budget split by each language's changed
   functions, and a target directory that lasts between gate runs (the same as passes-at-base's above). Moved from
   octoflow-ai on 2026-11-05.

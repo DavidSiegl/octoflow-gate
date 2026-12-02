@@ -11,6 +11,7 @@ use crate::config_edits::ToolConfig;
 use crate::coverage::NewCoverage;
 use crate::settings::{RULES_FILE, SETTINGS_FILE};
 use crate::text::{self, fingerprint, one_line, series};
+use crate::timings::Timings;
 
 /// The version this binary carries into quality.json: its crate's.
 pub const GATE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -82,6 +83,8 @@ pub struct QualityReport {
     pub config_notes: Vec<(String, String)>,
     /// The files the change edits that a tool takes its configuration from, as config_edits::tool_config gives them.
     pub tool_config: Vec<ToolConfig>,
+    /// How long the judgement and each of its steps took; quality.json alone gives it.
+    pub timings: Timings,
 }
 
 impl QualityReport {
@@ -160,6 +163,7 @@ impl QualityReport {
                 .map(|(path, line, text)| JsonSuppression { path: text::shown_path(path), line: *line, text })
                 .collect(),
             build_config: self.config_items(),
+            timings: &self.timings,
         };
         // Serializing structs of strings and numbers cannot fail.
         serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n"
@@ -254,6 +258,7 @@ struct JsonReport<'a> {
     coverage: Option<JsonCoverage>,
     suppressions: Vec<JsonSuppression<'a>>,
     build_config: Vec<ConfigItem>,
+    timings: &'a Timings,
 }
 
 #[derive(Serialize)]

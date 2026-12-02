@@ -13,9 +13,10 @@ use std::time::Duration;
 use checks::Finding;
 use model::{Function, Unreadable};
 
-use crate::copies::{finding, in_working_tree_copy, sort_by_place, Budget, OnCopy};
+use crate::copies::{finding, in_working_tree_copy, sort_by_place, Budget, LanguageTimes, OnCopy};
 use crate::sources::Sources;
 use crate::text;
+use crate::timings::BudgetSpent;
 
 pub use python::Mutmut;
 
@@ -45,8 +46,11 @@ const SURVIVOR_EXAMPLES: usize = 3;
 /// removed from it ([`go_mutants`]), so that neither takes another's files for its own. A copy that cannot be
 /// made is a `not-run` finding in place of all their runs, and one that cannot be removed afterwards a `not-removed`
 /// one.
-pub fn surviving_mutants(sources: &Sources, mutmut: &Mutmut, budget: u64) -> Vec<Finding> {
+///
+/// Gives with the findings how the check spent `budget`, each language's run timed (copies::LanguageTimes).
+pub fn surviving_mutants(sources: &Sources, mutmut: &Mutmut, budget: u64) -> (Vec<Finding>, BudgetSpent) {
     let budget = Budget::starting_now(budget);
+    let times = LanguageTimes::default();
     let (rust, mut out) = edited_rust(&sources.rust);
     let (go, unread) = edited_functions(&sources.go);
     out.extend(unread);
@@ -55,17 +59,17 @@ pub fn surviving_mutants(sources: &Sources, mutmut: &Mutmut, budget: u64) -> Vec
     let python = share(&[has_rust, has_go]);
     let (found, mutmut_run) = python_mutants(&sources.python, mutmut, &python);
     out.extend(found);
-    let mut runs: Vec<OnCopy> = mutmut_run.into_iter().collect();
+    let mut runs: Vec<OnCopy> = mutmut_run.into_iter().map(|run| times.timing("python", run)).collect();
     if has_rust {
-        runs.push(Box::new(|copy| rust_mutants(copy, &rust, &share(&[has_go]))));
+        runs.push(times.timing("rust", Box::new(|copy| rust_mutants(copy, &rust, &share(&[has_go])))));
     }
     if has_go {
-        runs.push(Box::new(|copy| go_mutants(copy, &sources.go.change.base, &go, &share(&[]))));
+        runs.push(times.timing("go", Box::new(|copy| go_mutants(copy, &sources.go.change.base, &go, &share(&[])))));
     }
     let unjudged = "the change's functions were not mutation-tested";
     out.extend(in_working_tree_copy(sources.rust.change, "not-run", unjudged, runs));
     sort_by_place(&mut out);
-    out
+    (out, times.spent(&budget))
 }
 
 /// A function the change edits, which the mutation tool of its language mutates.

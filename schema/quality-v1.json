@@ -108,6 +108,46 @@
           }
         }
       }
+    },
+    "timings": {
+      "description": "How long the gate took to judge the change, and each step of it, in seconds to the millisecond: numbers for a program that measures the gate, which differ on every run and which the quality file does not show. Absent from a report of a gate before 0.17.0.",
+      "type": "object",
+      "required": ["seconds", "steps"],
+      "properties": {
+        "seconds": {"description": "The whole judgement, the steps and the work between them included.", "type": "number", "minimum": 0},
+        "steps": {
+          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "name", "seconds"],
+            "properties": {
+              "kind": {"description": "A test command of gate.toml's, a linter, or a check beside the linters.", "enum": ["test", "linter", "check"]},
+              "name": {"description": "The test command's name in gate.toml, or the linter's or the check's, as a finding's check names it.", "type": "string"},
+              "seconds": {"type": "number", "minimum": 0},
+              "findings": {
+                "description": "How many findings a linter or a check raised, a linter's on any line, not only those on lines the change added; absent for a test command.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "budget": {
+                "description": "How a check with a budget, surviving-mutants or passes-at-base, spent it; absent for any other step.",
+                "type": "object",
+                "required": ["seconds", "reached", "languages"],
+                "properties": {
+                  "seconds": {"description": "The budget given, --mutation-budget or --base-run-budget or gate.toml's.", "type": "integer", "minimum": 0},
+                  "reached": {"description": "Whether its deadline had passed when the check ended.", "type": "boolean"},
+                  "languages": {
+                    "description": "For each language the check ran its tool for (python, rust, go), the seconds that run took; making the check's copy of the tree, and readying a run, count in the step's seconds alone.",
+                    "type": "object",
+                    "additionalProperties": {"type": "number", "minimum": 0}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {

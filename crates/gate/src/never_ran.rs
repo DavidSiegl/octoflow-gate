@@ -45,8 +45,8 @@ pub fn never_ran(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
         for TestCases { test: t, cases: of_it, model } in tests {
             let off = model.and_then(|(source, test)| turned_off(source, test));
             let path = t.path.as_bytes();
-            let suffix = || lang_go::among_tests(path).then(|| lang_go::narrowing_platform_suffix(None, path)).flatten();
-            let off = off.or_else(|| suffix().map(|s| format!("its name's `{s}_test.go`")));
+            let suffix = || lang_go::among_tests(path).then(|| lang_go::narrowing_platform_suffix(None, path));
+            let off = off.or_else(|| suffix().flatten().map(|s| format!("its name's `{s}_test.go`")));
             out.extend(judge(&t.path, t.line, &t.name, of_it, off.as_deref(), why));
         }
     }

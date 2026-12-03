@@ -49,6 +49,9 @@ pub struct Settings {
     /// Seconds; `--mutation-budget` and `--base-run-budget` replace them.
     pub mutation_budget: u64,
     pub base_run_budget: u64,
+    /// The seconds a test the change adds or edits may run, in its longest case, before the slow-tests check weighs
+    /// it; at least 1.
+    pub changed_test_budget: u64,
     pub test_commands: Vec<TestCommand>,
     /// The judged project's Python, which `--python` replaces: a path, absolute or relative to the tree's top level,
     /// or a name without a slash, which PATH finds. None for `python3`. Never blank.
@@ -99,6 +102,7 @@ impl Default for Settings {
             linters: vec![],
             mutation_budget: 600,
             base_run_budget: 120,
+            changed_test_budget: 5,
             test_commands: vec![],
             python: None,
         }
@@ -153,6 +157,8 @@ impl Settings {
         if let Some(budgets) = file.budgets {
             settings.mutation_budget = budget("mutation", budgets.mutation, settings.mutation_budget).map_err(invalid)?;
             settings.base_run_budget = budget("base-run", budgets.base_run, settings.base_run_budget).map_err(invalid)?;
+            settings.changed_test_budget =
+                budget("changed-test", budgets.changed_test, settings.changed_test_budget).map_err(invalid)?;
         }
         for (k, test) in file.test.unwrap_or_default().into_iter().enumerate() {
             settings.test_commands.push(test.command(k).map_err(invalid)?);
@@ -325,6 +331,8 @@ struct Budgets {
     mutation: Option<i64>,
     #[serde(rename = "base-run")]
     base_run: Option<i64>,
+    #[serde(rename = "changed-test")]
+    changed_test: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -437,6 +445,7 @@ mod tests {
             ("[linters]\nflake8 = []\n", "<path>: unknown key `linters.flake8`"),
             ("[budgets]\nmutation = 0\n", "<path>: `budgets.mutation` must be a whole number of seconds, at least 1"),
             ("[budgets]\nmutation = true\n", ""),
+            ("[budgets]\nchanged-test = 0\n", "<path>: `budgets.changed-test` must be a whole number of seconds"),
             ("[duplicated-blocks]\nmin-tokens = 0\n", "<path>: `duplicated-blocks.min-tokens` must be a whole number"),
             ("[duplicated-blocks]\nmin_tokens = 30\n", "unknown field `min_tokens`"),
             ("[build-config]\n\"uv.lock\" = \"x\"\n", "<path>: `build-config.uv.lock` is build configuration already"),

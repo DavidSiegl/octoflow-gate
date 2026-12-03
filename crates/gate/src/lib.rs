@@ -33,6 +33,7 @@ mod report;
 mod scratch;
 mod scratch_directory;
 mod settings;
+mod slow_tests;
 mod sources;
 mod suppressions;
 mod surviving_mutants;

@@ -20,6 +20,7 @@ use crate::surviving_mutants::Mutmut;
 use crate::report::{Finding, QualityReport};
 use crate::sources::{RustChange, Sources};
 use crate::settings::JudgedBy;
+use crate::slow_tests::slow_tests;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
 use crate::junit::Case;
 use crate::test_commands::test_results;
@@ -151,12 +152,12 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 }
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, cognitive-complexity,
-/// dependency-cycles, duplicated-blocks, never-ran, by `cases`, the cases of the JUnit reports read, and only when
-/// some are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the seconds `budgets`
-/// gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names. Appends to
-/// `conditions` a failed condition for each check with findings of severity "error", in that order, and to `issues`
-/// those findings; returns the others, to weigh. Errs as [`dependency_cycles`] and [`duplicated_blocks`] do, having
-/// appended nothing.
+/// dependency-cycles, duplicated-blocks, never-ran and slow-tests, both judging by `cases`, the cases of the JUnit
+/// reports read, and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the last two's
+/// runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names.
+/// Appends to `conditions` a failed condition for each check with findings of severity "error", in that order, and to
+/// `issues` those findings; returns the others, to weigh. Errs as [`dependency_cycles`] and [`duplicated_blocks`] do,
+/// having appended nothing.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -171,6 +172,7 @@ fn judge_checks(
         dependency_cycles(sources)?,
         duplicated_blocks(sources)?,
         cases.map_or(vec![], |cases| never_ran(sources, cases)),
+        cases.map_or(vec![], |cases| named("slow-tests", slow_tests(sources, cases))),
         named("flaky-tests", flaky_tests(sources)),
         named("surviving-mutants", surviving_mutants(sources, mutmut, mutation_budget)),
         named("passes-at-base", passes_at_base(sources, base_run_budget)),

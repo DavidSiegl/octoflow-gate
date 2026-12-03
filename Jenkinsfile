@@ -99,7 +99,8 @@ pipeline {
         // The release tarball, built and checked on every build, so a pull request shows that its merge would
         // release; RELEASE_TARBALL is its path, which the Release stage publishes. CARGO_HOME and TMPDIR as
         // scripts/gate sets them, for the reasons its header gives: package.sh builds Rust in TMPDIR, and the smoke
-        // check runs the gate and clippy there.
+        // check runs the gate and clippy there. The smoke check's gate also runs gitleaks, which the agent image does
+        // not provide: install-tools.sh puts it in .tools/bin, where scripts/gate puts it too.
         stage('Package') {
             environment {
                 CARGO_HOME = "${env.WORKSPACE}/.cargo-home"
@@ -110,7 +111,10 @@ pipeline {
                     env.RELEASE_TARBALL = sh(returnStdout: true,
                                              script: 'mkdir -p "$TMPDIR" && ci/package.sh dist').trim()
                 }
-                sh 'cargo xtask smoke-release "$RELEASE_TARBALL"'
+                sh '''
+                    ci/install-tools.sh "$WORKSPACE/.tools/bin"
+                    PATH="$WORKSPACE/.tools/bin:$PATH" cargo xtask smoke-release "$RELEASE_TARBALL"
+                '''
             }
         }
 

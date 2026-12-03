@@ -54,7 +54,7 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
     let mut file = SourceFile {
         functions: functions(root, text),
         bindings: bindings(root, text),
-        code_lines: syntax::code_lines(root, |n| n.kind() == "comment" || docstring(n)),
+        code_lines: syntax::code_lines(root, |n| n.kind() == "comment" || docstring(n, text)),
         ..SourceFile::default()
     };
     if among_tests {
@@ -69,11 +69,17 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
 }
 
 /// Whether `node` is a docstring: an expression statement of a string alone that opens a module's, a class's or a
-/// function's body, comments aside.
-fn docstring(node: Node) -> bool {
+/// function's body, comments aside, with no `f` or `b` prefix, which Python takes for no docstring.
+fn docstring(node: Node, text: Text) -> bool {
+    // A string's own first token is its prefix and its opening quotes, as `rb"""`.
+    let plain = |s: Node| s.child(0).is_some_and(|start| !text.of(start).contains(['f', 'F', 'b', 'B']));
     let string = node.kind() == "expression_statement"
         && node.named_child_count() == 1
-        && node.named_child(0).is_some_and(|c| matches!(c.kind(), "string" | "concatenated_string"));
+        && node.named_child(0).is_some_and(|c| match c.kind() {
+            "string" => plain(c),
+            "concatenated_string" => syntax::named(c).into_iter().all(plain),
+            _ => false,
+        });
     let Some(body) = node.parent().filter(|_| string) else { return false };
     let documented = match body.kind() {
         "module" => true,

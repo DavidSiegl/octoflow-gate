@@ -119,3 +119,52 @@ fn go_code_edited_alone_is_found() {
     edit(&repo, "calc.go", "a + b", "b + a");
     assert_eq!(found(&repo), at("calc.go", Some(5)));
 }
+
+#[test]
+fn a_function_moved_unchanged_to_another_file_or_within_one_is_not_found() {
+    let repo = python(&[]);
+    edit(&repo, "calc.py", "\n\ndef sub(a, b):\n    return a - b\n", "");
+    repo.put("arith.py", b"def sub(a, b):\n    # moved\n    return a - b\n");
+    assert_eq!(found(&repo), []);
+    let repo = python(&[]);
+    let reordered = "\"\"\"Arithmetic.\"\"\"\n\n\ndef sub(a, b):\n    return a - b\n\n\ndef add(a, b):\n    # the sum\n    \
+                     return a + b\n";
+    repo.put("calc.py", reordered.as_bytes());
+    assert_eq!(found(&repo), []);
+}
+
+#[test]
+fn a_function_moved_and_edited_is_found() {
+    let repo = python(&[]);
+    edit(&repo, "calc.py", "\n\ndef sub(a, b):\n    return a - b\n", "");
+    repo.put("arith.py", b"def sub(a, b):\n    return b - a\n");
+    assert_eq!(found(&repo), at("arith.py", Some(1)));
+}
+
+#[test]
+fn a_test_moved_unchanged_is_no_test_touched() {
+    let repo = python(&[("tests/test_other.py", "from calc import add\n")]);
+    edit(&repo, "calc.py", "a - b", "b - a");
+    repo.put("tests/test_calc.py", b"from calc import add\n");
+    repo.put("tests/test_other.py", b"from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n");
+    assert_eq!(found(&repo), at("calc.py", Some(10)));
+}
+
+#[test]
+fn a_comment_or_blank_line_edited_in_a_test_is_no_test_touched() {
+    let repo = python(&[]);
+    edit(&repo, "calc.py", "a - b", "b - a");
+    edit(&repo, "tests/test_calc.py", "def test_add():\n", "def test_add():\n    # one and two\n\n");
+    assert_eq!(found(&repo), at("calc.py", Some(10)));
+}
+
+#[test]
+fn a_test_removed_or_its_file_deleted_is_no_test_touched() {
+    let repo = python(&[]);
+    edit(&repo, "calc.py", "a - b", "b - a");
+    edit(&repo, "tests/test_calc.py", "    assert add(1, 2) == 3\n", "    pass\n");
+    edit(&repo, "tests/test_calc.py", "    pass\n", "");
+    assert_eq!(found(&repo), at("calc.py", Some(10)));
+    std::fs::remove_file(repo.repo.join("tests/test_calc.py")).unwrap();
+    assert_eq!(found(&repo), at("calc.py", Some(10)));
+}

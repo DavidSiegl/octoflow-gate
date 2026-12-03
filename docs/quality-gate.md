@@ -859,18 +859,22 @@ function, method, type or interface method, or an import's own name. Which inter
 whether its name was the author's choice, cannot be told from its file, so every method's name is read, as an
 override without `@override` is in Python: `func (v Version) Value() (driver.Value, error)` is a finding to weigh.
 
-**Untested edit** is one finding to weigh, `untested-edit`, for a change that adds or removes a line of code and none
-of a test, whatever its size: coverage is judged only from 20 new lines up, and a test the change did not touch may run
-a line it changed without checking what the line does. A line of code is one of a Python, Rust or Go file that is code
-under test as **Passes at base** counts it, outside its test code, that holds a token other than a comment's or, in
-Python, a docstring's ([reading the source](#reading-the-source)); so a change to comments, docstrings or blank lines
-alone, or a rename alone, edits no code. Every line of a file of code that cannot be read counts, and every line of a
-file the change deletes. A line of a test is one of a file's test code, as **Rust tests** and **Go tests** under test
-integrity and gate.toml's test files say, a Rust `#[cfg(test)]` module's included; and a file the change touches that
-`test-files.support` or `test-files.golden` names, or that lies in a `testdata` directory, counts as a test touched, as
-a fixture's data is part of what a test checks. The finding is on the first line of code the change adds, Python's
-files first, then Rust's, then Go's, or, where it adds none, on the first file it removes one from. Code that merely
-moves between files counts as edited.
+**Untested edit** is one finding to weigh, `untested-edit`, for a change that adds or removes a line of code and adds
+or edits no line of a test, whatever its size: coverage is judged only from 20 new lines up, and a test the change did
+not touch may run a line it changed without checking what the line does. A line of code is one of a Python, Rust or Go
+file that is code under test as **Passes at base** counts it, outside its test code, that holds a token other than a
+comment's or, in Python, a docstring's ([reading the source](#reading-the-source)); so a change to comments, docstrings
+or blank lines alone, or a rename alone, edits no code, and deleting a file edits its lines of code. A function the
+change moves edits none either: one it adds whole that has the name and the body, layout and comments aside, of one it
+removes whole from a file of the same language; one whose parameters alone change as it moves counts as moved. Every
+line of a file of code that cannot be read counts. A line of a test is one of a file's test code that holds code, in
+the working tree, as **Rust tests** and **Go tests** under test integrity and gate.toml's test files say, a Rust
+`#[cfg(test)]` module's included, but for a test moved as above; a test the change only removes, or whose comments
+alone it edits, is no test added or edited. A doctest, in a Rust doc comment or a Python docstring, is neither code nor
+a test. A file the change adds or edits that no front end reads, as a fixture's data, counts as a test touched when
+`test-files.support` or `test-files.golden` names it or it lies in a `testdata` directory, as a fixture is part of what
+a test checks. The finding is on the first line of code the change adds, Python's files first, then Rust's, then Go's,
+or, where it adds none, on the first file it removes code from.
 
 The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
 
@@ -1108,8 +1112,8 @@ flow of each and the calls in it; in a `_test.go` file, its tests and subtests, 
 **What is read of a Python file** is what each check's text above names: its functions, each `def` that no other
 `def` holds, named by its classes as `C.D.f`, with the flow of its body; in a test file, its tests, their assertions,
 the names that skip a test, the `except`s that swallow an error and the module's constants; every name it binds; and
-the lines that hold code, as Rust's are, a docstring's left out with the comments: a string alone that opens a
-module's, a class's or a function's body.
+the lines that hold code, as Rust's are, a docstring's left out with the comments: a string alone, without an `f` or
+`b` prefix, that opens a module's, a class's or a function's body.
 
 ### The gate's settings
 

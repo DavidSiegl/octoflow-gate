@@ -12,9 +12,9 @@
       "severity": "warning",
       "rule": "untested-edit",
       "check": "untested-edit",
-      "message": "The change edits code, first here, and adds or edits no test: a behaviour it changes may be untested.",
+      "message": "The change adds or edits code here, and adds or edits no test: a behaviour it changes may be untested.",
       "fails": false,
-      "fingerprint": "90b6e7c3279bfcf2"
+      "fingerprint": "3f3f554b87e53618"
     }
   ],
   "findings_total": 1,

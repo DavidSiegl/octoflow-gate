@@ -39,3 +39,16 @@ fn a_string_that_documents_nothing_is_code_on_every_line_it_spans() {
 fn a_string_opening_a_loop_body_is_no_docstring() {
     assert_eq!(code_lines("for x in y:\n    'not a docstring'\n"), [1, 2]);
 }
+
+#[test]
+fn a_string_with_escapes_is_code_on_every_line_it_spans() {
+    assert_eq!(code_lines("x = \"\"\"a\nchanged\nb\\n\"\"\"\n"), [1, 2, 3]);
+}
+
+#[test]
+fn an_f_string_or_bytes_opening_a_body_is_no_docstring() {
+    assert_eq!(code_lines("def f():\n    f\"{g()}\"\n    return 1\n"), [1, 2, 3]);
+    assert_eq!(code_lines("def f():\n    b\"raw\"\n    return 1\n"), [1, 2, 3]);
+    assert_eq!(code_lines("def f():\n    \"a\" f\"{g()}\"\n    return 1\n"), [1, 2, 3]);
+    assert_eq!(code_lines("def f():\n    r\"\"\"Raw\n    doc.\"\"\"\n    return 1\n"), [1, 4]);
+}

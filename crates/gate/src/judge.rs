@@ -11,6 +11,7 @@ use crate::coverage::new_coverage;
 use crate::diff::ChangedLines;
 use crate::flaky_tests::flaky_tests;
 use crate::linters::{JudgedFiles, Linter, LINTERS};
+use crate::lock_edits::lock_edits;
 use crate::never_ran::never_ran;
 use crate::surviving_mutants::surviving_mutants;
 use crate::parser_checks::{dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests};
@@ -143,6 +144,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         suppressions: added_suppressions(&root, changed)?,
         edited_config: edited_config(&touched, &change.settings),
         tool_config: tool_config(&root, &touched, cargo_home_in(&root, &tool_env()).as_deref()),
+        lock_edits: lock_edits(&change)?,
         rules_from,
         settings_from,
         config_notes: change.settings.build_config.clone(),

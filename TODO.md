@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **Under `cargo test`, a scratch_directory test deletes the git tests' directories.**
+  `a_scratch_directory_is_removed_when_the_gate_stops` in `crates/gate/src/scratch_directory.rs` calls
+  `remove_scratch_directories()`, which removes every ScratchDirectory the process holds. `cargo test` runs a crate's
+  unit tests on threads of one process, so two git.rs tests sometimes fail with "cannot change to '/tmp/gate-<pid>-<n>':
+  No such file or directory" (seen 2026-12-03). nextest, which the gate and CI run, gives each test a process of its
+  own and never shows it. Closes by having the test remove only its own directory, or by running the unit tests under
+  nextest alone, as CLAUDE.md would then say.
 - **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the
   gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
   `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly

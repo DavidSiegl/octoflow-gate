@@ -105,6 +105,27 @@
           "text": {
             "description": "What the edit means for how the change was judged, in sentences; it may name only the first few files.",
             "type": "string"
+          },
+          "packages": {
+            "description": "For an item about a lock file (Cargo.lock, uv.lock or a go.mod), each package fetched from outside the tree whose locked versions the change alters, by name; absent for any other item, and for a lock file that could not be read.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "base", "head"],
+              "properties": {
+                "name": {"type": "string"},
+                "base": {
+                  "description": "The versions the base locks and the working tree does not; empty for a package the change adds.",
+                  "type": "array",
+                  "items": {"type": "string"}
+                },
+                "head": {
+                  "description": "The versions the working tree locks and the base does not; empty for a package the change removes.",
+                  "type": "array",
+                  "items": {"type": "string"}
+                }
+              }
+            }
           }
         }
       }

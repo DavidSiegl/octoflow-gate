@@ -948,7 +948,13 @@ as one list, issues first, at most 50 in all, then a count:
   a module by, its `replace` directives swapping a dependency for other code, a file under the `vendor` directory of a
   Go module (one beside a go.mod), which the go tool builds in place of the dependency's download without checking it
   against go.sum, or golangci-lint's `.golangci.yml`, `.yaml`, `.toml` or `.json` (`GO_CONFIG_NAMES` and `tool_config`,
-  beside clippy's).
+  beside clippy's). For each `Cargo.lock`, `uv.lock` or `go.mod` the change edits, adds or deletes, anywhere in the
+  tree, it lists the packages whose locked versions the change alters, each added, removed or moved from one version to
+  another, the quality file naming the first ten and quality.json's `packages` all of them
+  (`crates/gate/src/lock_edits.rs`). Only a package fetched from outside the tree counts: a crate with a `source`, a
+  uv package from a registry, git or a URL, and every module a go.mod requires, which since Go 1.17 is every module of
+  its build; the tree's own crates and projects, whose version a release raises, do not. A lock file whose packages
+  keep their versions is not listed, and one that does not parse is named as such.
 
 ### Rust tests and coverage
 

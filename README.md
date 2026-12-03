@@ -36,7 +36,8 @@ against it.
   skipped, tests that are flaky, tests that pass without the change, surviving mutants of the functions it edits,
   vague names it binds, and blocks of code it adds that the tree already holds, names and literals aside. Go gets all
   of these but the import cycles, which Go's compiler refuses itself; Rust gets all but the reruns for flakiness.
-- **What to read**: the suppressions it added and the build configuration it edited.
+- **What to read**: the suppressions it added, the build configuration it edited, and the packages it adds, removes
+  or moves to another version in its lock files.
 
 [docs/quality-gate.md](docs/quality-gate.md) says what each of these judges and why.
 

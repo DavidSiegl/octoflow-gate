@@ -970,7 +970,8 @@ from `PATH` (`crates/gate/src/advisories.rs`). It is off by default, since a dat
 network. An advisory the change brings in is a finding to weigh, on the lock file, with no line: one that affects a
 version of a package the working tree's file locks and no version of that package the base's file locks. So a move
 into a version that its old version's advisory still affects brings in nothing, and neither does a package the change
-leaves alone. Advisories are compared by every id and alias osv-scanner groups them under, so a flaw known as a CVE at
+leaves alone, nor one of the tree's own crates and projects, which osv-scanner would match against the registry's
+package of the same name. Advisories are compared by every id and alias osv-scanner groups them under, so a flaw known as a CVE at
 the base and as a GHSA in the working tree is the same one. The finding's rule is `advisories` and the id osv-scanner
 names the advisory by, and its message names the package, the version, the record's summary and the advisory's other
 ids.
@@ -981,7 +982,8 @@ nothing of the project's packages. `database = "local"` matches against the copy
 the network (`--offline`), for a CI that keeps one: osv-scanner looks for it in `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`,
 else in the user's cache directory, at `osv-scalibr/<ecosystem>/all.zip` below it, the ecosystems being `crates.io`,
 `PyPI` and `Go`. osv-scanner missing, failing, as it does for an ecosystem it has no database of, or printing a report
-the gate cannot read is a failed condition.
+the gate cannot read is a failed condition; files that lock no package, which osv-scanner exits 128 for, hold no
+advisory.
 
 The check matches the versions the files lock, not the code that calls them: osv-scanner's call analysis, which for Go
 leaves out an advisory of a function the module never calls, is off, as it needs the module's source and the base's

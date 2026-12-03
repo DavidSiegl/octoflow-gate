@@ -11,8 +11,11 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 - **The advisories check reports an advisory of Go code the module never calls.** osv-scanner's Go call analysis,
   which leaves such an advisory out, runs on the module's source, and `crates/gate/src/advisories.rs` scans copies of
   the two sides' lock files alone, so it turns the analysis off for both (`--no-call-analysis=all`) rather than weigh
-  the sides differently. Closes by scanning the working tree's go.mod in place with the analysis on, and the base's in
-  a checkout of the base, which the passes-at-base check makes already (`copies.rs`).
+  the sides differently. Ticket 19 (gate-additions) asked for that filter; as cross-review 63 put it (R1-2,
+  2026-12-03): "a Go change that moves a require into a version with an advisory in a function the module never calls
+  is reported as a finding to weigh, which the ticket says it should not be." Closes by scanning the working tree's
+  go.mod in place with the analysis on, and the base's in a checkout of the base, which the passes-at-base check makes
+  already (`copies.rs`).
 - **The advisories check does not read a project's `osv-scanner.toml`.** An advisory the project has weighed and
   ignored there comes back as a finding on every change to that lock file, since the check scans copies outside the
   tree. Closes by passing the file beside each lock file with `--config`, or by a gate.toml key of ignored ids.

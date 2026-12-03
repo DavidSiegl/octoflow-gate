@@ -281,6 +281,43 @@ fn advisories_are_off_unless_gate_toml_turns_them_on() {
 }
 
 #[test]
+fn lock_files_that_lock_no_package_hold_no_advisory() {
+    let repo = Repo::with(&[ADVISORIES_ON]);
+    // osv-scanner finds no package in either file, and says so with an exit status of its own.
+    repo.put("svc/go.mod", b"module example.com/m\n");
+    repo.put("Cargo.lock", b"version = 4\n");
+    let db = database(&repo, &RECORDS);
+
+    let report = report(&repo, None, &db);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    assert_eq!(advisories(&report), []);
+}
+
+#[test]
+fn the_tree_s_own_crates_and_projects_are_not_matched_against_the_registry() {
+    let own_crate = |version: &str| {
+        format!("version = 4\n\n[[package]]\nname = \"smallvec\"\nversion = \"{version}\"\n")
+    };
+    let own_project = |version: &str| {
+        let package = format!("[[package]]\nname = \"requests\"\nversion = \"{version}\"\n");
+        format!("version = 1\n\n{package}source = {{ editable = \".\" }}\n")
+    };
+    let repo = Repo::with(&[
+        ADVISORIES_ON,
+        ("Cargo.lock", own_crate("1.6.1").as_bytes()),
+        ("py/uv.lock", own_project("2.32.0").as_bytes()),
+    ]);
+    // Each moves into a version the registry's package of its name is affected at.
+    repo.put("Cargo.lock", own_crate("1.6.0").as_bytes());
+    repo.put("py/uv.lock", own_project("2.31.0").as_bytes());
+    let db = database(&repo, &RECORDS);
+
+    let report = report(&repo, None, &db);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    assert_eq!(advisories(&report), []);
+}
+
+#[test]
 fn osv_scanner_failing_or_missing_is_a_failed_condition() {
     let repo = Repo::with(&[
         ADVISORIES_ON,

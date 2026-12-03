@@ -8,14 +8,12 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::linters::tool_process;
-use crate::lock_edits::LockFile;
+use crate::lock_edits::{own_packages, LockFile};
 use crate::report::Finding;
-use crate::scratch_directory::ScratchDirectory;
+use crate::scratch_directory::in_scratch_directory;
 use crate::settings::AdvisoryDatabase;
 use crate::text::{self, series};
 
-/// The check's name, which leads each of its findings' rules.
-const CHECK: &str = "advisories";
 /// The program the check runs, which it finds on PATH.
 const OSV_SCANNER: &str = "osv-scanner";
 
@@ -23,13 +21,14 @@ const OSV_SCANNER: &str = "osv-scanner";
 /// sentence, when osv-scanner could not say; none of either when `database` is None, which leaves the check off.
 ///
 /// osv-scanner matches every package each side of each lock file locks against `database`. An advisory is brought in
-/// when it affects a version of a package a lock file locks in the working tree and no version of the same package,
-/// by name, that the same file locks at the base: a move into a version that an advisory of the old one still
-/// affects brings in nothing. Advisories are compared by every id and alias osv-scanner groups them under, so the
-/// same flaw under a CVE at the base and a GHSA in the working tree is one. A side the change adds or deletes, or that
-/// is no regular file, locks nothing. Each finding, of severity "warning", is on the lock file, with no line; its rule
-/// is `advisories` and the advisory's id, and its message names the package, the version, the advisory's summary as
-/// the record gives it, where it has one, and its other ids. They come in the order of `locks`, then by package, version and id.
+/// when it affects a version of a package a lock file locks in the working tree, other than one of the tree's own
+/// crates and projects (lock_edits::own_packages), and no version of the same package, by name, that the same file
+/// locks at the base: a move into a version that an advisory of the old one still affects brings in nothing.
+/// Advisories are compared by every id and alias osv-scanner groups them under, so the same flaw under a CVE at the
+/// base and a GHSA in the working tree is one. A side the change adds or deletes, or that is no regular file, locks
+/// nothing. Each finding, of severity "warning", is on the lock file, with no line; its rule is the advisory's id, and
+/// its message names the package, the version, the advisory's summary as the record gives it, where it has one, and
+/// its other ids. They come in the order of `locks`, then by package, version and id.
 ///
 /// osv-scanner missing, failing, not finishing within process::TOOL_TIMEOUT seconds or printing no report the gate
 /// can read is a failed condition, as is a directory to run it in that cannot be made, written or removed.
@@ -40,27 +39,7 @@ pub fn advisories(
     let Some(database) = database else {
         return (vec![], vec![]);
     };
-    let dir = match ScratchDirectory::new(&std::env::temp_dir()) {
-        Ok(dir) => dir,
-        Err(e) => {
-            return (
-                vec![],
-                vec![not_run(&format!(
-                    "could not make a directory to run it in: {e}"
-                ))],
-            )
-        }
-    };
-    let scanned = scan(dir.path(), locks, database);
-    let path = dir.path().to_path_buf();
-    let mut conditions = vec![];
-    if let Err(e) = dir.remove() {
-        conditions.push(format!(
-            "Could not remove the directory `{OSV_SCANNER}` ran in, `{}`: {e}.",
-            path.display()
-        ));
-    }
-    match scanned {
+    in_scratch_directory(OSV_SCANNER, |dir| match scan(dir, locks, database) {
         Ok(scanned) => {
             let found = locks.iter().enumerate().flat_map(|(k, lock)| {
                 let side = |at_base| {
@@ -69,15 +48,14 @@ pub fn advisories(
                         .filter(move |s| s.side == Some((k, at_base)))
                         .flat_map(|s| &s.packages)
                 };
-                brought_in(&lock.path, side(true), side(false))
+                let own = own_packages(lock, false);
+                let fetched = side(false).filter(|a| !own.contains(&a.package.name));
+                brought_in(&lock.path, side(true), fetched)
             });
-            (found.collect(), conditions)
+            (found.collect(), vec![])
         }
-        Err(problem) => {
-            conditions.insert(0, problem);
-            (vec![], conditions)
-        }
-    }
+        Err(problem) => (vec![], vec![problem]),
+    })
 }
 
 /// The failed condition that osv-scanner did not run, `why` saying what stopped it.
@@ -138,7 +116,11 @@ fn scan(
     }
     let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
     let done = tool_process(OSV_SCANNER, &argv, dir)?;
-    // 1 means it found advisories, 0 none.
+    // 1 means it found advisories, 0 none, and 128 that the files lock no package between them
+    // (<https://google.github.io/osv-scanner/output/#return-codes>).
+    if done.status == 128 {
+        return Ok(vec![]);
+    }
     if !matches!(done.status, 0 | 1) {
         return Err(format!(
             "`{OSV_SCANNER}` failed with exit status {}: {}",
@@ -215,7 +197,7 @@ fn finding(path: &OsString, affected: &Affected, group: &Group) -> Finding {
         path: Some(path.clone()),
         line: None,
         severity: "warning".into(),
-        rule: format!("{CHECK} {id}"),
+        rule: id.to_string(),
         message,
     }
 }
@@ -384,11 +366,11 @@ mod tests {
             found(base, head),
             [
                 (
-                    "advisories RUSTSEC-1".to_string(),
+                    "RUSTSEC-1".to_string(),
                     "`other` 1.0.0 is affected: Old flaw (also CVE-1)".to_string()
                 ),
                 (
-                    "advisories RUSTSEC-2".into(),
+                    "RUSTSEC-2".into(),
                     "`smallvec` 1.6.1 is affected: New flaw".into()
                 ),
             ]
@@ -408,7 +390,7 @@ mod tests {
         assert_eq!(
             found(result("/t/0-base/Cargo.lock", &[]), head),
             [(
-                "advisories RUSTSEC-9".to_string(),
+                "RUSTSEC-9".to_string(),
                 "`a` 1.0.0 is affected (also CVE-9 and GHSA-9)".to_string()
             )]
         );

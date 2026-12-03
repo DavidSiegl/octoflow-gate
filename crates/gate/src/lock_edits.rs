@@ -53,6 +53,15 @@ const LOCK_FILES: [&str; 3] = ["Cargo.lock", "uv.lock", "go.mod"];
 /// several.
 type Locked = BTreeMap<String, BTreeSet<String>>;
 
+/// The packages one side of a lock file locks.
+#[derive(Debug, Default)]
+struct Packages {
+    /// Those fetched from outside the tree: from a registry, git or a URL, and in a go.mod every module it requires.
+    fetched: Locked,
+    /// The names of the tree's own crates and projects, which nothing is fetched for; none in a go.mod.
+    own: BTreeSet<String>,
+}
+
 /// Each file of `change` named as one of [`LOCK_FILES`] on a side, in the change's order, with both its sides. A
 /// rename from one of those names to another, as from `Cargo.lock` to `uv.lock`, is two files, the first deleted and
 /// the second added. Errs when git cannot show the base's side or the working tree's side cannot be read.
@@ -114,20 +123,36 @@ pub fn lock_edits(files: &[LockFile]) -> Vec<LockEdit> {
     for file in files {
         let name = lock_file_name(&file.path).unwrap_or_default();
         let side_locked = |bytes: &Result<Option<Vec<u8>>, String>, at: &str| match bytes.clone()? {
-            Some(bytes) => locked(name, &bytes, at),
+            Some(bytes) => packages(name, &bytes, at).map(|p| p.fetched),
             None => Ok(Locked::new()),
         };
-        let packages = side_locked(&file.base, " at the base")
+        let edits = side_locked(&file.base, " at the base")
             .and_then(|base| Ok(package_edits(&base, &side_locked(&file.head, "")?)));
-        if packages.as_ref().is_ok_and(Vec::is_empty) {
+        if edits.as_ref().is_ok_and(Vec::is_empty) {
             continue;
         }
         out.push(LockEdit {
             path: file.path.clone(),
-            packages,
+            packages: edits,
         });
     }
     out
+}
+
+/// The names of the packages the base's side of `file`, when `at_base`, or the working tree's locks only as the tree's
+/// own crates and projects, at no version fetched from outside the tree: none for a go.mod, or for a side the file
+/// lacks, that is no regular file or that does not parse.
+pub fn own_packages(file: &LockFile, at_base: bool) -> BTreeSet<String> {
+    let side = if at_base { &file.base } else { &file.head };
+    let (Some(name), Ok(Some(bytes))) = (lock_file_name(&file.path), side) else {
+        return BTreeSet::new();
+    };
+    let Ok(Packages { fetched, own }) = packages(name, bytes, "") else {
+        return BTreeSet::new();
+    };
+    own.into_iter()
+        .filter(|n| !fetched.contains_key(n))
+        .collect()
 }
 
 /// The name of [`LOCK_FILES`] `path` has, if any.
@@ -136,11 +161,14 @@ fn lock_file_name(path: &OsStr) -> Option<&'static str> {
     LOCK_FILES.into_iter().find(|n| name == OsStr::new(n))
 }
 
-/// The packages `bytes`, a lock file named `name` (one of [`LOCK_FILES`]), locks from outside the tree; Err with
-/// why, a sentence fragment that puts `at` (empty, or as " at the base") after its verb, when it is not such a file.
-fn locked(name: &str, bytes: &[u8], at: &str) -> Result<Locked, String> {
+/// The packages `bytes`, a lock file named `name` (one of [`LOCK_FILES`]), locks; Err with why, a sentence fragment
+/// that puts `at` (empty, or as " at the base") after its verb, when it is not such a file.
+fn packages(name: &str, bytes: &[u8], at: &str) -> Result<Packages, String> {
     if name == "go.mod" {
-        return Ok(go_requires(bytes));
+        return Ok(Packages {
+            fetched: go_requires(bytes),
+            own: BTreeSet::new(),
+        });
     }
     #[derive(Deserialize)]
     struct Lock {
@@ -159,19 +187,25 @@ fn locked(name: &str, bytes: &[u8], at: &str) -> Result<Locked, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!("is not UTF-8{at}: {e}"))?;
     let lock: Lock =
         toml::from_str(text).map_err(|e| format!("does not parse{at}: {}", e.message()))?;
-    let mut out = Locked::new();
+    let mut out = Packages::default();
     for p in lock.package {
-        let (Some(version), Some(source)) = (p.version, p.source) else {
-            continue;
-        };
-        if let Some(version) = version_from(version, &source) {
-            out.entry(p.name).or_default().insert(version);
+        match p
+            .version
+            .zip(p.source)
+            .and_then(|(v, source)| version_from(v, &source))
+        {
+            Some(version) => {
+                out.fetched.entry(p.name).or_default().insert(version);
+            }
+            None => {
+                out.own.insert(p.name);
+            }
         }
     }
     Ok(out)
 }
 
-/// `version` as [`Locked`] holds it for a package from `source`, a lock file's `source` (as [`locked`]'s `Package`
+/// `version` as [`Locked`] holds it for a package from `source`, a lock file's `source` (as [`packages`]' `Package`
 /// reads it): as it is for a registry's, followed by the source in parentheses for one from git or a URL, so that a
 /// swap of source at one version is a move; None for the tree's own, which is not fetched.
 fn version_from(version: String, source: &toml::Value) -> Option<String> {
@@ -258,8 +292,8 @@ mod tests {
 
     fn edits(name: &str, base: &str, head: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
         let (base, head) = (
-            locked(name, base.as_bytes(), "").unwrap(),
-            locked(name, head.as_bytes(), "").unwrap(),
+            packages(name, base.as_bytes(), "").unwrap().fetched,
+            packages(name, head.as_bytes(), "").unwrap().fetched,
         );
         package_edits(&base, &head)
             .into_iter()
@@ -426,11 +460,35 @@ mod tests {
     }
 
     #[test]
+    fn own_packages_are_those_the_tree_alone_locks_a_name_of() {
+        let cargo_lock = concat!(
+            "version = 4\n",
+            "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
+            "[[package]]\nname = \"log\"\nversion = \"0.1.0\"\n",
+            "[[package]]\nname = \"log\"\nversion = \"0.4.0\"\n",
+            "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        );
+        let file = |path: &str, base: Option<&str>, head: Option<&str>| LockFile {
+            path: path.into(),
+            base: Ok(base.map(|b| b.as_bytes().to_vec())),
+            head: Ok(head.map(|h| h.as_bytes().to_vec())),
+        };
+        let lock = file("Cargo.lock", None, Some(cargo_lock));
+        assert_eq!(
+            own_packages(&lock, false),
+            BTreeSet::from(["app".to_string()])
+        );
+        assert_eq!(own_packages(&lock, true), BTreeSet::new());
+        let go_mod = file("go.mod", None, Some("module m\nrequire app v1.0.0\n"));
+        assert_eq!(own_packages(&go_mod, false), BTreeSet::new());
+    }
+
+    #[test]
     fn a_lock_file_that_does_not_parse_says_why() {
-        assert!(locked("Cargo.lock", b"[[package]\n", "")
+        assert!(packages("Cargo.lock", b"[[package]\n", "")
             .unwrap_err()
             .starts_with("does not parse: "));
-        assert!(locked("uv.lock", b"\xff", "")
+        assert!(packages("uv.lock", b"\xff", "")
             .unwrap_err()
             .starts_with("is not UTF-8: "));
     }

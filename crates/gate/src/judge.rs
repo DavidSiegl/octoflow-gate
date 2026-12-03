@@ -123,7 +123,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let mut to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues)?;
     let locks = lock_files(&change)?;
     let (found, problems) = advisories(&locks, change.settings.advisories);
-    to_weigh.extend(found);
+    to_weigh.extend(named("advisories", found));
     conditions.extend(problems);
 
     let failing = tests.failing();

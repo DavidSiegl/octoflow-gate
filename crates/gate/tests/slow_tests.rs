@@ -144,8 +144,10 @@ fn namesake_findings(test_files: &str, changed: &str, namesake: &str) -> (Vec<Fo
 fn a_test_whose_case_another_file_could_give_is_not_judged() {
     let (found, said) = namesake_findings("", "a/test_calc.py", "b/test_calc.py");
     assert_eq!(found, [], "{said}");
-    // Files gate.toml names, though pytest's default names are not theirs.
+    // Files gate.toml names, though pytest's default names are not theirs; judged when the other is no namesake.
     let check_files = "\n[test-files]\npython = [\"**/check_*.py\"]\n";
     let (found, said) = namesake_findings(check_files, "a/check_calc.py", "b/check_calc.py");
     assert_eq!(found, [], "{said}");
+    let (found, said) = namesake_findings(check_files, "a/check_calc.py", "b/check_other.py");
+    assert_eq!(found, [("a/check_calc.py".into(), 1, "warning".into())], "{said}");
 }

@@ -504,13 +504,14 @@ classname ends, among the tests pytest collects by its default names (`test*` fu
 classes), a module skipped or not collected whole counting for its tests; Rust's by its package's name, which
 cargo-nextest's binary id starts with, and its path in its file, which the case's name ends with; Go's by its
 package's import path and its name, as gotestsum writes them. A case is of the tree's Python tests when it opens with
-the module path of a `test_*.py` or `*_test.py` file or of one `test-files.python` names, of a Go module when its
-package lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
+the module path of a `test_*.py` or `*_test.py` file or of a changed test's file, of a Go module when its package
+lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
 `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test
 runs one only with an output comment. Two Python test files that share a name, or two Rust tests of one package that
-share a path in their files, can be taken for each other, which can let a test pass unreported but never fails one
-that ran. A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that
-project's tests unjudged, and is a `not-run` finding to weigh at the manifest.
+share a path in their files, or of two Cargo projects whose packages share a name, can be taken for each other, which
+can let a test pass unreported but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that
+cannot be read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at
+the manifest.
 
 **Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran
 does not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5

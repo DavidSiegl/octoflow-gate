@@ -75,6 +75,15 @@ pub fn decorated(definition: Node) -> Node {
     definition.parent().filter(|p| p.kind() == "decorated_definition").unwrap_or(definition)
 }
 
+/// A digest, as [`digest_of`]'s, of the function `definition` but its name: its decorators, any `async`, its
+/// parameters, its result's annotation and its body.
+pub fn declaration_digest(definition: Node, text: Text) -> String {
+    let name = definition.child_by_field_name("name");
+    let unnamed = children(definition).into_iter().filter(|c| Some(*c) != name);
+    let code: Vec<Node> = of_kind(decorated(definition), "decorator").into_iter().chain(unnamed).collect();
+    digest_of(&code, text)
+}
+
 /// `node` without the parentheses around it.
 pub fn unparenthesized(mut node: Node) -> Node {
     while node.kind() == "parenthesized_expression" {

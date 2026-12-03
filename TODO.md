@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **untested-edit takes a move of anything but a whole function for an edit of code.** A class, struct, type or
+  constant moved unchanged, and the `package` clause of a new Go file a function moves into, are lines of code the
+  change adds, so splitting a file gives the finding (`moved` in `crates/gate/src/untested_edit.rs`). As cross-review
+  57 put it (R2-2, 2026-12-03): "a Go move into a new file, the usual way of splitting a file, is always found". The
+  finding is only weighed. Closes by pairing every top-level item added whole with one removed whole, by a digest of
+  its code as model::Function::declaration pairs functions, and by leaving out a `package` clause or import that only
+  goes with code moved.
 - **Each front end has its own copy of `code_lines`.** lang-python's, lang-rust's and lang-go's `syntax.rs` each hold
   the same walk over a tree-sitter tree, as they hold their own token and line helpers; Python's alone takes a string
   whole, as its grammar keeps the text between escapes in no node. As cross-review 57 put it (R1-9, 2026-12-03):

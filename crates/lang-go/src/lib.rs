@@ -146,6 +146,7 @@ fn functions(root: Node, text: Text, among_tests: bool) -> Vec<Function> {
             line: line(node),
             lines: Lines { first: doc_line(node).unwrap_or(line(node)), last: end_line(node) },
             body: syntax::digest(body, text),
+            declaration: syntax::declaration_digest(node, text),
             exempt: among_tests,
             calls: vec![],
             flow,

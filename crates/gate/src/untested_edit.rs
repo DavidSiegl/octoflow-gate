@@ -17,8 +17,9 @@ use crate::sources::{in_testdata, Sources};
 /// (PythonChange::is_code, RustChange::is_code, GoChange::is_code) that its front end reads as code
 /// (model::SourceFile::code_lines) outside test code (model::SourceFile::test_lines), or any line of such a side it
 /// could not read. So a change to comments, blank lines or Python docstrings alone, or a rename alone, edits no code.
-/// Neither does a function the change moves: one it adds whole that matches, by its name and its body
-/// (model::Function::body), one it removes whole from a file of the same language.
+/// Neither does a function the change moves: one it adds whole that matches, by its name and the rest of its code
+/// (model::Function::declaration), one it removes whole from a file of the same language. Any other code moved, as a
+/// class, a struct or the `package` clause of a Go file a function moves into, counts as edited.
 ///
 /// A line of a test is one of test code that holds code, in the working tree, but for a function moved as above; or
 /// any line of a working tree side among the tests whole that its front end could not read. Any file the change leaves
@@ -99,7 +100,7 @@ fn judged<'a>(files: &'a [ChangedFile], is_code: &dyn Fn(&OsStr) -> bool) -> Vec
 
 /// For each of `files`, one language's, in their order, (working tree, base): the lines of that side that a function
 /// the change moves spans. A function moves when the change adds every line of code it spans, and removes every line
-/// of code of one of the same name and body ([`Function::body`]) in any of `files`; each removed function is paired
+/// of code of one of the same name and declaration ([`Function::declaration`]) in any of `files`; each removed function is paired
 /// with at most one added one.
 fn moved(files: &[ChangedFile]) -> Vec<(BTreeSet<u32>, BTreeSet<u32>)> {
     fn source(side: &Option<Side>) -> Option<&SourceFile> {
@@ -114,14 +115,14 @@ fn moved(files: &[ChangedFile]) -> Vec<(BTreeSet<u32>, BTreeSet<u32>)> {
         let Some(base) = source(&file.before) else { continue };
         let removed = file.after.as_ref().map(|_| &file.removed);
         for f in base.functions.iter().filter(|f| whole(f, base, removed)) {
-            gone.entry((&f.name, &f.body)).or_default().push((i, f));
+            gone.entry((&f.name, &f.declaration)).or_default().push((i, f));
         }
     }
     let mut out = vec![(BTreeSet::new(), BTreeSet::new()); files.len()];
     for (i, file) in files.iter().enumerate() {
         let Some(now) = source(&file.after) else { continue };
         for f in now.functions.iter().filter(|f| whole(f, now, Some(&file.added))) {
-            let Some((j, old)) = gone.get_mut(&(f.name.as_str(), f.body.as_str())).and_then(Vec::pop) else { continue };
+            let Some((j, old)) = gone.get_mut(&(f.name.as_str(), f.declaration.as_str())).and_then(Vec::pop) else { continue };
             out[i].0.extend(f.lines.first..=f.lines.last);
             out[j].1.extend(old.lines.first..=old.lines.last);
         }

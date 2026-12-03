@@ -865,8 +865,10 @@ not touch may run a line it changed without checking what the line does. A line 
 file that is code under test as **Passes at base** counts it, outside its test code, that holds a token other than a
 comment's or, in Python, a docstring's ([reading the source](#reading-the-source)); so a change to comments, docstrings
 or blank lines alone, or a rename alone, edits no code, and deleting a file edits its lines of code. A function the
-change moves edits none either: one it adds whole that has the name and the body, layout and comments aside, of one it
-removes whole from a file of the same language; one whose parameters alone change as it moves counts as moved. Every
+change moves edits none either: one it adds whole that has the name and the rest of the code, decorators or attributes,
+signature and body, layout and comments aside, of one it removes whole from a file of the same language, so that one
+whose parameters, result type or decorators change as it moves counts as edited. Any other code moved, as a class, a
+struct or a constant, counts as edited, and so does the `package` clause of a new Go file a function moves into. Every
 line of a file of code that cannot be read counts. A line of a test is one of a file's test code that holds code, in
 the working tree, as **Rust tests** and **Go tests** under test integrity and gate.toml's test files say, a Rust
 `#[cfg(test)]` module's included, but for a test moved as above; a test the change only removes, or whose comments

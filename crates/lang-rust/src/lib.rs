@@ -108,6 +108,7 @@ fn model(items: &Items, among_tests: bool, n: u32, code_lines: BTreeSet<u32>) ->
                 line: f.line,
                 lines: Lines { first: f.attrs_line, last: f.end },
                 body: f.body.clone().unwrap_or_default(),
+                declaration: f.declaration.clone(),
                 exempt: in_tests(f.line),
                 calls,
                 flow: f.flow.as_ref().map(|(flow, _)| flow.clone()).unwrap_or_default(),

@@ -142,6 +142,44 @@ fn a_function_moved_and_edited_is_found() {
 }
 
 #[test]
+fn a_python_function_moved_with_its_decorators_or_signature_edited_is_found() {
+    let headers = ["@functools.cache\ndef sub(a, b):\n", "async def sub(a, b):\n", "def sub(a, b=1):\n"];
+    for moved in headers.into_iter().chain(["def sub(a, b) -> int:\n"]) {
+        let repo = python(&[]);
+        edit(&repo, "calc.py", "\n\ndef sub(a, b):\n    return a - b\n", "");
+        repo.put("arith.py", format!("{moved}    return a - b\n").as_bytes());
+        assert_eq!(found(&repo), at("arith.py", Some(1)), "{moved}");
+    }
+}
+
+#[test]
+fn a_go_function_moved_with_its_signature_edited_is_found() {
+    for (int, found_at) in [("int", vec![]), ("int8", at("add.go", Some(4)))] {
+        let repo = Repo::with(&[
+            ("go.mod", b"module example.com/m\n\ngo 1.22\n"),
+            ("calc.go", b"package m\n\n// Add adds.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"),
+            ("add.go", b"package m\n"),
+        ]);
+        repo.put("calc.go", b"package m\n");
+        let moved = format!("package m\n\n// Add adds.\nfunc Add(a, b {int}) {int} {{\n\treturn a + b\n}}\n");
+        repo.put("add.go", moved.as_bytes());
+        assert_eq!(found(&repo), found_at, "{int}");
+    }
+}
+
+#[test]
+fn a_rust_function_moved_with_an_attribute_added_is_found() {
+    let add = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+    let sub = "pub fn sub(a: i32, b: i32) -> i32 {\n    a - b\n}\n";
+    for (attribute, found_at) in [("", vec![]), ("#[inline(never)]\n", at("crate/src/lib.rs", Some(1)))] {
+        let lib = format!("{add}\n{sub}");
+        let repo = Repo::with(&[("crate/Cargo.toml", MANIFEST.as_bytes()), ("crate/src/lib.rs", lib.as_bytes())]);
+        repo.put("crate/src/lib.rs", format!("{attribute}{sub}\n{add}").as_bytes());
+        assert_eq!(found(&repo), found_at, "{attribute}");
+    }
+}
+
+#[test]
 fn a_test_moved_unchanged_is_no_test_touched() {
     let repo = python(&[("tests/test_other.py", "from calc import add\n")]);
     edit(&repo, "calc.py", "a - b", "b - a");

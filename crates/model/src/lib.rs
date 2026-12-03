@@ -70,6 +70,10 @@ pub struct Function {
     /// What its body does, without its name, where it is, its comments or its layout: equal for two functions whose
     /// bodies are the same code, so that one moved or renamed unchanged matches its old self.
     pub body: String,
+    /// What it is, as [`Function::body`] says what its body does, but taking in its decorators or attributes and its
+    /// signature as well: equal for two functions that differ at most in their names, comments and layout, so that an
+    /// edit to any of its code, a parameter's default, an `async` or a result type included, tells it from its old self.
+    pub declaration: String,
     /// Whether it is test code ([`SourceFile::test_lines`]), which the check never judges, though it still pairs
     /// with its base so that a function moved unchanged among the tests keeps its own base.
     pub exempt: bool,

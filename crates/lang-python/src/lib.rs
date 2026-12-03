@@ -23,7 +23,7 @@ pub use code_tokens::code_tokens;
 pub use imports::imports;
 pub use units::{header_ends_outside, units, Statement, Unit};
 
-use syntax::{children, decorated, digest, end_line, fields, line, line_of, named, Text};
+use syntax::{children, declaration_digest, decorated, digest, end_line, fields, line, line_of, named, Text};
 
 /// The Python source `source`, the file at `path` from the tree's top level, as the model has it. `among_tests` says
 /// whether the project places the file among its tests (gate.toml's `test-files.python`), which makes the whole of
@@ -238,6 +238,7 @@ fn functions(root: Node, text: Text) -> Vec<Function> {
                 line: line(f.definition),
                 lines: Lines { first: line(decorated(f.definition)), last: end_line(f.definition) },
                 body: body.first().map(|body| digest(*body, text)).unwrap_or_default(),
+                declaration: declaration_digest(f.definition, text),
                 exempt: false,
                 calls: calls.into_iter().collect(),
                 flow: flow::flow(body, None, text),

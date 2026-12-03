@@ -6,7 +6,7 @@ use model::{Lines, Unreadable};
 use tree_sitter::Node;
 
 use crate::syntax::{
-    children, decorated, digest_of, end_line, fields, line, named, of_kind, undecorated, unparenthesized, Text,
+    children, declaration_digest, decorated, end_line, fields, line, named, of_kind, undecorated, unparenthesized, Text,
 };
 
 /// A top-level def, or a method directly in a top-level class: what pytest runs as one test and mutmut mutates as one
@@ -173,9 +173,6 @@ fn block_units(block: Node, opener: u32, prefix: &str, text: Text) -> Vec<Unit> 
         if definition.kind() == "function_definition" {
             let decorator_nodes = of_kind(decorated(definition), "decorator");
             let decorators = decorator_nodes.iter().filter_map(|d| named(*d).pop());
-            let name_node = definition.child_by_field_name("name");
-            let unnamed = children(definition).into_iter().filter(|c| Some(*c) != name_node);
-            let code: Vec<Node> = decorator_nodes.iter().copied().chain(unnamed).collect();
             let span = Lines { first: line(statement), last: end_line(definition) };
             let mut body: Vec<Node> = fields(definition, "body").into_iter().flat_map(named).collect();
             if body.first().is_some_and(|first| is_docstring(*first, text)) {
@@ -192,7 +189,7 @@ fn block_units(block: Node, opener: u32, prefix: &str, text: Text) -> Vec<Unit> 
                 decorators: decorators.map(|written| text.of(unparenthesized(written)).to_string()).collect(),
                 header_comment: header(definition, text).comment,
                 body: body.iter().map(statement_of).collect(),
-                code: digest_of(&code, text),
+                code: declaration_digest(definition, text),
             });
         }
         floor = end_line(statement);

@@ -124,3 +124,14 @@ fn a_change_that_breaks_no_reference_has_no_finding() {
     repo.put("docs/guide.md", format!("{guide}\nAlso `src/later.sh` and [this](#guide).\n").as_bytes());
     assert_eq!(findings(&repo), []);
 }
+
+#[test]
+fn a_file_renamed_in_the_working_tree_alone_is_gone_from_its_old_path() {
+    let repo = docs_repo();
+    std::fs::rename(repo.repo.join("src/calc.sh"), repo.repo.join("src/sum.sh")).unwrap();
+    let found = findings(&repo);
+    let lines: Vec<u32> = found.iter().map(|(_, line, _)| *line).collect();
+    assert_eq!(lines, [3, 3, 5, 14], "{found:?}");
+    let link = "`../src/calc.sh#usage` named `src/calc.sh`, which the change moved to `src/sum.sh`";
+    assert_eq!(found[0].2, format!("{link}: the reference leads nowhere."));
+}

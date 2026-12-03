@@ -24,7 +24,8 @@ use crate::{git, Unjudged};
 /// with a `:`, as `src/lib.rs:12`, is left out, as are fenced and indented code blocks. A reference resolves at the
 /// base from where the base held the Markdown file, which a change that renames the file moves; one the change added
 /// counts as well, when what it names was there at the base. A path resolves to a file git tracks, or to a directory
-/// that holds one; the working tree's are those of `change.judged` but the ones `change.files` says it deleted.
+/// that holds one; the working tree's are those of `change.judged` but the ones `change.files` says it deleted or
+/// renamed and put no file back at.
 ///
 /// Errs when git cannot list the base's tree, or a Markdown file of the working tree cannot be read.
 pub fn doc_references(change: &Change) -> Result<Vec<Finding>, Unjudged> {
@@ -39,11 +40,18 @@ pub fn doc_references(change: &Change) -> Result<Vec<Finding>, Unjudged> {
     }
     let listed = git::output(&change.root, &["ls-tree", "-r", "-z", "--name-only", "--full-tree", &change.base])?;
     let at_base = Tree::of(listed.split(|&b| b == 0).filter(|p| !p.is_empty()));
-    // A tracked file deleted but not staged is still among `judged`, and is gone all the same. `files` was diffed
-    // before the test commands ran, so a file a test removes is not taken for one the change deleted.
-    let deleted: HashSet<&OsStr> =
-        change.files.iter().filter(|f| f.after.is_none()).filter_map(|f| f.before.as_deref()).collect();
-    let now = Tree::of(change.judged.iter().filter(|p| !deleted.contains(p.as_os_str())).map(|p| p.as_bytes()));
+    // A tracked file deleted or renamed but not staged is still among `judged`, and is gone all the same: a path the
+    // change deleted or renamed away from, unless it put a file there. `files` was diffed before the test commands
+    // ran, so a file a test removes is not taken for one the change deleted.
+    let put: HashSet<&OsStr> = change.files.iter().filter_map(|f| f.after.as_deref()).collect();
+    let left: HashSet<&OsStr> = change
+        .files
+        .iter()
+        .filter(|f| f.before != f.after)
+        .filter_map(|f| f.before.as_deref())
+        .filter(|before| !put.contains(before))
+        .collect();
+    let now = Tree::of(change.judged.iter().filter(|p| !left.contains(p.as_os_str())).map(|p| p.as_bytes()));
     let base_path: HashMap<&OsStr, &OsStr> = change
         .files
         .iter()

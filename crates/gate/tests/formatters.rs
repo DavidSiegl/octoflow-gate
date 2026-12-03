@@ -74,6 +74,37 @@ fn rustfmt_reads_no_configuration_from_outside_the_tree() {
 }
 
 #[test]
+fn a_module_with_its_own_rustfmt_toml_is_judged_by_it_alone() {
+    // A `vec!` that the module's own configuration keeps on one line, and that lib.rs's, rustfmt's defaults, would
+    // wrap, as wider than their array width.
+    let long = "pub fn b() -> Vec<u64> {\n    vec![1111111111, 2222222222, 3333333333, 4444444444, \
+                5555555555, 6666666666, 7777777777, 88888]\n}\n";
+    let config = b"max_width = 120\nuse_small_heuristics = \"Max\"\n";
+    let repo = Repo::with(&[
+        ("src/lib.rs", b"mod gen;\n"),
+        ("src/gen/mod.rs", b"pub fn a() {}\n"),
+        ("src/gen/rustfmt.toml", config),
+    ]);
+    repo.put("src/gen/mod.rs", format!("pub fn a() {{}}\n{long}").as_bytes());
+    let (exit_code, out) = gate(&repo);
+    assert_eq!(exit_code, 0, "{out}");
+    assert!(!out.contains("rustfmt"), "{out}");
+}
+
+#[test]
+fn gofmt_does_not_run_over_go_the_go_tool_leaves_out() {
+    let broken = b"package a\n\nfunc (\n";
+    let repo = Repo::with(&[("testdata/a.go", broken), ("_b.go", broken)]);
+    repo.put("_b.go", b"package a\n\nfunc (\n\nvar x=1\n");
+    let bin = repo.stub("gofmt", "echo 'gofmt ran' >&2; exit 2");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let done = repo.gate_command("HEAD").env("PATH", path).output().unwrap();
+    let out = String::from_utf8(done.stdout).unwrap();
+    assert_eq!(done.status.code(), Some(0), "{out}");
+    assert!(!out.contains("gofmt"), "{out}");
+}
+
+#[test]
 fn a_formatter_that_says_it_would_rewrite_and_prints_nothing_readable_is_a_failed_condition() {
     let repo = changed("a.go", "package a\n", "package a\n\nvar x = 1\n");
     let bin = repo.stub("gofmt", "echo 'something else'; exit 1");

@@ -173,11 +173,16 @@ fn argv(words: &[&str], path: Option<&Path>, more: &[&str], files: &[OsString]) 
 }
 
 impl Linter {
-    /// Whether the linter reads the file at `path`, by the globs gate.toml gives it, else its own.
+    /// Whether the linter reads the file at `path`, by the globs gate.toml gives it, else its own, and for a formatter
+    /// also by what it leaves out whatever the globs say ([`Formatter::reads`]).
     pub fn reads(&self, settings: &Settings, path: &OsStr) -> bool {
         static OWN: LazyLock<Vec<Globs>> = LazyLock::new(|| LINTERS.iter().map(|l| Globs::new(l.globs)).collect());
         let own = LINTERS.iter().position(|l| l.name == self.name).map(|k| &OWN[k]);
-        settings.linter_globs(self.name).or(own).is_some_and(|globs| globs.matches(path))
+        let formatter_reads = match self.kind {
+            Kind::Formatter(formatter) => formatter.reads(Path::new(path)),
+            _ => true,
+        };
+        formatter_reads && settings.linter_globs(self.name).or(own).is_some_and(|globs| globs.matches(path))
     }
 
     /// The files of `judged` the linter reads, by `settings`, in byte order, none under mutmut's state, which no

@@ -129,13 +129,15 @@ counts the two either side of it. rustfmt runs as `cargo fmt` would: each file w
 `Cargo.toml` above it with a `[package]`, inheriting `[workspace.package]`'s; 2015, Cargo's default, without one or when
 the nearest cannot be read), and with the `.rustfmt.toml` or `rustfmt.toml` nearest it within the tree, passed as
 `--config-path`, else `/dev/null`, so that a configuration above the tree or the user's own under `~/.config/rustfmt`,
-which no change shows, cannot change the findings; an edit to one in the tree is noted under build configuration. ruff's
-formatter takes the `pyproject.toml` whose rules decide, as ruff's linter does. gofmt leaves out what the go tool leaves
-out of a module's packages: a file under a `testdata` or `vendor` directory, or one whose name starts with `.` or `_`,
-where a project keeps Go that need not parse. A file the formatter cannot read, as one that does not parse, is a failed
-condition quoting what it said, and so is a run that says it would rewrite something and prints nothing the gate can
-read; a project that tracks a file that does not parse on purpose leaves it out of the formatter's files in its
-settings. A warning, as rustfmt's for an option of its configuration only nightly takes, is not one.
+which no change shows, cannot change the findings; a module with a configuration of its own is judged by that one alone,
+where `cargo fmt` would format it by its crate root's, so that each file has one form that passes; an edit to one in the
+tree is noted under build configuration. ruff's formatter takes the `pyproject.toml` whose rules decide, as ruff's
+linter does. gofmt leaves out what the go tool leaves out of a module's packages: a file under a `testdata` or `vendor`
+directory, or one whose name starts with `.` or `_`, where a project keeps Go that need not parse. A file the formatter
+cannot read, as one that does not parse, is a failed condition quoting what it said, and so is a run that says it would
+rewrite something and prints nothing the gate can read; a project that tracks a file that does not parse on purpose
+leaves it out of the formatter's files in its settings. A warning, as rustfmt's for an option of its configuration only
+nightly takes, is not one.
 
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
 `dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there, ruff's formatter with ruff;

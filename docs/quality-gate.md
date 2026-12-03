@@ -504,8 +504,8 @@ classname ends, among the tests pytest collects by its default names (`test*` fu
 classes), a module skipped or not collected whole counting for its tests; Rust's by its package's name, which
 cargo-nextest's binary id starts with, and its path in its file, which the case's name ends with; Go's by its
 package's import path and its name, as gotestsum writes them. A case is of the tree's Python tests when it opens with
-the module path of a `test_*.py` or `*_test.py` file or of a changed test's file, of a Go module when its package
-lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
+the module path of a `test_*.py` or `*_test.py` file or of one `test-files.python` names, of a Go module when its
+package lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
 `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test
 runs one only with an output comment. Two Python test files that share a name, or two Rust tests of one package that
 share a path in their files, can be taken for each other, which can let a test pass unreported but never fails one
@@ -523,8 +523,9 @@ is not judged, as the time could be the other's: a Rust test with cases of anoth
 own, for a test of the same path in its file there, or of another path its own ends, as `tests::adds` ends
 `calc::tests::adds`; or a Python test whose case names a module that two test files could be, as pytest names
 `a/test_calc.py` and `b/test_calc.py` both `test_calc` when it roots each in its own directory. A Rust test that did
-not run while such a namesake did takes the namesake's time. A test the change leaves alone is not judged however
-slow; with no report of the base's run, the gate cannot tell a test the change made slower.
+not run while such a namesake did takes the namesake's time, and so does one of a package whose name another Cargo
+project of the tree gives its own, which the gate takes for one package. A test the change leaves alone is not judged
+however slow; with no report of the base's run, the gate cannot tell a test the change made slower.
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of
 the order is caught. A test counts when the change adds or removes a line of it in a test file outside `mutants/`, as

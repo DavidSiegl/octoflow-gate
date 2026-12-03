@@ -120,14 +120,32 @@ fn a_rust_test_whose_cases_could_be_a_namesake_s_is_not_judged() {
 }
 
 #[test]
-fn a_test_two_reports_hold_is_judged_and_one_whose_case_another_file_could_give_is_not() {
+fn a_test_two_reports_hold_is_judged() {
     let repo = changed_repo();
     // Two commands that both run the test: one test, twice.
     let twice = [("tests.test_calc.test_slow", Some("6.5")), ("tests.test_calc.test_slow", Some("6.5"))];
     let (found, said) = findings(&repo, &twice);
     assert_eq!(found, [("tests/test_calc.py".into(), 8, "warning".into())], "{said}");
-    // pytest named the case from the test's own directory, as it does that of other/test_calc.py's test_slow too.
-    repo.put("other/test_calc.py", b"def test_slow():\n    assert True\n");
-    let (found, said) = findings(&repo, &[("test_calc.test_slow", Some("30"))]);
+}
+
+/// The findings on a change to `changed`'s `test_slow`, in a tree whose base holds an unchanged `namesake` of the
+/// same file name with its own `test_slow`, and whose gate.toml says `test_files`, when the report holds one case for
+/// that name, 30 seconds long, named from the file's own directory as pytest names both files' cases.
+fn namesake_findings(test_files: &str, changed: &str, namesake: &str) -> (Vec<Found>, String) {
+    let test = b"def test_slow():\n    assert True\n";
+    let gate_toml = format!("[linters]\nruff = []\nmypy = []\n{test_files}");
+    let repo = Repo::with(&[("gate.toml", gate_toml.as_bytes()), (changed, &test[..]), (namesake, &test[..])]);
+    repo.put(changed, b"def test_slow():\n    assert 1 + 1 == 2\n");
+    let module = std::path::Path::new(changed).file_stem().unwrap().to_str().unwrap();
+    findings(&repo, &[(&format!("{module}.test_slow"), Some("30"))])
+}
+
+#[test]
+fn a_test_whose_case_another_file_could_give_is_not_judged() {
+    let (found, said) = namesake_findings("", "a/test_calc.py", "b/test_calc.py");
+    assert_eq!(found, [], "{said}");
+    // Files gate.toml names, though pytest's default names are not theirs.
+    let check_files = "\n[test-files]\npython = [\"**/check_*.py\"]\n";
+    let (found, said) = namesake_findings(check_files, "a/check_calc.py", "b/check_calc.py");
     assert_eq!(found, [], "{said}");
 }

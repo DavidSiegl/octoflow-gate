@@ -11,8 +11,8 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 - **doc-references sees only Markdown links and code spans that hold one path.** Left out by gate-additions/09
   as noisier (`crates/gate/src/doc_references.rs`): `path:line` references, whose line can move without the file going;
   backticked function names; paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`
-  to headings the change renamed. Closes, each, by a rule that tells a reference from a word without flooding a tree like this one's, where TODO.md
-  alone cites hundreds of `path:line`s.
+  to headings the change renamed. Closes, each, by a rule that tells a reference from a word without flooding a tree
+  like this one's, where TODO.md alone cites hundreds of `path:line`s.
 - **This repo's release notes are judged by doc-references.** `docs/releases/*.md` name the files of their release,
   so the first change that renames one fails on a note it should leave alone. gate.toml cannot exempt them while
   `ci/gate.pin` names a release before 0.23.0, which would refuse the `doc-references` key. Closes by adding

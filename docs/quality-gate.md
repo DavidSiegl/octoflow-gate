@@ -484,10 +484,10 @@ from the tree's top when it opens with `/`; or an inline code span that holds on
 tree's top or from the file's directory. A one-word span such as `` `main` `` is a path too, which only a file or
 directory of that name at the base makes a reference. Code blocks are no references, nor is a `path:line` span. A
 reference is broken when it named a file or directory git tracked at the base, read from where the base held the
-Markdown file, and names none of the files the gate judges that the working tree still holds, nor a directory holding
-one. Each is a finding at its line, a link's at the line of its destination, which fails the gate, naming the path it
-led to and, when git saw a rename of it, or of a file under it, where it went, or that the change moved the Markdown
-file away from it. A reference that never resolved, as one to a file still to be written, is no finding.
+Markdown file, and names none of the files the gate judges, but for those the change deleted, nor a directory holding
+one. Each is a finding at its line, an inline link's at the line of its destination, which fails the gate, naming the
+path it led to and, when git saw a rename of it, or of a file under it, where it went, or that the change moved the
+Markdown file away from it. A reference that never resolved, as one to a file still to be written, is no finding.
 
 **Never ran** reads every case of the JUnit reports the gate read, those of gate.toml's `[[test]]` commands or of
 `--tests`, and judges the tests the change adds or edits by them, picked as flaky-tests and passes-at-base pick them

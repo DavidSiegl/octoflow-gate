@@ -24,7 +24,7 @@ use crate::{git, Unjudged};
 /// with a `:`, as `src/lib.rs:12`, is left out, as are fenced and indented code blocks. A reference resolves at the
 /// base from where the base held the Markdown file, which a change that renames the file moves; one the change added
 /// counts as well, when what it names was there at the base. A path resolves to a file git tracks, or to a directory
-/// that holds one; the working tree's are those of `change.judged` it still holds.
+/// that holds one; the working tree's are those of `change.judged` but the ones `change.files` says it deleted.
 ///
 /// Errs when git cannot list the base's tree, or a Markdown file of the working tree cannot be read.
 pub fn doc_references(change: &Change) -> Result<Vec<Finding>, Unjudged> {
@@ -39,9 +39,11 @@ pub fn doc_references(change: &Change) -> Result<Vec<Finding>, Unjudged> {
     }
     let listed = git::output(&change.root, &["ls-tree", "-r", "-z", "--name-only", "--full-tree", &change.base])?;
     let at_base = Tree::of(listed.split(|&b| b == 0).filter(|p| !p.is_empty()));
-    // A tracked file deleted but not staged is still among `judged`, and is gone all the same.
-    let held = change.judged.iter().filter(|p| std::fs::symlink_metadata(change.root.join(p)).is_ok());
-    let now = Tree::of(held.map(|p| p.as_bytes()));
+    // A tracked file deleted but not staged is still among `judged`, and is gone all the same. `files` was diffed
+    // before the test commands ran, so a file a test removes is not taken for one the change deleted.
+    let deleted: HashSet<&OsStr> =
+        change.files.iter().filter(|f| f.after.is_none()).filter_map(|f| f.before.as_deref()).collect();
+    let now = Tree::of(change.judged.iter().filter(|p| !deleted.contains(p.as_os_str())).map(|p| p.as_bytes()));
     let base_path: HashMap<&OsStr, &OsStr> = change
         .files
         .iter()
@@ -195,7 +197,8 @@ fn references(text: &str) -> Vec<Reference> {
             true => code_path(written),
         };
         let Some(target) = target else { continue };
-        // A link wrapped over lines is reported at its destination's, after the `](` of an inline link.
+        // An inline link wrapped over lines is reported at its destination's, after its `](`; a reference link, which
+        // has none, at the line its text opens on.
         let at = text[span.clone()].rfind("](").map_or(span.start, |i| span.start + i);
         out.push(Reference { text: written.to_string(), line: line_of(at), target, either_root });
     }

@@ -113,7 +113,7 @@ clippy's in `[workspace.lints.clippy]`, ruff's in `extend-select` and golangci-l
 None of them finds a body of only `pass` or `...`, a `raise NotImplementedError` or a Go `panic("TODO")`, which an
 abstract method or a test double may rightly hold. A print is a leftover only where printing is not what the code is
 for, so the print lints suit a library, with the files that print by design left out (ruff's `per-file-ignores`, an
-`#[allow]` on a module). This repository takes `dbg_macro`, `todo` and `unimplemented`, and `T10`, `T20` and `FIX`,
+`#[allow(clippy::print_stdout, reason = "...")]` on a module). This repository takes `dbg_macro`, `todo` and `unimplemented`, and `T10`, `T20` and `FIX`,
 with `T201` left out for the gate's own Python, scripts that answer it on stdout.
 
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
@@ -1206,11 +1206,12 @@ tree holds under `mutants/`, mutmut's own state and cache of results, is left ou
 and a change cannot mark its mutants killed; a change that adds or edits files there fails the gate, as [the
 gate](#the-gate) says.
 
-This repository's rule sets are ruff's defaults plus bugbear,
-simplifications, pyupgrade, bandit, cyclomatic complexity (`C90`, `max-complexity = 15`; nesting is the
-`cognitive-complexity` check's) and pylint's errors and warnings, with the docstring rules [the gate](#the-gate)
-names; mypy at its default strictness on the Python the gate embeds, in `crates/gate/src`; pymarkdown without the
-line-length and inline-HTML rules. Only lines a change adds count, so what `main` already has does not block.
+This repository's rule sets are ruff's defaults plus bugbear, simplifications, pyupgrade, bandit, cyclomatic complexity
+(`C90`, `max-complexity = 15`; nesting is the `cognitive-complexity` check's) and pylint's errors and warnings, with the
+docstring rules [the gate](#the-gate) names and `T10`, `T20` and `FIX`, which catch what a change leaves unfinished, as
+its leftovers table says; mypy at its default strictness on the Python the gate embeds, in `crates/gate/src`; pymarkdown
+without the line-length and inline-HTML rules. Only lines a change adds count, so what `main` already has does not
+block.
 
 ## The report as a contract
 

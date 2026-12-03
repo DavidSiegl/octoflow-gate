@@ -8,6 +8,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **The advisories check reports an advisory of Go code the module never calls.** osv-scanner's Go call analysis,
+  which leaves such an advisory out, runs on the module's source, and `crates/gate/src/advisories.rs` scans copies of
+  the two sides' lock files alone, so it turns the analysis off for both (`--no-call-analysis=all`) rather than weigh
+  the sides differently. Closes by scanning the working tree's go.mod in place with the analysis on, and the base's in
+  a checkout of the base, which the passes-at-base check makes already (`copies.rs`).
+- **The advisories check does not read a project's `osv-scanner.toml`.** An advisory the project has weighed and
+  ignored there comes back as a finding on every change to that lock file, since the check scans copies outside the
+  tree. Closes by passing the file beside each lock file with `--config`, or by a gate.toml key of ignored ids.
 - **Under `cargo test`, a scratch_directory test deletes the git tests' directories.**
   `a_scratch_directory_is_removed_when_the_gate_stops` in `crates/gate/src/scratch_directory.rs` calls
   `remove_scratch_directories()`, which removes every ScratchDirectory the process holds. `cargo test` runs a crate's

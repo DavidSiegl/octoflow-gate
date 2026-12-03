@@ -9,15 +9,18 @@
 #   cargo-llvm-cov also needs rustup's llvm-tools component, which the agent image provides.
 # - cargo-mutants, with which the gate's surviving-mutants check mutation-tests the Rust a change edits. The tests of
 #   those two checks fail, rather than skip, without them.
+# - osv-scanner, with which the gate's advisories check matches a change's packages against OSV's database. This
+#   repository's gate.toml leaves that check off, but its tests fail, rather than skip, without it.
 #
 # Go's tools are not among them: the agent image provides go, gotestsum, golangci-lint and gremlins on PATH, as it
 # provides rustup's components, and the tests of the gate's Go linter, Go coverage and Go mutants fail, rather than
 # skip, without them.
 #
 # Each is pinned to the sha256 of its linux x86_64 archive as its release publishes it: cargo-nextest's in the .sha256
-# file beside the archive, and cargo-llvm-cov's and cargo-mutants' as the asset's digest on its GitHub release page,
-# as neither publishes a checksums file. The musl builds of cargo-llvm-cov and cargo-nextest are static, so they run
-# whatever C library the agent image has; cargo-mutants releases only a glibc build for linux x86_64.
+# file beside the archive, osv-scanner's, a bare executable rather than an archive, in osv-scanner_SHA256SUMS, and
+# cargo-llvm-cov's and cargo-mutants' as the asset's digest on its GitHub release page, as neither publishes a
+# checksums file. The musl builds of cargo-llvm-cov and cargo-nextest are static, as osv-scanner, built by Go, is, so
+# they run whatever C library the agent image has; cargo-mutants releases only a glibc build for linux x86_64.
 set -eu
 
 [ $# -eq 1 ] || { echo "usage: install-tools.sh <dir>" >&2; exit 2; }
@@ -27,7 +30,8 @@ archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT
 
 # fetch_tool NAME VERSION URL SHA256: download the .tar.gz at URL, check it against SHA256, and extract the executable
-# NAME, at the archive's top level, into $dir, unless $dir/NAME.sha256 says it came from that archive already.
+# NAME, at the archive's top level, into $dir, unless $dir/NAME.sha256 says it came from that archive already. A URL
+# that does not end in .tar.gz is the executable itself, which goes into $dir as NAME.
 fetch_tool() {
     if [ -x "$dir/$1" ] && [ "$(cat "$dir/$1.sha256" 2>/dev/null)" = "$4" ]; then
         return 0
@@ -37,7 +41,10 @@ fetch_tool() {
         echo "install-tools.sh: the $1 $2 archive does not match its pinned sha256" >&2
         exit 1
     }
-    tar -xzf "$archive" -C "$dir" "$1"
+    case $3 in
+        *.tar.gz) tar -xzf "$archive" -C "$dir" "$1" ;;
+        *) install -m 755 "$archive" "$dir/$1" ;;
+    esac
     echo "$4" > "$dir/$1.sha256"
 }
 
@@ -60,3 +67,9 @@ fetch_tool cargo-mutants "$version" \
     "https://github.com/sourcefrog/cargo-mutants/releases/download/v$version/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz" \
     dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e
 "$dir/cargo-mutants" mutants --version
+
+version=2.7.1
+fetch_tool osv-scanner "$version" \
+    "https://github.com/google/osv-scanner/releases/download/v$version/osv-scanner_linux_amd64" \
+    fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+"$dir/osv-scanner" --version

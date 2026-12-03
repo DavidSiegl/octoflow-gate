@@ -129,6 +129,7 @@ committed by accident. Deleting such files is no fault.
 | `surviving-mutants` | no | changes to the functions the change edits that no test notices |
 | `passes-at-base` | no | tests the change adds or edits that pass without the rest of the change |
 | `vague-names` | no | names the change binds that fit anything, such as `data` or `raw_info` |
+| `advisories` | no, and off unless the settings turn it on | known vulnerabilities the change brings in with the packages of its lock files ([advisories](#advisories)) |
 
 **Test integrity** compares each test file the change touches, outside `mutants/` as above, with its base, so a
 change cannot weaken its tests unseen. Each of these is a finding:
@@ -956,7 +957,36 @@ as one list, issues first, at most 50 in all, then a count:
   its build; the tree's own crates and projects, whose version a release raises, do not. A version fetched from git
   or a URL is followed by its source, so a swap of source at one version, as to a fork, shows as a move; a swap from
   one registry to another does not. A lock file whose packages keep their versions is not listed, and one whose
-  packages could not be listed, as one that does not parse or is a symlink on either side, is named with why.
+  packages could not be listed, as one that does not parse or is a symlink on either side, is named with why. A rename
+  from one of those names to another, as from `Cargo.lock` to `uv.lock`, is listed as the one deleted and the other
+  added.
+
+### Advisories
+
+When [the settings](#the-gates-settings) name an `advisories.database`, the `advisories` check matches the packages of
+every `Cargo.lock`, `uv.lock` and `go.mod` the change edits, adds or deletes, on both sides, against
+[OSV](https://osv.dev)'s database of known vulnerabilities, with [osv-scanner](https://google.github.io/osv-scanner/)
+from `PATH` (`crates/gate/src/advisories.rs`). It is off by default, since a database that is up to date comes over the
+network. An advisory the change brings in is a finding to weigh, on the lock file, with no line: one that affects a
+version of a package the working tree's file locks and no version of that package the base's file locks. So a move
+into a version that its old version's advisory still affects brings in nothing, and neither does a package the change
+leaves alone. Advisories are compared by every id and alias osv-scanner groups them under, so a flaw known as a CVE at
+the base and as a GHSA in the working tree is the same one. The finding's rule is `advisories` and the id osv-scanner
+names the advisory by, and its message names the package, the version, the record's summary and the advisory's other
+ids.
+
+`database = "download"` has osv-scanner bring its copy of OSV's database for each ecosystem it meets up to date before
+it matches (`--offline-vulnerabilities --download-offline-databases`): it downloads the database whole, so OSV learns
+nothing of the project's packages. `database = "local"` matches against the copy osv-scanner already holds, without
+the network (`--offline`), for a CI that keeps one: osv-scanner looks for it in `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`,
+else in the user's cache directory, at `osv-scalibr/<ecosystem>/all.zip` below it, the ecosystems being `crates.io`,
+`PyPI` and `Go`. osv-scanner missing, failing, as it does for an ecosystem it has no database of, or printing a report
+the gate cannot read is a failed condition.
+
+The check matches the versions the files lock, not the code that calls them: osv-scanner's call analysis, which for Go
+leaves out an advisory of a function the module never calls, is off, as it needs the module's source and the base's
+side has only its lock file. It reads the files as copies, so an `osv-scanner.toml` beside one, which would ignore an
+advisory, is not read; the reviewer weighs the finding instead.
 
 ### Rust tests and coverage
 
@@ -1127,6 +1157,7 @@ trailing `/**` for all below.
 | `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy` or `golangci-lint`; `[]` runs it on none. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |
 | `budgets.base-run` | 120 | seconds, as `--base-run-budget`, which replaces it |
+| `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |
 | `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level). The gate runs them, as [running the tests](#running-the-tests) says |
 
 The linters' rules stay in their own files, as below. A CI that passes `main`'s `gate.toml` with `--config`, with

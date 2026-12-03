@@ -5,13 +5,14 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
+use crate::advisories::advisories;
 use crate::change::{Change, MUTMUT_STATE};
 use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_paths};
 use crate::coverage::new_coverage;
 use crate::diff::ChangedLines;
 use crate::flaky_tests::flaky_tests;
 use crate::linters::{JudgedFiles, Linter, LINTERS};
-use crate::lock_edits::lock_edits;
+use crate::lock_edits::{lock_edits, lock_files};
 use crate::never_ran::never_ran;
 use crate::surviving_mutants::surviving_mutants;
 use crate::parser_checks::{dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests};
@@ -59,10 +60,11 @@ pub struct Given {
 /// nothing readable; when a file a linter reads and the change adds lines to holds a line end git does not count
 /// (suppressions::stray_line_ends); when a check beside the linters ([`judge_checks`]) has a finding of severity
 /// "error", each of which is listed beside the linters' while the others are listed to weigh; when a test fails, or a
-/// test command's tests could not be judged; or when the coverage reports put new code below the minimum
-/// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's
-/// ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the
-/// linters. Suppressions the change added are listed, not counted against it.
+/// test command's tests could not be judged; when the settings turn the advisories check on and it could not run
+/// (advisories::advisories), the advisories it finds being listed to weigh after the other checks'; or when the
+/// coverage reports put new code below the minimum (coverage::NewCoverage::condition), new code being the lines the
+/// change added but Rust test code's ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run
+/// before the linters. Suppressions the change added are listed, not counted against it.
 ///
 /// Errs when it cannot judge: `cwd` is not in a git work tree, `base` names no commit, the settings cannot be read
 /// or the rules are no file, a test or coverage report cannot be read, a report a test command names cannot be
@@ -118,7 +120,11 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let sources = Sources::read(&change)?;
     // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
     let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
-    let to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues)?;
+    let mut to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues)?;
+    let locks = lock_files(&change)?;
+    let (found, problems) = advisories(&locks, change.settings.advisories);
+    to_weigh.extend(found);
+    conditions.extend(problems);
 
     let failing = tests.failing();
     conditions.extend(tests.problems);
@@ -144,7 +150,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         suppressions: added_suppressions(&root, changed)?,
         edited_config: edited_config(&touched, &change.settings),
         tool_config: tool_config(&root, &touched, cargo_home_in(&root, &tool_env()).as_deref()),
-        lock_edits: lock_edits(&change)?,
+        lock_edits: lock_edits(&locks),
         rules_from,
         settings_from,
         config_notes: change.settings.build_config.clone(),

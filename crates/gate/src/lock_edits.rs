@@ -1,5 +1,5 @@
-//! The packages a change adds to the lock files it edits, removes from them or moves to another version, which the
-//! quality file lists under its build configuration for the reviewer.
+//! The lock files a change edits, side by side, and the packages it adds to them, removes from them or moves to another
+//! version, which the quality file lists under its build configuration for the reviewer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -12,10 +12,23 @@ use crate::sources::{regular_file, regular_files_at_base};
 use crate::text;
 use crate::Unjudged;
 
+/// A lock file the change edits, adds or deletes, with each side as the change has it: one of [`LOCK_FILES`] by name
+/// on every side it has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockFile {
+    /// The file, from the tree's top: its path in the working tree, or at the base for one the change deletes.
+    pub path: OsString,
+    /// Each side's bytes: None where the change adds the file (`base`) or deletes it (`head`); Err with why, a
+    /// sentence fragment such as "is not a regular file at the base", where that side is no regular file, as a
+    /// symlink, which is not read as a lock file with no packages.
+    pub base: Result<Option<Vec<u8>>, String>,
+    pub head: Result<Option<Vec<u8>>, String>,
+}
+
 /// One lock file the change edits, adds or deletes, and what that does to the packages it locks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockEdit {
-    /// The file, from the tree's top: its path in the working tree, or at the base for one the change deletes.
+    /// As [`LockFile::path`].
     pub path: OsString,
     /// Each package the file locks a version of on one side only, by name; Err with why, a sentence fragment, when
     /// a side could not be read as such a file.
@@ -40,19 +53,21 @@ const LOCK_FILES: [&str; 3] = ["Cargo.lock", "uv.lock", "go.mod"];
 /// several.
 type Locked = BTreeMap<String, BTreeSet<String>>;
 
-/// Each file of `change` named as one of [`LOCK_FILES`] on a side, in the change's order, with the packages that
-/// side's edit adds, removes or moves to another version: only those fetched from outside the tree (from a registry,
-/// git or a URL), not the tree's own crates and projects, and in go.mod every module it requires. A file whose
-/// packages differ in no version, as one whose checksums or the tree's own crates alone change, is left out. Errs
-/// when git cannot show the base's side or the working tree's side cannot be read.
-pub fn lock_edits(change: &Change) -> Result<Vec<LockEdit>, Unjudged> {
+/// Each file of `change` named as one of [`LOCK_FILES`] on a side, in the change's order, with both its sides. A
+/// rename from one of those names to another, as from `Cargo.lock` to `uv.lock`, is two files, the first deleted and
+/// the second added. Errs when git cannot show the base's side or the working tree's side cannot be read.
+pub fn lock_files(change: &Change) -> Result<Vec<LockFile>, Unjudged> {
     let named = |path: &Option<OsString>| path.clone().filter(|p| lock_file_name(p).is_some());
-    let sides: Vec<(Option<OsString>, Option<OsString>)> = change
-        .files
-        .iter()
-        .map(|f| (named(&f.before), named(&f.after)))
-        .filter(|s| s != &(None, None))
-        .collect();
+    let mut sides: Vec<(Option<OsString>, Option<OsString>)> = vec![];
+    for f in &change.files {
+        match (named(&f.before), named(&f.after)) {
+            (None, None) => {}
+            (Some(before), Some(after)) if lock_file_name(&before) != lock_file_name(&after) => {
+                sides.extend([(Some(before), None), (None, Some(after))]);
+            }
+            pair => sides.push(pair),
+        }
+    }
     let base_paths: Vec<OsString> = sides
         .iter()
         .filter_map(|(before, _)| before.clone())
@@ -60,8 +75,6 @@ pub fn lock_edits(change: &Change) -> Result<Vec<LockEdit>, Unjudged> {
     let at_base = regular_files_at_base(change, &base_paths)?;
     let mut out = vec![];
     for (before, after) in sides {
-        // Each side's bytes: None where the change adds or deletes the file, Err with why where that side is no
-        // regular file, as a symlink, which is not read as a lock file with no packages.
         let head = match &after {
             None => Ok(None),
             Some(path) if regular_file(&change.root.join(path)) => {
@@ -83,25 +96,38 @@ pub fn lock_edits(change: &Change) -> Result<Vec<LockEdit>, Unjudged> {
                 .map(|bytes| Some(bytes.clone()))
                 .ok_or_else(|| "is not a regular file at the base".to_string()),
         };
-        let side_locked = |path: &Option<OsString>,
-                           bytes: Result<Option<Vec<u8>>, String>,
-                           at: &str| match (path, bytes?) {
-            (Some(path), Some(bytes)) => {
-                locked(lock_file_name(path).unwrap_or_default(), &bytes, at)
-            }
-            _ => Ok(Locked::new()),
+        out.push(LockFile {
+            path: after.or(before).unwrap_or_default(),
+            base,
+            head,
+        });
+    }
+    Ok(out)
+}
+
+/// Each of `files` with the packages its edit adds, removes or moves to another version, in their order: only those
+/// fetched from outside the tree (from a registry, git or a URL), not the tree's own crates and projects, and in
+/// go.mod every module it requires. A file whose packages differ in no version, as one whose checksums or the tree's
+/// own crates alone change, is left out.
+pub fn lock_edits(files: &[LockFile]) -> Vec<LockEdit> {
+    let mut out = vec![];
+    for file in files {
+        let name = lock_file_name(&file.path).unwrap_or_default();
+        let side_locked = |bytes: &Result<Option<Vec<u8>>, String>, at: &str| match bytes.clone()? {
+            Some(bytes) => locked(name, &bytes, at),
+            None => Ok(Locked::new()),
         };
-        let packages = side_locked(&before, base, " at the base")
-            .and_then(|base| Ok(package_edits(&base, &side_locked(&after, head, "")?)));
+        let packages = side_locked(&file.base, " at the base")
+            .and_then(|base| Ok(package_edits(&base, &side_locked(&file.head, "")?)));
         if packages.as_ref().is_ok_and(Vec::is_empty) {
             continue;
         }
         out.push(LockEdit {
-            path: after.or(before).unwrap_or_default(),
+            path: file.path.clone(),
             packages,
         });
     }
-    Ok(out)
+    out
 }
 
 /// The name of [`LOCK_FILES`] `path` has, if any.

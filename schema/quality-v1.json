@@ -120,7 +120,7 @@
                   "items": {"type": "string"}
                 },
                 "head": {
-                  "description": "The versions the working tree locks and the base does not; empty for a package the change removes.",
+                  "description": "The versions the working tree locks and the base does not, one fetched from git or a URL followed by its source in parentheses; empty for a package the change removes.",
                   "type": "array",
                   "items": {"type": "string"}
                 }

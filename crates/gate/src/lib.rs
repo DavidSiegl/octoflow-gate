@@ -6,6 +6,7 @@
 //! under tests/ use; every module is private. The library is not published: a release's contract is the binary's
 //! (docs/quality-gate.md, "The report as a contract").
 
+mod advisories;
 mod change;
 mod changed_tests;
 mod clippy;

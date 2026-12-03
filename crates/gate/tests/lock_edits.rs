@@ -232,3 +232,21 @@ fn a_lock_file_made_a_symlink_is_not_read_as_one_with_no_packages() {
           working tree."]
     );
 }
+
+#[test]
+fn a_lock_file_renamed_to_another_kind_is_one_deleted_and_one_added() {
+    let lock = cargo_lock(&[("serde", "1.0.1", true)]);
+    let repo = Repo::with(&[NO_PYTHON_LINTERS, ("Cargo.lock", lock.as_bytes())]);
+    // The same bytes, so that git takes the pair for a move.
+    repo.git(&["mv", "Cargo.lock", "uv.lock"]);
+
+    let (items, _) = lock_items(&repo);
+    let texts: Vec<&str> = items.iter().map(|(_, text, _)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "The change to `Cargo.lock` removes `serde` 1.0.1.",
+            "The change to `uv.lock` adds `serde` 1.0.1."
+        ]
+    );
+}

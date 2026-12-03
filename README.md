@@ -38,6 +38,8 @@ against it.
   of these but the import cycles, which Go's compiler refuses itself; Rust gets all but the reruns for flakiness.
 - **What to read**: the suppressions it added, the build configuration it edited, and the packages it adds, removes
   or moves to another version in its lock files.
+- **Advisories**, when `gate.toml` turns them on: the known vulnerabilities, from OSV's database, that the change
+  brings in with the package versions of its `Cargo.lock`, `uv.lock` or `go.mod`, as findings to weigh.
 
 [docs/quality-gate.md](docs/quality-gate.md) says what each of these judges and why.
 
@@ -111,7 +113,8 @@ project's Python, which `gate.toml`'s `python` or `--python` names, `python3` wi
 run cargo-nextest and cargo-mutants, and the flaky-tests, passes-at-base and surviving-mutants checks of a change to Go
 run go test and gremlins. golangci-lint, and the go tool it and gremlins run, come from `PATH` for a project that tracks
 Go files; a Go project runs its tests with gotestsum
-([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)).
+([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)). osv-scanner comes from `PATH` for a project whose
+`gate.toml` turns [advisories](docs/quality-gate.md#advisories) on.
 
 A linter that is missing is a failed condition naming it, and for clippy that is a `cargo clippy --version` that
 fails, as it does where rustup's `clippy` component is not installed; a check that cannot run is one of its own
@@ -123,11 +126,12 @@ change](docs/quality-gate.md#whose-rules-judge-a-change) says.
 
 Which files are tests, which go with them, which hold expected output, which the complexity check leaves alone, which
 take part in no dependency cycle, which duplicated-blocks leaves alone and the shortest block it reports, which further
-files are build configuration, which files each linter reads, the checks' time budgets and the commands that run the
-tests: a `gate.toml` at the project's top level says each, or the file `--config` names. Every key has a default, so a
-project without one is judged as the gate always judged: expected output, for one, is a file under a `golden` directory
-inside `tests`, or a `.golden` file under `testdata`, as Go keeps it; [the gate's
-settings](docs/quality-gate.md#the-gates-settings) lists them. An unknown key or a value of the wrong kind exits 2.
+files are build configuration, which files each linter reads, the checks' time budgets, the commands that run the
+tests and where advisories come from, if at all: a `gate.toml` at the project's top level says each, or the file
+`--config` names. Every key has a default, so a project without one is judged as the gate always judged: expected
+output, for one, is a file under a `golden` directory inside `tests`, or a `.golden` file under `testdata`, as Go keeps
+it; [the gate's settings](docs/quality-gate.md#the-gates-settings) lists them. An unknown key or a value of the wrong
+kind exits 2.
 
 octoflow's, for example:
 

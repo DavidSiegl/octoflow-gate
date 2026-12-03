@@ -83,15 +83,14 @@ pub fn lock_edits(change: &Change) -> Result<Vec<LockEdit>, Unjudged> {
                 .map(|bytes| Some(bytes.clone()))
                 .ok_or_else(|| "is not a regular file at the base".to_string()),
         };
-        let side_locked =
-            |path: &Option<OsString>, bytes: Result<Option<Vec<u8>>, String>, at: &str| match (
-                path, bytes?,
-            ) {
-                (Some(path), Some(bytes)) => {
-                    locked(lock_file_name(path).unwrap_or_default(), &bytes, at)
-                }
-                _ => Ok(Locked::new()),
-            };
+        let side_locked = |path: &Option<OsString>,
+                           bytes: Result<Option<Vec<u8>>, String>,
+                           at: &str| match (path, bytes?) {
+            (Some(path), Some(bytes)) => {
+                locked(lock_file_name(path).unwrap_or_default(), &bytes, at)
+            }
+            _ => Ok(Locked::new()),
+        };
         let packages = side_locked(&before, base, " at the base")
             .and_then(|base| Ok(package_edits(&base, &side_locked(&after, head, "")?)));
         if packages.as_ref().is_ok_and(Vec::is_empty) {
@@ -169,32 +168,40 @@ fn go_requires(go_mod: &[u8]) -> Locked {
     let mut out = Locked::new();
     let mut in_block = false;
     for line in String::from_utf8_lossy(go_mod).lines() {
-        let mut rest = line.split("//").next().unwrap_or_default().trim();
-        // go's lexer ends the keyword at `(` as at a space, so `require(` opens a block too, and a block may close
-        // on the line that opens it.
-        if !in_block {
-            match rest.strip_prefix("require") {
-                Some(after) if after.starts_with([' ', '\t', '(']) => rest = after.trim_start(),
-                _ => continue,
-            }
-            if let Some(after) = rest.strip_prefix('(') {
-                in_block = true;
-                rest = after;
-            }
-        }
-        if in_block {
-            if let Some(i) = rest.find(')') {
+        let line = line.split("//").next().unwrap_or_default().trim();
+        let rest = if in_block {
+            line
+        } else {
+            let Some(body) = require_body(line) else {
+                continue;
+            };
+            in_block = body.starts_with('(');
+            body.trim_start_matches('(')
+        };
+        // A block may close on the line that opens it.
+        let entry = match rest.split_once(')') {
+            Some((entry, _)) if in_block => {
                 in_block = false;
-                rest = &rest[..i];
+                entry
             }
-        }
-        if let [module, version] = rest.split_whitespace().collect::<Vec<_>>()[..] {
+            _ => rest,
+        };
+        if let [module, version] = entry.split_whitespace().collect::<Vec<_>>()[..] {
             out.entry(module.trim_matches('"').into())
                 .or_default()
                 .insert(version.into());
         }
     }
     out
+}
+
+/// What follows the keyword of `line`, a go.mod line with its comment cut, when it is a `require` directive: one
+/// entry, or a block's `(` and what follows it. go's lexer ends the keyword at `(` as at a space, so `require(`
+/// opens a block too. None for any other line.
+fn require_body(line: &str) -> Option<&str> {
+    let body = line.strip_prefix("require")?;
+    body.starts_with([' ', '\t', '('])
+        .then(|| body.trim_start())
 }
 
 /// Each package `base` and `head` lock at different versions, by name, with the versions only one of them locks.

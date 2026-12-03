@@ -120,17 +120,22 @@ apply whatever files `[linters]` narrows gitleaks to, but a file the `.gitleaks.
 from the copy, so narrowed globs must take it in. A run that exits with any status but 0, or prints no JSON report, is a
 failed condition quoting what it said.
 
-rustfmt, ruff-format and gofmt are formatters: each is asked what it would rewrite (`rustfmt --check`, `ruff format
---check --diff`, `gofmt -d`), and each hunk of that rewrite is one `error` named by the formatter, as `rustfmt: would
-reformat lines 3 to 5`. The finding lies at the first of the hunk's lines that the change added, so that a rewrite
-reaching an added line fails the gate, and at the hunk's first line otherwise, where it is only counted; a line it
-would insert counts the two either side of it. rustfmt runs once per edition, each file with its package's (the
-nearest `Cargo.toml` above it with a `[package]`, inheriting `[workspace.package]`'s; 2015, Cargo's default, without
-one), as `cargo fmt` runs it, and takes its rules from the `rustfmt.toml` or `.rustfmt.toml` nearest the file, which
-it may find above the tree too; an edit to one in the tree is noted under build configuration. ruff's formatter takes
-the `pyproject.toml` whose rules decide, as ruff's linter does. A file the formatter cannot read, as one that does not
-parse, is a failed condition quoting what it said: a project that tracks such a file on purpose, as a test fixture,
-leaves it out of the formatter's files in its settings.
+rustfmt, ruff-format and gofmt are formatters, run because a line no formatter has seen is noise in every later diff of
+its file, once a formatter is run over it. Each is asked what it would rewrite (`rustfmt --check`, `ruff format --check
+--diff`, `gofmt -d`), and each hunk of that rewrite is one `error` named by the formatter, as `rustfmt: would reformat
+lines 3 to 5`. The finding lies at the first of the hunk's lines that the change added, so that a rewrite reaching an
+added line fails the gate, and at the hunk's first line otherwise, where it is only counted; a line it would insert
+counts the two either side of it. rustfmt runs as `cargo fmt` would: each file with its package's edition (the nearest
+`Cargo.toml` above it with a `[package]`, inheriting `[workspace.package]`'s; 2015, Cargo's default, without one or when
+the nearest cannot be read), and with the `.rustfmt.toml` or `rustfmt.toml` nearest it within the tree, passed as
+`--config-path`, else `/dev/null`, so that a configuration above the tree or the user's own under `~/.config/rustfmt`,
+which no change shows, cannot change the findings; an edit to one in the tree is noted under build configuration. ruff's
+formatter takes the `pyproject.toml` whose rules decide, as ruff's linter does. gofmt leaves out what the go tool leaves
+out of a module's packages: a file under a `testdata` or `vendor` directory, or one whose name starts with `.` or `_`,
+where a project keeps Go that need not parse. A file the formatter cannot read, as one that does not parse, is a failed
+condition quoting what it said, and so is a run that says it would rewrite something and prints nothing the gate can
+read; a project that tracks a file that does not parse on purpose leaves it out of the formatter's files in its
+settings. A warning, as rustfmt's for an option of its configuration only nightly takes, is not one.
 
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
 `dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there, ruff's formatter with ruff;
@@ -902,8 +907,8 @@ code, the suppressions the change adds, and the build configuration it edits. Is
 as one list, issues first, at most 50 in all, then a count:
 
 - **Suppressions added** (`# noqa`, `# type: ignore`, `# shellcheck disable`, `<!-- pyml disable`, `# pragma: no cover`,
-  `# pragma: no branch`, `# pragma: no mutate`, ruff's formatter's `# fmt: off` and `# fmt: skip`, and Rust's
-  `#[allow(`, `#[expect(` and `#[rustfmt::skip]`) are listed, not failed, so the reviewer weighs each one. A
+  `# pragma: no branch`, `# pragma: no mutate`, ruff's formatter's `# fmt: off`, `# fmt: skip` and `# yapf: disable`,
+  and Rust's `#[allow(`, `#[expect(` and `#[rustfmt::skip]`) are listed, not failed, so the reviewer weighs each one. A
   `# pragma: no cover` or `no branch` is listed because it takes lines or branches out of the coverage condition, a
   `# pragma: no mutate` because it takes them out of the surviving-mutants check, and a formatter's skip because it
   takes them out of the formatter's. Each counts only in the syntax of the files that what it silences reads: in a

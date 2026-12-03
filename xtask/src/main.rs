@@ -14,8 +14,8 @@
 //!   report, and write a quality.json that the release's schema/quality-v1.json accepts.
 //!
 //! It exits 0 when all hold, saying so; 1, naming the first that does not on standard error, otherwise; and 2 when
-//! the arguments are bad. It needs tar, git, sh, gitleaks, and cargo with clippy on PATH: without clippy or gitleaks
-//! the gate raises a condition for it, which fails the check.
+//! the arguments are bad. It needs tar, git, sh, gitleaks, and cargo with clippy and rustfmt on PATH: without clippy,
+//! rustfmt or gitleaks the gate raises a condition for it, which fails the check.
 
 use std::ffi::OsStr;
 use std::path::Path;

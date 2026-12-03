@@ -39,9 +39,9 @@
 # every program run from a file written there ("Drop and execute new binary in container").
 #
 # cargo-llvm-cov, cargo-nextest, cargo-mutants and gitleaks are taken from PATH when all four
-# are there, else downloaded by ci/install-tools.sh into .tools/bin, pinned; rustup's clippy and
-# llvm-tools components must be installed, since a build cannot add to the agent's rustup
-# home, which is root's. uv installs the Python tools pyproject.toml lists, the linters the
+# are there, else downloaded by ci/install-tools.sh into .tools/bin, pinned; rustup's clippy,
+# llvm-tools and rustfmt components must be installed, since a build cannot add to the agent's
+# rustup home, which is root's; rustfmt is the formatter the tests and the smoke check run. uv installs the Python tools pyproject.toml lists, the linters the
 # gate runs and what its tests run them and pytest with, and the gate runs among them.
 set -euo pipefail
 # Any failure before the gate runs is "could not judge", whatever the command's status.
@@ -157,7 +157,7 @@ if ! (cd "$empty" && "$next_gate" "${next_gate_args[@]}" >/dev/null); then
 fi
 
 installed=$(rustup component list --installed)
-for component in clippy llvm-tools; do
+for component in clippy llvm-tools rustfmt; do
 	if ! grep -q "^$component-" <<<"$installed"; then
 		echo "gate: rustup's $component component is not installed; the agent image must add it" >&2
 		exit 2

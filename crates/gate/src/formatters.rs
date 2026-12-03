@@ -3,9 +3,10 @@
 //! rewrite are one finding per hunk of its rewrite, so that a line the change added fails the gate where the
 //! formatter would change it, and an older one is only counted.
 //!
-//! rustfmt takes its rules from the `rustfmt.toml` or `.rustfmt.toml` nearest the file, as `cargo fmt` runs it, and
-//! the edition from the file's package; ruff's formatter from the pyproject.toml whose rules decide, as ruff's linter;
-//! gofmt has none.
+//! rustfmt takes its rules from the `.rustfmt.toml` or `rustfmt.toml` nearest the file within the tree, and the edition
+//! from the file's package, as `cargo fmt` would, but never a configuration outside the tree, as the user's own in
+//! `~/.config/rustfmt`, which no change shows; ruff's formatter from the pyproject.toml whose rules decide, as ruff's
+//! linter; gofmt has none, and reads no file the go tool leaves out of a module's packages.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -26,8 +27,9 @@ pub enum Formatter {
     Gofmt,
 }
 
-/// One rewrite a formatter would make: a hunk of its diff, in the file at `path` as the formatter printed it.
+/// One rewrite a formatter would make: a hunk of its diff.
 struct Hunk {
+    /// The file, as the formatter printed it: absolute from rustfmt, as it was given from ruff and gofmt.
     path: Vec<u8>,
     /// From 1: the lines of the working tree's file the hunk would rewrite or remove, and the two either side of a
     /// line it would insert.
@@ -38,9 +40,10 @@ struct Hunk {
 /// level is `root`, and the failed conditions it caused, as linters::Linter::run says. Each hunk of what it would
 /// rewrite in one of `files` is one `error` named `name`, at the first of the hunk's lines that `changed`, the lines
 /// the change added, holds, else at the hunk's first line, so that the finding is only counted. `rules` is the
-/// pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its defaults. A formatter that is
-/// missing, does not finish, or says it could not read a file, as one that does not parse, is a failed condition
-/// quoting what it said.
+/// pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its defaults. gofmt leaves out a file
+/// in a `testdata` or `vendor` directory, or one whose name starts with `.` or `_`, as the go tool does. A formatter
+/// that is missing, does not finish, says it could not read a file, as one that does not parse, or says it would
+/// rewrite something and prints nothing the gate can read, is a failed condition quoting what it said.
 pub fn run(
     formatter: Formatter,
     name: &str,
@@ -50,8 +53,9 @@ pub fn run(
     judged: &JudgedFiles,
     changed: &ChangedLines,
 ) -> (Vec<Finding>, Vec<String>) {
+    let read: Vec<OsString> = files.iter().filter(|f| formatter.reads(Path::new(f))).cloned().collect();
     let mut found = vec![];
-    for argv in formatter.commands(root, rules, files) {
+    for argv in formatter.commands(root, rules, &read) {
         let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
         let done = match tool_process(name, &argv, root) {
             Ok(done) => done,
@@ -64,9 +68,13 @@ pub fn run(
             Formatter::Rustfmt => rustfmt_hunks(&done.stdout),
             Formatter::RuffFormat | Formatter::Gofmt => unified_hunks(&done.stdout),
         };
+        if done.status == 1 && hunks.is_empty() {
+            let said = done.said();
+            return (vec![], vec![format!("`{name}` would reformat, but printed nothing the gate could read: {said}")]);
+        }
         for hunk in hunks {
             // rustfmt also reads the modules a file declares, which need not be among `files`.
-            let Some(path) = judged.name_of(&hunk.path, root).filter(|p| files.contains(p)) else { continue };
+            let Some(path) = judged.name_of(&hunk.path, root).filter(|p| read.contains(p)) else { continue };
             found.push(finding(name, path, &hunk.lines, changed));
         }
     }
@@ -96,8 +104,20 @@ fn finding(name: &str, path: OsString, lines: &BTreeSet<u32>, changed: &ChangedL
 }
 
 impl Formatter {
+    /// Whether the formatter reads the file at `path`, from the tree's top: gofmt not one the go tool leaves out of a
+    /// module's packages, in a `testdata` or `vendor` directory or one whose name starts with `.` or `_`
+    /// (https://pkg.go.dev/cmd/go#hdr-Package_lists_and_patterns), where a project keeps Go that need not parse.
+    fn reads(self, path: &Path) -> bool {
+        let left_out = |dir: &std::path::Component| {
+            let name = dir.as_os_str().as_encoded_bytes();
+            name == b"testdata" || name == b"vendor" || name.starts_with(b".") || name.starts_with(b"_")
+        };
+        let dirs = path.parent().map(|p| p.components().collect::<Vec<_>>()).unwrap_or_default();
+        !matches!(self, Formatter::Gofmt) || !dirs.iter().any(left_out)
+    }
+
     /// The command lines that ask the formatter what it would rewrite in `files`, run in `root`: rustfmt once for
-    /// each edition among the files' packages ([`edition`]), the others once.
+    /// each pair of edition ([`edition`]) and configuration ([`rustfmt_config`]) among the files, the others once.
     fn commands(self, root: &Path, rules: Option<&Path>, files: &[OsString]) -> Vec<Vec<OsString>> {
         let argv = |words: Vec<OsString>, files: &[&OsString]| -> Vec<OsString> {
             words.into_iter().chain(files.iter().map(|f| (*f).clone())).collect()
@@ -106,12 +126,17 @@ impl Formatter {
         let all: Vec<&OsString> = files.iter().collect();
         match self {
             Formatter::Rustfmt => {
-                let mut by_edition: BTreeMap<String, Vec<&OsString>> = BTreeMap::new();
+                let mut by_settings: BTreeMap<(String, OsString), Vec<&OsString>> = BTreeMap::new();
                 for f in files {
-                    by_edition.entry(edition(root, Path::new(f))).or_default().push(f);
+                    let settings = (edition(root, Path::new(f)), rustfmt_config(root, Path::new(f)));
+                    by_settings.entry(settings).or_default().push(f);
                 }
-                let check = |e: &str| words(&["rustfmt", "--check", "--color", "never", "--edition", e]);
-                by_edition.iter().map(|(e, fs)| argv(check(e), fs)).collect()
+                let check = |(edition, config): &(String, OsString)| {
+                    let mut check = words(&["rustfmt", "--check", "--color", "never", "--edition", edition]);
+                    check.extend([OsString::from("--config-path"), config.clone()]);
+                    check
+                };
+                by_settings.iter().map(|(settings, fs)| argv(check(settings), fs)).collect()
             }
             Formatter::RuffFormat => {
                 let mut check = words(&["ruff", "format", "--check", "--diff", "--no-cache"]);
@@ -126,29 +151,56 @@ impl Formatter {
     }
 
     /// Whether a run that exited with `exit_status`, having written `stderr`, failed rather than said what it would
-    /// rewrite. Each exits 1 when it would rewrite something; ruff's formatter exits 2 when it fails, and writes a
-    /// count of the files it would rewrite to standard error, where rustfmt and gofmt write only why they failed.
+    /// rewrite. Each exits 1 when it would rewrite something. ruff's formatter exits 2 when it fails, and writes a
+    /// count of the files it would rewrite to standard error; rustfmt also exits 1 when it fails, and writes an
+    /// `error` there then, beside warnings, as for an option of its configuration only nightly takes; gofmt writes
+    /// there only why it failed.
     fn failed(self, exit_status: i32, stderr: &[u8]) -> bool {
+        let stderr = String::from_utf8_lossy(stderr);
         let found_or_none = matches!(exit_status, 0 | 1);
         match self {
             Formatter::RuffFormat => !found_or_none,
-            Formatter::Rustfmt | Formatter::Gofmt => {
-                !found_or_none || !crate::text::py_strip(&String::from_utf8_lossy(stderr)).is_empty()
+            Formatter::Rustfmt => {
+                !found_or_none || stderr.lines().any(|l| l.trim_start().to_ascii_lowercase().starts_with("error"))
             }
+            Formatter::Gofmt => !found_or_none || !crate::text::py_strip(&stderr).is_empty(),
         }
     }
 }
 
+/// The configuration rustfmt takes for the Rust file at `file`, a path relative to `root`: the `.rustfmt.toml` or
+/// `rustfmt.toml` nearest above it within the tree, as rustfmt looks for one, the first where a directory holds both;
+/// `/dev/null`, none at all, when the tree holds neither there, so that one outside the tree is not read.
+fn rustfmt_config(root: &Path, file: &Path) -> OsString {
+    let in_tree = file.ancestors().skip(1).find_map(|dir| {
+        [".rustfmt.toml", "rustfmt.toml"].iter().map(|name| root.join(dir).join(name)).find(|path| path.is_file())
+    });
+    in_tree.map_or_else(|| "/dev/null".into(), |path| path.into_os_string())
+}
+
 /// The edition of the Rust file at `file`, a path relative to `root`: that of the package of the nearest Cargo.toml
 /// above it within the tree that has a `[package]` table, read from its workspace's `[workspace.package]` when it says
-/// `edition.workspace = true`; "2015", Cargo's own default, when there is none, or a manifest cannot be read, which
-/// clippy then reports.
+/// `edition.workspace = true`; "2015", Cargo's own default, when there is none, or when the nearest Cargo.toml cannot
+/// be read, which clippy then reports.
 fn edition(root: &Path, file: &Path) -> String {
-    let read = |dir: &Path| -> Option<toml::Table> {
-        std::fs::read_to_string(root.join(dir).join("Cargo.toml")).ok()?.parse().ok()
+    // None for a directory without a Cargo.toml, Some(None) for one whose Cargo.toml cannot be read.
+    let manifest = |dir: &Path| -> Option<Option<toml::Table>> {
+        let path = root.join(dir).join("Cargo.toml");
+        path.is_file().then(|| std::fs::read_to_string(path).ok()?.parse().ok())
     };
-    let mut dirs = file.ancestors().skip(1);
-    let package = dirs.by_ref().find_map(|d| read(d).filter(|m| m.contains_key("package")).map(|m| (d, m)));
+    let read = |dir: &Path| manifest(dir).flatten();
+    let mut package = None;
+    for dir in file.ancestors().skip(1) {
+        match manifest(dir) {
+            None => continue,
+            Some(None) => return "2015".into(),
+            Some(Some(m)) if m.contains_key("package") => {
+                package = Some((dir, m));
+                break;
+            }
+            Some(Some(_)) => continue,
+        }
+    }
     let Some((dir, manifest)) = package else { return "2015".into() };
     let edition = &manifest["package"].get("edition");
     if let Some(toml::Value::String(e)) = edition {
@@ -263,6 +315,7 @@ struct Walk {
     next: u32,
     /// True when the hunk's last line removed one: a `+` line after it replaces what was removed.
     replacing: bool,
+    /// From 1: the old file's lines found rewritten so far.
     lines: BTreeSet<u32>,
 }
 
@@ -346,5 +399,43 @@ mod tests {
         assert_eq!(edition(&root, Path::new("a/src/lib.rs")), "2021");
         assert_eq!(edition(&root, Path::new("b/src/deep/m.rs")), "2024");
         assert_eq!(edition(&root, Path::new("loose.rs")), "2015");
+        put("a/inner/Cargo.toml", "[package\n");
+        assert_eq!(edition(&root, Path::new("a/inner/src/lib.rs")), "2015");
+    }
+
+    #[test]
+    fn rustfmt_s_configuration_is_the_nearest_in_the_tree_else_none() {
+        let root = ScratchDir::new();
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("rustfmt.toml"), "").unwrap();
+        std::fs::write(root.join("a/rustfmt.toml"), "").unwrap();
+        std::fs::write(root.join("a/.rustfmt.toml"), "").unwrap();
+        assert_eq!(rustfmt_config(&root, Path::new("a/b/c.rs")), root.join("a/.rustfmt.toml").into_os_string());
+        assert_eq!(rustfmt_config(&root, Path::new("d.rs")), root.join("rustfmt.toml").into_os_string());
+        let bare = ScratchDir::new();
+        assert_eq!(rustfmt_config(&bare, Path::new("d.rs")), "/dev/null");
+    }
+
+    #[test]
+    fn a_rustfmt_warning_is_no_failure_and_an_error_is() {
+        let warning = b"Warning: can't set `imports_granularity = Crate`, unstable features are only available in \
+                        nightly channel.\n";
+        assert!(!Formatter::Rustfmt.failed(0, warning));
+        assert!(Formatter::Rustfmt.failed(1, b"error: this file contains an unclosed delimiter\n"));
+        assert!(Formatter::Rustfmt.failed(1, b"Error: Decoding config file failed:\n"));
+        assert!(!Formatter::RuffFormat.failed(1, b"1 file would be reformatted\n"));
+        assert!(Formatter::RuffFormat.failed(2, b""));
+        assert!(Formatter::Gofmt.failed(1, b"a.go:2:8: expected ')'\n"));
+    }
+
+    #[test]
+    fn gofmt_leaves_out_what_the_go_tool_does_and_the_others_nothing() {
+        let reads = |f: Formatter, path: &str| f.reads(Path::new(path));
+        assert!(reads(Formatter::Gofmt, "a/b.go"));
+        for left_out in ["a/testdata/b.go", "vendor/x/b.go", "a/.hidden/b.go", "_old/b.go"] {
+            assert!(!reads(Formatter::Gofmt, left_out), "{left_out}");
+        }
+        assert!(reads(Formatter::Gofmt, "_b.go"));
+        assert!(reads(Formatter::Rustfmt, "a/testdata/b.rs"));
     }
 }

@@ -59,6 +59,33 @@ fn rustfmt_takes_its_rules_from_the_tree_s_rustfmt_toml() {
 }
 
 #[test]
+fn rustfmt_reads_no_configuration_from_outside_the_tree() {
+    // A line of 110 columns, which rustfmt wraps at its default width of 100 and the user's own 200 would keep.
+    let long = "fn b() -> Vec<u64> {\n    vec![1111111111, 2222222222, 3333333333, 4444444444, \
+                5555555555, 6666666666, 7777777777, 88]\n}\n";
+    let repo = changed("a.rs", "fn a() {}\n", &format!("fn a() {{}}\n{long}"));
+    let home = repo.outside.join("config");
+    std::fs::create_dir_all(home.join("rustfmt")).unwrap();
+    std::fs::write(home.join("rustfmt/rustfmt.toml"), "max_width = 200\n").unwrap();
+    let done = repo.gate_command("HEAD").env("XDG_CONFIG_HOME", &home).env("HOME", &repo.outside).output().unwrap();
+    let out = String::from_utf8(done.stdout).unwrap();
+    assert_eq!(done.status.code(), Some(1), "{out}");
+    assert!(out.contains("\n1. `a.rs:3` error rustfmt: would reformat line 3\n"), "{out}");
+}
+
+#[test]
+fn a_formatter_that_says_it_would_rewrite_and_prints_nothing_readable_is_a_failed_condition() {
+    let repo = changed("a.go", "package a\n", "package a\n\nvar x = 1\n");
+    let bin = repo.stub("gofmt", "echo 'something else'; exit 1");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let done = repo.gate_command("HEAD").env("PATH", path).output().unwrap();
+    let out = String::from_utf8(done.stdout).unwrap();
+    assert_eq!(done.status.code(), Some(1), "{out}");
+    let condition = "- `gofmt` would reformat, but printed nothing the gate could read: something else\n";
+    assert!(out.contains(condition), "{out}");
+}
+
+#[test]
 fn an_added_line_ruff_would_reformat_fails_the_gate() {
     let repo = changed("a.py", "x = 1\n", "x = 1\ny=2\n");
     fails_on(&repo, "`a.py:2` error ruff-format: would reformat line 2");

@@ -28,9 +28,9 @@ struct Syntax {
 const GITLEAKS_ALLOW: &[u8] = b"gitleaks:allow";
 
 /// Matches a Python comment that silences ruff, mypy, coverage.py, mutmut or ruff's formatter (`# fmt: off`, `# fmt:
-/// skip`).
+/// skip`, and `# yapf: disable`, which ruff reads as `# fmt: off`).
 const PYTHON_SUPPRESSION: &str =
-    r"#.*\b(?:noqa|type:\s*ignore|pragma:\s*no\s*(?:cover|branch|mutate)|fmt:\s*(?:off|skip))\b";
+    r"#.*\b(?:noqa|type:\s*ignore|pragma:\s*no\s*(?:cover|branch|mutate)|fmt:\s*(?:off|skip)|yapf:\s*disable)\b";
 
 /// The kinds of file, the first that holds a file deciding; a file of none holds only [`GITLEAKS_ALLOW`].
 static SYNTAXES: [Syntax; 4] = [
@@ -244,12 +244,12 @@ mod tests {
     fn what_keeps_a_formatter_off_a_line_is_a_suppression() {
         let root = tree(&[
             ("a.rs", b"#[rustfmt::skip]\nfn  a() {}\n#![cfg_attr(x, rustfmt::skip)]\nlet rustfmt = 1;\n"),
-            ("b.py", b"x = [1,2]  # fmt: skip\n# fmt: off\ns = \"# fmt: off\"\n"),
+            ("b.py", b"x = [1,2]  # fmt: skip\n# fmt: off\ns = \"# fmt: off\"\n# yapf: disable\n"),
         ]);
         let all = [1, 2, 3, 4];
-        let found = added_suppressions(&root, &lines(&[("a.rs", &all), ("b.py", &all[..3])])).unwrap();
+        let found = added_suppressions(&root, &lines(&[("a.rs", &all), ("b.py", &all)])).unwrap();
         let at: Vec<(&str, u32)> = found.iter().map(|(p, n, _)| (p.to_str().unwrap(), *n)).collect();
-        assert_eq!(at, [("a.rs", 1), ("a.rs", 3), ("b.py", 1), ("b.py", 2)]);
+        assert_eq!(at, [("a.rs", 1), ("a.rs", 3), ("b.py", 1), ("b.py", 2), ("b.py", 4)]);
     }
 
     #[test]

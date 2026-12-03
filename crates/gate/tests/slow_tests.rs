@@ -120,10 +120,14 @@ fn a_rust_test_whose_cases_could_be_a_namesake_s_is_not_judged() {
 }
 
 #[test]
-fn a_python_test_whose_name_a_case_of_another_file_could_hold_is_not_judged() {
+fn a_test_two_reports_hold_is_judged_and_one_whose_case_another_file_could_give_is_not() {
     let repo = changed_repo();
-    // Two cases of one name, as two files named test_calc.py give when pytest names them from their own directories.
-    let cases = [("test_calc.test_slow", Some("30")), ("test_calc.test_slow", Some("0.1"))];
-    let (found, said) = findings(&repo, &cases);
+    // Two commands that both run the test: one test, twice.
+    let twice = [("tests.test_calc.test_slow", Some("6.5")), ("tests.test_calc.test_slow", Some("6.5"))];
+    let (found, said) = findings(&repo, &twice);
+    assert_eq!(found, [("tests/test_calc.py".into(), 8, "warning".into())], "{said}");
+    // pytest named the case from the test's own directory, as it does that of other/test_calc.py's test_slow too.
+    repo.put("other/test_calc.py", b"def test_slow():\n    assert True\n");
+    let (found, said) = findings(&repo, &[("test_calc.test_slow", Some("30"))]);
     assert_eq!(found, [], "{said}");
 }

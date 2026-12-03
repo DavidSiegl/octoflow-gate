@@ -36,10 +36,11 @@ pub struct TestCases<'s, 'c> {
     /// set, and a Go test one for itself and one per subtest; a Python module pytest skipped or could not collect
     /// whole has one, the module's, which counts for each of its tests.
     pub cases: Vec<&'c Case>,
-    /// True when `cases` are of more than one test by their names, parameter sets and subtests aside, or hold one
-    /// name twice: a module's case beside the test's, or those of a namesake the names cannot tell from it, as a Rust
-    /// test of the same path in another target of its package, or a Python test of another file of the same name. Some
-    /// of `cases` are then not the test's own. Always false for Go, whose names tell every test apart.
+    /// True when some of `cases` may not be the test's own: they are of more than one test by their names, parameter
+    /// sets and subtests aside, as a module's case beside the test's, or a Rust test's of the same path in another
+    /// target of its package; or a Python case names a module two test files of the tree could be, as `test_calc` of
+    /// `a/test_calc.py` and `b/test_calc.py`. Only a Rust namesake's cases in place of the test's own go unseen
+    /// (TODO.md). Always false for Go, whose cases name the test's package by its import path.
     pub shared: bool,
     /// The working tree's model of the test's file and of the test in it, when its front end could read the file.
     pub model: Option<(&'s SourceFile, &'s Test)>,
@@ -109,12 +110,6 @@ fn names_two<'n>(mut names: impl Iterator<Item = &'n str>) -> bool {
     names.any(|name| Some(name) != first)
 }
 
-/// Whether two of `cases` share a name, as only two tests' cases can.
-fn a_name_twice<'c>(cases: impl Iterator<Item = &'c Case>) -> bool {
-    let mut seen = HashSet::new();
-    cases.into_iter().any(|case| !seen.insert(case.name.as_str()))
-}
-
 /// [`changed_cases`]'s Python tests.
 fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Vec<TestCases<'s, 'c>> {
     let (tests, _) = pytest::changed_tests(&sources.python);
@@ -139,47 +134,61 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Vec<TestCase
         let test = pytest::junit_case(&id);
         // A case is the test, or its module's when pytest skipped or could not collect the module whole.
         let ends = |whole: &str, part: &str| whole == part || whole.ends_with(&format!(".{part}"));
-        let of_it: Vec<(&str, &Case)> =
-            pytest_cases.iter().filter(|(case, _)| ends(&test, case) || ends(&module, case)).copied().collect();
-        let shared = names_two(of_it.iter().map(|(name, _)| *name)) || a_name_twice(of_it.iter().map(|(_, c)| *c));
+        let of_it: Vec<&PytestCase> =
+            pytest_cases.iter().filter(|c| ends(&test, c.name) || ends(&module, c.name)).collect();
+        let shared = names_two(of_it.iter().map(|c| c.name)) || of_it.iter().any(|c| c.of_two_files);
         let model = model_of(&sources.python.files, &path, |t| t.name == name);
-        let cases = of_it.into_iter().map(|(_, case)| case).collect();
+        let cases = of_it.into_iter().map(|c| c.case).collect();
         out.push(TestCases { test: ChangedTest { path, name, line }, cases, shared, model });
     }
     out
 }
 
-/// The cases of `cases` that are pytest's, each with its test's dotted name without parameters: those that hold no
-/// Rust or Go path and open with the last parts of the module path of a Python test file of `sources`' tree, one
-/// pytest collects by its default names or one of `changed_files`. Not of any Python file: cargo-nextest's
-/// `calc.adds` would pass for a case of a `calc.py`.
-fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &'c [Case]) -> Vec<(&'c str, &'c Case)> {
+/// A case of pytest's, as [`pytest_cases`] gives it.
+struct PytestCase<'c> {
+    /// Its test's dotted name, without parameters.
+    name: &'c str,
+    case: &'c Case,
+    /// True when the module path `name` opens with is the last parts of two test files' module paths, as
+    /// `test_calc` is of `a/test_calc.py` and `b/test_calc.py`: the case can be either file's.
+    of_two_files: bool,
+}
+
+/// The cases of `cases` that are pytest's: those that hold no Rust or Go path and open with the last parts of the
+/// module path of a Python test file of `sources`' tree, one pytest collects by its default names or one of
+/// `changed_files`. Not of any Python file: cargo-nextest's `calc.adds` would pass for a case of a `calc.py`.
+fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &'c [Case]) -> Vec<PytestCase<'c>> {
     let test_file = |p: &OsStr| {
         let name = Path::new(p).file_name().map_or(&b""[..], |n| n.as_bytes());
         (name.starts_with(b"test_") && name.ends_with(b".py")) || name.ends_with(b"_test.py")
     };
-    let mut module_ends: HashSet<String> = HashSet::new();
+    // How many test files' module paths end with each run of their last parts.
+    let mut module_ends: HashMap<String, u32> = HashMap::new();
     for path in
         sources.change.judged.iter().filter(|p| test_file(p.as_os_str()) || changed_files.contains(p.as_os_str()))
     {
         let module = pytest::junit_case(path);
         let mut end = module.as_str();
         loop {
-            module_ends.insert(end.to_string());
+            *module_ends.entry(end.to_string()).or_default() += 1;
             match end.split_once('.') {
                 Some((_, rest)) => end = rest,
                 None => break,
             }
         }
     }
-    cases
-        .iter()
-        .map(|case| (case.name.split('[').next().unwrap_or(""), case))
-        .filter(|(name, _)| !name.contains("::") && !name.contains('/'))
-        .filter(|(name, _)| {
-            name.match_indices('.').any(|(k, _)| module_ends.contains(&name[..k])) || module_ends.contains(*name)
-        })
-        .collect()
+    let mut out = vec![];
+    for case in cases {
+        let name = case.name.split('[').next().unwrap_or("");
+        if name.contains("::") || name.contains('/') {
+            continue;
+        }
+        // The longest module path the name opens with, the whole name for a module's own case.
+        let starts = name.match_indices('.').map(|(k, _)| &name[..k]).chain([name]);
+        let Some(files) = starts.filter_map(|start| module_ends.get(start)).last() else { continue };
+        out.push(PytestCase { name, case, of_two_files: *files > 1 });
+    }
+    out
 }
 
 /// [`changed_cases`]'s Rust tests, pushing to `unread` each Cargo.toml that cannot be read or parsed.
@@ -212,7 +221,7 @@ fn rust_cases<'s, 'c>(
             .filter(|(test, _)| *test == t.name || test.ends_with(&format!("::{}", t.name)))
             .map(|(_, case)| case)
             .collect();
-        let shared = names_two(of_it.iter().map(|case| case.name.as_str())) || a_name_twice(of_it.iter().copied());
+        let shared = names_two(of_it.iter().map(|case| case.name.as_str()));
         let model = model_of(&sources.rust.files, &t.path, |m| m.line == t.line);
         out.push(TestCases { test: t, cases: of_it, shared, model });
     }

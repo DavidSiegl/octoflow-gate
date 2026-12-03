@@ -146,7 +146,7 @@ fn a_carriage_return_inside_an_added_python_line_fails_the_gate() {
     let (status, file) = gate(&repo, &[]);
     assert_eq!(status, Some(1));
     assert!(file.contains("- `f.py:5` holds `\\r`, which a linter that reads the file ends a line at"), "{file}");
-    assert!(!file.contains("`f.py:4`"), "{file}");
+    assert!(!file.contains("ruff F401"), "{file}");
 }
 
 #[test]

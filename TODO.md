@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **untested-edit counts code moved between files, or within one, as edited.** A function cut from one file and pasted
+  unchanged into another adds and removes lines of code, so a pure move with no test touched is a finding to weigh
+  (`crates/gate/src/untested_edit.rs`), as ticket gate-additions/08 asked that it not be. Closes by matching the
+  removed and added code by its tokens, as duplicated-blocks matches blocks, and leaving out what only moved.
+- **Each front end has its own copy of `code_lines`.** lang-python's, lang-rust's and lang-go's `syntax.rs` each hold
+  the same walk over a tree-sitter tree, as they hold their own token and line helpers. Closes with the crate shared
+  by the three front ends that gate-additions/18 plans.
 - **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the
   gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
   `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly

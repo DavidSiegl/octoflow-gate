@@ -34,8 +34,9 @@ against it.
   it added that close a cycle between the project's Python or Rust modules, tests it adds or edits that no JUnit
   report lists, and, as findings to weigh that do not fail the gate, tests it added with no assertion, tests that ran
   skipped, tests that are flaky, tests that pass without the change, surviving mutants of the functions it edits,
-  vague names it binds, and blocks of code it adds that the tree already holds, names and literals aside. Go gets all
-  of these but the import cycles, which Go's compiler refuses itself; Rust gets all but the reruns for flakiness.
+  vague names it binds, blocks of code it adds that the tree already holds, names and literals aside, and code it
+  edits with no test added or edited. Go gets all of these but the import cycles, which Go's compiler refuses itself;
+  Rust gets all but the reruns for flakiness.
 - **What to read**: the suppressions it added and the build configuration it edited.
 
 [docs/quality-gate.md](docs/quality-gate.md) says what each of these judges and why.

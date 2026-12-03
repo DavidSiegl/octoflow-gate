@@ -21,6 +21,9 @@ pub struct SourceFile {
     /// The lines that are test code rather than the code under test, such as a Rust `#[cfg(test)]` module's: the
     /// whole file when the project's settings place it among the tests. An edit outside them is an edit of the code.
     pub test_lines: Vec<Lines>,
+    /// The lines, from 1, that hold code: each line some token of the file spans, but for comments and, in Python,
+    /// docstrings. An edit that adds or removes none of them, as one to comments or blank lines alone, edits no code.
+    pub code_lines: std::collections::BTreeSet<u32>,
     /// What weakens a test wherever it stands in the file: skips, platform-only cfgs, swallowed errors and assertions
     /// that cannot fail. The test-integrity check reports those on lines a change added.
     pub weakenings: Vec<Weakening>,

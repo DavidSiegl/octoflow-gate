@@ -23,6 +23,7 @@ use crate::settings::JudgedBy;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
 use crate::test_commands::{test_results, Case};
 use crate::text::{self, series};
+use crate::untested_edit::untested_edit;
 use crate::{git, Unjudged};
 
 /// What the command line names for the judgement beside the base; each left empty means the tree's own, or none.
@@ -152,10 +153,9 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, cognitive-complexity,
 /// dependency-cycles, duplicated-blocks, never-ran, by `cases`, the cases of the JUnit reports read, and only when
 /// some are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the seconds `budgets`
-/// gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names. Appends to
-/// `conditions` a failed condition for each check with findings of severity "error", in that order, and to `issues`
-/// those findings; returns the others, to weigh. Errs as [`dependency_cycles`] and [`duplicated_blocks`] do, having
-/// appended nothing.
+/// gives, (mutation, base run), mutmut set up as `mutmut` says, vague-names and untested-edit. Appends to `conditions`
+/// a failed condition for each check with findings of severity "error", in that order, and to `issues` those findings;
+/// returns the others, to weigh. Errs as [`dependency_cycles`] and [`duplicated_blocks`] do, having appended nothing.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -174,6 +174,7 @@ fn judge_checks(
         named("surviving-mutants", surviving_mutants(sources, mutmut, mutation_budget)),
         named("passes-at-base", passes_at_base(sources, base_run_budget)),
         vague_names(sources),
+        untested_edit(sources),
     ];
     let mut to_weigh = vec![];
     for found in found {

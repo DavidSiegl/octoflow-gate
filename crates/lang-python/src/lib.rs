@@ -51,8 +51,12 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
     let decoded = decode::decode(source)?;
     let tree = parse(&decoded)?;
     let (root, text) = (tree.root_node(), Text(&decoded));
-    let mut file =
-        SourceFile { functions: functions(root, text), bindings: bindings(root, text), ..SourceFile::default() };
+    let mut file = SourceFile {
+        functions: functions(root, text),
+        bindings: bindings(root, text),
+        code_lines: syntax::code_lines(root, |n| n.kind() == "comment" || docstring(n)),
+        ..SourceFile::default()
+    };
     if among_tests {
         let spellings = testing::module_spellings(root, path, text);
         (file.tests, file.test_groups) = testing::tests(root, &spellings, text);
@@ -62,6 +66,23 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
         file.constants = testing::constants(root, text);
     }
     Ok(file)
+}
+
+/// Whether `node` is a docstring: an expression statement of a string alone that opens a module's, a class's or a
+/// function's body, comments aside.
+fn docstring(node: Node) -> bool {
+    let string = node.kind() == "expression_statement"
+        && node.named_child_count() == 1
+        && node.named_child(0).is_some_and(|c| matches!(c.kind(), "string" | "concatenated_string"));
+    let Some(body) = node.parent().filter(|_| string) else { return false };
+    let documented = match body.kind() {
+        "module" => true,
+        "block" => body.parent().is_some_and(|d| matches!(d.kind(), "function_definition" | "class_definition")),
+        _ => false,
+    };
+    let mut cursor = body.walk();
+    let first = body.named_children(&mut cursor).find(|c| c.kind() != "comment");
+    documented && first == Some(node)
 }
 
 /// How much of a file's first line [`is_python`] reads, in bytes: enough for any `#!` line.

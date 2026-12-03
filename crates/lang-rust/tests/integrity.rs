@@ -357,6 +357,26 @@ fn swallowed_errors_are_found() {
 }
 
 #[test]
+fn an_added_test_with_no_assertion_or_one_that_cannot_fail_is_found() {
+    let new = "use tiny::add;\n\n#[test]\nfn calls() {\n    add(1, 2);\n}\n\n#[test]\nfn same() {\n    let x = (2, 3);\n    \
+               assert!(true);\n    assert_eq!(x, x);\n    assert!(x.0 == x.0);\n    debug_assert_eq!(x /* same */, x);\n    \
+               assert!(x <= x, \"x\");\n    assert_eq!(add(1, 2), add(1, 2));\n    assert_ne!(x, x);\n    \
+               assert!(false);\n    assert_eq!(x, (2, 3));\n}\n";
+    let path = "crate/tests/new.rs";
+    let found = check(&[added(path, new)]);
+    let mut expected = vec![at(path, Some(4), "no-assertions")];
+    expected.extend([11, 12, 13, 14, 15].map(|n| at(path, Some(n), "tautology")));
+    assert_eq!(wheres(&found), expected);
+    assert_eq!(
+        found[0].message,
+        "`calls` holds no assertion the gate counts, so it may check only that the code it runs does not fail."
+    );
+    assert_eq!(found[2].message, "`assert_eq!(x, x)` added: it holds whatever the code under test does.");
+    let it = edit(IT, "    assert_eq!(add(-1, -1), -2);\n", "    assert_eq!(add(-1, -1), -2);\n    assert!(true);\n");
+    assert_eq!(wheres(&check(&[edited(IT_PATH, IT, &it)])), vec![at(IT_PATH, Some(6), "tautology")]);
+}
+
+#[test]
 fn fewer_assertions_are_found_at_the_test() {
     let found = check(&[edited(LIB_PATH, LIB, &edit(LIB, "        assert_eq!(add(0, 0), 0);\n", ""))]);
     assert_eq!(wheres(&found), vec![at(LIB_PATH, Some(10), "fewer-assertions")]);
@@ -537,8 +557,10 @@ fn every_finding_but_a_weighed_one_fails_the_gate() {
         ("fewer-assertions", "warning"),
         ("expected-value-changed", "warning"),
         ("platform-only", "warning"),
+        ("no-assertions", "warning"),
         ("skip", "error"),
         ("swallowed-error", "error"),
+        ("tautology", "error"),
         ("unparsable", "error"),
     ] {
         let it = match rule {
@@ -546,8 +568,10 @@ fn every_finding_but_a_weighed_one_fails_the_gate() {
             "fewer-assertions" => edit(IT, "    assert!(add(0, 0) == 0);\n", ""),
             "expected-value-changed" => edit(IT, "assert_eq!(add(-1, -1), -2)", "assert_eq!(add(-1, -1), -3)"),
             "platform-only" => edit(IT, "#[test]\nfn negative", "#[test]\n#[cfg(unix)]\nfn negative"),
+            "no-assertions" => edit(IT, "#[test]\nfn negative", "#[test]\nfn runs() {\n    add(1, 1);\n}\n\n#[test]\nfn negative"),
             "skip" => edit(IT, "#[test]\nfn negative", "#[test]\n#[ignore]\nfn negative"),
             "swallowed-error" => edit(IT, "#[tokio::test]\n", "#[tokio::test]\n#[should_panic]\n"),
+            "tautology" => edit(IT, "assert!(add(0, 0) == 0)", "assert!(true)"),
             _ => edit(IT, "fn negative() {", "fn negative( {"),
         };
         let found = weakened_tests(&[edited(IT_PATH, IT, &it)], true);

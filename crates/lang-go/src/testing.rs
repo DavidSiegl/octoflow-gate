@@ -17,6 +17,9 @@ const FAILING: &[&str] = &["Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNo
 const SKIPPING: &[&str] = &["Skip", "Skipf", "SkipNow"];
 /// The import paths of testify's packages of assertions.
 const TESTIFY: &[&str] = &["github.com/stretchr/testify/assert", "github.com/stretchr/testify/require"];
+/// The assertions of testify that hold for two operands that are the same, each also with an `f` after it.
+const HOLD_FOR_SAME: &[&str] =
+    &["Equal", "EqualValues", "Exactly", "Same", "ElementsMatch", "LessOrEqual", "GreaterOrEqual", "Subset"];
 
 /// The tests of `root`, a `_test.go` file's tree, in the order they start, and what weakens them, in the order
 /// written.
@@ -54,7 +57,9 @@ const TESTIFY: &[&str] = &["github.com/stretchr/testify/assert", "github.com/str
 ///   line in its header ([`constraint::weakenings`]); and, anywhere in the file, an error thrown away by `_ = err` or
 ///   by an `if err != nil {}` whose block holds no statement, `err` being any name of an error by Go's habit: `err`,
 ///   `err` then a capital or a digit, as `errClose`, or a name ending in `Err`. A parser knows no types, so an error
-///   thrown away under any other name, or as `v, _ := f()`, is not seen.
+///   thrown away under any other name, or as `v, _ := f()`, is not seen. A testify assertion that cannot fail is one
+///   too ([`WeakeningKind::Tautology`]): `True` of `true`, or one of [`HOLD_FOR_SAME`] of two operands of the same
+///   tokens neither holding a call or a channel receive, as `assert.Equal(t, x, x)`.
 pub fn read(root: Node, text: Text) -> (Vec<Test>, Vec<Weakening>) {
     let imports = Imports::of(root, text);
     let mut walk = Walk {
@@ -191,6 +196,7 @@ impl<'t> Walk<'t> {
                 lines: Lines { first: doc_line(node).unwrap_or(line(node)), last: end_line(node) },
                 body: digest(body, self.text),
                 assertions: output.into_iter().collect(),
+                is_benchmark: self.function.starts_with("Benchmark"),
             });
         }
         let depth = self.scope.len();
@@ -288,6 +294,25 @@ impl<'t> Walk<'t> {
         (self.imports.testify.iter().any(|n| n == operand) && field != "New") || self.assertors.contains(operand)
     }
 
+    /// Whether the testify assertion `node` cannot fail, as [`read`] tells: its operands are the arguments after the
+    /// `t` a package's function takes first, all of a method's of [`Walk::assertors`].
+    fn cannot_fail(&self, node: Node) -> bool {
+        let Some((operand, field)) = self.selector_call(node) else { return false };
+        let args = node.child_by_field_name("arguments").map(named).unwrap_or_default();
+        let args: Vec<Node> = args.into_iter().filter(|a| a.kind() != "comment").collect();
+        let skipped = usize::from(!self.assertors.contains(operand));
+        let operands = args.get(skipped..).unwrap_or_default();
+        let assertion = field.strip_suffix('f').unwrap_or(field);
+        match operands {
+            [x, ..] if assertion == "True" => self.text.of(*x) == "true",
+            [x, y, ..] if HOLD_FOR_SAME.contains(&assertion) => {
+                let alike = digest(*x, self.text) == digest(*y, self.text);
+                alike && !may_differ(*x, self.text) && !may_differ(*y, self.text)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether `node` is a call of testify's `New`, under a name the file imports `assert` or `require` by.
     fn testify_new(&self, node: Node) -> bool {
         let new = |(operand, field): (&str, &str)| field == "New" && self.imports.testify.iter().any(|n| n == operand);
@@ -329,6 +354,7 @@ impl<'t> Walk<'t> {
             lines: Lines { first: line(node), last: end_line(node) },
             body: digest(body, self.text),
             assertions: vec![],
+            is_benchmark: self.tests[parent].is_benchmark,
         });
         self.node(*literal);
         self.owner = Some(parent);
@@ -348,6 +374,17 @@ impl<'t> Walk<'t> {
         }
         let failing = method.is_some_and(|m| FAILING.contains(&m)) && !self.consumed.contains(&node.id());
         if failing || self.testify(node) {
+            if !failing && self.cannot_fail(node) {
+                self.weakenings.push(Weakening {
+                    lines: Lines { first: line(node), last: end_line(node) },
+                    kind: WeakeningKind::Tautology,
+                    code: digest(node, self.text),
+                    message: format!(
+                        "`{}` added: it holds whatever the code under test does.",
+                        first_line(self.text.of(node))
+                    ),
+                });
+            }
             let assertion = self.assertion(node, &[node], node.end_byte());
             self.fail(assertion);
         } else if let Some(callee) = self.passing_testing(node) {
@@ -581,16 +618,16 @@ impl<'t> Walk<'t> {
 }
 
 /// The constants of `root`, a Go file's tree, in the order written: each name of a top-level `const` given a value of
-/// its own that calls nothing, as `const want = 3`; a name `_`, and one an `iota` run gives its value implicitly, as
-/// `B` in `const (A = iota; B)`, are left out. The go tool refuses a second top-level declaration of a name in a
-/// package, so each is bound once.
+/// its own that calls nothing ([`may_differ`]; a `const` cannot receive), as `const want = 3`; a name `_`, and one an
+/// `iota` run gives its value implicitly, as `B` in `const (A = iota; B)`, are left out. The go tool refuses a second
+/// top-level declaration of a name in a package, so each is bound once.
 pub fn constants(root: Node, text: Text) -> Vec<Constant> {
     let declarations = named(root).into_iter().filter(|d| d.kind() == "const_declaration");
     let specs = declarations.flat_map(named).filter(|s| s.kind() == "const_spec");
     let mut out = vec![];
     for spec in specs {
         for (name, initializer) in fields(spec, "name").into_iter().zip(initializers(spec)) {
-            if text.of(name) != "_" && !holds_call(initializer) {
+            if text.of(name) != "_" && !may_differ(initializer, text) {
                 let expression = digest(initializer, text);
                 out.push(Constant { name: text.of(name).into(), line: line(spec), expression });
             }
@@ -732,11 +769,12 @@ fn initializers(node: Node) -> Vec<Node> {
     written.into_iter().filter(|v| v.kind() != "comment").collect()
 }
 
-/// Whether `node` is or holds a call.
-fn holds_call(node: Node) -> bool {
+/// Whether two evaluations of `node` may give different values: it is or holds a call or a channel receive, `<-ch`.
+fn may_differ(node: Node, text: Text) -> bool {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
-        if node.kind() == "call_expression" {
+        let operator = node.child_by_field_name("operator").map(|o| text.of(o));
+        if node.kind() == "call_expression" || (node.kind() == "unary_expression" && operator == Some("<-")) {
             return true;
         }
         pending.extend(named(node));

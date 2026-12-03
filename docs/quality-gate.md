@@ -120,10 +120,11 @@ committed by accident. Deleting such files is no fault.
 
 | Check | Fails? | Finds |
 |---|---|---|
-| `test-integrity` | yes, but for removed tests, fewer assertions, changed expected values and Rust and Go tests left out on other platforms | tests the change weakened, in test files (by default `tests/**`, `test_*.py`, `*_test.py`; Rust's below) |
+| `test-integrity` | yes, but for removed tests, fewer assertions, tests with no assertion, changed expected values and Rust and Go tests left out on other platforms | tests the change weakened, in test files (by default `tests/**`, `test_*.py`, `*_test.py`; Rust's below) |
 | `cognitive-complexity` | yes | functions the change edits or adds that it takes over a cognitive complexity of 15 |
 | `dependency-cycles` | yes | imports the change adds that close a cycle of imports between the project's Python or Rust modules |
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
+| `never-ran` | yes, but for skipped tests and unreadable manifests | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
 | `flaky-tests` | no | tests the change adds or edits that pass in one order and fail in another |
 | `surviving-mutants` | no | changes to the functions the change edits that no test notices |
 | `passes-at-base` | no | tests the change adds or edits that pass without the rest of the change |
@@ -142,6 +143,16 @@ change cannot weaken its tests unseen. Each of these is a finding:
 - `fewer-assertions`: a test with fewer `assert` statements, `self.assert*` calls and `pytest.raises` calls than at
   the base. It is one to weigh, like `removed-test`: a test the spec reshapes may need fewer;
 - `swallowed-error`: a bare `except:`, or an `except Exception:` that does nothing, on an added line;
+- `no-assertions`: a test the change added, neither kept nor renamed or moved, with none of the assertions
+  `fewer-assertions` counts, so that it may check only that the code it runs does not raise. It is one to weigh, like
+  `removed-test`: a smoke test may be what the spec asks for. In a file whose base does not parse, no test counts as
+  added;
+- `tautology`: on an added line, an assertion that holds whatever the code under test does: an `assert` or a
+  `self.assertTrue` of a literal that is true (`True`, a number other than zero, a string with text), or an `assert` of
+  `==`, `is`, `<=` or `>=` between two operands written with the same tokens, or a `self.assert*Equal`,
+  `self.assert*Equals` or `self.assertIs` (not `assertNot*`) of two such first arguments, where neither operand holds a
+  call, so `assert f() == f()` is none. A parser knows no types, so a value not equal to itself, as a float's NaN, or a
+  class whose `__eq__` is its own, is not told apart. `assert x != x` and `assert False` always fail, and are none;
 - `expected-value-changed`: an assertion whose literals changed while the rest of it stayed, in a change that also edits
   code outside the tests, which is Python source as **Passes at base** below counts it, on either side of the change:
   the "update the expected value to match the output" move. A value written of literals alone is one literal, its sign
@@ -170,13 +181,14 @@ change cannot weaken its tests unseen. Each of these is a finding:
 
 What weakens a test is on an added line when the change added any line of it, as the condition of a wrapped `skipif` or
 a mark added inside a case's wrapped `marks=[...]`, and the finding points at the first such line. A test kept, renamed
-or moved carries what weakened its old self: a `skip`, `platform-only` or `swallowed-error` on an added line is no
-finding when its old self had the same code there, its arguments included, whatever the layout, in Go and Python
-whatever its comments, and in Python whatever a string's quotes or a list's closing comma. A mark in a parametrized
-case, `pytest.param(2, marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On the test's own
-decorators or attributes, above its `def` or `fn`, that holds always; in its body only when the body is the same, since
-an edited body's `cfg` or skip may now cover other statements. So moving a test with its `#[cfg(unix)]` or its `t.Skip`
-adds no skip, but an `#[ignore]` added on the way is still one, and so is a `skipif` whose condition changed.
+or moved carries what weakened its old self: a `skip`, `platform-only`, `swallowed-error` or `tautology` on an added
+line is no finding when its old self had the same code there, its arguments included, whatever the layout, in Go and
+Python whatever its comments, and in Python whatever a string's quotes or a list's closing comma. A mark in a
+parametrized case, `pytest.param(2, marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On
+the test's own decorators or attributes, above its `def` or `fn`, that holds always; in its body only when the body is
+the same, since an edited body's `cfg` or skip may now cover other statements. So moving a test with its
+`#[cfg(unix)]` or its `t.Skip` adds no skip, but an `#[ignore]` added on the way is still one, and so is a `skipif`
+whose condition changed.
 
 It reads Python, Rust and Go, and golden files whatever their language; another language is another front end beside
 `crates/lang-python`, `crates/lang-rust` and `crates/lang-go` ([reading the source](#reading-the-source)).
@@ -221,6 +233,11 @@ order. The findings are Python's, read of Rust:
   body, other than an inner one opening it, and one starting on a line where another skip starts;
 - `fewer-assertions`: a kept test with fewer of the assertion macros (`assert!`,
   `assert_eq!`, `assert_ne!`, their `debug_` forms, and `panic!`) than at the base. It is one to weigh, as Python's;
+- `no-assertions`: as Python's, a test the change added with none of those macros. A `#[should_panic]` test, or one
+  returning a `Result` that checks with `?`, has none either, so it is a finding to weigh too;
+- `tautology`: on an added line in a `fn` among the tests, an `assert!` or `debug_assert!` of `true`, or of `==`, `<=`
+  or `>=` between two operands of the same tokens, or an `assert_eq!` or `debug_assert_eq!` of two such operands, where
+  neither calls a fn or a macro (a constructor, as `Some(x)`, is no call), as Python's;
 - `swallowed-error`: on an added line, a `#[should_panic]` without `expected` on a test, which any panic passes, a
   failed assertion's included; or, in any `fn` among the tests, a value thrown away (`let _ = expr;`, `_ = expr;`,
   `expr.ok();`) whose expression holds one of that `fn`'s assertion macros or a call of
@@ -296,6 +313,12 @@ of Go:
   top-level function that holds a failing call or a testify assertion outside any test, or calls another helper so. A
   helper of another file, a method, or a `func` value is not followed. Each case of a table of cases in the test's body
   is an assertion too (`expected-value-changed` below), so a case removed is one fewer;
+- `no-assertions`: as Python's, a test the change added with none of those assertions, its own or its subtests'; a
+  benchmark, `BenchmarkX`, which measures rather than checks, and its sub-benchmarks need none;
+- `tautology`: on an added line anywhere in the file, a testify assertion of `True` of `true`, or of `Equal`,
+  `EqualValues`, `Exactly`, `Same`, `ElementsMatch`, `Subset`, `LessOrEqual` or `GreaterOrEqual`, or their `f` forms, of
+  two operands of the same tokens, neither holding a call or a channel receive (`<-ch`), as Python's. An
+  `if x != x { t.Error(...) }` that cannot fail is not seen;
 - `swallowed-error`: on an added line anywhere in the file, `_ = err`, or an `if err != nil {}` whose block holds no
   statement, its lines those from the `if` to the block's `{`, `err` being a name Go gives an error by habit: `err`,
   `err` then a capital or a digit, or a name ending in `Err`. A parser knows no types, so an error thrown away under
@@ -450,6 +473,43 @@ tokens that the judged files hold more than 32 times is a pattern, a table or a 
 files the settings exempt, by default the tests, fixtures and `testdata`, are neither judged nor matched: tests of one
 shape repeat each other by design. Nothing is read at the base: a block the change moves leaves no copy behind. No
 comment suppresses a finding; it is one to weigh.
+
+**Never ran** reads every case of the JUnit reports the gate read, those of gate.toml's `[[test]]` commands or of
+`--tests`, and judges the tests the change adds or edits by them, picked as flaky-tests and passes-at-base pick them
+(below), so a test that judged nothing does not pass unseen. With no JUnit report read there is nothing to judge, nor
+when a `[[test]]` command's tests could not be judged: its cases are not read, and the tests only it runs would be
+found unreported. It is a check of its own rather than part of `test-integrity`, which reads only the test files,
+before and after the change, and runs nothing: whether a test ran is known only from the reports of a run. Each of
+these is a finding:
+
+- `unreported`: no case is the test, though the reports hold cases of its language's tests in its project: a case
+  of one of the tree's Python files, of its Rust package, or of its Go module. Its file is not collected, as
+  pytest's `test_*.py` and `*_test.py` leave out a `tests/check_calc.py`; its module is never declared, or its Cargo
+  target never built, as a `tests/*.rs` under `autotests = false` that no `[[test]]` names; or no test command runs
+  it. It fails the gate. So does a Go function of a `_test.go` file named as a test, `TestX` or `FuzzX`, whose
+  signature go test does not take, as `func TestX(t testing.T)`, whatever the reports hold.
+- `skipped`: every case of the test was skipped, the skip's reason quoted; or no case is the test, but something in
+  its file turns it off: a skip, `#[ignore]`, a platform-only `#[cfg]` or Go build constraint (the code
+  `test-integrity` reads as such: in the test; outside every test and function, on or in the class or module that
+  holds it most closely, as a class's skip decorator or a module's `#[cfg]`; or outside every class and module too,
+  as a `pytestmark` or a `//go:build`; but not a skip in a helper or fixture), or a Go file name's platform suffix.
+  It is one to weigh: a test that needs a network or another platform can be meant to skip here.
+
+A parametrized test or a Go test with subtests counts as run when any of its cases ran; an xfail ran. The scope of
+`unreported` is the project, not the target or package a command selects: a `[[test]]` command that runs only some
+of a project's tests, as `cargo nextest run --lib` or `pytest tests/unit`, has the changed tests of the rest reported.
+A test is matched to its cases by name: Python's by its module path dotted and its qualified name, as pytest's JUnit
+classname ends, among the tests pytest collects by its default names (`test*` functions, `test*` methods of `Test*`
+classes), a module skipped or not collected whole counting for its tests; Rust's by its package's name, which
+cargo-nextest's binary id starts with, and its path in its file, which the case's name ends with; Go's by its
+package's import path and its name, as gotestsum writes them. A case is of the tree's Python tests when it opens with
+the module path of a `test_*.py` or `*_test.py` file or of a changed test's file, of a Go module when its package
+lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
+`Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test
+runs one only with an output comment. Two Python test files that share a name, or two Rust tests of one package that
+share a path in their files, can be taken for each other, which can let a test pass unreported but never fails one
+that ran. A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that
+project's tests unjudged, and is a `not-run` finding to weigh at the manifest.
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of
 the order is caught. A test counts when the change adds or removes a line of it in a test file outside `mutants/`, as

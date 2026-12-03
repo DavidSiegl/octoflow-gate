@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::sources::{project_dir, GO_MANIFEST};
+use crate::sources::{go_module_path, project_dir, GO_MANIFEST};
 use crate::paths::{real_path, rel_path};
 use crate::text::{self, floor_tenth, series};
 use crate::xml;
@@ -472,7 +472,7 @@ fn go_profile_names(
             None => {
                 let manifest = root.join(dir).join(GO_MANIFEST);
                 let read = std::fs::read(&manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
-                let module = module_path(&read);
+                let module = go_module_path(&read);
                 modules.insert(dir.to_path_buf(), module.clone());
                 module
             }
@@ -484,20 +484,6 @@ fn go_profile_names(
     Ok(out)
 }
 
-/// The module path a go.mod's `module` line gives, bare or quoted, a comment after it allowed; None when it has none.
-fn module_path(go_mod: &[u8]) -> Option<Vec<u8>> {
-    go_mod.split(|&b| b == b'\n').find_map(|line| {
-        let rest = line.trim_ascii().strip_prefix(b"module")?;
-        if !rest.first().is_some_and(u8::is_ascii_whitespace) {
-            return None;
-        }
-        let rest = rest.trim_ascii_start();
-        let end = rest.windows(2).position(|w| w == b"//").unwrap_or(rest.len());
-        let named = rest[..end].trim_ascii();
-        let named = named.strip_prefix(b"\"").and_then(|n| n.strip_suffix(b"\"")).unwrap_or(named);
-        (!named.is_empty()).then(|| named.to_vec())
-    })
-}
 
 /// `field`, a field of an LCOV entry, as text; errs, with why, when it is not UTF-8.
 fn utf8(field: &[u8]) -> Result<&str, String> {
@@ -706,18 +692,6 @@ mod tests {
         ] {
             let problem = new_coverage(&[write_report(&reports, name, text)], &root, &a).unwrap_err().0;
             assert!(problem.contains("its line 2 is not a block of a Go coverage profile"), "{name}: {problem}");
-        }
-    }
-
-    #[test]
-    fn a_go_mod_names_its_module_bare_or_quoted() {
-        for (go_mod, module) in [
-            ("module example.com/a\n", Some("example.com/a")),
-            ("\tmodule  \"example.com/b\" // why\r\n", Some("example.com/b")),
-            ("modules x\nmodule\n", None),
-            ("go 1.22\n", None),
-        ] {
-            assert_eq!(module_path(go_mod.as_bytes()).as_deref(), module.map(str::as_bytes), "{go_mod:?}");
         }
     }
 

@@ -5,17 +5,21 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::junit::failing_tests;
+use crate::junit::{junit_outcomes, Outcome};
 use crate::process;
 use crate::settings::TestCommand;
 use crate::timings::Step;
 use crate::Unjudged;
 
+/// A test case of a JUnit report: (test, outcome, what failed or why it was skipped), as junit::junit_outcomes gives
+/// it.
+pub type Case = (String, Outcome, String);
+
 /// What the gate judges of a tree's tests.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct TestResults {
-    /// The (test, what failed) of each failing test of the JUnit reports read; None when none was read.
-    pub failing: Option<Vec<(String, String)>>,
+    /// Each test case of the JUnit reports read, report by report; None when none was read.
+    pub cases: Option<Vec<Case>>,
     /// The Cobertura or LCOV reports to read, absolute paths.
     pub coverage: Vec<PathBuf>,
     /// A failed condition for each command whose tests could not be judged.
@@ -23,6 +27,15 @@ pub struct TestResults {
     /// The time each command took to run, its reports' reading included, in the order they ran; none when no command
     /// ran.
     pub steps: Vec<Step>,
+}
+
+impl TestResults {
+    /// (test, what failed) of each failing case of [`TestResults::cases`]; None when no JUnit report was read.
+    pub fn failing(&self) -> Option<Vec<(String, String)>> {
+        let failed =
+            |(name, outcome, detail): &Case| (*outcome == Outcome::Failed).then(|| (name.clone(), detail.clone()));
+        self.cases.as_ref().map(|cases| cases.iter().filter_map(failed).collect())
+    }
 }
 
 /// What the gate judges of the tests of the work tree at `root`.
@@ -39,23 +52,23 @@ pub fn test_results(
 ) -> Result<TestResults, Unjudged> {
     if !tests.is_empty() || !coverage.is_empty() || commands.is_empty() {
         let absolute = |p: &PathBuf| crate::paths::abs_path(p);
-        let failing = if tests.is_empty() {
+        let cases = if tests.is_empty() {
             None
         } else {
-            let mut failing = vec![];
+            let mut cases = vec![];
             for report in tests {
-                failing.extend(failing_tests(&absolute(report))?);
+                cases.extend(junit_outcomes(&absolute(report))?);
             }
-            Some(failing)
+            Some(cases)
         };
         let coverage = coverage.iter().map(absolute).collect();
-        return Ok(TestResults { failing, coverage, ..Default::default() });
+        return Ok(TestResults { cases, coverage, ..Default::default() });
     }
     run_test_commands(root, commands)
 }
 
 /// Runs each of `commands`, in order, at the top level of the work tree at `root`, as [`process::run_to_stderr`]
-/// runs a program, and gives back what the reports of those whose tests could be judged say: the failing tests of
+/// runs a program, and gives back what the reports of those whose tests could be judged say: the test cases of
 /// their JUnit reports, None when none of them names one; their coverage reports; and a failed condition for each
 /// command whose tests could not be judged, whose reports are not read.
 ///
@@ -87,7 +100,7 @@ pub fn run_test_commands(root: &Path, commands: &[TestCommand]) -> Result<TestRe
                 .push(format!("The test command `{}` {problem}, so its tests were not judged.", command.name)),
             Ok(found) => {
                 if !command.junit.is_empty() {
-                    results.failing.get_or_insert_with(Vec::new).extend(found);
+                    results.cases.get_or_insert_with(Vec::new).extend(found);
                 }
                 results.coverage.extend(command.coverage.iter().map(|report| root.join(report)));
             }
@@ -96,9 +109,9 @@ pub fn run_test_commands(root: &Path, commands: &[TestCommand]) -> Result<TestRe
     Ok(results)
 }
 
-/// Runs `command` as [`run_test_commands`] says: the failing tests of its JUnit reports, or why its tests could not
-/// be judged, a clause after "The test command `name`".
-fn run_test_command(root: &Path, command: &TestCommand) -> Result<Vec<(String, String)>, String> {
+/// Runs `command` as [`run_test_commands`] says: the test cases of its JUnit reports, or why its tests could not be
+/// judged, a clause after "The test command `name`".
+fn run_test_command(root: &Path, command: &TestCommand) -> Result<Vec<Case>, String> {
     let argv: Vec<&OsStr> = command.command.iter().map(OsStr::new).collect();
     let status = process::run_to_stderr(&argv, root).map_err(|e| format!("could not start: {}", strerror(&e)))?;
     for report in command.junit.iter().chain(&command.coverage) {
@@ -108,11 +121,11 @@ fn run_test_command(root: &Path, command: &TestCommand) -> Result<Vec<(String, S
     }
     let mut found = vec![];
     for report in &command.junit {
-        found.extend(failing_tests(&root.join(report)).map_err(|_| {
+        found.extend(junit_outcomes(&root.join(report)).map_err(|_| {
             format!("left `{report}`, which gate.toml names as its report, unreadable as JUnit")
         })?);
     }
-    if status != 0 && found.is_empty() {
+    if status != 0 && !found.iter().any(|(_, outcome, _)| *outcome == Outcome::Failed) {
         return Err(format!("exited {status}, but its JUnit reports list no failing test"));
     }
     Ok(found)
@@ -159,7 +172,7 @@ mod tests {
         let results = run_test_commands(&root, &commands).unwrap();
         let ran: Vec<&str> = results.steps.iter().map(|step| step.name.as_str()).collect();
         assert_eq!(ran, ["ok", "fails", "stale", "broken", "garbled", "missing"]);
-        assert_eq!(results.failing, Some(vec![("t.x".into(), "m".into())]));
+        assert_eq!(results.failing(), Some(vec![("t.x".into(), "m".into())]));
         assert_eq!(results.coverage, [root.join("c.xml")]);
         assert_eq!(
             results.problems,

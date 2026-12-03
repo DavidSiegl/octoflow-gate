@@ -185,3 +185,23 @@ fn a_go_import_added_with_go_mod_passes() {
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 0, "{out}");
 }
+
+#[test]
+fn a_module_of_a_workspace_whose_go_work_is_ignored_is_not_checked() {
+    // b requires a only through the workspace, so `go mod tidy -diff` in b, which ignores go.work, cannot resolve it.
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\ngolangci-lint = []\n"),
+        (".gitignore", b"go.work\n"),
+        ("go.work", b"go 1.22\n\nuse (\n\t./a\n\t./b\n)\n"),
+        ("a/go.mod", b"module example.com/a\n\ngo 1.22\n"),
+        ("a/a.go", b"package a\n"),
+        (
+            "b/go.mod",
+            b"module example.com/b\n\ngo 1.22\n\nrequire example.com/a v0.0.0\n",
+        ),
+        ("b/b.go", b"package b\n"),
+    ]);
+    repo.put("b/b.go", b"package b\n\nimport _ \"example.com/a\"\n");
+    let (exit_code, out) = gate(&repo, None);
+    assert_eq!(exit_code, 0, "{out}");
+}

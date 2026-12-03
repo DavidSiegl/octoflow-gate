@@ -11,9 +11,10 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 - **The lock-file check leaves out every Go module of a `go.work` workspace.** `go mod tidy -diff` ignores go.work, so
   in a workspace where one module requires an unpublished sibling, resolved only through go.work, it fails though the
   tree builds; as cross-review 58 put it (R1-2, 2026-12-03): "every `.go` edit in that module yields '`b/go.mod` could
-  not be checked', failing the gate though the tree builds". `locks_to_check` in `crates/gate/src/lock_files.rs` now
-  skips such modules, so a stale go.mod or go.sum in a workspace passes. Closes by checking a workspace module some
-  other way, as `GOFLAGS=-mod=mod go list -m all` diffed against go.mod, or `go work sync` in a copy.
+  not be checked', failing the gate though the tree builds". `go_condition` in
+  `crates/gate/src/lock_files.rs` now skips such modules (those `go env GOWORK` puts in a workspace), so a stale go.mod
+  or go.sum in a workspace passes. Closes by checking a workspace module some other way, as `GOFLAGS=-mod=mod go list
+  -m all` diffed against go.mod, or `go work sync` in a copy.
 - **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the
   gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
   `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly

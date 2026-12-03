@@ -25,9 +25,9 @@ use crate::text;
 /// support file (settings' `test_support`), as a fixture project's is. A Go module is checked when the change does so
 /// to a `.go` file the go tool builds into its packages, or to the `go.mod` or `go.sum` of a directory the go tool does
 /// not leave out of `./...`, the module being that of the nearest `go.mod` above, unless the go tool leaves it out of
-/// `./...` (golangci::linted_module) or a `go.work` at or above it makes it a workspace's: `go mod tidy` ignores the
-/// workspace, so it cannot resolve a sibling module the workspace alone provides. Call it before any command that
-/// may rewrite a lock file, as `uv run` does a stale one.
+/// `./...` (golangci::linted_module) or puts it in a workspace (`go env GOWORK` there names a `go.work`, committed,
+/// ignored or set by `GOWORK`): `go mod tidy` ignores the workspace, so it cannot resolve a sibling module the
+/// workspace alone provides. Call it before any command that may rewrite a lock file, as `uv run` does a stale one.
 pub fn stale_lock_files(change: &Change) -> Vec<String> {
     let judged: HashSet<&[u8]> = change.judged.iter().map(|p| p.as_bytes()).collect();
     let touched: Vec<&[u8]> = change
@@ -69,9 +69,8 @@ fn locks_to_check(
         if lang_go::is_go(path)
             || (manifest && linted_module(OsStr::from_bytes(&[dir, b"go.mod"].concat())))
         {
-            let module =
-                nearest(path, b"go.mod", judged).filter(|m| linted_module(OsStr::from_bytes(m)));
-            go_mods.extend(module.filter(|m| nearest(m, b"go.work", judged).is_none()));
+            let module = nearest(path, b"go.mod", judged);
+            go_mods.extend(module.filter(|m| linted_module(OsStr::from_bytes(m))));
         }
     }
     (uv_locks, go_mods)
@@ -127,10 +126,15 @@ fn uv_condition(root: &Path, lock: &OsStr) -> Option<String> {
 }
 
 /// The failed condition for the Go module whose `go.mod` is `manifest`, from `root`, the tree's top: None when `go
-/// mod tidy -diff` there would change nothing.
+/// mod tidy -diff` there would change nothing, or when the module is a workspace's, which it does not judge.
 fn go_condition(root: &Path, manifest: &OsStr) -> Option<String> {
     let shown = text::shown_path(manifest);
     let module = Path::new(manifest).parent().unwrap_or(Path::new(""));
+    match in_workspace(&root.join(module)) {
+        Ok(true) => return None,
+        Ok(false) => {}
+        Err(problem) => return Some(format!("`{shown}` could not be checked: {problem}")),
+    }
     let argv = ["go", "mod", "tidy", "-diff"].map(OsStr::new);
     let done = match tool_process("go", &argv, &root.join(module)) {
         Ok(done) if done.status == 0 => return None,
@@ -168,6 +172,23 @@ fn go_condition(root: &Path, manifest: &OsStr) -> Option<String> {
         if rewritten.len() == 1 { "it" } else { "them" },
         shown
     ))
+}
+
+/// Whether the go tool, run in `dir`, works in a workspace: `go env GOWORK` names a `go.work` file, the nearest at or
+/// above `dir` or the one the `GOWORK` variable sets, rather than printing nothing or `off`. Err is a sentence quoting
+/// the go tool when it cannot say.
+fn in_workspace(dir: &Path) -> Result<bool, String> {
+    let argv = ["go", "env", "GOWORK"].map(OsStr::new);
+    let done = tool_process("go", &argv, dir)?;
+    if done.status != 0 {
+        return Err(format!(
+            "`go env GOWORK` failed with exit status {}: {}",
+            done.status,
+            done.said()
+        ));
+    }
+    let gowork = text::lossless(&done.stdout);
+    Ok(!matches!(gowork.trim(), "" | "off"))
 }
 
 /// The names of the files, in the module's directory, that `go mod tidy -diff` printed as `stdout` would rewrite: one
@@ -286,22 +307,6 @@ mod tests {
             )
             .1,
             [""; 0]
-        );
-    }
-
-    #[test]
-    fn a_module_of_a_go_work_workspace_is_not_checked() {
-        let judged = [
-            "ws/go.work",
-            "ws/a/go.mod",
-            "ws/b/go.mod",
-            "ws/b/b.go",
-            "c/go.mod",
-            "c/c.go",
-        ];
-        assert_eq!(
-            checked(&["ws/b/b.go", "ws/a/go.mod", "c/c.go"], &judged).1,
-            ["c/go.mod"]
         );
     }
 

@@ -21,7 +21,8 @@ use crate::report::{Finding, QualityReport};
 use crate::sources::{RustChange, Sources};
 use crate::settings::JudgedBy;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
-use crate::test_commands::{test_results, Case};
+use crate::junit::Case;
+use crate::test_commands::test_results;
 use crate::text::{self, series};
 use crate::{git, Unjudged};
 

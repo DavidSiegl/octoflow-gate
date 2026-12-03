@@ -11,11 +11,10 @@ use model::{SourceFile, Test, WeakeningKind};
 
 use crate::changed_tests::changed_tests;
 use crate::copies::sort_by_place;
-use crate::junit::{nextest_case, Outcome};
+use crate::junit::{nextest_case, Case, Outcome};
 use crate::pytest;
 use crate::report::Finding;
 use crate::sources::{go_module_path, project_dir, Sources, GO_MANIFEST};
-use crate::test_commands::Case;
 
 /// The never-ran check's findings on the tests `sources` adds or edits, judged by `cases`, every case of the JUnit
 /// reports the gate read; by path and line. A finding's rule is the check's name and its own, as "never-ran
@@ -69,8 +68,8 @@ fn judge(path: &OsStr, line: u32, name: &str, of_it: &[&Case], off: Option<&str>
                 format!("No JUnit report the gate read lists `{name}`, so it never ran: {why}."),
             ),
         }
-    } else if of_it.iter().all(|(_, outcome, _)| *outcome == Outcome::Skipped) {
-        let reason = of_it.iter().map(|(_, _, why)| why.lines().next().unwrap_or("").trim()).find(|r| !r.is_empty());
+    } else if of_it.iter().all(|case| case.outcome == Outcome::Skipped) {
+        let reason = of_it.iter().map(|case| case.detail.lines().next().unwrap_or("").trim()).find(|r| !r.is_empty());
         let reason = reason.map_or(String::new(), |r| format!(" ({r})"));
         let each = if of_it.len() > 1 { format!(" in each of its {} cases", of_it.len()) } else { String::new() };
         ("skipped", "warning", format!("`{name}` ran skipped{each}{reason}, so it judged nothing."))
@@ -204,7 +203,7 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
     }
     cases
         .iter()
-        .map(|case| (case.0.split('[').next().unwrap_or(""), case))
+        .map(|case| (case.name.split('[').next().unwrap_or(""), case))
         .filter(|(name, _)| !name.contains("::") && !name.contains('/'))
         .filter(|(name, _)| {
             name.match_indices('.').any(|(k, _)| module_ends.contains(&name[..k])) || module_ends.contains(*name)
@@ -225,7 +224,7 @@ fn rust_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
         // A binary id is the package's name, then `::<target>` for a target but the library.
         let of_package: Vec<(&str, &Case)> = cases
             .iter()
-            .filter_map(|case| nextest_case(&case.0).map(|(binary, test)| (binary, test, case)))
+            .filter_map(|case| nextest_case(&case.name).map(|(binary, test)| (binary, test, case)))
             .filter(|(binary, _, _)| binary.split("::").next() == Some(package.as_str()))
             .map(|(_, test, case)| (test, case))
             .collect();
@@ -283,9 +282,10 @@ fn go_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
         };
         let of_module: Vec<&Case> = cases
             .iter()
-            .filter(|(case, _, _)| {
-                case.starts_with(&format!("{module}."))
+            .filter(|case| {
+                case.name.starts_with(&format!("{module}."))
                     || case
+                        .name
                         .strip_prefix(&format!("{module}/"))
                         .is_some_and(|rest| of_module_dir(go_case_package(rest)))
             })
@@ -302,7 +302,7 @@ fn go_findings(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
         let test = format!("{import}.{}", t.name);
         let of_it: Vec<&Case> = of_module
             .into_iter()
-            .filter(|(case, _, _)| *case == test || case.starts_with(&format!("{test}/")))
+            .filter(|case| case.name == test || case.name.starts_with(&format!("{test}/")))
             .collect();
         let source = source_now(&sources.go.files, &t.path);
         let suffix = lang_go::narrowing_platform_suffix(None, t.path.as_bytes());

@@ -16,8 +16,11 @@ use crate::sources::{go_module_path, project_dir, Sources, GO_MANIFEST};
 
 /// The changed tests of a change by language, as [`changed_cases`] gives them.
 pub struct ChangedCases<'s, 'c> {
+    /// The changed Python tests, in the order of their file's path and their qualified name.
     pub python: Vec<TestCases<'s, 'c>>,
+    /// The changed Rust tests, in the change's order of their files, each file's by where they start.
     pub rust: Vec<TestCases<'s, 'c>>,
+    /// The changed Go tests, `TestX` and `FuzzX`, ordered as `rust`.
     pub go: Vec<TestCases<'s, 'c>>,
     /// Each Cargo.toml or go.mod of a changed Rust or Go test's project that could not be read, or a Cargo.toml
     /// parsed, by its path from the tree's top, with why, a clause such as "cannot read …": the tests of its project
@@ -27,11 +30,17 @@ pub struct ChangedCases<'s, 'c> {
 
 /// One changed test and the cases that ran it.
 pub struct TestCases<'s, 'c> {
+    /// The test, where it is in the working tree and its name.
     pub test: ChangedTest,
     /// The cases of it, in the reports' order; empty when none is. A parametrized Python test has one per parameter
     /// set, and a Go test one for itself and one per subtest; a Python module pytest skipped or could not collect
     /// whole has one, the module's, which counts for each of its tests.
     pub cases: Vec<&'c Case>,
+    /// True when `cases` are of more than one test by their names, parameter sets and subtests aside, or hold one
+    /// name twice: a module's case beside the test's, or those of a namesake the names cannot tell from it, as a Rust
+    /// test of the same path in another target of its package, or a Python test of another file of the same name. Some
+    /// of `cases` are then not the test's own. Always false for Go, whose names tell every test apart.
+    pub shared: bool,
     /// The working tree's model of the test's file and of the test in it, when its front end could read the file.
     pub model: Option<(&'s SourceFile, &'s Test)>,
 }
@@ -94,6 +103,18 @@ fn model_of<'f>(
     Some((source, source.tests.iter().find(|t| is_it(t))?))
 }
 
+/// Whether `names` holds two that differ.
+fn names_two<'n>(mut names: impl Iterator<Item = &'n str>) -> bool {
+    let first = names.next();
+    names.any(|name| Some(name) != first)
+}
+
+/// Whether two of `cases` share a name, as only two tests' cases can.
+fn a_name_twice<'c>(cases: impl Iterator<Item = &'c Case>) -> bool {
+    let mut seen = HashSet::new();
+    cases.into_iter().any(|case| !seen.insert(case.name.as_str()))
+}
+
 /// [`changed_cases`]'s Python tests.
 fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Vec<TestCases<'s, 'c>> {
     let (tests, _) = pytest::changed_tests(&sources.python);
@@ -118,13 +139,12 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Vec<TestCase
         let test = pytest::junit_case(&id);
         // A case is the test, or its module's when pytest skipped or could not collect the module whole.
         let ends = |whole: &str, part: &str| whole == part || whole.ends_with(&format!(".{part}"));
-        let of_it = pytest_cases
-            .iter()
-            .filter(|(case, _)| ends(&test, case) || ends(&module, case))
-            .map(|(_, case)| *case)
-            .collect();
+        let of_it: Vec<(&str, &Case)> =
+            pytest_cases.iter().filter(|(case, _)| ends(&test, case) || ends(&module, case)).copied().collect();
+        let shared = names_two(of_it.iter().map(|(name, _)| *name)) || a_name_twice(of_it.iter().map(|(_, c)| *c));
         let model = model_of(&sources.python.files, &path, |t| t.name == name);
-        out.push(TestCases { test: ChangedTest { path, name, line }, cases: of_it, model });
+        let cases = of_it.into_iter().map(|(_, case)| case).collect();
+        out.push(TestCases { test: ChangedTest { path, name, line }, cases, shared, model });
     }
     out
 }
@@ -187,13 +207,14 @@ fn rust_cases<'s, 'c>(
             continue;
         }
         // The test's path in its file ends its path in its target, which names the modules above the file.
-        let of_it = of_package
+        let of_it: Vec<&Case> = of_package
             .into_iter()
             .filter(|(test, _)| *test == t.name || test.ends_with(&format!("::{}", t.name)))
             .map(|(_, case)| case)
             .collect();
+        let shared = names_two(of_it.iter().map(|case| case.name.as_str())) || a_name_twice(of_it.iter().copied());
         let model = model_of(&sources.rust.files, &t.path, |m| m.line == t.line);
-        out.push(TestCases { test: t, cases: of_it, model });
+        out.push(TestCases { test: t, cases: of_it, shared, model });
     }
     out
 }
@@ -262,7 +283,8 @@ fn go_cases<'s, 'c>(
             .filter(|case| case.name == test || case.name.starts_with(&format!("{test}/")))
             .collect();
         let model = model_of(&sources.go.files, &t.path, |m| m.line == t.line);
-        out.push(TestCases { test: t, cases: of_it, model });
+        // An import path and a name are one test's alone; the other cases are its subtests'.
+        out.push(TestCases { test: t, cases: of_it, shared: false, model });
     }
     out
 }

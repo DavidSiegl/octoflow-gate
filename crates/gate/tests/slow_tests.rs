@@ -92,3 +92,38 @@ fn gate_toml_sets_the_limit() {
     assert_eq!(found, [("sub/calc_test.go".into(), 5, "warning".into())], "{said}");
     assert!(said.contains("over the 7 seconds"), "{said}");
 }
+
+#[test]
+fn a_time_over_the_limit_by_less_than_its_rounding_is_not_over_it() {
+    let repo = changed_repo();
+    let (found, said) = findings(&repo, &[("tests.test_calc.test_slow", Some("5.004"))]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_rust_test_whose_cases_could_be_a_namesake_s_is_not_judged() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let adds = b"#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
+    let repo = Repo::with(&[
+        ("gate.toml", &b"[linters]\nclippy = []\n"[..]),
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", b"pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n"),
+        ("tests/a.rs", adds),
+        ("tests/b.rs", adds),
+    ]);
+    let tests = "#[test]\nfn adds() {\n    assert_eq!(2 + 2, 4);\n}\n\n#[test]\nfn slow() {\n    assert_eq!(1, 1);\n}\n";
+    repo.put("tests/a.rs", tests.as_bytes());
+    // tests/b.rs's `adds` is the slow one, but its case's name ends as tests/a.rs's does.
+    let cases = [("calc::a.adds", Some("0.1")), ("calc::b.adds", Some("30")), ("calc::a.slow", Some("8"))];
+    let (found, said) = findings(&repo, &cases);
+    assert_eq!(found, [("tests/a.rs".into(), 7, "warning".into())], "{said}");
+}
+
+#[test]
+fn a_python_test_whose_name_a_case_of_another_file_could_hold_is_not_judged() {
+    let repo = changed_repo();
+    // Two cases of one name, as two files named test_calc.py give when pytest names them from their own directories.
+    let cases = [("test_calc.test_slow", Some("30")), ("test_calc.test_slow", Some("0.1"))];
+    let (found, said) = findings(&repo, &cases);
+    assert_eq!(found, [], "{said}");
+}

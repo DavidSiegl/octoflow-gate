@@ -7,34 +7,31 @@ use std::os::unix::ffi::OsStrExt;
 use checks::ChangedFile;
 use model::{SourceFile, Test, WeakeningKind};
 
-use crate::changed_cases::{changed_cases, TestCases};
+use crate::changed_cases::{ChangedCases, TestCases};
 use crate::copies::sort_by_place;
 use crate::junit::{Case, Outcome};
 use crate::report::Finding;
 use crate::sources::Sources;
 
-/// The never-ran check's findings on the tests `sources` adds or edits, judged by `cases`, every case of the JUnit
-/// reports the gate read; by path and line. The changed tests, and which cases are theirs, are those
-/// changed_cases::changed_cases gives. A finding's rule is the check's name and its own, as "never-ran unreported",
-/// and its severity says whether it fails the gate:
+/// The never-ran check's findings on the tests `sources` adds or edits, as `changed` matches them to the cases of the
+/// JUnit reports the gate read (changed_cases::changed_cases); by path and line. A finding's rule is the check's name
+/// and its own, as "never-ran unreported", and its severity says whether it fails the gate:
 ///
-/// - `unreported`, "error": no case of `cases` is the test, though some are cases of its language's tests in its
+/// - `unreported`, "error": no case is the test, though some are cases of its language's tests in its
 ///   project: a Python test file of the tree, a Rust test of its Cargo package, a Go test of its module. Its file is
 ///   not collected or not built, or no command runs it. A Go function in a `_test.go` file named as a test, `TestX`
 ///   or `FuzzX`, whose signature go test does not take is one too, whatever the reports hold.
-/// - `skipped`, "warning": every case of the test that `cases` holds was skipped, the skip's reason quoted; or none is
+/// - `skipped`, "warning": every case of the test was skipped, the skip's reason quoted; or none is
 ///   the test, but a skip or a platform-only cfg or build constraint in its file turns it off
 ///   (model::SourceFile::weakenings: one in the test's lines; or one outside every test and function, which turns off
 ///   the tests of the innermost test group holding it, as a class's decorator or a module's `#[cfg]`, or, held by no
 ///   group, the whole file's), or, in Go, its file's platform suffix. A skip can be meant, as for a test that needs a
 ///   network.
-/// - `not-run`, "warning": a Cargo.toml or go.mod of a changed Rust or Go test's project that cannot be read, or a
-///   Cargo.toml parsed, at the manifest; that project's tests are not judged.
+/// - `not-run`, "warning": at each manifest of `changed`'s `unread_manifests`, whose project's tests are not judged.
 ///
 /// Matching by names alone can take one test for another, which lets a test pass unreported but never fails one that
 /// ran.
-pub fn never_ran(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
-    let changed = changed_cases(sources, cases);
+pub fn never_ran(sources: &Sources, changed: &ChangedCases) -> Vec<Finding> {
     let mut out = misnamed_go_tests(&sources.go.files);
     let languages = [
         (&changed.python, "pytest does not collect its file or its class, or no test command runs it"),
@@ -42,7 +39,7 @@ pub fn never_ran(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
         (&changed.go, "its file does not build on this platform, or no test command runs its package"),
     ];
     for (tests, why) in languages {
-        for TestCases { test: t, cases: of_it, model } in tests {
+        for TestCases { test: t, cases: of_it, model, .. } in tests {
             let off = model.and_then(|(source, test)| turned_off(source, test));
             let path = t.path.as_bytes();
             let suffix = || lang_go::among_tests(path).then(|| lang_go::narrowing_platform_suffix(None, path));
@@ -50,9 +47,9 @@ pub fn never_ran(sources: &Sources, cases: &[Case]) -> Vec<Finding> {
             out.extend(judge(&t.path, t.line, &t.name, of_it, off.as_deref(), why));
         }
     }
-    for (manifest, e) in changed.unread_manifests {
+    for (manifest, e) in &changed.unread_manifests {
         let message = format!("{e}, so the changed tests of its project were not judged.");
-        let path = Some(manifest.into_os_string());
+        let path = Some(manifest.clone().into_os_string());
         out.push(Finding { path, line: None, severity: "warning".into(), rule: "never-ran not-run".into(), message });
     }
     sort_by_place(&mut out);

@@ -512,13 +512,16 @@ share a path in their files, can be taken for each other, which can let a test p
 that ran. A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that
 project's tests unjudged, and is a `not-run` finding to weigh at the manifest.
 
-**Slow tests** reads the same cases and matches them to the same tests as never-ran, and weighs each test whose
-longest case ran longer than `budgets.changed-test` in gate.toml allows, 5 seconds unless it says otherwise, naming
-the time. A slow test slows every run after it, the gate's own among them: flaky-tests reruns it, passes-at-base runs
+**Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran
+does not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5
+seconds unless it says otherwise, naming the time to hundredths. A slow test slows every run after it, the gate's own among them: flaky-tests reruns it, passes-at-base runs
 it at the base, and mutation testing runs it against each mutant. A test is judged by its longest case, not by their
 sum: a Go test's case already holds the time of its subtests, and each parameter set of a pytest test is a test of
-its own. A case whose report gives no time counts for nothing, and a test the change leaves alone is not judged
-however slow; with no report of the base's run, the gate cannot tell a test the change made slower.
+its own. A case whose report gives no time counts for nothing. A test whose cases may be another's is not judged, as
+the time could be the other's: a Rust test whose path in its file another target of its package shares, or that ends
+another's path, as `tests::adds` ends `calc::tests::adds`, or a Python test whose file's name another shares. A test
+the change leaves alone is not judged however slow; with no report of the base's run, the gate cannot tell a test the
+change made slower.
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of
 the order is caught. A test counts when the change adds or removes a line of it in a test file outside `mutants/`, as

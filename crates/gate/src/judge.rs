@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use crate::change::{Change, MUTMUT_STATE};
+use crate::changed_cases::changed_cases;
 use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_paths};
 use crate::coverage::new_coverage;
 use crate::diff::ChangedLines;
@@ -166,13 +167,14 @@ fn judge_checks(
     conditions: &mut Vec<String>,
     issues: &mut Vec<Finding>,
 ) -> Result<Vec<Finding>, Unjudged> {
+    let changed = cases.map(|cases| changed_cases(sources, cases));
     let found = [
         weakened_tests(sources),
         too_complex(sources),
         dependency_cycles(sources)?,
         duplicated_blocks(sources)?,
-        cases.map_or(vec![], |cases| never_ran(sources, cases)),
-        cases.map_or(vec![], |cases| named("slow-tests", slow_tests(sources, cases))),
+        changed.as_ref().map_or(vec![], |changed| never_ran(sources, changed)),
+        changed.as_ref().map_or(vec![], |changed| slow_tests(changed, sources.change.settings.changed_test_budget)),
         named("flaky-tests", flaky_tests(sources)),
         named("surviving-mutants", surviving_mutants(sources, mutmut, mutation_budget)),
         named("passes-at-base", passes_at_base(sources, base_run_budget)),

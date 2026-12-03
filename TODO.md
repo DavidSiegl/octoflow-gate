@@ -11,7 +11,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 - **This repo's own tests would be weighed as slow once `ci/gate.pin` names 0.19.0.** Its integration tests often run
   10 to 40 seconds each (`crates/gate/tests/`), over slow-tests' default limit of 5, so a change that adds or edits one
   gets a finding to weigh for each. Its `gate.toml` cannot raise `[budgets] changed-test` before the pin does, as the
-  pinned release refuses the key. Closes with the pin raised past 0.19.0 and the key set in `gate.toml` in one change.
+  pinned release refuses the key. Closes with the pin raised to 0.19.0 or later and the key set in `gate.toml` in one change.
 - **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the
   gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
   `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly

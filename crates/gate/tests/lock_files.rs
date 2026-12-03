@@ -1,6 +1,6 @@
 //! The `gate` binary with the real uv and go over lock files a change leaves in step with their manifests or not. Each
 //! project's one dependency is a directory of the repository, so neither tool reaches the network, which UV_OFFLINE
-//! and GOPROXY=off hold them to.
+//! and GOPROXY=off hold them to. GOWORK is unset, so only a go.work in the repository makes a workspace.
 
 use std::process::Command;
 
@@ -23,7 +23,8 @@ fn gate(repo: &Repo, bin: Option<&std::path::Path>) -> (i32, String) {
     command
         .env("UV_OFFLINE", "1")
         .env("GOPROXY", "off")
-        .env("GOFLAGS", "-mod=mod");
+        .env("GOFLAGS", "-mod=mod")
+        .env_remove("GOWORK");
     if let Some(bin) = bin {
         command.env(
             "PATH",
@@ -204,4 +205,17 @@ fn a_module_of_a_workspace_whose_go_work_is_ignored_is_not_checked() {
     repo.put("b/b.go", b"package b\n\nimport _ \"example.com/a\"\n");
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 0, "{out}");
+}
+
+#[test]
+fn a_module_a_go_work_does_not_use_is_checked() {
+    let repo = go_repo();
+    repo.commit(
+        &[("go.work", b"go 1.22\n\nuse ./go/dep\n")],
+        "workspace of dep alone",
+    );
+    repo.put("go/app.go", IMPORTS_DEP.as_bytes());
+    let (exit_code, out) = gate(&repo, None);
+    assert_eq!(exit_code, 1, "{out}");
+    assert!(out.contains("- `go/go.mod` is out of step"), "{out}");
 }

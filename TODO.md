@@ -12,7 +12,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   in a workspace where one module requires an unpublished sibling, resolved only through go.work, it fails though the
   tree builds; as cross-review 58 put it (R1-2, 2026-12-03): "every `.go` edit in that module yields '`b/go.mod` could
   not be checked', failing the gate though the tree builds". `go_condition` in
-  `crates/gate/src/lock_files.rs` now skips such modules (those `go env GOWORK` puts in a workspace), so a stale go.mod
+  `crates/gate/src/lock_files.rs` now skips such modules (those a `go.work` uses), so a stale go.mod
   or go.sum in a workspace passes. Closes by checking a workspace module some other way, as `GOFLAGS=-mod=mod go list
   -m all` diffed against go.mod, or `go work sync` in a copy.
 - **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the

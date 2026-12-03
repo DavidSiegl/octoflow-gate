@@ -876,8 +876,8 @@ The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
   nearest `uv.lock` above each, unless that `uv.lock` is a test's support file (`test-files.support`), as a fixture
   project's under `tests/` is; or a Go module's `go.mod` or `go.sum` that `go mod tidy -diff` would change, where the
   change touches a `.go` file the go tool builds, the `go.mod` or the `go.sum` of the module, in a directory the go
-  tool does not leave out of `./...`. A module the go tool puts in a workspace, where `go env GOWORK` names a
-  `go.work`, committed or not, is not checked: `go mod tidy` ignores the workspace, so it cannot resolve a module the
+  tool does not leave out of `./...`. A module that a `go.work` uses is not checked, whether the go.work is
+  committed, ignored or named by `GOWORK`: `go mod tidy` ignores the workspace, so it cannot resolve a module the
   workspace alone provides. Both are checked before the `[[test]]`
   commands run, since one may lock again, as `uv run` does a stale `uv.lock`. They need uv, and go 1.23 or later for
   `-diff`, on `PATH`, and either may reach the network to resolve what it has not cached. A check that cannot run,

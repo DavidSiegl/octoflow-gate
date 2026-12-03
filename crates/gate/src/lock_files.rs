@@ -25,9 +25,9 @@ use crate::text;
 /// support file (settings' `test_support`), as a fixture project's is. A Go module is checked when the change does so
 /// to a `.go` file the go tool builds into its packages, or to the `go.mod` or `go.sum` of a directory the go tool does
 /// not leave out of `./...`, the module being that of the nearest `go.mod` above, unless the go tool leaves it out of
-/// `./...` (golangci::linted_module) or puts it in a workspace (`go env GOWORK` there names a `go.work`, committed,
-/// ignored or set by `GOWORK`): `go mod tidy` ignores the workspace, so it cannot resolve a sibling module the
-/// workspace alone provides. Call it before any command that may rewrite a lock file, as `uv run` does a stale one.
+/// `./...` (golangci::linted_module) or a `go.work` uses it, committed, ignored or named by `GOWORK` (in_workspace):
+/// `go mod tidy` ignores the workspace, so it cannot resolve a sibling module the workspace alone provides. Call it
+/// before any command that may rewrite a lock file, as `uv run` does a stale one.
 pub fn stale_lock_files(change: &Change) -> Vec<String> {
     let judged: HashSet<&[u8]> = change.judged.iter().map(|p| p.as_bytes()).collect();
     let touched: Vec<&[u8]> = change
@@ -174,21 +174,62 @@ fn go_condition(root: &Path, manifest: &OsStr) -> Option<String> {
     ))
 }
 
-/// Whether the go tool, run in `dir`, works in a workspace: `go env GOWORK` names a `go.work` file, the nearest at or
-/// above `dir` or the one the `GOWORK` variable sets, rather than printing nothing or `off`. Err is a sentence quoting
-/// the go tool when it cannot say.
+/// Whether the module in `dir` is a workspace's: the `go.work` the go tool finds from `dir` (`go env GOWORK`, the
+/// nearest at or above `dir`, or the one the `GOWORK` variable names) has a `use` directive for `dir`. A go.work that
+/// uses other modules alone does not make it one, nor does `GOWORK=off`. Err is a sentence quoting the go tool when it
+/// cannot say.
 fn in_workspace(dir: &Path) -> Result<bool, String> {
-    let argv = ["go", "env", "GOWORK"].map(OsStr::new);
+    let printed = go_output(&["env", "GOWORK"].map(OsStr::new), dir)?;
+    let gowork = OsStr::from_bytes(printed.trim_ascii());
+    if gowork.is_empty() || gowork == "off" {
+        return Ok(false);
+    }
+    let printed = go_output(
+        &[
+            OsStr::new("work"),
+            OsStr::new("edit"),
+            OsStr::new("-json"),
+            gowork,
+        ],
+        dir,
+    )?;
+    let work: serde_json::Value = serde_json::from_slice(&printed)
+        .map_err(|e| format!("`go work edit -json` printed what is not JSON: {e}"))?;
+    // A use directive's path is relative to the go.work's directory, or absolute; one that does not exist is no module.
+    let work_dir = Path::new(gowork).parent().unwrap_or(Path::new("/"));
+    let module = std::fs::canonicalize(dir)
+        .map_err(|e| format!("its directory could not be resolved: {e}"))?;
+    let uses = work["Use"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    Ok(uses
+        .iter()
+        .filter_map(|u| u["DiskPath"].as_str())
+        .filter_map(|path| std::fs::canonicalize(work_dir.join(path)).ok())
+        .any(|used| used == module))
+}
+
+/// What `go` with `args`, run in `dir`, printed to standard output; Err is a sentence quoting it when it could not
+/// run or exited other than 0.
+fn go_output(args: &[&OsStr], dir: &Path) -> Result<Vec<u8>, String> {
+    let argv: Vec<&OsStr> = std::iter::once(OsStr::new("go"))
+        .chain(args.iter().copied())
+        .collect();
     let done = tool_process("go", &argv, dir)?;
     if done.status != 0 {
+        let shown: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         return Err(format!(
-            "`go env GOWORK` failed with exit status {}: {}",
+            "`{}` failed with exit status {}: {}",
+            shown.join(" "),
             done.status,
             done.said()
         ));
     }
-    let gowork = text::lossless(&done.stdout);
-    Ok(!matches!(gowork.trim(), "" | "off"))
+    Ok(done.stdout)
 }
 
 /// The names of the files, in the module's directory, that `go mod tidy -diff` printed as `stdout` would rewrite: one

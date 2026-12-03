@@ -986,11 +986,13 @@ the gate cannot read is a failed condition, as is a copy of a side's tree that c
 package, which osv-scanner exits 128 for, hold no advisory.
 
 osv-scanner reads each side in a copy of its own tree, the base's or the working tree's, so that its call analysis for
-Go (`--call-analysis=go`) can read the module's code there: an advisory does not count on a side whose module never
-calls a function any of its records names. So a change that moves a require into a version with an advisory in code
-the module never calls brings nothing in, and one that starts calling that code brings it in, when its go.mod changes
-too. The analysis runs `go`, which needs the module's dependencies in its module cache or from its proxy; when it
-cannot run, osv-scanner says nothing of what the module calls, and every advisory counts. An `osv-scanner.toml` beside
+Go (`--call-analysis=go`) can read the module's code there: an advisory brought in is left out when the working tree's
+module never calls a function any of its records names. So a change that moves a require into a version with an
+advisory in code the module never calls brings nothing in. The analysis runs `go`, which needs the module's
+dependencies in its module cache or from its proxy; when it cannot run, osv-scanner says nothing of what the module
+calls, and the advisory stays. Only the working tree's analysis counts: an advisory the base had stays known there,
+called or not, so an analysis that runs on one side and not the other does not make it look new, and a change that
+starts calling its code, with no version moved, brings nothing in. An `osv-scanner.toml` beside
 a lock file, which would ignore an advisory, is not read (`--config /dev/null`): the reviewer weighs the finding
 instead.
 

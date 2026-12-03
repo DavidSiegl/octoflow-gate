@@ -25,12 +25,13 @@ const OSV_SCANNER: &str = "osv-scanner";
 ///
 /// osv-scanner matches every package each side of each lock file locks against `database`, reading the side in a copy
 /// of its own tree, the base's or the working tree's, so that its Go call analysis can read the module's code there.
-/// An advisory counts on a side unless that analysis says the module never calls the code it is in; an analysis that
-/// could not run, as for want of `go` or of a module's source, says nothing, and the advisory counts. An advisory is
-/// brought in when it counts for a version of a package a lock file locks in the working tree and for no version of
-/// the same package, by name, that the same file locks at the base, the tree's own crates and projects
+/// An advisory is brought in when it affects a version of a package a lock file locks in the working tree and no
+/// version of the same package, by name, that the same file locks at the base, the tree's own crates and projects
 /// (lock_edits::own_packages) being no such packages on either side: a move into a version that an advisory of the old
-/// one still affects brings in nothing. Advisories are compared by every id and alias osv-scanner groups them under,
+/// one still affects brings in nothing. Of those, one that the analysis says the working tree's module never calls the
+/// code of is left out; an analysis that could not run, as for want of `go` or of a module's source, says nothing, and
+/// the advisory stays. The base's side is not analysed for this: an advisory it had, called or not, is not brought in,
+/// so a side whose analysis could not run does not make one the change left alone look new. Advisories are compared by every id and alias osv-scanner groups them under,
 /// so the same flaw under a CVE at the base and a GHSA in the working tree is one. A side the change adds or deletes,
 /// or that is no regular file, locks nothing; an `osv-scanner.toml` beside a side is not read. Each finding, of
 /// severity "warning", is on the lock file, with no line; its rule is the advisory's id, and its message names the
@@ -179,13 +180,19 @@ fn scan(
 }
 
 /// The findings, on the lock file at `path`, of the advisories osv-scanner finds for its packages at `head`, and does
-/// not find for the same packages at `base`, that the module may call the code of, as [`advisories`] says.
+/// not find for the same packages at `base`, that the working tree's module may call the code of, as [`advisories`]
+/// says.
 fn brought_in(path: &OsString, base: &[Affected], head: &[Affected]) -> Vec<Finding> {
     let mut known: HashSet<(&str, &str)> = HashSet::new();
-    for (affected, group) in counted(base) {
-        known.extend(group.names().map(|id| (affected.package.name.as_str(), id)));
+    for affected in base {
+        for group in &affected.groups {
+            known.extend(group.names().map(|id| (affected.package.name.as_str(), id)));
+        }
     }
-    let mut found: Vec<(&Affected, &Group)> = counted(head)
+    let mut found: Vec<(&Affected, &Group)> = head
+        .iter()
+        .flat_map(|affected| affected.groups.iter().map(move |group| (affected, group)))
+        .filter(|(_, group)| group.called())
         .filter(|(affected, group)| {
             !group
                 .names()
@@ -203,14 +210,6 @@ fn brought_in(path: &OsString, base: &[Affected], head: &[Affected]) -> Vec<Find
         .into_iter()
         .map(|(affected, group)| finding(path, affected, group))
         .collect()
-}
-
-/// Each advisory, as a package of `side` and one group of its, that the module may call the code of (Group::called).
-fn counted(side: &[Affected]) -> impl Iterator<Item = (&Affected, &Group)> {
-    let groups = side
-        .iter()
-        .flat_map(|affected| affected.groups.iter().map(move |group| (affected, group)));
-    groups.filter(|(_, group)| group.called())
 }
 
 /// The finding, on the lock file at `path`, that `group`, one advisory under all its ids, affects `affected`. Its rule
@@ -427,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn an_advisory_counts_unless_call_analysis_found_every_record_of_it_uncalled() {
+    fn an_advisory_is_left_out_when_call_analysis_found_every_record_of_it_uncalled_in_the_working_tree() {
         // smallvec's advisories, each (ids, what call analysis found of each id, None where it did not run).
         let side = |path: &str, groups: &[(&[&str], &[Option<bool>])]| {
             let groups: Vec<serde_json::Value> = (groups.iter())
@@ -451,9 +450,9 @@ mod tests {
         let head = side(
             "/t/head/Cargo.lock",
             &[
-                // Uncalled at the base, called now.
+                // Known at the base, called or not there, whatever the working tree's analysis says.
                 (&["A"], &[Some(true)]),
-                (&["B"], &[Some(true)]),
+                (&["B"], &[None]),
                 (&["C"], &[Some(false)]),
                 (&["D", "D2"], &[Some(false), None]),
                 (&["E", "E2"], &[Some(false), Some(true)]),
@@ -464,7 +463,7 @@ mod tests {
             .into_iter()
             .map(|(rule, _)| rule)
             .collect();
-        assert_eq!(rules, ["A", "D", "E"]);
+        assert_eq!(rules, ["D", "E"]);
     }
 
     #[test]

@@ -474,7 +474,7 @@ fn a_go_advisory_in_code_the_module_never_calls_is_not_brought_in() {
 }
 
 #[test]
-fn a_go_advisory_the_change_starts_calling_the_code_of_is_brought_in() {
+fn a_go_advisory_the_base_had_is_not_brought_in_when_call_analysis_cannot_run_on_the_working_tree() {
     let go_mod = "module example.com/svc\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n";
     let calls = |f: &str| format!("package main\n\nimport \"example.com/dep\"\n\nfunc main() {{ dep.{f}() }}\n");
     let repo = Repo::with(&[
@@ -482,9 +482,10 @@ fn a_go_advisory_the_change_starts_calling_the_code_of_is_brought_in() {
         ("svc/go.mod", go_mod.as_bytes()),
         ("svc/main.go", calls("Used").as_bytes()),
     ]);
-    // The go.mod's edit makes it a lock file the check reads; the module now calls Unused too.
+    // The go.mod's edit makes it a lock file the check reads; the module no longer compiles, so go cannot analyse it,
+    // and both advisories, one uncalled at the base, would count there.
     repo.put("svc/go.mod", format!("{go_mod}\n// edited\n").as_bytes());
-    repo.put("svc/main.go", calls("Used(); dep.Unused").as_bytes());
+    repo.put("svc/main.go", calls("Gone").as_bytes());
     let env = dep_proxy(&repo);
     let db = database(&repo, &[]);
     dep_advisory(&db, "GO-2099-0010", "Used");
@@ -492,8 +493,7 @@ fn a_go_advisory_the_change_starts_calling_the_code_of_is_brought_in() {
 
     let report = report_with(&repo, None, &db, &env);
     assert_eq!(failed_conditions(&report), Vec::<String>::new());
-    let rules: Vec<String> = advisories(&report).into_iter().map(|(_, rule, _, _)| rule).collect();
-    assert_eq!(rules, ["advisories GO-2099-0011"]);
+    assert_eq!(advisories(&report), []);
 }
 
 #[test]

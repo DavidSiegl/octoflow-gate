@@ -521,3 +521,26 @@ fn a_lock_file_the_base_leaves_out_of_its_archives_is_read_at_the_base() {
     assert_eq!(failed_conditions(&report), Vec::<String>::new());
     assert_eq!(advisories(&report), []);
 }
+
+#[test]
+fn a_go_advisory_on_a_module_only_the_base_s_go_sum_names_is_not_brought_in() {
+    // Below go 1.17 osv-scanner reads the go.sum beside a go.mod too, and reports its modules as go.sum's, a file the
+    // check does not ask for: they are left out on both sides, which TODO.md records.
+    let module = |a: &str| format!("module example.com/svc\n\ngo 1.16\n\nrequire example.com/a {a}\n");
+    let sum = "example.com/x v0.0.1 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n";
+    let repo = Repo::with(&[
+        ADVISORIES_ON,
+        ("svc/go.mod", module("v1.0.0").as_bytes()),
+        ("svc/go.sum", sum.as_bytes()),
+    ]);
+    repo.put("svc/go.mod", module("v1.1.0").as_bytes());
+    repo.put("svc/main.go", b"package main\n\nfunc main() { missing() }\n");
+    let db = database(&repo, &[("Go", "GO-2099-0012", &[], "example.com/x", "0.1.0", "x panics")]);
+    // A main.go that does not compile, and no module proxy, so call analysis cannot run in the working tree and leaves
+    // every advisory in.
+    let env = [("GOPROXY", "off".to_string()), ("GOFLAGS", "-mod=mod".to_string())];
+
+    let report = report_with(&repo, None, &db, &env);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    assert_eq!(advisories(&report), []);
+}

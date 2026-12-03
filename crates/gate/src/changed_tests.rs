@@ -1,6 +1,6 @@
 //! The Rust and Go tests a change adds or edits, as the checks that run or judge them pick them out: passes-at-base's
-//! Rust and Go halves, flaky-tests' Go half and never-ran. Python's are pytest::changed_tests, by pytest's own idea of
-//! a test.
+//! Rust and Go halves, flaky-tests' Go half and changed_cases. Python's are pytest::changed_tests, by pytest's own
+//! idea of a test.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -10,13 +10,14 @@ use model::{Lines, Test, Unreadable};
 
 use crate::change::Change;
 
-/// A test the change adds or edits, as [`changed_tests`] finds one, in the working tree.
+/// A test the change adds or edits, as [`changed_tests`] finds one, or changed_cases a Python one, in the working tree.
 pub struct ChangedTest {
     /// Its file's path in the working tree, from the tree's top.
     pub path: OsString,
-    /// Its name, as model::Test's: the path from its file to it in Rust, as `tests::adds`; its function's name in Go.
+    /// Its name, as model::Test's: the path from its file to it in Rust, as `tests::adds`; its function's name in Go;
+    /// its qualified name in Python, as `TestC.test_m`.
     pub name: String,
-    /// Its `fn` or `func` line, where a finding on it goes.
+    /// Its `fn`, `func` or `def` line, where a finding on it goes.
     pub line: u32,
 }
 

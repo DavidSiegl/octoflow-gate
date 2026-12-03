@@ -968,10 +968,10 @@ every `Cargo.lock`, `uv.lock` and `go.mod` the change edits, adds or deletes, on
 [OSV](https://osv.dev)'s database of known vulnerabilities, with [osv-scanner](https://google.github.io/osv-scanner/)
 from `PATH` (`crates/gate/src/advisories.rs`). It is off by default, since a database that is up to date comes over the
 network. An advisory the change brings in is a finding to weigh, on the lock file, with no line: one that affects a
-version of a package the working tree's file locks and no version of that package the base's file locks. So a move
-into a version that its old version's advisory still affects brings in nothing, and neither does a package the change
-leaves alone, nor one of the tree's own crates and projects, which osv-scanner would match against the registry's
-package of the same name. Advisories are compared by every id and alias osv-scanner groups them under, so a flaw known as a CVE at
+version of a package the working tree's file locks and no version of that package the base's file locks. So a move into
+a version that its old version's advisory still affects brings in nothing, and neither does a package the change leaves
+alone, nor one of the tree's own crates and projects, which osv-scanner would match against the registry's package of
+the same name. Advisories are compared by every id and alias osv-scanner groups them under, so a flaw known as a CVE at
 the base and as a GHSA in the working tree is the same one. The finding's rule is `advisories` and the id osv-scanner
 names the advisory by, and its message names the package, the version, the record's summary and the advisory's other
 ids.

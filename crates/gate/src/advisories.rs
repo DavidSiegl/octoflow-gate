@@ -21,14 +21,14 @@ const OSV_SCANNER: &str = "osv-scanner";
 /// sentence, when osv-scanner could not say; none of either when `database` is None, which leaves the check off.
 ///
 /// osv-scanner matches every package each side of each lock file locks against `database`. An advisory is brought in
-/// when it affects a version of a package a lock file locks in the working tree, other than one of the tree's own
-/// crates and projects (lock_edits::own_packages), and no version of the same package, by name, that the same file
-/// locks at the base: a move into a version that an advisory of the old one still affects brings in nothing.
+/// when it affects a version of a package a lock file locks in the working tree and no version of the same package, by
+/// name, that the same file locks at the base, the tree's own crates and projects (lock_edits::own_packages) being no
+/// such packages on either side: a move into a version that an advisory of the old one still affects brings in nothing.
 /// Advisories are compared by every id and alias osv-scanner groups them under, so the same flaw under a CVE at the
 /// base and a GHSA in the working tree is one. A side the change adds or deletes, or that is no regular file, locks
 /// nothing. Each finding, of severity "warning", is on the lock file, with no line; its rule is the advisory's id, and
-/// its message names the package, the version, the advisory's summary as the record gives it, where it has one, and
-/// its other ids. They come in the order of `locks`, then by package, version and id.
+/// its message names the package, the version, the advisory's summary as the record gives it, where it has one, and its
+/// other ids. They come in the order of `locks`, then by package, version and id.
 ///
 /// osv-scanner missing, failing, not finishing within process::TOOL_TIMEOUT seconds or printing no report the gate
 /// can read is a failed condition, as is a directory to run it in that cannot be made, written or removed.
@@ -42,15 +42,15 @@ pub fn advisories(
     in_scratch_directory(OSV_SCANNER, |dir| match scan(dir, locks, database) {
         Ok(scanned) => {
             let found = locks.iter().enumerate().flat_map(|(k, lock)| {
-                let side = |at_base| {
+                let fetched = |at_base| {
+                    let own = own_packages(lock, at_base);
                     scanned
                         .iter()
                         .filter(move |s| s.side == Some((k, at_base)))
                         .flat_map(|s| &s.packages)
+                        .filter(move |a| !own.contains(&a.package.name))
                 };
-                let own = own_packages(lock, false);
-                let fetched = side(false).filter(|a| !own.contains(&a.package.name));
-                brought_in(&lock.path, side(true), fetched)
+                brought_in(&lock.path, fetched(true), fetched(false))
             });
             (found.collect(), vec![])
         }

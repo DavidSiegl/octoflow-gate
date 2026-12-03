@@ -318,6 +318,25 @@ fn the_tree_s_own_crates_and_projects_are_not_matched_against_the_registry() {
 }
 
 #[test]
+fn a_registry_crate_that_replaces_the_tree_s_own_of_its_name_brings_its_advisory_in() {
+    let own_crate = "version = 4\n\n[[package]]\nname = \"smallvec\"\nversion = \"1.6.0\"\n";
+    let repo = Repo::with(&[ADVISORIES_ON, ("Cargo.lock", own_crate.as_bytes())]);
+    repo.put(
+        "Cargo.lock",
+        cargo_lock(&[("smallvec", "1.6.0")]).as_bytes(),
+    );
+    let db = database(&repo, &RECORDS);
+
+    let report = report(&repo, None, &db);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    let rules: Vec<String> = advisories(&report)
+        .into_iter()
+        .map(|(_, rule, _, _)| rule)
+        .collect();
+    assert_eq!(rules, ["advisories RUSTSEC-2099-0001"]);
+}
+
+#[test]
 fn osv_scanner_failing_or_missing_is_a_failed_condition() {
     let repo = Repo::with(&[
         ADVISORIES_ON,

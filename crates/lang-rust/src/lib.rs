@@ -33,7 +33,7 @@ use syntax::{Fn, Holder, Items, Text};
 ///   in its arguments but a field's or a method's that its test binds nowhere;
 /// - a weakening is a skipping attribute (skips.rs), a `#[should_panic]` without `expected` on a test, or a value
 ///   thrown away by `let _ =`, `_ =` or `.ok()` in a `fn` among the test code that holds an assertion it calls or a
-///   `catch_unwind`;
+///   `catch_unwind`, or an assertion macro there that cannot fail, as `assert_eq!(x, x)`;
 /// - a binding is a name a `fn`, a parameter, a pattern, an item or a `use ... as` binds; the name and parameters of a
 ///   `fn`, and the name of a `type` or a `const`, that an `impl Trait for T` holds are fixed by the trait.
 ///
@@ -95,6 +95,7 @@ fn model(items: &Items, among_tests: bool, n: u32) -> SourceFile {
         items.mods.iter().filter(|m| tests.iter().any(|t| m.attrs_line <= t.line && t.line <= m.end)).collect();
     let mut weakenings = skips::skips(&tests, &holding, &items.inner_attrs, among_tests);
     weakenings.extend(swallowed_errors(items, &tests, &in_tests));
+    weakenings.extend(items.fns.iter().filter(|f| in_tests(f.line)).flat_map(|f| f.tautologies.iter().cloned()));
     let scored: Vec<&Fn> = items.fns.iter().filter(|f| f.flow.is_some()).collect();
     let calls = calls(&scored);
     SourceFile {
@@ -119,6 +120,7 @@ fn model(items: &Items, among_tests: bool, n: u32) -> SourceFile {
                 lines: Lines { first: t.attrs_line, last: t.end },
                 body: t.body.clone().unwrap_or_default(),
                 assertions: assertions(t, &items.bindings),
+                is_benchmark: false,
             })
             .collect(),
         test_groups: items

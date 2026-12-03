@@ -17,10 +17,10 @@ use crate::syntax::{
 const SKIP_NAMES: [&str; 8] =
     ["skip", "skipIf", "skipUnless", "skipif", "skipTest", "SkipTest", "xfail", "expectedFailure"];
 
-/// The tests of the module `root`, and the classes that hold tests: a module-level def named `test*`; a method named
-/// `test*` directly in a module-level class, as `Class.test_x`; and as groups, each module-level class with such a
-/// method or named `Test*`. `spellings` are the module's own dotted names ([`module_spellings`]), by which an
-/// assertion can name its constants.
+/// The tests of the module `root`, and the classes that can hold tests: a module-level def named `test*`; a method
+/// named `test*` directly in a module-level class, as `Class.test_x`; and as groups, every module-level class.
+/// `spellings` are the module's own dotted names ([`module_spellings`]), by which an assertion can name its
+/// constants.
 pub fn tests(root: Node, spellings: &HashSet<String>, text: Text) -> (Vec<Test>, Vec<TestGroup>) {
     let is_test = |definition: &Node| {
         definition.kind() == "function_definition" && name(*definition, text).starts_with("test")
@@ -33,6 +33,7 @@ pub fn tests(root: Node, spellings: &HashSet<String>, text: Text) -> (Vec<Test>,
             lines: Lines { first: line(whole), last: end_line(definition) },
             body: definition.child_by_field_name("body").map(|body| digest(body, text)).unwrap_or_default(),
             assertions: assertions(whole, spellings, text),
+            is_benchmark: false,
         }
     };
     let (mut tests, mut groups) = (vec![], vec![]);
@@ -43,10 +44,8 @@ pub fn tests(root: Node, spellings: &HashSet<String>, text: Text) -> (Vec<Test>,
             let class = name(definition, text);
             let body = definition.child_by_field_name("body").map(named).unwrap_or_default();
             let methods: Vec<Node> = body.into_iter().map(undecorated).filter(is_test).collect();
-            if !methods.is_empty() || class.starts_with("Test") {
-                let lines = Lines { first: line(decorated(definition)), last: end_line(definition) };
-                groups.push(TestGroup { name: class.to_string(), line: line(definition), lines });
-            }
+            let lines = Lines { first: line(decorated(definition)), last: end_line(definition) };
+            groups.push(TestGroup { name: class.to_string(), line: line(definition), lines });
             tests.extend(methods.into_iter().map(|m| test(m, format!("{class}.{}", name(m, text)))));
         }
     }
@@ -58,26 +57,14 @@ fn name<'t>(definition: Node, text: Text<'t>) -> &'t str {
     definition.child_by_field_name("name").map(|n| text.of(n)).unwrap_or_default()
 }
 
-/// The assertions of `test`, a test's def with its decorators, in the order they start: `assert` statements,
-/// `self.assert*(...)` calls and `pytest.raises(...)` calls, anywhere in it.
+/// The assertions of `test`, a test's def with its decorators, in the order they start: each node in it that
+/// [`is_assertion`].
 fn assertions(test: Node, spellings: &HashSet<String>, text: Text) -> Vec<Assertion> {
     let own = names_bound_in(test, text);
     let mut found = vec![];
     let mut todo = vec![test];
     while let Some(node) = todo.pop() {
-        let asserts = match node.kind() {
-            "assert_statement" => true,
-            "call" => {
-                let called = node.child_by_field_name("function").and_then(|f| object_and_attribute(f, text));
-                called.is_some_and(|(object, attribute)| match object {
-                    "self" => attribute.starts_with("assert"),
-                    "pytest" => attribute == "raises",
-                    _ => false,
-                })
-            }
-            _ => false,
-        };
-        if asserts {
+        if is_assertion(node, text) {
             found.push(node);
         }
         todo.extend(named(node));
@@ -326,10 +313,84 @@ fn written_whole(node: Node) -> Node {
     whole
 }
 
+/// Whether `node` is an assertion: an `assert` statement, a `self.assert*(...)` call or a `pytest.raises(...)` call.
+fn is_assertion(node: Node, text: Text) -> bool {
+    match node.kind() {
+        "assert_statement" => true,
+        "call" => {
+            let called = node.child_by_field_name("function").and_then(|f| object_and_attribute(f, text));
+            called.is_some_and(|(object, attribute)| match object {
+                "self" => attribute.starts_with("assert"),
+                "pytest" => attribute == "raises",
+                _ => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Whether `assertion`, a node that [`is_assertion`], holds whatever the code under test does: an `assert`, or a
+/// `self.assertTrue`, of a literal that is true ([`is_true`]); an `assert` of a comparison by `==`, `is`, `<=` or `>=`
+/// of two operands, or a `self.assert*Equal`, `self.assert*Equals` or `self.assertIs` but `assertNot*` of two first
+/// arguments, that are [`alike`].
+fn cannot_fail(assertion: Node, text: Text) -> bool {
+    // `node`'s named children but comments, each without its parentheses.
+    fn operands(node: Node) -> Vec<Node> {
+        named(node).into_iter().filter(|n| n.kind() != "comment").map(unparenthesized).collect()
+    }
+    if assertion.kind() == "assert_statement" {
+        let Some(condition) = operands(assertion).into_iter().next() else { return false };
+        if condition.kind() != "comparison_operator" {
+            return is_true(condition, text);
+        }
+        let operators: Vec<&str> = fields(condition, "operators").into_iter().map(|o| text.of(o)).collect();
+        return match (operators.as_slice(), operands(condition).as_slice()) {
+            ([operator], [x, y]) => matches!(*operator, "==" | "is" | "<=" | ">=") && alike(*x, *y, text),
+            _ => false,
+        };
+    }
+    let Some((_, method)) = assertion.child_by_field_name("function").and_then(|f| object_and_attribute(f, text))
+    else {
+        return false;
+    };
+    let args = assertion.child_by_field_name("arguments").map(operands).unwrap_or_default();
+    let positional: Vec<Node> = args.into_iter().filter(|a| a.kind() != "keyword_argument").collect();
+    let same = !method.starts_with("assertNot")
+        && (method.ends_with("Equal") || method.ends_with("Equals") || method == "assertIs");
+    match positional.as_slice() {
+        [x, ..] if method == "assertTrue" => is_true(*x, text),
+        [x, y, ..] if same => alike(*x, *y, text),
+        _ => false,
+    }
+}
+
+/// Whether `node` is a literal Python takes as true: `True`, a number other than zero, or a string with text.
+fn is_true(node: Node, text: Text) -> bool {
+    let written = text.of(node).replace('_', "");
+    let number = written.trim_end_matches(['j', 'J']);
+    match node.kind() {
+        "true" => true,
+        "integer" => {
+            let lower = number.to_ascii_lowercase();
+            let digits = ["0x", "0o", "0b"].iter().find_map(|p| lower.strip_prefix(p)).unwrap_or(&lower);
+            digits.chars().any(|c| c != '0')
+        }
+        "float" => number.parse::<f64>().is_ok_and(|v| v != 0.0),
+        "string" => !of_kind(node, "string_content").is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether `x` and `y` are written with the same tokens and neither holds a call, so that they are the same value
+/// whatever the code under test does.
+fn alike(x: Node, y: Node, text: Text) -> bool {
+    !holds_call(x) && !holds_call(y) && digest(x, text) == digest(y, text)
+}
+
 /// What weakens a test in the test module `root`: each name or attribute that skips a test or expects it to fail
 /// ([`SKIP_NAMES`]), once per code it is written in ([`written_whole`]), so that each parametrized case's marks are
-/// one however they are wrapped; and each `except` that swallows what it catches ([`swallows`]), its lines those of
-/// its head, up to the colon.
+/// one however they are wrapped; each `except` that swallows what it catches ([`swallows`]), its lines those of
+/// its head, up to the colon; and each assertion that [`cannot_fail`].
 pub fn weakenings(root: Node, text: Text) -> Vec<Weakening> {
     let mut out = vec![];
     // The ids of the nodes `written_whole` gave for the skips read so far.
@@ -361,6 +422,14 @@ pub fn weakenings(root: Node, text: Text) -> Vec<Weakening> {
                 kind: WeakeningKind::SwallowedError,
                 code: digest_of(&head, text),
                 message: format!("`{}` added in a test: it hides the failure it catches.", first_line(written)),
+            });
+        }
+        if is_assertion(node, text) && cannot_fail(node, text) {
+            out.push(Weakening {
+                lines: Lines { first: line(node), last: end_line(node) },
+                kind: WeakeningKind::Tautology,
+                code: digest(node, text),
+                message: format!("`{}` added: it holds whatever the code under test does.", first_line(text.of(node))),
             });
         }
         todo.extend(named(node).into_iter().rev());

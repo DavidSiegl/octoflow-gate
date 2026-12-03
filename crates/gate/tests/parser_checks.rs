@@ -766,7 +766,7 @@ fn an_edit_to_mutmut_s_state_is_no_change_to_the_code() {
 
 #[test]
 fn a_test_moved_out_of_mutmut_s_state_is_a_new_test() {
-    let skipped = "import pytest\n\n\n@pytest.mark.skip\ndef test_x():\n    assert 1\n";
+    let skipped = "import pytest\n\n\n@pytest.mark.skip\ndef test_x():\n    assert run()\n";
     let repo = python_project(&[("mutants/tests/test_skipped.py", skipped)]);
     // Seen without mutants/, the move adds the file, so the skip at its base is on an added line.
     repo.git(&["mv", "mutants/tests/test_skipped.py", "tests/test_skipped.py"]);

@@ -7,7 +7,7 @@
 //! `cognitive_complexity` reads no macro. tree-sitter leaves them a token tree, so [`Walk::macro_args`] parses each
 //! argument again on its own.
 
-use model::{Assertion, Binding, Constant, Flow};
+use model::{first_line, Assertion, Binding, Constant, Flow, Weakening, WeakeningKind};
 use tree_sitter::{Node, Parser, Tree};
 
 /// The macros a test asserts with, by the last segment of their path.
@@ -132,6 +132,9 @@ pub struct Fn {
     /// The assertion macros its body calls, those of the closures it holds included and of the fns it holds not.
     pub asserts: Vec<Assertion>,
     pub discards: Vec<Discard>,
+    /// The assertion macros among `asserts` that hold whatever the code under test does ([`cannot_fail`]), as the
+    /// weakenings they are.
+    pub tautologies: Vec<Weakening>,
     /// A digest of its body's tokens; None for one without a body.
     pub body: Option<String>,
     /// For a fn with a body that no fn holds, the flow of that body and the path of each call in it, as written
@@ -421,6 +424,7 @@ impl Walk<'_> {
             body_attrs: vec![],
             asserts: vec![],
             discards: vec![],
+            tautologies: vec![],
             body: body.map(|b| digest(&tokens(b, text).join(" "))),
             flow,
         });
@@ -502,6 +506,7 @@ impl Walk<'_> {
     /// A macro call: an assertion of the fn it is in, when an assertion macro; then its arguments, as code.
     fn macro_call(&mut self, node: Node, text: Text) {
         let name = node.child_by_field_name("macro").map(|m| unraw(text.of(macro_name(m))).to_string());
+        let args = macro_args(node, text, self.parser);
         if let (Some(owner), Some(name)) = (self.current_fn, name) {
             if ASSERTION_MACROS.contains(&name.as_str()) {
                 let mut literals = vec![];
@@ -519,9 +524,22 @@ impl Walk<'_> {
                     reads: tree.map(|t| reads(t, text)).unwrap_or_default(),
                 };
                 self.items.fns[owner].asserts.push(assertion);
+                if cannot_fail(&name, &args) {
+                    let first = self.line(text, node);
+                    let last = self.lines.line(text.end(node).saturating_sub(1));
+                    self.items.fns[owner].tautologies.push(Weakening {
+                        lines: model::Lines { first, last },
+                        kind: WeakeningKind::Tautology,
+                        code: model::without_whitespace(text.of(node)),
+                        message: format!(
+                            "`{}` added: it holds whatever the code under test does.",
+                            first_line(text.of(node))
+                        ),
+                    });
+                }
             }
         }
-        for (tree, bytes, shift) in macro_args(node, text, self.parser) {
+        for (tree, bytes, shift) in args {
             let arg_text = Text { bytes: &bytes, shift };
             if let Some(arg) = wrapped_arg(&tree) {
                 self.node(arg, arg_text, false);
@@ -810,6 +828,40 @@ fn macro_args(node: Node, text: Text, parser: &mut Parser) -> Vec<(Tree, Vec<u8>
         out.push((parsed, bytes, shift));
     }
     out
+}
+
+/// Whether a call of the assertion macro `name`, its arguments `args` as [`macro_args`] gives them, holds whatever the
+/// code under test does: an `assert!` or a `debug_assert!` of `true`, or of a comparison by `==`, `<=` or `>=` of two
+/// [`alike`] operands, or an `assert_eq!` or a `debug_assert_eq!` of two alike operands.
+fn cannot_fail(name: &str, args: &[(Tree, Vec<u8>, isize)]) -> bool {
+    let exprs: Vec<(Node, Text)> = args
+        .iter()
+        .filter_map(|(tree, bytes, shift)| Some((wrapped_arg(tree)?, Text { bytes, shift: *shift })))
+        .collect();
+    match (name, exprs.as_slice()) {
+        ("assert" | "debug_assert", [(condition, text), ..]) => {
+            if condition.kind() == "boolean_literal" {
+                return text.of(*condition) == "true";
+            }
+            let operator = condition.child_by_field_name("operator").map(|o| text.of(o));
+            let (Some(left), Some(right)) =
+                (condition.child_by_field_name("left"), condition.child_by_field_name("right"))
+            else {
+                return false;
+            };
+            condition.kind() == "binary_expression"
+                && matches!(operator, Some("==" | "<=" | ">="))
+                && alike((left, *text), (right, *text))
+        }
+        ("assert_eq" | "debug_assert_eq", [x, y, ..]) => alike(*x, *y),
+        _ => false,
+    }
+}
+
+/// Whether the expressions `x` and `y`, each with the text it was parsed from, are written with the same tokens and
+/// neither calls a fn or a macro, so that they are the same value whatever the code under test does.
+fn alike((x, x_text): (Node, Text), (y, y_text): (Node, Text)) -> bool {
+    !has_call(x, x_text) && !has_call(y, y_text) && tokens(x, x_text) == tokens(y, y_text)
 }
 
 /// The one expression in the parentheses of a macro argument parsed as [`macro_args`] wraps it; None when the

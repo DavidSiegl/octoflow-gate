@@ -479,6 +479,21 @@ pub(crate) const GO: Language = Language {
 const CARGO_MANIFEST: &str = "Cargo.toml";
 pub(crate) const GO_MANIFEST: &str = "go.mod";
 
+/// The module path a go.mod's `module` line gives, bare or quoted, a comment after it allowed; None when it has none.
+pub(crate) fn go_module_path(go_mod: &[u8]) -> Option<Vec<u8>> {
+    go_mod.split(|&b| b == b'\n').find_map(|line| {
+        let rest = line.trim_ascii().strip_prefix(b"module")?;
+        if !rest.first().is_some_and(u8::is_ascii_whitespace) {
+            return None;
+        }
+        let rest = rest.trim_ascii_start();
+        let end = rest.windows(2).position(|w| w == b"//").unwrap_or(rest.len());
+        let named = rest[..end].trim_ascii();
+        let named = named.strip_prefix(b"\"").and_then(|n| n.strip_suffix(b"\"")).unwrap_or(named);
+        (!named.is_empty()).then(|| named.to_vec())
+    })
+}
+
 /// What git and the working tree hold of a change's files, for each [`Language`] to read its own from.
 struct Stored<'a> {
     change: &'a Change,
@@ -657,4 +672,21 @@ pub(crate) fn project_dir<'p>(
     holds_manifest: impl Fn(&Path) -> bool,
 ) -> Option<&'p Path> {
     Path::new(path).ancestors().skip(1).find(|dir| holds_manifest(&dir.join(manifest)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_go_mod_names_its_module_bare_or_quoted() {
+        for (go_mod, module) in [
+            ("module example.com/a\n", Some("example.com/a")),
+            ("\tmodule  \"example.com/b\" // why\r\n", Some("example.com/b")),
+            ("modules x\nmodule\n", None),
+            ("go 1.22\n", None),
+        ] {
+            assert_eq!(go_module_path(go_mod.as_bytes()).as_deref(), module.map(str::as_bytes), "{go_mod:?}");
+        }
+    }
 }

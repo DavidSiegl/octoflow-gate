@@ -122,7 +122,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
     let mut to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues)?;
     let locks = lock_files(&change)?;
-    let (found, problems) = advisories(&locks, change.settings.advisories);
+    let (found, problems) = advisories(&change, &locks, change.settings.advisories);
     to_weigh.extend(named("advisories", found));
     conditions.extend(problems);
 

@@ -8,10 +8,11 @@ use common::Repo;
 
 mod common;
 
-/// A gate.toml that turns the Python linters off and the advisories check on, against osv-scanner's local database.
+/// A gate.toml that turns the Python and Go linters off and the advisories check on, against osv-scanner's local
+/// database.
 const ADVISORIES_ON: (&str, &[u8]) = (
     "gate.toml",
-    b"[linters]\nruff = []\nmypy = []\n\n[advisories]\ndatabase = \"local\"\n",
+    b"[linters]\nruff = []\nmypy = []\ngolangci-lint = []\n\n[advisories]\ndatabase = \"local\"\n",
 );
 
 /// A made-up OSV record: (ecosystem, id, aliases, package, the version it is fixed in, summary). It affects every
@@ -99,6 +100,11 @@ fn database(repo: &Repo, records: &[Record]) -> PathBuf {
 /// The gate's quality.json on the change from HEAD to the working tree of `repo`, every file in it tracked, with
 /// `bin`, when given, ahead of PATH and the database at `db`.
 fn report(repo: &Repo, bin: Option<&Path>, db: &Path) -> serde_json::Value {
+    report_with(repo, bin, db, &[])
+}
+
+/// As [`report`], with the variables `env` set besides.
+fn report_with(repo: &Repo, bin: Option<&Path>, db: &Path, env: &[(&str, String)]) -> serde_json::Value {
     repo.git(&["add", "-A"]);
     let path = repo.stub_linters();
     let path = match bin {
@@ -111,6 +117,7 @@ fn report(repo: &Repo, bin: Option<&Path>, db: &Path) -> serde_json::Value {
         .arg(repo.outside.join("quality.md"))
         .env("PATH", path)
         .env("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY", db)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .output()
         .unwrap();
     assert!(
@@ -360,13 +367,16 @@ fn osv_scanner_failing_or_missing_is_a_failed_condition() {
         "{conditions:?}"
     );
 
-    // PATH holds only the stubs and git, so osv-scanner is not on it.
-    let git = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    let git = PathBuf::from(String::from_utf8(git.stdout).unwrap().trim_end());
-    let bin = repo.stub("git", &format!("exec '{}' \"$@\"", git.display()));
+    // PATH holds only the stubs, git and the tar that copies the base, so osv-scanner is not on it.
+    let mut bin = PathBuf::new();
+    for tool in ["git", "tar"] {
+        let found = Command::new("sh")
+            .args(["-c", &format!("command -v {tool}")])
+            .output()
+            .unwrap();
+        let found = PathBuf::from(String::from_utf8(found.stdout).unwrap().trim_end());
+        bin = repo.stub(tool, &format!("exec '{}' \"$@\"", found.display()));
+    }
     let done = repo
         .gate_command("HEAD")
         .arg("--out")
@@ -387,4 +397,112 @@ fn osv_scanner_failing_or_missing_is_a_failed_condition() {
         conditions.contains(&"`osv-scanner` is not installed: it is not on PATH.".to_string()),
         "{conditions:?}"
     );
+}
+
+/// The Go environment of a module proxy in `repo`'s outside directory that serves the module `example.com/dep` at
+/// v1.0.0, whose package `dep` has the functions `Used` and `Unused`, and of a module cache of its own there, which
+/// lets go list the packages of a module that requires it, writing its go.sum, without the network.
+fn dep_proxy(repo: &Repo) -> Vec<(&'static str, String)> {
+    let at = repo.outside.join("goproxy/example.com/dep/@v");
+    std::fs::create_dir_all(&at).unwrap();
+    let go_mod = "module example.com/dep\n\ngo 1.22\n";
+    std::fs::write(at.join("list"), "v1.0.0\n").unwrap();
+    std::fs::write(at.join("v1.0.0.info"), r#"{"Version":"v1.0.0"}"#).unwrap();
+    std::fs::write(at.join("v1.0.0.mod"), go_mod).unwrap();
+    let zip = "import sys, zipfile\n\
+               with zipfile.ZipFile(sys.argv[1], 'w') as z:\n\
+               \x20   z.writestr('example.com/dep@v1.0.0/go.mod', sys.argv[2])\n\
+               \x20   z.writestr('example.com/dep@v1.0.0/dep.go', sys.argv[3])\n";
+    let done = Command::new("python3")
+        .args(["-I", "-c", zip])
+        .arg(at.join("v1.0.0.zip"))
+        .args([go_mod, "package dep\n\nfunc Used() {}\n\nfunc Unused() {}\n"])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let outside = repo.outside.display();
+    vec![
+        ("GOPROXY", format!("file://{outside}/goproxy")),
+        ("GOSUMDB", "off".into()),
+        ("GOMODCACHE", format!("{outside}/gomodcache")),
+        ("GOFLAGS", "-mod=mod -modcacherw".into()),
+        ("GOTOOLCHAIN", "local".into()),
+    ]
+}
+
+/// Adds to the Go database at `db` the advisory `id` of example.com/dep, in every version, in its function `symbol`.
+fn dep_advisory(db: &Path, id: &str, symbol: &str) {
+    let record = serde_json::json!({
+        "schema_version": "1.6.0",
+        "id": id,
+        "modified": "2099-01-01T00:00:00Z",
+        "summary": format!("{symbol} panics"),
+        "affected": [{
+            "package": {"ecosystem": "Go", "name": "example.com/dep"},
+            "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}]}],
+            "ecosystem_specific": {"imports": [{"path": "example.com/dep", "symbols": [symbol]}]},
+        }],
+    });
+    let zip = db.join("osv-scalibr/Go/all.zip");
+    std::fs::create_dir_all(zip.parent().unwrap()).unwrap();
+    let add = "import sys, zipfile\n\
+               with zipfile.ZipFile(sys.argv[1], 'a') as z: z.writestr(sys.argv[2] + '.json', sys.argv[3])\n";
+    let done = Command::new("python3")
+        .args(["-I", "-c", add])
+        .arg(&zip)
+        .args([id.to_string(), record.to_string()])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+}
+
+#[test]
+fn a_go_advisory_in_code_the_module_never_calls_is_not_brought_in() {
+    let module = "module example.com/svc\n\ngo 1.22\n";
+    let repo = Repo::with(&[ADVISORIES_ON, ("svc/go.mod", module.as_bytes())]);
+    repo.put("svc/go.mod", format!("{module}\nrequire example.com/dep v1.0.0\n").as_bytes());
+    repo.put("svc/main.go", b"package main\n\nimport \"example.com/dep\"\n\nfunc main() { dep.Used() }\n");
+    let env = dep_proxy(&repo);
+    let db = database(&repo, &[]);
+    dep_advisory(&db, "GO-2099-0010", "Used");
+    dep_advisory(&db, "GO-2099-0011", "Unused");
+
+    let report = report_with(&repo, None, &db, &env);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    let rules: Vec<String> = advisories(&report).into_iter().map(|(_, rule, _, _)| rule).collect();
+    assert_eq!(rules, ["advisories GO-2099-0010"]);
+}
+
+#[test]
+fn a_go_advisory_the_change_starts_calling_the_code_of_is_brought_in() {
+    let go_mod = "module example.com/svc\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n";
+    let calls = |f: &str| format!("package main\n\nimport \"example.com/dep\"\n\nfunc main() {{ dep.{f}() }}\n");
+    let repo = Repo::with(&[
+        ADVISORIES_ON,
+        ("svc/go.mod", go_mod.as_bytes()),
+        ("svc/main.go", calls("Used").as_bytes()),
+    ]);
+    // The go.mod's edit makes it a lock file the check reads; the module now calls Unused too.
+    repo.put("svc/go.mod", format!("{go_mod}\n// edited\n").as_bytes());
+    repo.put("svc/main.go", calls("Used(); dep.Unused").as_bytes());
+    let env = dep_proxy(&repo);
+    let db = database(&repo, &[]);
+    dep_advisory(&db, "GO-2099-0010", "Used");
+    dep_advisory(&db, "GO-2099-0011", "Unused");
+
+    let report = report_with(&repo, None, &db, &env);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    let rules: Vec<String> = advisories(&report).into_iter().map(|(_, rule, _, _)| rule).collect();
+    assert_eq!(rules, ["advisories GO-2099-0011"]);
+}
+
+#[test]
+fn a_renamed_lock_file_is_read_at_the_base_where_the_base_has_it() {
+    let repo = Repo::with(&[ADVISORIES_ON, ("old/Cargo.lock", cargo_lock(&[("smallvec", "1.6.0")]).as_bytes())]);
+    repo.git(&["mv", "old", "new"]);
+    let db = database(&repo, &RECORDS);
+
+    let report = report(&repo, None, &db);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    assert_eq!(advisories(&report), []);
 }

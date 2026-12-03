@@ -169,7 +169,7 @@ pub fn finding(path: Option<&OsStr>, line: Option<u32>, rule: &str, message: Str
 /// or a directory holding a repository git does not track, as its directory; a listed file the working tree no longer
 /// holds is left out. Errs, a clause, when `dest` exists or a file cannot be copied; `dest` may then hold part of the
 /// copy.
-fn copy_working_tree(change: &Change, dest: &Path) -> Result<(), String> {
+pub(crate) fn copy_working_tree(change: &Change, dest: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest.parent().unwrap_or(Path::new("/"))).map_err(|e| failed("make", dest, &e))?;
     std::fs::create_dir(dest).map_err(|e| failed("make", dest, &e))?;
     for name in &change.judged {
@@ -224,7 +224,7 @@ pub fn failed(what: &str, path: &Path, e: &std::io::Error) -> String {
 /// Gives back the submodules left empty, as [`unpack_commit`] does, of the base's and of those taken from the working
 /// tree. Errs, a clause, when git cannot list or write a commit, `tar` cannot unpack it, `dest` exists or a file cannot
 /// be written.
-fn copy_base_with_tests(
+pub(crate) fn copy_base_with_tests(
     change: &Change,
     dest: &Path,
     archive: &Path,

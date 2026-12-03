@@ -18,6 +18,8 @@ use crate::Unjudged;
 pub struct LockFile {
     /// The file, from the tree's top: its path in the working tree, or at the base for one the change deletes.
     pub path: OsString,
+    /// Its path at the base, from the tree's top: `path` unless the change renames the file, and for one it adds.
+    pub base_path: OsString,
     /// Each side's bytes: None where the change adds the file (`base`) or deletes it (`head`); Err with why, a
     /// sentence fragment such as "is not a regular file at the base", where that side is no regular file, as a
     /// symlink, which is not read as a lock file with no packages.
@@ -105,8 +107,10 @@ pub fn lock_files(change: &Change) -> Result<Vec<LockFile>, Unjudged> {
                 .map(|bytes| Some(bytes.clone()))
                 .ok_or_else(|| "is not a regular file at the base".to_string()),
         };
+        let path = after.or(before.clone()).unwrap_or_default();
         out.push(LockFile {
-            path: after.or(before).unwrap_or_default(),
+            base_path: before.unwrap_or_else(|| path.clone()),
+            path,
             base,
             head,
         });
@@ -470,6 +474,7 @@ mod tests {
         );
         let file = |path: &str, base: Option<&str>, head: Option<&str>| LockFile {
             path: path.into(),
+            base_path: path.into(),
             base: Ok(base.map(|b| b.as_bytes().to_vec())),
             head: Ok(head.map(|h| h.as_bytes().to_vec())),
         };

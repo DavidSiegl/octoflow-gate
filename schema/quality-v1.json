@@ -107,7 +107,7 @@
             "type": "string"
           },
           "packages": {
-            "description": "For an item about a lock file (Cargo.lock, uv.lock or a go.mod), each package fetched from outside the tree whose locked versions the change alters, by name; absent for any other item, and for a lock file that could not be read.",
+            "description": "For an item about a lock file (Cargo.lock, uv.lock or a go.mod), each package fetched from outside the tree whose locked versions the change alters, by name; absent for any other item, and for a lock file whose packages could not be listed.",
             "type": "array",
             "items": {
               "type": "object",
@@ -115,7 +115,7 @@
               "properties": {
                 "name": {"type": "string"},
                 "base": {
-                  "description": "The versions the base locks and the working tree does not; empty for a package the change adds.",
+                  "description": "The versions the base locks and the working tree does not, one fetched from git or a URL followed by its source in parentheses; empty for a package the change adds.",
                   "type": "array",
                   "items": {"type": "string"}
                 },

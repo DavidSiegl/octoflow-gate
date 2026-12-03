@@ -953,8 +953,10 @@ as one list, issues first, at most 50 in all, then a count:
   another, the quality file naming the first ten and quality.json's `packages` all of them
   (`crates/gate/src/lock_edits.rs`). Only a package fetched from outside the tree counts: a crate with a `source`, a
   uv package from a registry, git or a URL, and every module a go.mod requires, which since Go 1.17 is every module of
-  its build; the tree's own crates and projects, whose version a release raises, do not. A lock file whose packages
-  keep their versions is not listed, and one that does not parse is named as such.
+  its build; the tree's own crates and projects, whose version a release raises, do not. A version fetched from git
+  or a URL is followed by its source, so a swap of source at one version, as to a fork, shows as a move; a swap from
+  one registry to another does not. A lock file whose packages keep their versions is not listed, and one whose
+  packages could not be listed, as one that does not parse or is a symlink on either side, is named with why.
 
 ### Rust tests and coverage
 

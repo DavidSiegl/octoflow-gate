@@ -193,3 +193,42 @@ fn a_lock_file_that_does_not_parse_says_so_and_lists_no_package() {
     assert!(text.starts_with(unparsed), "{text}");
     assert!(packages.is_null());
 }
+
+#[test]
+fn a_lock_file_whose_base_does_not_parse_says_it_is_the_base_s() {
+    let repo = Repo::with(&[NO_PYTHON_LINTERS, ("Cargo.lock", b"<<<<<<< HEAD\n")]);
+    repo.put(
+        "Cargo.lock",
+        cargo_lock(&[("serde", "1.0.1", true)]).as_bytes(),
+    );
+
+    let (items, _) = lock_items(&repo);
+    assert_eq!(items.len(), 1);
+    let text = &items[0].1;
+    let unparsed =
+        "`Cargo.lock`, whose packages could not be listed: it does not parse at the base: ";
+    assert!(
+        text.starts_with(&format!("The change edits {unparsed}")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_lock_file_made_a_symlink_is_not_read_as_one_with_no_packages() {
+    let lock = cargo_lock(&[("serde", "1.0.1", true)]);
+    let repo = Repo::with(&[
+        NO_PYTHON_LINTERS,
+        ("Cargo.lock", lock.as_bytes()),
+        ("svc/Cargo.lock", lock.as_bytes()),
+    ]);
+    std::fs::remove_file(repo.repo.join("svc/Cargo.lock")).unwrap();
+    std::os::unix::fs::symlink("../Cargo.lock", repo.repo.join("svc/Cargo.lock")).unwrap();
+
+    let (items, _) = lock_items(&repo);
+    let texts: Vec<&str> = items.iter().map(|(_, text, _)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["The change edits `svc/Cargo.lock`, whose packages could not be listed: it is not a regular file in the \
+          working tree."]
+    );
+}

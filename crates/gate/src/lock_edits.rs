@@ -36,7 +36,8 @@ pub struct PackageEdit {
 /// module's go.mod, whose `require` directives have listed every module of its build since Go 1.17.
 const LOCK_FILES: [&str; 3] = ["Cargo.lock", "uv.lock", "go.mod"];
 
-/// The versions of each package a lock file locks, by name; a package may be locked at several.
+/// The versions of each package a lock file locks, by name, as [`version_from`] writes them; a package may be locked at
+/// several.
 type Locked = BTreeMap<String, BTreeSet<String>>;
 
 /// Each file of `change` named as one of [`LOCK_FILES`] on a side, in the change's order, with the packages that
@@ -59,32 +60,40 @@ pub fn lock_edits(change: &Change) -> Result<Vec<LockEdit>, Unjudged> {
     let at_base = regular_files_at_base(change, &base_paths)?;
     let mut out = vec![];
     for (before, after) in sides {
-        let head = match after
-            .as_ref()
-            .filter(|path| regular_file(&change.root.join(path)))
-        {
-            Some(path) => {
+        // Each side's bytes: None where the change adds or deletes the file, Err with why where that side is no
+        // regular file, as a symlink, which is not read as a lock file with no packages.
+        let head = match &after {
+            None => Ok(None),
+            Some(path) if regular_file(&change.root.join(path)) => {
                 let full = change.root.join(path);
-                let read = std::fs::read(&full);
-                let unread = |e| {
+                let read = std::fs::read(&full).map_err(|e| {
                     Unjudged(format!(
                         "{} could not be read: {e}",
                         text::shown_path(full.as_os_str())
                     ))
-                };
-                Some((path, read.map_err(unread)?))
+                })?;
+                Ok(Some(read))
             }
-            None => None,
+            Some(_) => Err("is not a regular file in the working tree".to_string()),
         };
-        let base = before
-            .as_ref()
-            .and_then(|path| Some((path, at_base.get(path)?.clone())));
-        let side_locked = |side: Option<(&OsString, Vec<u8>)>| match side {
-            Some((path, bytes)) => locked(lock_file_name(path).unwrap_or_default(), &bytes),
-            None => Ok(Locked::new()),
+        let base = match &before {
+            None => Ok(None),
+            Some(path) => at_base
+                .get(path)
+                .map(|bytes| Some(bytes.clone()))
+                .ok_or_else(|| "is not a regular file at the base".to_string()),
         };
-        let packages =
-            side_locked(base).and_then(|base| Ok(package_edits(&base, &side_locked(head)?)));
+        let side_locked =
+            |path: &Option<OsString>, bytes: Result<Option<Vec<u8>>, String>, at: &str| match (
+                path, bytes?,
+            ) {
+                (Some(path), Some(bytes)) => {
+                    locked(lock_file_name(path).unwrap_or_default(), &bytes, at)
+                }
+                _ => Ok(Locked::new()),
+            };
+        let packages = side_locked(&before, base, " at the base")
+            .and_then(|base| Ok(package_edits(&base, &side_locked(&after, head, "")?)));
         if packages.as_ref().is_ok_and(Vec::is_empty) {
             continue;
         }
@@ -103,8 +112,8 @@ fn lock_file_name(path: &OsStr) -> Option<&'static str> {
 }
 
 /// The packages `bytes`, a lock file named `name` (one of [`LOCK_FILES`]), locks from outside the tree; Err with
-/// why when it is not such a file.
-fn locked(name: &str, bytes: &[u8]) -> Result<Locked, String> {
+/// why, a sentence fragment that puts `at` (empty, or as " at the base") after its verb, when it is not such a file.
+fn locked(name: &str, bytes: &[u8], at: &str) -> Result<Locked, String> {
     if name == "go.mod" {
         return Ok(go_requires(bytes));
     }
@@ -122,23 +131,37 @@ fn locked(name: &str, bytes: &[u8]) -> Result<Locked, String> {
         /// `directory` or `path`.
         source: Option<toml::Value>,
     }
-    let text = std::str::from_utf8(bytes).map_err(|e| format!("is not UTF-8: {e}"))?;
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("is not UTF-8{at}: {e}"))?;
     let lock: Lock =
-        toml::from_str(text).map_err(|e| format!("does not parse: {}", e.message()))?;
-    let fetched = |source: &toml::Value| match source {
-        toml::Value::String(_) => true,
-        toml::Value::Table(t) => ["registry", "git", "url"]
-            .iter()
-            .any(|k| t.contains_key(*k)),
-        _ => false,
-    };
+        toml::from_str(text).map_err(|e| format!("does not parse{at}: {}", e.message()))?;
     let mut out = Locked::new();
     for p in lock.package {
-        if let (Some(version), true) = (p.version, p.source.as_ref().is_some_and(fetched)) {
+        let (Some(version), Some(source)) = (p.version, p.source) else {
+            continue;
+        };
+        if let Some(version) = version_from(version, &source) {
             out.entry(p.name).or_default().insert(version);
         }
     }
     Ok(out)
+}
+
+/// `version` as [`Locked`] holds it for a package from `source`, a lock file's `source` (as [`locked`]'s `Package`
+/// reads it): as it is for a registry's, followed by the source in parentheses for one from git or a URL, so that a
+/// swap of source at one version is a move; None for the tree's own, which is not fetched.
+fn version_from(version: String, source: &toml::Value) -> Option<String> {
+    match source {
+        toml::Value::String(s) if s.starts_with("registry+") || s.starts_with("sparse+") => {
+            Some(version)
+        }
+        toml::Value::String(s) => Some(format!("{version} ({s})")),
+        toml::Value::Table(t) if t.contains_key("registry") => Some(version),
+        toml::Value::Table(t) => ["git", "url"].iter().find_map(|kind| {
+            let place = t.get(*kind)?.as_str()?;
+            Some(format!("{version} ({kind}+{place})"))
+        }),
+        _ => None,
+    }
 }
 
 /// The modules a go.mod requires, each at the version it names, from its `require` lines and blocks.
@@ -146,23 +169,26 @@ fn go_requires(go_mod: &[u8]) -> Locked {
     let mut out = Locked::new();
     let mut in_block = false;
     for line in String::from_utf8_lossy(go_mod).lines() {
-        let line = line.split("//").next().unwrap_or_default().trim();
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let required = match (in_block, words.as_slice()) {
-            (false, ["require", "("]) => {
+        let mut rest = line.split("//").next().unwrap_or_default().trim();
+        // go's lexer ends the keyword at `(` as at a space, so `require(` opens a block too, and a block may close
+        // on the line that opens it.
+        if !in_block {
+            match rest.strip_prefix("require") {
+                Some(after) if after.starts_with([' ', '\t', '(']) => rest = after.trim_start(),
+                _ => continue,
+            }
+            if let Some(after) = rest.strip_prefix('(') {
                 in_block = true;
-                None
+                rest = after;
             }
-            (true, [")"]) => {
+        }
+        if in_block {
+            if let Some(i) = rest.find(')') {
                 in_block = false;
-                None
+                rest = &rest[..i];
             }
-            (false, ["require", module, version]) | (true, [module, version]) => {
-                Some((*module, *version))
-            }
-            _ => None,
-        };
-        if let Some((module, version)) = required {
+        }
+        if let [module, version] = rest.split_whitespace().collect::<Vec<_>>()[..] {
             out.entry(module.trim_matches('"').into())
                 .or_default()
                 .insert(version.into());
@@ -199,14 +225,16 @@ mod tests {
 
     fn edits(name: &str, base: &str, head: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
         let (base, head) = (
-            locked(name, base.as_bytes()).unwrap(),
-            locked(name, head.as_bytes()).unwrap(),
+            locked(name, base.as_bytes(), "").unwrap(),
+            locked(name, head.as_bytes(), "").unwrap(),
         );
         package_edits(&base, &head)
             .into_iter()
             .map(|p| (p.name, p.base, p.head))
             .collect()
     }
+
+    const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
     fn edit(name: &str, base: &[&str], head: &[&str]) -> (String, Vec<String>, Vec<String>) {
         let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
@@ -292,9 +320,13 @@ mod tests {
         assert_eq!(
             edits("uv.lock", &base.concat(), &head.concat()),
             [
-                edit("lib", &["1.0"], &[]),
+                edit("lib", &["1.0 (git+https://example.com/lib)"], &[]),
                 edit("requests", &["2.31.0"], &["2.32.0"]),
-                edit("wheel", &[], &["0.1"]),
+                edit(
+                    "wheel",
+                    &[],
+                    &["0.1 (url+https://example.com/wheel-0.1.whl)"]
+                ),
             ]
         );
     }
@@ -317,11 +349,55 @@ mod tests {
     }
 
     #[test]
+    fn a_package_fetched_from_git_or_a_url_names_its_source_so_a_swap_at_one_version_is_a_move() {
+        let crate_ = |source: &str| {
+            format!("[[package]]\nname = \"serde\"\nversion = \"1.0.1\"\nsource = \"{source}\"\n")
+        };
+        let fork = "git+https://example.com/fork#abc";
+        assert_eq!(
+            edits("Cargo.lock", &crate_(CRATES_IO), &crate_(fork)),
+            [edit("serde", &["1.0.1"], &[&format!("1.0.1 ({fork})")])]
+        );
+        let package = |source: &str| {
+            format!(
+                "[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nsource = {{ {source} }}\n"
+            )
+        };
+        assert_eq!(
+            edits(
+                "uv.lock",
+                &package("registry = \"https://pypi.org/simple\""),
+                &package("url = \"https://example.com/requests.whl\"")
+            ),
+            [edit(
+                "requests",
+                &["2.31.0"],
+                &["2.31.0 (url+https://example.com/requests.whl)"]
+            )]
+        );
+    }
+
+    #[test]
+    fn go_mod_s_require_block_may_open_without_a_space_or_on_one_line() {
+        let base =
+            "module m\n\nrequire(\n\texample.com/a v1.0.0\n)\n\nrequire ( example.com/b v0.1.0 )\n";
+        let head =
+            "module m\n\nrequire(\n\texample.com/a v1.1.0\n)\n\nrequire ( example.com/b v0.2.0 )\n";
+        assert_eq!(
+            edits("go.mod", base, head),
+            [
+                edit("example.com/a", &["v1.0.0"], &["v1.1.0"]),
+                edit("example.com/b", &["v0.1.0"], &["v0.2.0"]),
+            ]
+        );
+    }
+
+    #[test]
     fn a_lock_file_that_does_not_parse_says_why() {
-        assert!(locked("Cargo.lock", b"[[package]\n")
+        assert!(locked("Cargo.lock", b"[[package]\n", "")
             .unwrap_err()
             .starts_with("does not parse: "));
-        assert!(locked("uv.lock", b"\xff")
+        assert!(locked("uv.lock", b"\xff", "")
             .unwrap_err()
             .starts_with("is not UTF-8: "));
     }

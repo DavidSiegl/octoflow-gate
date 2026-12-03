@@ -112,7 +112,9 @@ project's Python, which `gate.toml`'s `python` or `--python` names, `python3` wi
 run cargo-nextest and cargo-mutants, and the flaky-tests, passes-at-base and surviving-mutants checks of a change to Go
 run go test and gremlins. golangci-lint, and the go tool it and gremlins run, come from `PATH` for a project that tracks
 Go files; a Go project runs its tests with gotestsum
-([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)).
+([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)). uv, and go 1.23 or later, come from `PATH` for a
+change that touches a uv project's `pyproject.toml` or `uv.lock`, or a Go module's code, `go.mod` or `go.sum`, which
+they check are in step ([the gate](docs/quality-gate.md#the-gate)).
 
 A linter that is missing is a failed condition naming it, and for clippy that is a `cargo clippy --version` that
 fails, as it does where rustup's `clippy` component is not installed; a check that cannot run is one of its own

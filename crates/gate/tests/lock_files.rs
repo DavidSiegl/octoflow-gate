@@ -94,6 +94,24 @@ fn a_dependency_added_to_pyproject_toml_without_uv_lock_fails_the_gate() {
 }
 
 #[test]
+fn a_stale_uv_lock_fails_the_gate_though_a_test_command_relocks_it() {
+    let repo = uv_repo();
+    // A test command that locks again, as `uv run` without `--locked` does to a stale lock file.
+    let relock = b"[[test]]\nname = \"relock\"\ncommand = [\"sh\", \"-c\", \"cd py && uv lock --offline -q\"]\n";
+    repo.commit(&[("gate.toml", relock)], "a test command");
+    repo.put(
+        "py/pyproject.toml",
+        format!("{PROJECT}{DEPENDENCY}").as_bytes(),
+    );
+    let (exit_code, out) = gate(&repo, None);
+    assert_eq!(exit_code, 1, "{out}");
+    assert!(
+        out.contains("- `py/uv.lock` is out of step with its project's `pyproject.toml`"),
+        "{out}"
+    );
+}
+
+#[test]
 fn a_dependency_added_with_uv_lock_passes() {
     let repo = uv_repo();
     repo.put(

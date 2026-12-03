@@ -58,11 +58,11 @@ pub struct Given {
 /// state committed by accident; when there is such a linter finding; when a linter is missing, fails or prints
 /// nothing readable; when a file a linter reads and the change adds lines to holds a line end git does not count
 /// (suppressions::stray_line_ends); when the change leaves a lock file out of step with what it locks, or it cannot
-/// be checked (lock_files::stale_lock_files); when a check beside the linters ([`judge_checks`]) has a finding of severity
-/// "error", each of which is listed beside the linters' while the others are listed to weigh; when a test fails, or a
-/// test command's tests could not be judged; or when the coverage reports put new code below the minimum
-/// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's
-/// ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the
+/// be checked (lock_files::stale_lock_files, checked before the tests run); when a check beside the linters
+/// ([`judge_checks`]) has a finding of severity "error", each of which is listed beside the linters' while the others
+/// are listed to weigh; when a test fails, or a test command's tests could not be judged; or when the coverage reports
+/// put new code below the minimum (coverage::NewCoverage::condition), new code being the lines the change added but
+/// Rust test code's ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the
 /// linters. Suppressions the change added are listed, not counted against it.
 ///
 /// Errs when it cannot judge: `cwd` is not in a git work tree, `base` names no commit, the settings cannot be read
@@ -86,6 +86,8 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let rules = rules.as_deref();
     let change = Change::from_tree(&root, &base_sha, settings, given.python.as_deref())?;
     let changed = &change.changed;
+    // Before the test commands run: one may rewrite a stale lock file, as `uv run` without `--locked` does.
+    let stale_locks = stale_lock_files(&change);
     let tests = test_results(&root, &change.settings.test_commands, &given.tests, &given.coverage)?;
 
     let judged = JudgedFiles::new(change.judged.clone());
@@ -110,7 +112,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     for (path, n, end) in stray_line_ends(&root, changed, &reads)? {
         conditions.push(stray_line_end_condition(&path, n, end));
     }
-    conditions.extend(stale_lock_files(&change));
+    conditions.extend(stale_locks);
     let budgets = (
         given.mutation_budget.unwrap_or(change.settings.mutation_budget),
         given.base_run_budget.unwrap_or(change.settings.base_run_budget),

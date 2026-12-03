@@ -13,6 +13,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use crate::change::Change;
+use crate::glob::Globs;
 use crate::golangci::linted_module;
 use crate::linters::tool_process;
 use crate::text;
@@ -20,9 +21,13 @@ use crate::text;
 /// The failed conditions for the lock files `change` leaves out of step, in path order, uv's first: one for each
 /// that is, naming it, and one for each check that could not run, naming the lock file it was for and quoting the
 /// tool. A uv project is checked when the change adds, edits, removes or moves a `pyproject.toml` or `uv.lock` at or
-/// below the directory of the `uv.lock` nearest above it in the working tree; a Go module when it does so to a `.go`
-/// file the go tool builds into its packages, its `go.mod` or its `go.sum`, the module being that of the nearest
-/// `go.mod` above, unless the go tool leaves it out of `./...` (golangci::linted_module).
+/// below the directory of the `uv.lock` nearest above it in the working tree, unless that `uv.lock` is a test's
+/// support file (settings' `test_support`), as a fixture project's is. A Go module is checked when the change does so
+/// to a `.go` file the go tool builds into its packages, or to the `go.mod` or `go.sum` of a directory the go tool does
+/// not leave out of `./...`, the module being that of the nearest `go.mod` above, unless the go tool leaves it out of
+/// `./...` (golangci::linted_module) or a `go.work` at or above it makes it a workspace's: `go mod tidy` ignores the
+/// workspace, so it cannot resolve a sibling module the workspace alone provides. Call it before any command that
+/// may rewrite a lock file, as `uv run` does a stale one.
 pub fn stale_lock_files(change: &Change) -> Vec<String> {
     let judged: HashSet<&[u8]> = change.judged.iter().map(|p| p.as_bytes()).collect();
     let touched: Vec<&[u8]> = change
@@ -32,7 +37,7 @@ pub fn stale_lock_files(change: &Change) -> Vec<String> {
         .flatten()
         .map(|p| p.as_bytes())
         .collect();
-    let (uv_locks, go_mods) = locks_to_check(&touched, &judged);
+    let (uv_locks, go_mods) = locks_to_check(&touched, &judged, &change.settings.test_support);
     let uv = uv_locks
         .iter()
         .filter_map(|lock| uv_condition(&change.root, OsStr::from_bytes(lock)));
@@ -44,20 +49,29 @@ pub fn stale_lock_files(change: &Change) -> Vec<String> {
 
 /// The `uv.lock` files and the `go.mod` files, by path from the tree's top, whose projects and modules a change that
 /// touches the files `touched` must leave in step, as [`stale_lock_files`] chooses them, `judged` being the working
-/// tree's files.
+/// tree's files and `test_support` the globs of a test's support files.
 fn locks_to_check(
     touched: &[&[u8]],
     judged: &HashSet<&[u8]>,
+    test_support: &Globs,
 ) -> (BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>) {
     let (mut uv_locks, mut go_mods) = (BTreeSet::new(), BTreeSet::new());
     for path in touched {
-        let name = path.rsplit(|&b| b == b'/').next().unwrap_or_default();
+        let (dir, name) = match path.iter().rposition(|&b| b == b'/') {
+            Some(i) => path.split_at(i + 1),
+            None => (&b""[..], *path),
+        };
         if name == b"pyproject.toml" || name == b"uv.lock" {
-            uv_locks.extend(nearest(path, b"uv.lock", judged));
+            let lock = nearest(path, b"uv.lock", judged);
+            uv_locks.extend(lock.filter(|l| !test_support.matches(OsStr::from_bytes(l))));
         }
-        if name == b"go.mod" || name == b"go.sum" || lang_go::is_go(path) {
-            let module = nearest(path, b"go.mod", judged);
-            go_mods.extend(module.filter(|m| linted_module(OsStr::from_bytes(m))));
+        let manifest = name == b"go.mod" || name == b"go.sum";
+        if lang_go::is_go(path)
+            || (manifest && linted_module(OsStr::from_bytes(&[dir, b"go.mod"].concat())))
+        {
+            let module =
+                nearest(path, b"go.mod", judged).filter(|m| linted_module(OsStr::from_bytes(m)));
+            go_mods.extend(module.filter(|m| nearest(m, b"go.work", judged).is_none()));
         }
     }
     (uv_locks, go_mods)
@@ -174,7 +188,8 @@ mod tests {
     fn checked(touched: &[&str], judged: &[&str]) -> (Vec<String>, Vec<String>) {
         let touched: Vec<&[u8]> = touched.iter().map(|p| p.as_bytes()).collect();
         let judged: HashSet<&[u8]> = judged.iter().map(|p| p.as_bytes()).collect();
-        let (uv, go) = locks_to_check(&touched, &judged);
+        let support = Globs::new(&["**/tests/**"]);
+        let (uv, go) = locks_to_check(&touched, &judged, &support);
         let shown = |paths: BTreeSet<Vec<u8>>| {
             paths
                 .into_iter()
@@ -247,6 +262,47 @@ mod tests {
         ] {
             assert_eq!(checked(&[touched], &judged).1, [""; 0], "{touched}");
         }
+    }
+
+    #[test]
+    fn a_fixture_project_s_uv_lock_is_not_checked() {
+        let judged = [
+            "uv.lock",
+            "tests/fixtures/proj/uv.lock",
+            "tests/fixtures/proj/pyproject.toml",
+        ];
+        assert_eq!(
+            checked(&["tests/fixtures/proj/pyproject.toml"], &judged).0,
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn a_go_sum_in_a_directory_the_go_tool_leaves_out_does_not_check_the_module_above() {
+        assert_eq!(
+            checked(
+                &["testdata/fixture/go.sum"],
+                &["go.mod", "testdata/fixture/go.sum"]
+            )
+            .1,
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn a_module_of_a_go_work_workspace_is_not_checked() {
+        let judged = [
+            "ws/go.work",
+            "ws/a/go.mod",
+            "ws/b/go.mod",
+            "ws/b/b.go",
+            "c/go.mod",
+            "c/c.go",
+        ];
+        assert_eq!(
+            checked(&["ws/b/b.go", "ws/a/go.mod", "c/c.go"], &judged).1,
+            ["c/go.mod"]
+        );
     }
 
     #[test]

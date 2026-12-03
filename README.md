@@ -27,6 +27,8 @@ against it.
   shellcheck for shell scripts, actionlint for GitHub workflows, clippy for each Cargo workspace, golangci-lint for
   each Go module. Their findings on added lines fail the gate, and so does a linter that is missing or fails, or a
   Cargo workspace or Go module that does not compile.
+- **Lock files**: a `uv.lock`, `go.mod` or `go.sum` the change leaves out of step with what it locks fails the gate,
+  as `uv lock --check` and `go mod tidy -diff` say, and a stale `Cargo.lock` through clippy's `--locked`.
 - **Tests and coverage**, from JUnit reports and Cobertura, LCOV or Go coverage reports: a failing test fails the
   gate, and so does coverage below 80% on 20 or more new lines to cover.
 - **Checks of what the change did**: tests it weakened (removed, skipped, fewer assertions, expected values changed

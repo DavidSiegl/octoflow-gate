@@ -46,8 +46,12 @@ fn coverage(repo: &Repo, hits: &[(u32, u32)]) -> PathBuf {
 }
 
 /// Runs `gate --base base --tests results.xml --coverage coverage --out <outside>/quality.md` in `repo` with the
-/// linters' stubs; gives back the finished process and the quality file and quality.json it wrote.
+/// linters' stubs, and a stub of uv that finds every lock file in step; gives back the finished process and the
+/// quality file and quality.json it wrote.
 fn golden_run(repo: &Repo, base: &str, coverage: &Path) -> (Output, [String; 2]) {
+    // The failing change edits a uv.lock that is no lock file, to show the edit noted; what the real uv would say of
+    // it depends on its version, which a golden report must not.
+    repo.stub("uv", "exit 0");
     let out = repo.outside.join("quality.md");
     let mut gate = repo.gate_command(base);
     gate.args(["--python".as_ref(), common::python().as_os_str()]);

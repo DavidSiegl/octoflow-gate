@@ -871,6 +871,13 @@ The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
   and actionlint number every later line of the file past git's, and shellcheck stops reading there. Either way the gate
   cannot judge their findings below it. The condition names the file, the first such line and the character. A file no
   linter reads, such as a text file with old Mac line ends, is not held to this;
+- a lock file the change leaves out of step with what it locks, the condition naming the file: a `uv.lock` that `uv
+  lock --check` says needs updating, where the change touches a `pyproject.toml` or `uv.lock` at or below it, the
+  nearest `uv.lock` above each; or a Go module's `go.mod` or `go.sum` that `go mod tidy -diff` would change, where the
+  change touches a `.go` file the go tool builds, the `go.mod` or the `go.sum` of the module. Either tool may reach the
+  network to resolve what it has not cached. A check that cannot run, its tool missing or failing otherwise, is a
+  condition quoting it. A Python project with no `uv.lock`, as one on Poetry or pip-tools, is not checked; a Rust
+  workspace's `Cargo.lock` is, by clippy's `--locked` (above);
 - a failing test, in any JUnit report a `[[test]]` command writes, or that `--tests` names;
 - a `[[test]]` command whose tests could not be judged, as [running the tests](#running-the-tests) says;
 - with a coverage report, Cobertura, LCOV or a Go coverage profile, from a `[[test]]` command or `--coverage`,

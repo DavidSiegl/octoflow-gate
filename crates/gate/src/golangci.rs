@@ -57,7 +57,7 @@ pub fn run(name: &str, root: &Path, files: &[OsString], judged: &JudgedFiles) ->
 
 /// Whether `path`, from the tree's top, is a go.mod whose module golangci-lint lints: one outside the directories the
 /// go tool leaves out of `./...`, as a module kept under `testdata` as a test's input is (lang_go::is_go).
-fn linted_module(path: &OsStr) -> bool {
+pub fn linted_module(path: &OsStr) -> bool {
     let path = path.as_bytes();
     let dir = path.strip_suffix(b"go.mod").filter(|dir| dir.is_empty() || dir.ends_with(b"/"));
     dir.is_some_and(|dir| lang_go::is_go(&[dir, b"go.mod.go"].concat()))

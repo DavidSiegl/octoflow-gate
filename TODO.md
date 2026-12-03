@@ -79,7 +79,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   (`crates/gate/src/passes_at_base/rust.rs`) gives each run a target directory in its scratch directory, outside the
   copy, so every gate run compiles the base's dependencies before it runs a test, within `--base-run-budget`; on a
   package of many crates that may use the whole budget, which is a `budget-reached` finding. Not measured on Jenkins
-  yet: quality.json's `timings` (0.17.0) gives the check's seconds and its Rust run's on each build of a Rust change.
+  yet: quality.json's `timings` (0.19.0) gives the check's seconds and its Rust run's on each build of a Rust change.
   Decided against for now: the working tree's own `target/`, where the base's build would overwrite the binaries Cargo
   copies up to `target/debug`. Closes, if the budget runs out on real changes, with a target directory that lasts
   between gate runs outside every workspace, as the lock file of octoflow-ai's `ci/cargo-lock.sh` does. Moved from
@@ -89,7 +89,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   is left of the `--mutation-budget` among the languages still to run, however many functions each language has; and
   cargo-mutants builds into a new target directory outside the check's copy of the working tree on every run, so it
   compiles the workspace and its dependencies before its baseline. Not measured on Jenkins yet: quality.json's
-  `timings` (0.17.0) gives each language's seconds and whether the budget was reached, on each build. Found by ticket 06
+  `timings` (0.19.0) gives each language's seconds and whether the budget was reached, on each build. Found by ticket 06
   (2026-10-30). Closes, if the run metrics show any language starved, with the budget split by each language's changed
   functions, and a target directory that lasts between gate runs (the same as passes-at-base's above). Moved from
   octoflow-ai on 2026-11-05.

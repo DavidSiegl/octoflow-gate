@@ -14,8 +14,9 @@ pub struct Timings {
     /// change, its sources and its coverage.
     #[serde(serialize_with = "seconds")]
     pub seconds: Duration,
-    /// Each step the gate ran, in the order it ran them; a linter with no file to read and the `[[test]]` commands
-    /// that `--tests` or `--coverage` replace did not run, so are not listed.
+    /// Each step the gate ran, in the order it ran them. Not listed, as they did not run: a linter with no file to
+    /// read, the `[[test]]` commands that `--tests` or `--coverage` replace, and never-ran when no JUnit report was
+    /// read or a command's tests could not be judged.
     pub steps: Vec<Step>,
 }
 

@@ -134,12 +134,15 @@ fn the_file_of_a_failing_change_is_golden() {
 }
 
 /// quality.json times each step the gate ran: here gate.toml's one `[[test]]` command, ruff and mypy of the linters,
-/// for f.py, and every check, the budgeted ones with the budget given, which f.py, untested, leaves unused.
+/// for f.py, and every check, never-ran too as the command writes a JUnit report, the budgeted ones with the budget
+/// given, which f.py, untested, leaves unused.
 #[test]
 fn quality_json_times_each_step_the_gate_ran() {
     let repo = repo();
     repo.put("f.py", b"line1 = 1\nline2 = 2\nline3 = 3\nnew4 = 4\n");
-    repo.put("gate.toml", b"[[test]]\nname = \"unit\"\ncommand = [\"true\"]\n");
+    repo.put("gate.toml", b"[[test]]\nname = \"unit\"\njunit = [\"results.xml\"]\n\
+                            command = [\"sh\", \"-c\", \
+                                       \"echo '<testsuite><testcase name=\\\"t\\\"/></testsuite>' > results.xml\"]\n");
     let budgets = ["--mutation-budget", "60", "--base-run-budget", "60"];
     let out = repo.outside.join("quality.md");
     let mut gate = repo.gate_command("HEAD");
@@ -154,6 +157,7 @@ fn quality_json_times_each_step_the_gate_ran() {
         "cognitive-complexity",
         "dependency-cycles",
         "duplicated-blocks",
+        "never-ran",
         "flaky-tests",
         "surviving-mutants",
         "passes-at-base",

@@ -110,13 +110,13 @@
       }
     },
     "timings": {
-      "description": "How long the gate took to judge the change, and each step of it, in seconds to the millisecond: numbers for a program that measures the gate, which differ on every run and which the quality file does not show. Absent from a report of a gate before 0.17.0.",
+      "description": "How long the gate took to judge the change, and each step of it, in seconds to the millisecond: numbers for a program that measures the gate, which differ on every run and which the quality file does not show. Absent from a report of a gate before 0.19.0.",
       "type": "object",
       "required": ["seconds", "steps"],
       "properties": {
         "seconds": {"description": "The whole judgement, the steps and the work between them included.", "type": "number", "minimum": 0},
         "steps": {
-          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read.",
+          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read, nor never-ran when no JUnit report was read or a command's tests could not be judged.",
           "type": "array",
           "items": {
             "type": "object",

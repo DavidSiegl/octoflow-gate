@@ -152,39 +152,17 @@ struct PytestCase<'c> {
     name: &'c str,
     /// The report's case: never-ran counts it as a run of its test, slow-tests weighs its time.
     case: &'c Case,
-    /// True when the module path `name` opens with is the last parts of two Python test files' module paths, as
-    /// `test_calc` is of `a/test_calc.py` and `b/test_calc.py`, of any files gate.toml's `test-files.python` names:
-    /// the case can be either file's.
+    /// True when the module path that made the case pytest's ([`ModuleEnd`]) is the last parts of two test files'
+    /// module paths, as `test_calc` is of `a/test_calc.py` and `b/test_calc.py`: the case can be either file's.
     of_two_files: bool,
 }
 
 /// The cases of `cases` that are pytest's: those that hold no Rust or Go path and open with the last parts of the
-/// module path of a Python test file of `sources`' tree that pytest collects, one of its default names or one of
-/// `changed_files`. Not of any Python file, nor of any file `test-files.python` names, as a helper under `tests/`:
-/// cargo-nextest's `calc.adds` would pass for a case of a `calc.py`.
+/// module path of a test file of `sources`' tree that pytest collects ([`module_ends`]). Not of any Python file, nor
+/// of any file `test-files.python` names, as a helper under `tests/`: cargo-nextest's `calc.adds` would pass for a
+/// case of a `calc.py`. `changed_files` are the paths of the changed tests' files.
 fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &'c [Case]) -> Vec<PytestCase<'c>> {
-    let collected = |p: &OsStr| {
-        let name = Path::new(p).file_name().map_or(&b""[..], |n| n.as_bytes());
-        let default_named = (name.starts_with(b"test_") && name.ends_with(b".py")) || name.ends_with(b"_test.py");
-        default_named || changed_files.contains(p)
-    };
-    // Each run of the last parts of a test file's module path: whether a file pytest collects ends with it, and how
-    // many test files, those `test-files.python` names among them, end with it.
-    let mut module_ends: HashMap<String, (bool, u32)> = HashMap::new();
-    let test_files = sources.change.judged.iter().map(|p| p.as_os_str());
-    for path in test_files.filter(|&p| collected(p) || python_test(&sources.change.settings, p)) {
-        let module = pytest::junit_case(path);
-        let mut end = module.as_str();
-        loop {
-            let (of_collected, files) = module_ends.entry(end.to_string()).or_default();
-            *of_collected |= collected(path);
-            *files += 1;
-            match end.split_once('.') {
-                Some((_, rest)) => end = rest,
-                None => break,
-            }
-        }
-    }
+    let module_ends = module_ends(sources, changed_files);
     let mut out = vec![];
     for case in cases {
         let name = case.name.split('[').next().unwrap_or("");
@@ -193,11 +171,52 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
         }
         // The longest module path of a collected file the name opens with, the whole name for a module's own case.
         let starts = name.match_indices('.').map(|(k, _)| &name[..k]).chain([name]);
-        let mut ends = starts.filter_map(|start| module_ends.get(start).filter(|(of_collected, _)| *of_collected));
-        let Some((_, files)) = ends.next_back() else { continue };
-        out.push(PytestCase { name, case, of_two_files: *files > 1 });
+        let mut ends = starts.filter_map(|start| module_ends.get(start).filter(|end| end.of_collected));
+        let Some(end) = ends.next_back() else { continue };
+        out.push(PytestCase { name, case, of_two_files: end.files > 1 });
     }
     out
+}
+
+/// What the test files of a tree hold of one run of the last parts of their module paths, dotted, as `test_calc` or
+/// `tests.test_calc` of `tests/test_calc.py`.
+#[derive(Default)]
+struct ModuleEnd {
+    /// True when the module path of a file pytest collects ends with it: one of its default names, `test_*.py` or
+    /// `*_test.py`, or a changed test's. A case that opens with it is pytest's.
+    of_collected: bool,
+    /// How many test files' module paths end with it, those `test-files.python` names that pytest may not collect
+    /// among them.
+    files: u32,
+}
+
+/// Each run of the last parts of the module path of a judged test file of `sources`' tree, as [`ModuleEnd`] says,
+/// `changed_files` being the paths of the changed tests' files.
+fn module_ends(sources: &Sources, changed_files: &HashSet<&OsStr>) -> HashMap<String, ModuleEnd> {
+    let pytest_collects = |p: &OsStr| {
+        let name = Path::new(p).file_name().map_or(&b""[..], |n| n.as_bytes());
+        let default_named = (name.starts_with(b"test_") && name.ends_with(b".py")) || name.ends_with(b"_test.py");
+        default_named || changed_files.contains(p)
+    };
+    let mut ends: HashMap<String, ModuleEnd> = HashMap::new();
+    for path in sources.change.judged.iter().map(|p| p.as_os_str()) {
+        let of_collected = pytest_collects(path);
+        if !of_collected && !python_test(&sources.change.settings, path) {
+            continue;
+        }
+        let module = pytest::junit_case(path);
+        let mut end = module.as_str();
+        loop {
+            let counted = ends.entry(end.to_string()).or_default();
+            counted.of_collected |= of_collected;
+            counted.files += 1;
+            match end.split_once('.') {
+                Some((_, rest)) => end = rest,
+                None => break,
+            }
+        }
+    }
+    ends
 }
 
 /// [`changed_cases`]'s Rust tests, pushing to `unread` each Cargo.toml that cannot be read or parsed.

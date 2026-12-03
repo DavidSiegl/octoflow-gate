@@ -982,18 +982,17 @@ nothing of the project's packages. `database = "local"` matches against the copy
 the network (`--offline`), for a CI that keeps one: osv-scanner looks for it in `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`,
 else in the user's cache directory, at `osv-scalibr/<ecosystem>/all.zip` below it, the ecosystems being `crates.io`,
 `PyPI` and `Go`. osv-scanner missing, failing, as it does for an ecosystem it has no database of, or printing a report
-the gate cannot read is a failed condition, as is a copy of a side's tree that cannot be made; files that lock no
-package, which osv-scanner exits 128 for, hold no advisory.
+the gate cannot read is a failed condition, as is a copy of the working tree or of a base's side that cannot be made;
+files that lock no package, which osv-scanner exits 128 for, hold no advisory.
 
-osv-scanner reads each side in a copy of its own tree, the base's or the working tree's, so that its call analysis for
-Go (`--call-analysis=go`) can read the module's code there: an advisory brought in is left out when the working tree's
-module never calls a function any of its records names. So a change that moves a require into a version with an
-advisory in code the module never calls brings nothing in. The analysis runs `go`, which needs the module's
-dependencies in its module cache or from its proxy; when it cannot run, osv-scanner says nothing of what the module
-calls, and the advisory stays. Only the working tree's analysis counts: an advisory the base had stays known there,
-called or not, so an analysis that runs on one side and not the other does not make it look new, and a change that
-starts calling its code, with no version moved, brings nothing in. An `osv-scanner.toml` beside
-a lock file, which would ignore an advisory, is not read (`--config /dev/null`): the reviewer weighs the finding
+osv-scanner reads the working tree's side of each lock file in a copy of the working tree, so that its call analysis
+for Go (`--call-analysis=go`) can read the module's code there: an advisory brought in is left out when the module
+never calls a function any of its records names. So a change that moves a require into a version with an advisory in
+code the module never calls brings nothing in. The analysis runs `go`, which needs the module's dependencies in its
+module cache or from its proxy; when it cannot run, osv-scanner says nothing of what the module calls, and the advisory
+stays. The base's side is read from its bytes alone, without the analysis: an advisory the base had stays known, called
+or not, so a change that starts calling its code, with no version moved, brings nothing in. An `osv-scanner.toml`
+beside a lock file, which would ignore an advisory, is not read (`--config /dev/null`): the reviewer weighs the finding
 instead.
 
 ### Rust tests and coverage

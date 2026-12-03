@@ -506,3 +506,18 @@ fn a_renamed_lock_file_is_read_at_the_base_where_the_base_has_it() {
     assert_eq!(failed_conditions(&report), Vec::<String>::new());
     assert_eq!(advisories(&report), []);
 }
+
+#[test]
+fn a_lock_file_the_base_leaves_out_of_its_archives_is_read_at_the_base() {
+    let repo = Repo::with(&[
+        ADVISORIES_ON,
+        (".gitattributes", b"Cargo.lock export-ignore\n"),
+        ("Cargo.lock", cargo_lock(&[("smallvec", "1.6.0"), ("serde", "1.0.1")]).as_bytes()),
+    ]);
+    repo.put("Cargo.lock", cargo_lock(&[("smallvec", "1.6.0"), ("serde", "1.0.2")]).as_bytes());
+    let db = database(&repo, &RECORDS);
+
+    let report = report(&repo, None, &db);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    assert_eq!(advisories(&report), []);
+}

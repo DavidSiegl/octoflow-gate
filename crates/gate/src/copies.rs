@@ -224,7 +224,7 @@ pub fn failed(what: &str, path: &Path, e: &std::io::Error) -> String {
 /// Gives back the submodules left empty, as [`unpack_commit`] does, of the base's and of those taken from the working
 /// tree. Errs, a clause, when git cannot list or write a commit, `tar` cannot unpack it, `dest` exists or a file cannot
 /// be written.
-pub(crate) fn copy_base_with_tests(
+fn copy_base_with_tests(
     change: &Change,
     dest: &Path,
     archive: &Path,

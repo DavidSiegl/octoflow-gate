@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::change::Change;
-use crate::copies::{copy_base_with_tests, copy_working_tree, failed};
+use crate::copies::{copy_working_tree, failed};
 use crate::linters::tool_process;
 use crate::lock_edits::{own_packages, LockFile};
 use crate::report::Finding;
@@ -23,24 +23,23 @@ const OSV_SCANNER: &str = "osv-scanner";
 /// the failed conditions, each a sentence, when osv-scanner could not say; none of either when `database` is None,
 /// which leaves the check off.
 ///
-/// osv-scanner matches every package each side of each lock file locks against `database`, reading the side in a copy
-/// of its own tree, the base's or the working tree's, so that its Go call analysis can read the module's code there.
-/// An advisory is brought in when it affects a version of a package a lock file locks in the working tree and no
-/// version of the same package, by name, that the same file locks at the base, the tree's own crates and projects
-/// (lock_edits::own_packages) being no such packages on either side: a move into a version that an advisory of the old
-/// one still affects brings in nothing. Of those, one that the analysis says the working tree's module never calls the
-/// code of is left out; an analysis that could not run, as for want of `go` or of a module's source, says nothing, and
-/// the advisory stays. The base's side is not analysed for this: an advisory it had, called or not, is not brought in,
-/// so a side whose analysis could not run does not make one the change left alone look new. Advisories are compared by every id and alias osv-scanner groups them under,
-/// so the same flaw under a CVE at the base and a GHSA in the working tree is one. A side the change adds or deletes,
-/// or that is no regular file, locks nothing; an `osv-scanner.toml` beside a side is not read. Each finding, of
-/// severity "warning", is on the lock file, with no line; its rule is the advisory's id, and its message names the
-/// package, the version, the advisory's summary as the record gives it, where it has one, and its other ids. They come
-/// in the order of `locks`, then by package, version and id.
+/// osv-scanner matches every package each side of each lock file locks against `database`. An advisory is brought in
+/// when it affects a version of a package a lock file locks in the working tree and no version of the same package, by
+/// name, that the same file locks at the base, the tree's own crates and projects (lock_edits::own_packages) being no
+/// such packages on either side: a move into a version that an advisory of the old one still affects brings in
+/// nothing. Of those, one that osv-scanner's Go call analysis, run in a copy of the working tree, says the module never
+/// calls the code of is left out; an analysis that could not run, as for want of `go` or of a module's source, says
+/// nothing, and the advisory stays. The base's side is not analysed: an advisory it had, called or not, is not brought
+/// in, so a change that only starts calling its code brings in nothing. Advisories are compared by every id and alias
+/// osv-scanner groups them under, so the same flaw under a CVE at the base and a GHSA in the working tree is one. A
+/// side the change adds or deletes, or that is no regular file, locks nothing; an `osv-scanner.toml` beside a side is
+/// not read. Each finding, of severity "warning", is on the lock file, with no line; its rule is the advisory's id, and
+/// its message names the package, the version, the advisory's summary as the record gives it, where it has one, and
+/// its other ids. They come in the order of `locks`, then by package, version and id.
 ///
 /// osv-scanner missing, failing, not finishing within process::TOOL_TIMEOUT seconds or printing no report the gate
-/// can read is a failed condition, as is a copy of a tree, or a directory to make it in, that cannot be made or
-/// removed.
+/// can read is a failed condition, as is a copy of the working tree or of a base's side, or a directory to make it in,
+/// that cannot be made or removed.
 pub fn advisories(
     change: &Change,
     locks: &[LockFile],
@@ -79,10 +78,12 @@ fn not_run(why: &str) -> String {
     format!("`{OSV_SCANNER}` did not run: {why}.")
 }
 
-/// What osv-scanner, run against `database` in a copy of `change`'s base, when `at_base`, or of its working tree, made
-/// in `dir`, reports on that side of each of `locks`, in their order: each package it found advisories for, with them,
-/// and none for a side that holds no bytes. No copy is made when no side does. Err with the failed condition when the
-/// copy could not be made or osv-scanner could not say.
+/// What osv-scanner, run against `database`, reports on the base's side of each of `locks`, when `at_base`, or on the
+/// working tree's, in their order: each package it found advisories for, with them, and none for a side that holds no
+/// bytes. It reads the working tree's sides in a copy of `change`'s working tree made in `dir`, with its Go call
+/// analysis on, and the base's from their bytes alone, written into `dir`, with it off, since [`brought_in`] does not
+/// weigh the base's. Nothing is written when no side holds bytes. Err with the failed condition when a copy could not
+/// be made or osv-scanner could not say.
 fn scan(
     dir: &Path,
     change: &Change,
@@ -91,24 +92,38 @@ fn scan(
     at_base: bool,
 ) -> Result<Vec<Vec<Affected>>, String> {
     let mut out: Vec<Vec<Affected>> = locks.iter().map(|_| vec![]).collect();
-    let sides: Vec<(usize, &OsString)> = (locks.iter().enumerate())
-        .filter_map(|(k, lock)| {
-            let (bytes, path) = match at_base {
-                true => (&lock.base, &lock.base_path),
-                false => (&lock.head, &lock.path),
-            };
-            matches!(bytes, Ok(Some(_))).then_some((k, path))
+    // Each side's path below the directory osv-scanner runs in: the base's under a directory named for its lock file's
+    // place in `locks`, so that two of one name do not meet, by its name at the base, which says how to parse it.
+    let sides: Vec<(usize, PathBuf)> = (locks.iter().enumerate())
+        .filter_map(|(k, lock)| match at_base {
+            true => matches!(lock.base, Ok(Some(_))).then(|| {
+                let name = Path::new(&lock.base_path).file_name().unwrap_or_default();
+                (k, Path::new(&k.to_string()).join(name))
+            }),
+            false => matches!(lock.head, Ok(Some(_))).then(|| (k, PathBuf::from(&lock.path))),
         })
         .collect();
     if sides.is_empty() {
         return Ok(out);
     }
-    let (what, tree) = match at_base {
-        true => ("base", dir.join("base")),
-        false => ("working tree", dir.join("head")),
+    let (what, tree, analysis) = match at_base {
+        true => (
+            "base's lock files",
+            dir.join("base"),
+            "--no-call-analysis=all",
+        ),
+        false => ("working tree", dir.join("head"), "--call-analysis=go"),
     };
     let copied = match at_base {
-        true => copy_base_with_tests(change, &tree, &dir.join("base.tar"), |_| false).map(drop),
+        true => sides.iter().try_for_each(|(k, path)| {
+            let Ok(Some(bytes)) = &locks[*k].base else {
+                return Ok(());
+            };
+            let copy = tree.join(path);
+            let parent = copy.parent().unwrap_or(&tree);
+            std::fs::create_dir_all(parent).map_err(|e| failed("make", parent, &e))?;
+            std::fs::write(&copy, bytes).map_err(|e| failed("write", &copy, &e))
+        }),
         false => copy_working_tree(change, &tree),
     };
     // osv-scanner names each file it scanned by its path under the directory it runs in as the system resolves it,
@@ -125,7 +140,7 @@ fn scan(
         "source",
         "--format",
         "json",
-        "--call-analysis=go",
+        analysis,
         // In place of the `osv-scanner.toml` beside a lock file, which would ignore the advisories it names.
         "--config",
         "/dev/null",
@@ -144,12 +159,9 @@ fn scan(
     );
     for (_, path) in &sides {
         // `<parser>:<path>`, the parser named as the file is, so that a colon in the path is not read as one's end.
-        let mut lockfile = Path::new(path)
-            .file_name()
-            .unwrap_or_default()
-            .to_os_string();
+        let mut lockfile = path.file_name().unwrap_or_default().to_os_string();
         lockfile.push(":");
-        lockfile.push(path);
+        lockfile.push(path.as_os_str());
         argv.extend([OsString::from("--lockfile"), lockfile]);
     }
     let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
@@ -490,11 +502,11 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_that_cannot_be_copied_is_a_condition_that_says_so() {
-        let gone =
-            std::env::temp_dir().join(format!("gate-{}-no-such-directory", std::process::id()));
+    fn a_side_that_cannot_be_copied_is_a_condition_that_says_so() {
+        // No directory can be made below a regular file.
+        let dir = Path::new("/dev/null");
         let change = Change {
-            root: gone.clone(),
+            root: "/".into(),
             base: "b".into(),
             diff: vec![],
             changed: Default::default(),
@@ -505,19 +517,19 @@ mod tests {
             settings: Default::default(),
             python: "python3".into(),
         };
-        let lock = LockFile {
+        let locks = [LockFile {
             path: "Cargo.lock".into(),
             base_path: "Cargo.lock".into(),
             base: Ok(Some(b"version = 4\n".to_vec())),
-            head: Ok(None),
-        };
-        let Err(problem) = scan(&gone, &change, &[lock], AdvisoryDatabase::Local, true) else {
-            panic!("a copy of the base was made in {}", gone.display());
-        };
-        assert!(
-            problem.starts_with("`osv-scanner` did not run: could not copy the base to scan: "),
-            "{problem}"
-        );
-        assert!(problem.ends_with('.'), "{problem}");
+            head: Ok(Some(b"version = 4\n".to_vec())),
+        }];
+        for (at_base, what) in [(true, "base's lock files"), (false, "working tree")] {
+            let Err(problem) = scan(dir, &change, &locks, AdvisoryDatabase::Local, at_base) else {
+                panic!("the {what} was copied below {}", dir.display());
+            };
+            let start = format!("`osv-scanner` did not run: could not copy the {what} to scan: ");
+            assert!(problem.starts_with(&start), "{problem}");
+            assert!(problem.ends_with('.'), "{problem}");
+        }
     }
 }

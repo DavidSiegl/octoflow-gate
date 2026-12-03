@@ -99,6 +99,23 @@ a configuration it cannot read, is a failed condition quoting what it said. Anot
 `TMPDIR`, where golangci-lint keeps its lock, as another gate's on a CI agent whose executors share one, makes it wait
 for that one to finish, within its timeout, rather than fail with "parallel golangci-lint is running".
 
+What a change leaves unfinished, a stub or a debugging leftover, has no check of the gate's own: the linters have the
+lints, and a linter's finding on a line the change adds fails the gate. A project switches them on in its own rules,
+clippy's in `[workspace.lints.clippy]`, ruff's in `extend-select` and golangci-lint's in `linters.enable`:
+
+| Leftover | clippy | ruff | golangci-lint |
+|---|---|---|---|
+| A stub | `todo` for `todo!()`, `unimplemented` for `unimplemented!()` | none | none |
+| A debugging call | `dbg_macro` for `dbg!` | `T10` for `breakpoint()`, `pdb.set_trace()` and their imports | none |
+| A print | `print_stdout`, `print_stderr` | `T20` for `print` and `pprint` | `forbidigo` for `fmt.Print`, `print` and `println` |
+| A `TODO` or `FIXME` comment | none | `FIX`, also `XXX` and `HACK` | `godox`, also `BUG` |
+
+None of them finds a body of only `pass` or `...`, a `raise NotImplementedError` or a Go `panic("TODO")`, which an
+abstract method or a test double may rightly hold. A print is a leftover only where printing is not what the code is
+for, so the print lints suit a library, with the files that print by design left out (ruff's `per-file-ignores`, an
+`#[allow]` on a module). This repository takes `dbg_macro`, `todo` and `unimplemented`, and `T10`, `T20` and `FIX`,
+with `T201` left out for the gate's own Python, scripts that answer it on stdout.
+
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
 `dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there; shellcheck, actionlint, cargo
 and clippy come from the machine, in Jenkins the agent image, and so do go and golangci-lint.

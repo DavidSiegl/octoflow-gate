@@ -8,6 +8,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **doc-references sees only Markdown links and code spans that hold a whole path.** Left out by gate-additions/09
+  as noisier (`crates/gate/src/doc_references.rs`): `path:line` references, whose line can move without the file going;
+  backticked function names; paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`
+  to headings the change renamed; and a code span of one word, as `Makefile`, which needs a `/` or a `.` to count.
+  Closes, each, by a rule that tells a reference from a word without flooding a tree like this one's, where TODO.md
+  alone cites hundreds of `path:line`s.
 - **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the
   gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
   `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly

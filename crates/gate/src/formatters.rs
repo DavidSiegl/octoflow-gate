@@ -150,14 +150,14 @@ impl Formatter {
         }
     }
 
-    /// Whether a run that exited with `exit_status`, having written `stderr`, failed rather than said what it would
+    /// Whether a run that exited with `exit_code`, having written `stderr`, failed rather than said what it would
     /// rewrite. Each exits 1 when it would rewrite something. ruff's formatter exits 2 when it fails, and writes a
     /// count of the files it would rewrite to standard error; rustfmt also exits 1 when it fails, and writes an
     /// `error` there then, beside warnings, as for an option of its configuration only nightly takes; gofmt writes
     /// there only why it failed.
-    fn failed(self, exit_status: i32, stderr: &[u8]) -> bool {
+    fn failed(self, exit_code: i32, stderr: &[u8]) -> bool {
         let stderr = String::from_utf8_lossy(stderr);
-        let found_or_none = matches!(exit_status, 0 | 1);
+        let found_or_none = matches!(exit_code, 0 | 1);
         match self {
             Formatter::RuffFormat => !found_or_none,
             Formatter::Rustfmt => {

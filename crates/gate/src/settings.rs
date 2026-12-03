@@ -40,6 +40,8 @@ pub struct Settings {
     pub duplicates_exempt: Globs,
     /// The fewest tokens a block the duplicated-blocks check reports may hold; at least 1.
     pub duplicates_min_tokens: usize,
+    /// Markdown files the doc-references check does not read, as a changelog that names files of the past.
+    pub doc_references_exempt: Globs,
     /// (path, note) for each file beyond BUILD_CONFIG_FILES that alters how the project is built or judged, in
     /// gate.toml's order: the note, a sentence, follows "The change edits `path`." in the quality file.
     pub build_config: Vec<(String, String)>,
@@ -95,6 +97,7 @@ impl Default for Settings {
                 "**/fixtures/**",
             ]),
             duplicates_min_tokens: 50,
+            doc_references_exempt: Globs::new(&["**/CHANGELOG.md", "**/CHANGES.md", "**/HISTORY.md"]),
             build_config: vec![],
             linters: vec![],
             mutation_budget: 600,
@@ -143,6 +146,9 @@ impl Settings {
                     invalid(format!("`duplicated-blocks.min-tokens` must be a whole number, at least 1, not {n}"))
                 })?;
             }
+        }
+        if let Some(exempt) = file.doc_references.and_then(|d| d.exempt) {
+            settings.doc_references_exempt = Globs::new(&exempt);
         }
         for (name, note) in file.build_config.map(|n| n.0).unwrap_or_default() {
             settings.build_config.push(build_config_entry(name, note).map_err(invalid)?);
@@ -288,6 +294,8 @@ struct File {
     dependency_cycles: Option<Exempt>,
     #[serde(rename = "duplicated-blocks")]
     duplicated_blocks: Option<DuplicatedBlocks>,
+    #[serde(rename = "doc-references")]
+    doc_references: Option<Exempt>,
     #[serde(rename = "build-config")]
     build_config: Option<InOrder<String>>,
     linters: Option<InOrder<Vec<String>>>,
@@ -468,6 +476,14 @@ mod tests {
         assert!(settings.linter_globs("shellcheck").unwrap().matches(OsStr::new("bin/x")));
         assert!(settings.linter_globs("clippy").unwrap().globs().is_empty());
         assert!(settings.linter_globs("ruff").is_none());
+    }
+
+    #[test]
+    fn doc_references_takes_its_globs_in_place_of_the_changelogs() {
+        assert!(read("").unwrap().doc_references_exempt.matches(OsStr::new("CHANGELOG.md")));
+        let settings = read("[doc-references]\nexempt = [\"docs/releases/**\"]\n").unwrap();
+        assert!(settings.doc_references_exempt.matches(OsStr::new("docs/releases/v1.0.0.md")));
+        assert!(!settings.doc_references_exempt.matches(OsStr::new("CHANGELOG.md")));
     }
 
     #[test]

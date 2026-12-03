@@ -9,6 +9,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 
 use crate::change::Change;
 use crate::report::Finding;
+use crate::sources::regular_file;
 use crate::text::shown_path;
 use crate::{git, Unjudged};
 
@@ -16,23 +17,31 @@ use crate::{git, Unjudged};
 /// base and resolves to nothing in the working tree: an error finding of rule `doc-references` at the reference's line,
 /// naming where the change moved what it named when git saw the move as a rename.
 ///
-/// A Markdown file is one of `change.judged` whose name ends in `.md`. Its references are the destinations of its links
-/// and images that are no URL, without their `#anchor` or `?query`, from its own directory, or from the tree's top when
-/// they open with `/`; and its inline code spans that hold one path with a `/` or a `.` and nothing else, from the
-/// tree's top or from its own directory. A code span with a `:`, as `src/lib.rs:12`, is left out, as are fenced and
-/// indented code blocks. A reference resolves at the base from where the base held the Markdown file, which a change
-/// that renames the file moves; one the change added counts as well, when what it names was there at the base. A path
-/// resolves to a file git tracks, or to a directory that holds one; the working tree's are `change.judged`.
+/// A Markdown file is a regular file of `change.judged` whose name ends in `.md`, but for those
+/// `doc-references.exempt` matches. Its references are the destinations of its links and images that are no URL,
+/// without their `#anchor` or `?query`, from its own directory, or from the tree's top when they open with `/`; and its
+/// inline code spans that hold one path and nothing else, from the tree's top or from its own directory. A code span
+/// with a `:`, as `src/lib.rs:12`, is left out, as are fenced and indented code blocks. A reference resolves at the
+/// base from where the base held the Markdown file, which a change that renames the file moves; one the change added
+/// counts as well, when what it names was there at the base. A path resolves to a file git tracks, or to a directory
+/// that holds one; the working tree's are those of `change.judged` it still holds.
 ///
 /// Errs when git cannot list the base's tree, or a Markdown file of the working tree cannot be read.
 pub fn doc_references(change: &Change) -> Result<Vec<Finding>, Unjudged> {
-    let markdown: Vec<&OsString> = change.judged.iter().filter(|p| p.as_bytes().ends_with(b".md")).collect();
+    let exempt = &change.settings.doc_references_exempt;
+    let markdown: Vec<&OsString> = change
+        .judged
+        .iter()
+        .filter(|p| p.as_bytes().ends_with(b".md") && !exempt.matches(p) && regular_file(&change.root.join(p)))
+        .collect();
     if markdown.is_empty() {
         return Ok(vec![]);
     }
     let listed = git::output(&change.root, &["ls-tree", "-r", "-z", "--name-only", "--full-tree", &change.base])?;
     let at_base = Tree::of(listed.split(|&b| b == 0).filter(|p| !p.is_empty()));
-    let now = Tree::of(change.judged.iter().map(|p| p.as_bytes()));
+    // A tracked file deleted but not staged is still among `judged`, and is gone all the same.
+    let held = change.judged.iter().filter(|p| std::fs::symlink_metadata(change.root.join(p)).is_ok());
+    let now = Tree::of(held.map(|p| p.as_bytes()));
     let base_path: HashMap<&OsStr, &OsStr> = change
         .files
         .iter()
@@ -43,8 +52,8 @@ pub fn doc_references(change: &Change) -> Result<Vec<Finding>, Unjudged> {
         let bytes = std::fs::read(change.root.join(path))
             .map_err(|e| Unjudged(format!("cannot read {}: {e}", shown_path(path))))?;
         let text = String::from_utf8_lossy(&bytes);
-        let dir_now = parent(path);
-        let dir_at_base = parent(base_path.get(path.as_os_str()).copied().unwrap_or(path));
+        let path_at_base = base_path.get(path.as_os_str()).copied().unwrap_or(path);
+        let (dir_now, dir_at_base) = (parent(path), parent(path_at_base));
         for reference in references(&text) {
             let resolves_now = reference.candidates(&dir_now).iter().any(|p| now.holds(p));
             if resolves_now {
@@ -53,12 +62,9 @@ pub fn doc_references(change: &Change) -> Result<Vec<Finding>, Unjudged> {
             let Some(gone) = reference.candidates(&dir_at_base).into_iter().find(|p| at_base.holds(p)) else {
                 continue;
             };
-            let message = format!(
-                "`{}` named `{}`, which the change {}: the reference leads nowhere.",
-                reference.text,
-                gone.display(),
-                whereabouts(change, &gone)
-            );
+            let fate = fate(change, &now, &gone, path_at_base);
+            let (named, gone) = (&reference.text, gone.display());
+            let message = format!("`{named}` named `{gone}`, {fate}: the reference leads nowhere.");
             let rule = "doc-references".to_string();
             let (path, line) = (Some(path.clone()), Some(reference.line));
             out.push(Finding { path, line, severity: "error".into(), rule, message });
@@ -98,23 +104,34 @@ fn parent(path: &OsStr) -> PathBuf {
     Path::new(path).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
-/// What the change did with `gone`, a path of a file or directory at its base: "deleted", or "moved to `<path>`"
+/// Why a reference that resolved to `gone`, a path of a file or directory at `change`'s base, from the Markdown file
+/// the base held at `markdown_at_base`, leads nowhere in the working tree, whose paths `now` holds: a clause that opens
+/// with "which", saying the change moved the Markdown file away from `gone`, or deleted `gone`, or moved it, and where,
 /// when git paired a file there, or a file under the directory there, with one elsewhere as a rename.
-fn whereabouts(change: &Change, gone: &Path) -> String {
+fn fate(change: &Change, now: &Tree, gone: &Path, markdown_at_base: &OsStr) -> String {
+    // Only the Markdown file's own move can break a reference to a path that is still there.
+    if now.holds(gone) {
+        let from = shown_path(markdown_at_base);
+        return format!("which is still there, but the change moved this file from `{from}`");
+    }
     for file in &change.files {
         let (Some(before), Some(after)) = (&file.before, &file.after) else { continue };
         let (before, after) = (Path::new(before), Path::new(after));
         if before == gone {
-            return format!("moved to `{}`", after.display());
+            return format!("which the change moved to `{}`", after.display());
         }
         // A directory moved whole: the file's path below it is the same at both ends.
         let Ok(below) = before.strip_prefix(gone) else { continue };
-        let moved_to = after.to_str().and_then(|a| a.strip_suffix(below.to_str()?)).map(|d| d.trim_end_matches('/'));
-        if let Some(dir) = moved_to.filter(|d| !d.is_empty()) {
-            return format!("moved to `{dir}`");
+        if !after.ends_with(below) {
+            continue;
+        }
+        match after.ancestors().nth(below.components().count()) {
+            Some(dir) if dir.as_os_str().is_empty() => return "which the change moved to the tree's top".into(),
+            Some(dir) => return format!("which the change moved to `{}`", dir.display()),
+            None => {}
         }
     }
-    "deleted".into()
+    "which the change deleted".into()
 }
 
 /// A reference of a Markdown file to a path of the tree.
@@ -164,7 +181,8 @@ fn normalized(path: &Path) -> Option<PathBuf> {
 
 /// The references to paths of the tree in the Markdown `text`, as [`doc_references`] defines them, in their order.
 fn references(text: &str) -> Vec<Reference> {
-    let line_of = |offset: usize| u32::try_from(text[..offset].matches('\n').count() + 1).unwrap_or(u32::MAX);
+    let line_starts: Vec<usize> = text.match_indices('\n').map(|(i, _)| i + 1).collect();
+    let line_of = |offset: usize| u32::try_from(line_starts.partition_point(|&s| s <= offset) + 1).unwrap_or(u32::MAX);
     let mut out = vec![];
     for (event, span) in Parser::new_ext(text, Options::empty()).into_offset_iter() {
         let (written, either_root) = match &event {
@@ -177,7 +195,9 @@ fn references(text: &str) -> Vec<Reference> {
             true => code_path(written),
         };
         let Some(target) = target else { continue };
-        out.push(Reference { text: written.to_string(), line: line_of(span.start), target, either_root });
+        // A link wrapped over lines is reported at its destination's, after the `](` of an inline link.
+        let at = text[span.clone()].rfind("](").map_or(span.start, |i| span.start + i);
+        out.push(Reference { text: written.to_string(), line: line_of(at), target, either_root });
     }
     out
 }
@@ -196,13 +216,12 @@ fn link_path(dest: &str) -> Option<String> {
     Some(percent_decoded(path)).filter(|p| !p.is_empty())
 }
 
-/// The path a code span `code` holds when it holds one and nothing else: a `/` or a `.` in it, so that a word such as
-/// `tests` or `main` is no path, and no space, no `:`, not an absolute path of the system; a trailing slash dropped.
+/// The path a code span `code` holds when it holds one and nothing else: no space, no `:`, not an absolute path of the
+/// system; a trailing slash dropped. A word, as `main`, is a path too, which only a file or directory of that name at
+/// the base makes a reference.
 fn code_path(code: &str) -> Option<String> {
-    let path = code.trim();
-    let path_like = path.contains(['/', '.']);
-    let path = path.trim_end_matches('/');
-    let one_path = path_like && !path.is_empty() && !path.contains(char::is_whitespace) && !path.contains(':');
+    let path = code.trim().trim_end_matches('/');
+    let one_path = !path.is_empty() && !path.contains(char::is_whitespace) && !path.contains(':');
     (one_path && !path.starts_with('/')).then(|| path.to_string())
 }
 

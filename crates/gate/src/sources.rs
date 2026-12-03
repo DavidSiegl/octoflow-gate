@@ -651,7 +651,7 @@ fn regular_files_at_base(change: &Change, paths: &[OsString]) -> Result<HashMap<
 }
 
 /// Whether `path` is a regular file, not a symlink to one.
-fn regular_file(path: &Path) -> bool {
+pub(crate) fn regular_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
 }
 

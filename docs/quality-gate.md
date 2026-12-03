@@ -1026,7 +1026,9 @@ The gate parses source itself, on [tree-sitter](https://tree-sitter.github.io/tr
 `crates/lang-rust`, Go with `crates/lang-go` and Python with `crates/lang-python`, which is not Python's own `ast`, so
 the checks that only read a change (test integrity, cognitive complexity, dependency cycles and vague names) start no
 other program and need no Python. Each front end reads a file into the model of `crates/model`, which the checks of
-`crates/checks` judge whatever the language; another language is another front end.
+`crates/checks` judge whatever the language; another language is another front end. What the front ends share in
+reading a tree-sitter tree, such as the walk that gives the duplicated-blocks check its tokens, is in
+`crates/parse-tree`.
 
 **Which files.** The gate reads, once per run, each file of the change that holds Rust, by a `.rs` name, Python, by a
 `.py` name or a first line that is a `#!` naming python, not followed by `[` (a Rust inner attribute), or Go, by a

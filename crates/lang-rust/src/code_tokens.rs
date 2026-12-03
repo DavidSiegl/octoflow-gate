@@ -1,7 +1,8 @@
 //! A Rust file's code as the duplicated-blocks check compares it: its tokens, normalised, test code and imports left
 //! out.
 
-use model::{token_shape, CodeToken};
+use model::CodeToken;
+use parse_tree::Language;
 use tree_sitter::Node;
 
 use crate::syntax::{children, holds_only_under_test, opens_test_only, parse_whole, Text};
@@ -20,30 +21,31 @@ const HOLDING_ATTRIBUTES: [&str; 3] = ["match_arm", "field_initializer", "shorth
 /// None where `source` is not UTF-8 or does not parse as Rust: such a file is read by nothing else either.
 pub fn code_tokens(source: &[u8]) -> Vec<CodeToken> {
     let Some(tree) = parse_whole(source) else { return vec![] };
-    let text = Text::of_file(source);
-    let mut out = vec![];
-    // A stack rather than recursion, as syntax::tokens walks: an expression a few thousand terms long is that deep.
-    let mut pending = vec![tree.root_node()];
-    while let Some(node) = pending.pop() {
-        if node.is_extra() || matches!(node.kind(), "use_declaration" | "extern_crate_declaration") {
-            continue;
-        }
-        let shown = if node.kind().ends_with("_literal") {
-            format!("${}", node.kind())
-        } else if node.child_count() > 0 {
-            if !test_only(node, text) {
-                pending.extend(outside_tests(node, text).into_iter().rev());
-            }
-            continue;
-        } else if node.is_named() {
-            format!("${}", node.kind())
-        } else {
-            text.of(node).to_string()
-        };
-        let line = u32::try_from(node.start_position().row + 1).unwrap_or(u32::MAX);
-        out.push(CodeToken { shape: token_shape(&shown), line });
+    // parse_whole reads only UTF-8.
+    let Ok(source) = std::str::from_utf8(source) else { return vec![] };
+    parse_tree::code_tokens(tree.root_node(), source, &Rust)
+}
+
+/// Rust's kinds, as [`parse_tree::code_tokens`] reads them.
+struct Rust;
+
+impl Language for Rust {
+    fn left_out(&self, node: Node) -> bool {
+        matches!(node.kind(), "use_declaration" | "extern_crate_declaration")
     }
-    out
+
+    fn is_literal(&self, node: Node) -> bool {
+        node.kind().ends_with("_literal")
+    }
+
+    /// None of them where `node` is test code as a whole, else all but the items marked as test code.
+    fn tokens_in<'n>(&self, node: Node<'n>, source: &str) -> Vec<Node<'n>> {
+        let text = Text::of_file(source.as_bytes());
+        if test_only(node, text) {
+            return vec![];
+        }
+        outside_tests(node, text)
+    }
 }
 
 /// `node`'s children, but for each run of attributes that holds an attribute true only under `cfg(test)`, and the

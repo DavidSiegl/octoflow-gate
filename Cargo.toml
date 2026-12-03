@@ -1,6 +1,7 @@
 # The quality gate: crates/gate is the `gate` binary; crates/checks its parser checks, over crates/model, the model of
-# a source file that each language's front end, such as crates/lang-rust, reads; and xtask the workspace's own tasks,
-# such as `cargo xtask smoke-release`. ci/package.sh builds the gate for a release.
+# a source file that each language's front end, such as crates/lang-rust, reads, sharing crates/parse-tree's reading
+# of a tree-sitter tree; and xtask the workspace's own tasks, such as `cargo xtask smoke-release`. ci/package.sh builds
+# the gate for a release.
 [workspace]
 members = [
     "crates/gate",
@@ -9,6 +10,7 @@ members = [
     "crates/lang-python",
     "crates/lang-rust",
     "crates/lang-go",
+    "crates/parse-tree",
     "xtask",
 ]
 resolver = "2"

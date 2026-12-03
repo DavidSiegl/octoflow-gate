@@ -23,6 +23,38 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   the working tree and the base (`crates/gate/src/copies.rs`) always copy byte by byte, wherever they are. Both make
   them under `std::env::temp_dir()`, and `scripts/gate` and Jenkins put TMPDIR in the workspace. Closes with one place
   for them on the tree's filesystem, as under the git directory, taken by all of them together.
+- **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the
+  gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
+  `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly
+  weakening is treated the same way. On a Linux agent where no `[[test]]` command runs `sub/`, a new `TestX` in
+  `calc_linux_test.go` should have run there, yet it gets a `skipped` warning" (`go_findings` and `turned_off` in
+  `crates/gate/src/never_ran.rs`). Kept for now because reports `--tests` names can come from another platform, where
+  an `unreported` error would fail a test that was never meant to run. Closes by judging the constraint against the
+  platform of the gate's own `[[test]]` commands, and keeping the warning for `--tests`.
+- **A Go package that does not build adds `unreported` errors to its `[build failed]` failure.** As cross-review 50
+  put it (R1-11, 2026-12-02): "gotestsum reports a build failure as a case `TestMain` with an empty classname, so no
+  case matches a changed test of that package. Each one gets an extra `unreported` error that blames the platform or
+  the test command, beside the failing `[build failed]` test." The gate fails either way. Closes by reading the
+  package from that case's `FAIL <package> [build failed]` text and leaving that package's tests unjudged.
+- **never-ran takes an `xfail`, and a mark bound to a module-level name, for skips.** As cross-review 50 put it
+  (round 4, raised and not recorded, 2026-12-02): "lang-python gives `xfail` and `expectedFailure`
+  WeakeningKind::Skip, so an `@pytest.mark.xfail` test in a file pytest does not collect gets a `skipped` warning
+  instead of the gate-failing `unreported` error, although an xfail test runs", and "a module-level
+  `requires_db = pytest.mark.skipif(...)` assignment, held by no group, counts as the whole file's skip until a test
+  uses it. Same cause as the above: weakenings do not say what they apply to." Closes with weakenings saying what
+  they apply to, and lang-python telling an `xfail` from a skip.
+- **A `tautology` finding says an identity check of two fresh objects always holds, though it never does.** As
+  cross-review 52 put it (F9, 2026-12-02): "`assert [] is []` or `assert.Same(t, &T{}, &T{})` gets a `tautology`
+  saying it 'holds whatever the code under test does'; it builds two objects and always fails. The gate fails such a
+  test anyway, so only the message is wrong." Closes with `is`, `assertIs` and `Same` leaving out operands that build
+  an object (a list, dict or set display, a comprehension, a composite literal, `&`).
+- **Some tests that check nothing pass the test-integrity check unseen, and some that check are taken for none.**
+  Found while writing `no-assertions` and `tautology` (gate-additions/03, 2026-12-02). A Rust test that checks by
+  `#[should_panic]` or by returning `Err` through `?` holds no assertion macro, so it is a `no-assertions` finding,
+  one to weigh; Go's `if x != x { t.Error(...) }` and a Python `assert` of a name bound to `True` cannot fail and are
+  no `tautology`, which only reads literals and testify's or unittest's calls. Closes with the front ends counting a
+  `#[should_panic]` with `expected` and a `?` in a test as assertions, and with `tautology` reading an `if`'s
+  condition as Go's assertions already do.
 - **The octoflow stage downloads all of octoflow's CI tools where its scenario needs only gitleaks.** As
   cross-review 43 put it (F6, 2026-11-18): "octoflow-ai's `ci/install-tools.sh` also downloads cargo-llvm-cov,
   cargo-nextest, cargo-mutants and cargo-about. That is four more GitHub downloads per build, any of which can fail

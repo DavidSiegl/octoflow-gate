@@ -4,6 +4,7 @@
 //! ```text
 //! gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--out FILE] [--json FILE]
 //!      [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-contexts COVERAGE] [--python PATH]
+//! gate --version
 //! ```
 //!
 //! Exit status 0 for GATE: OK, 1 for GATE: ERROR, 2 when it could not judge the change or the arguments are bad, and
@@ -17,7 +18,7 @@ use std::process::ExitCode;
 
 use gate::{
     catch_interrupt, exit_interrupted, interrupted, judge_change, py_strip, real_path, series, shown_path, Given,
-    Unjudged, Verdict, RULES_FILE,
+    Unjudged, Verdict, GATE_VERSION, RULES_FILE,
 };
 
 #[cfg(test)]
@@ -28,7 +29,7 @@ const EXIT_UNJUDGED: u8 = 2;
 
 const USAGE: &str = "usage: gate --base REV [--config FILE] [--coverage XML] [--tests XML] [--out FILE] [--json FILE]
             [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-contexts COVERAGE]
-            [--python PATH] [--help]";
+            [--python PATH] [--help] [--version]";
 
 const HELP: &str = "
 Judges the change the git working tree around the current directory makes since --base: by ruff, mypy, pymarkdown,
@@ -43,6 +44,7 @@ FILE also writes quality.json, the same report as data.
 
 options:
   --help                  show this help and exit
+  --version               print `gate <version>` and exit
   --base REV              the commit the change is measured from
   --config FILE           a gate.toml whose settings are used instead of those of the tree's own; the rules of
                           ruff, mypy, pymarkdown and mutmut are then those of the pyproject.toml beside FILE, and
@@ -85,6 +87,8 @@ struct Args {
 enum Asked {
     Run(Box<Args>),
     Help,
+    /// `gate <version>` on standard output, as a release names it and quality.json's gate_version gives it.
+    Version,
 }
 
 fn main() -> ExitCode {
@@ -95,6 +99,10 @@ fn main() -> ExitCode {
         Ok(Asked::Run(args)) => gate_command(&args),
         Ok(Asked::Help) => {
             println!("{USAGE}\n{HELP}");
+            ExitCode::SUCCESS
+        }
+        Ok(Asked::Version) => {
+            println!("gate {GATE_VERSION}");
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -150,10 +158,11 @@ fn unjudged(message: &str) -> ExitCode {
 }
 
 /// The command line `argv`, without the program's name: each option as `--name value` or `--name=value`, a
-/// single-valued one given twice taking the last; `--help` or `-h` as an option asks for help, whatever else is
-/// there. Errs, with the message for after "error: ", on an unknown or incomplete option, a missing --base, a budget
-/// that is not a whole number of seconds of at least 1, --config naming a pyproject.toml, which up to 0.6.0 it took
-/// for the rules, or --json naming the file --out writes. It takes no abbreviation of an option's name.
+/// single-valued one given twice taking the last; `--help` or `-h`, or `--version`, as an option asks for help or the
+/// version, whatever else is there, the first of them winning. Errs, with the message for after "error: ", on an
+/// unknown or incomplete option, a missing --base, a budget that is not a whole number of seconds of at least 1,
+/// --config naming a pyproject.toml, which up to 0.6.0 it took for the rules, or --json naming the file --out writes.
+/// It takes no abbreviation of an option's name.
 fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String> {
     let mut argv = argv.into_iter();
     let mut base = None;
@@ -166,13 +175,12 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
             unrecognized.push(shown_path(&name));
             continue;
         };
-        if name == "--help" || name == "-h" {
-            return Ok(Asked::Help);
-        }
         let mut value = || {
             inline.clone().or_else(|| argv.next()).ok_or_else(|| format!("argument {name}: expected one argument"))
         };
         match name.as_str() {
+            "--help" | "-h" => return Ok(Asked::Help),
+            "--version" => return Ok(Asked::Version),
             "--base" => {
                 let rev = value()?.into_string();
                 base = Some(rev.map_err(|rev| format!("argument --base: not UTF-8: {}", shown_path(&rev)))?);
@@ -361,6 +369,8 @@ mod tests {
         assert_eq!(parse(&["--base", "m", "-x", "y"]).unwrap_err(), "unrecognized arguments: -x y");
         assert_eq!(parse(&["--base", "m", "x=y"]).unwrap_err(), "unrecognized arguments: x=y");
         assert_eq!(parse(&["--bogus", "--help"]), Ok(Asked::Help));
+        assert_eq!(parse(&["--bogus", "--version"]), Ok(Asked::Version));
+        assert_eq!(parse(&["--version", "--help"]), Ok(Asked::Version));
     }
 
     #[test]

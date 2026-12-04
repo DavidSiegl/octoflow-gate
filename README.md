@@ -50,7 +50,7 @@ gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--o
 `--base` is the commit the change is measured from; the working tree of the git repository around the current
 directory is the change. The quality file goes to `--out`, else to standard output; `quality.json` to `--json`, else
 beside `--out`'s file, its `.md` made `.json` (`quality.md` gives `quality.json`) or `.json` added. Each file is
-written whole or not at all. `gate --help` describes each option.
+written whole or not at all. `gate --help` describes each option; `gate --version` prints `gate <version>`.
 
 | Exit status | Means |
 |---|---|

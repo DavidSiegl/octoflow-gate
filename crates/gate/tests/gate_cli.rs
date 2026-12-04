@@ -339,3 +339,10 @@ fn the_base_files_of_a_change_are_read_by_one_git_process() {
     assert_eq!(reads.len(), 1, "{reads:?}");
     assert!(reads[0].ends_with(" cat-file --batch"), "{reads:?}");
 }
+
+#[test]
+fn version_prints_the_gates_version_and_judges_nothing() {
+    let done = Command::new(env!("CARGO_BIN_EXE_gate")).arg("--version").output().unwrap();
+    assert_eq!(done.status.code(), Some(0), "{}", String::from_utf8_lossy(&done.stderr));
+    assert_eq!(String::from_utf8(done.stdout).unwrap(), format!("gate {GATE_VERSION}\n"));
+}

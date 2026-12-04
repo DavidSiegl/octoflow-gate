@@ -144,10 +144,15 @@ fn advisories(report: &serde_json::Value) -> Vec<(String, String, String, bool)>
     .collect()
 }
 
+/// The failed conditions of `report`, but those of the lock-files check: these lock files lock no project the tools
+/// could resolve offline, a `uv.lock` without its `pyproject.toml` and a `go.mod` whose modules no proxy serves, so
+/// `uv lock --check` and `go mod tidy -diff` cannot pass on them (tests/lock_files.rs judges that check).
 fn failed_conditions(report: &serde_json::Value) -> Vec<String> {
     let conditions = report["failed_conditions"].as_array().unwrap().iter();
+    let lock_step = |c: &str| c.contains("`uv lock --check`") || c.contains("`go mod tidy -diff`");
     conditions
         .map(|c| c.as_str().unwrap().to_string())
+        .filter(|c| !lock_step(c))
         .collect()
 }
 

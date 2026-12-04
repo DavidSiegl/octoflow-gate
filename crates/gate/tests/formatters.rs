@@ -203,7 +203,7 @@ fn an_added_line_rustfmt_cannot_format_fails_the_gate() {
 }
 
 /// Why a formatter is given no file whose name its output could not give back as it is, as a failed condition ends.
-const REFUSED_NAME: &str = ": its name is not UTF-8 or holds a line break or a tab";
+const REFUSED_NAME: &str = ": its name, as it prints it, could name another file";
 
 #[test]
 fn a_file_whose_name_holds_a_line_break_is_a_failed_condition() {
@@ -233,7 +233,16 @@ fn a_file_whose_name_holds_a_tab_is_a_failed_condition() {
 }
 
 #[test]
-fn a_file_whose_name_is_not_utf_8_is_a_failed_condition() {
+fn an_added_line_ruff_would_reformat_in_a_file_whose_name_is_not_utf_8_fails_the_gate() {
+    // ruff's formatter prints `+++ a\u{FFFD}.py` for `a\xff.py`, which no other file is named.
+    let gate_toml: &[u8] = b"[linters]\nruff = []\nmypy = []\n";
+    let repo = Repo::with(&[("gate.toml", gate_toml)]);
+    repo.put(std::ffi::OsStr::from_bytes(b"a\xff.py"), b"y=2\n");
+    fails_on(&repo, "`a\\xff.py:1` error ruff-format: would reformat line 1");
+}
+
+#[test]
+fn a_file_whose_name_is_not_utf_8_and_prints_as_another_s_is_a_failed_condition() {
     // ruff's formatter prints `+++ a\u{FFFD}.py` for `a\xff.py`, which names the other file, at an older line, so that
     // what it would rewrite there is only counted (review 64, S4).
     let gate_toml: &[u8] = b"[linters]\nruff = []\nmypy = []\n";
@@ -243,6 +252,17 @@ fn a_file_whose_name_is_not_utf_8_is_a_failed_condition() {
     assert_eq!(exit_code, 1, "{out}");
     let condition = format!("- `ruff-format` cannot be given `a\\xff.py`{REFUSED_NAME}");
     assert!(out.contains(&condition), "{out}");
+}
+
+#[test]
+fn a_rust_file_whose_name_is_not_utf_8_is_a_failed_condition() {
+    // rustfmt panics on such a name, failing its run over every other file.
+    let repo = Repo::with(&[("a.rs", b"fn a() {}\n")]);
+    repo.put(std::ffi::OsStr::from_bytes(b"b\xff.rs"), b"fn b() {}\n");
+    let (exit_code, out) = gate(&repo);
+    assert_eq!(exit_code, 1, "{out}");
+    let condition = "- `rustfmt` cannot be given `b\\xff.rs`: its name is not UTF-8, which it panics on\n";
+    assert!(out.contains(condition), "{out}");
 }
 
 #[test]

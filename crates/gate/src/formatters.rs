@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::diff::ChangedLines;
@@ -48,10 +49,7 @@ struct Hunk {
 /// it as a module. `rules` is the pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its
 /// defaults. A formatter that is missing, does not finish, says it could not read a file, as one that does not parse,
 /// or says it would rewrite something and prints nothing the gate can read, is a failed condition quoting what it
-/// said. So is each of `files` whose name a formatter's output may not give back as it is, which no formatter is then
-/// given, else such a name could read as another file's location: one that holds a line break, the output being read
-/// a line at a time, or a tab, at which [`unified_hunks`] ends a name, or that is not UTF-8, which ruff's formatter
-/// prints with U+FFFD and rustfmt panics on; gofmt prints that as given, but the one rule holds for all three.
+/// said. So is each of `files` that [`Formatter::refusal`] refuses, which the formatter is then not run on at all.
 pub fn run(
     formatter: Formatter,
     name: &str,
@@ -63,9 +61,8 @@ pub fn run(
 ) -> (Vec<Finding>, Vec<String>) {
     let broken: Vec<String> = files
         .iter()
-        .filter(|f| f.to_str().is_none_or(|f| f.contains(['\n', '\t'])))
-        .map(|f| crate::text::shown_path(f))
-        .map(|f| format!("`{name}` cannot be given `{f}`: its name is not UTF-8 or holds a line break or a tab"))
+        .filter_map(|f| Some((crate::text::shown_path(f), formatter.refusal(f, judged, root)?)))
+        .map(|(f, why)| format!("`{name}` cannot be given `{f}`: {why}"))
         .collect();
     if !broken.is_empty() {
         return (vec![], broken);
@@ -134,6 +131,24 @@ impl Formatter {
         let hidden = |name: &[u8]| name.starts_with(b".") || name.starts_with(b"_");
         let left_out = |dir: &[u8]| dir == b"testdata" || dir == b"vendor" || hidden(dir);
         !matches!(self, Formatter::Gofmt) || !(hidden(file) || dirs.into_iter().any(left_out))
+    }
+
+    /// Why the formatter is not given `file`, a judged file by path from `root`, the tree's top level; None when it
+    /// may be. A name the formatter's output may not give back as that file's could read as another file's location
+    /// there, so that what it would rewrite in one file lands in another: one that holds a line break, the output
+    /// being read a line at a time; or a tab, at which [`unified_hunks`] ends a name; or one that prints as another
+    /// judged file's, as ruff's formatter prints a name that is not UTF-8 with U+FFFD, `a\xff.py` as `a\u{FFFD}.py`
+    /// (gofmt prints it as it is). rustfmt is given no name that is not UTF-8, on which it panics.
+    fn refusal(self, file: &OsStr, judged: &JudgedFiles, root: &Path) -> Option<&'static str> {
+        let printed = match (self, file.to_str()) {
+            (Formatter::Rustfmt, None) => return Some("its name is not UTF-8, which it panics on"),
+            (Formatter::RuffFormat, None) => String::from_utf8_lossy(file.as_bytes()).into_owned().into_bytes(),
+            _ => file.as_bytes().to_vec(),
+        };
+        let given_back = !printed.contains(&b'\n')
+            && !printed.contains(&b'\t')
+            && judged.name_of(&printed, root).is_some_and(|named| named == file);
+        (!given_back).then_some("its name, as it prints it, could name another file")
     }
 
     /// The runs that ask the formatter what it would rewrite in `files`, run in `root`, each its options and the files

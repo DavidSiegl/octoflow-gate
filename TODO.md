@@ -30,6 +30,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   pass them silently; mypy fails on it instead (cross-review 64, audit S1, where the formatters got their `--`).
   Closes with `argv` ending the options with `--` before the files, checked against each linter's parser (pymarkdown
   takes the files after `scan`).
+- **The linters other than the formatters can put a finding in a file whose name is not UTF-8 on another file.**
+  `JudgedFiles::name_of` (`crates/gate/src/tool.rs`) reads a printed name as a judged file's own before it reads it as
+  the U+FFFD showing of one that is not UTF-8, so where a tree holds both `a\xff.py` and `a\uFFFD.py`, what ruff's
+  linter says of the first is the second's, at an older line, and only counted. The formatters refuse such a file
+  (`Formatter::refusal`, cross-review 64 S4, round 8); the fix for the others is the same check before each run, or a
+  `name_of` that knows whether its tool prints U+FFFD.
 - **A go.mod `replace` edit lists no lock edit.** `go_requires` (`crates/gate/src/lock_edits.rs`) reads only
   `require` directives, so retargeting `replace example.com/a => ...` to a fork changes what the build fetches while
   build_config shows no package entry (cross-review 64 R1-8). Report-only. Closes with replace targets listed as the

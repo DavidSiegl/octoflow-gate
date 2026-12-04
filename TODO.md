@@ -84,6 +84,22 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `crates/gate/src/lock_files.rs` now skips such modules (those a `go.work` uses), so a stale go.mod
   or go.sum in a workspace passes. Closes by checking a workspace module some other way, as `GOFLAGS=-mod=mod go list
   -m all` diffed against go.mod, or `go work sync` in a copy.
+- **The advisories check does not read a project's `osv-scanner.toml`.** An advisory the project has weighed and
+  ignored there comes back as a finding on every change to that lock file, since the check passes `--config /dev/null`
+  (`crates/gate/src/advisories.rs`), so that a change cannot ignore its own advisories unseen. Closes by reading the
+  base's file beside each lock file, or by a gate.toml key of ignored ids.
+- **The advisories check never weighs a module only a go.sum names.** For a go.mod whose `go` directive is below 1.17,
+  osv-scanner also reads the go.sum beside it and reports those modules under go.sum's path, which `scan`
+  (`crates/gate/src/advisories.rs`) matches against no side of the lock files, so an advisory on an indirect
+  dependency such a go.mod does not list is never a finding, on either side (cross-review 63 round 6, R6-1). Closes
+  by keeping go.sum's results with its go.mod's side, at the base from its bytes too, so that both sides read it.
+- **Under `cargo test`, a scratch_directory test deletes the git tests' directories.**
+  `a_scratch_directory_is_removed_when_the_gate_stops` in `crates/gate/src/scratch_directory.rs` calls
+  `remove_scratch_directories()`, which removes every ScratchDirectory the process holds. `cargo test` runs a crate's
+  unit tests on threads of one process, so two git.rs tests sometimes fail with "cannot change to '/tmp/gate-<pid>-<n>':
+  No such file or directory" (seen 2026-12-03). nextest, which the gate and CI run, gives each test a process of its
+  own and never shows it. Closes by having the test remove only its own directory, or by running the unit tests under
+  nextest alone, as CLAUDE.md would then say.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of

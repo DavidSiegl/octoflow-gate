@@ -6,6 +6,7 @@
 //! under tests/ use; every module is private. The library is not published: a release's contract is the binary's
 //! (docs/quality-gate.md, "The report as a contract").
 
+mod advisories;
 mod change;
 mod changed_cases;
 mod changed_tests;
@@ -26,6 +27,7 @@ mod judge;
 mod junit;
 mod linters;
 mod lock_files;
+mod lock_edits;
 mod never_ran;
 mod parser_checks;
 mod passes_at_base;
@@ -54,6 +56,7 @@ pub use coverage::NewCoverage;
 pub use diff::{changed_lines, unquote};
 pub use glob::Globs;
 pub use judge::{judge_change, Given};
+pub use lock_edits::{LockEdit, PackageEdit};
 pub use parser_checks::{dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests};
 pub use paths::real_path;
 pub use process::{catch_interrupt, exit_interrupted, interrupted};

@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::config_edits::ToolConfig;
 use crate::coverage::NewCoverage;
+use crate::lock_edits::{LockEdit, PackageEdit};
 use crate::settings::{RULES_FILE, SETTINGS_FILE};
 use crate::text::{self, fingerprint, one_line, series};
 use crate::timings::Timings;
@@ -85,6 +86,8 @@ pub struct QualityReport {
     pub tool_config: Vec<ToolConfig>,
     /// How long the judgement and each of its steps took; quality.json alone gives it.
     pub timings: Timings,
+    /// The lock files the change edits whose packages it alters, as lock_edits::lock_edits gives them.
+    pub lock_edits: Vec<LockEdit>,
 }
 
 impl QualityReport {
@@ -225,9 +228,39 @@ impl QualityReport {
         for tool in &self.tool_config {
             let files: Vec<String> = tool.files.iter().map(|p| text::shown_path(p)).collect();
             let named = series(&files.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>(), Some(5));
-            out.push(ConfigItem { text: format!("The change edits {named}, which {}.", tool.what), files });
+            let text = format!("The change edits {named}, which {}.", tool.what);
+            out.push(ConfigItem { text, files, packages: None });
         }
+        out.extend(self.lock_edits.iter().map(lock_item));
         out
+    }
+}
+
+/// How many packages a lock file's item in the quality file names before it counts the rest.
+const PACKAGES_NAMED: usize = 10;
+
+/// `edit` as the build configuration lists it: what it does to each package, the first [`PACKAGES_NAMED`] in the
+/// text and all of them in `packages`, or why they could not be listed.
+fn lock_item(edit: &LockEdit) -> ConfigItem {
+    let file = text::shown_path(&edit.path);
+    let (text, packages) = match &edit.packages {
+        Err(why) => (format!("The change edits `{file}`, whose packages could not be listed: it {why}."), None),
+        Ok(packages) => {
+            let what: Vec<String> = packages.iter().map(package_phrase).collect();
+            (format!("The change to `{file}` {}.", series(&what, Some(PACKAGES_NAMED))), Some(packages.clone()))
+        }
+    };
+    ConfigItem { files: vec![file], text, packages }
+}
+
+/// What the change does to `p`, as a clause of [`lock_item`]'s sentence: "adds `a` 1.0", "removes `a` 1.0" or
+/// "moves `a` from 1.0 to 1.1".
+fn package_phrase(p: &PackageEdit) -> String {
+    let versions = |v: &[String]| series(v, None);
+    match (p.base.is_empty(), p.head.is_empty()) {
+        (true, _) => format!("adds `{}` {}", p.name, versions(&p.head)),
+        (_, true) => format!("removes `{}` {}", p.name, versions(&p.base)),
+        _ => format!("moves `{}` from {} to {}", p.name, versions(&p.base), versions(&p.head)),
     }
 }
 
@@ -236,11 +269,15 @@ impl QualityReport {
 struct ConfigItem {
     files: Vec<String>,
     text: String,
+    /// For a lock file's item, each package the change alters in it; None for any other item, and for a lock file
+    /// whose packages could not be listed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packages: Option<Vec<PackageEdit>>,
 }
 
 impl ConfigItem {
     fn of(file: &str, text: String) -> Self {
-        ConfigItem { files: vec![file.into()], text }
+        ConfigItem { files: vec![file.into()], text, packages: None }
     }
 }
 

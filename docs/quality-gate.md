@@ -125,7 +125,9 @@ its file, once a formatter is run over it. Each is asked what it would rewrite (
 --diff`, `gofmt -d`), and each hunk of that rewrite is one `error` named by the formatter, as `rustfmt: would reformat
 lines 3 to 5`. The finding lies at the first of the hunk's lines that the change added, so that a rewrite reaching an
 added line fails the gate, and at the hunk's first line otherwise, where it is only counted; a line it would insert
-counts the two either side of it. rustfmt runs as `cargo fmt` would: each file with its package's edition (the nearest
+counts the two either side of it. A line rustfmt says it cannot format, an `error[internal]` such as trailing
+whitespace it leaves behind, is one `error` at that line too, as `rustfmt: cannot format line 2: left behind trailing
+whitespace`. rustfmt runs as `cargo fmt` would: each file with its package's edition (the nearest
 `Cargo.toml` above it with a `[package]`, inheriting `[workspace.package]`'s; 2015, Cargo's default, without one or when
 the nearest cannot be read), and with the `.rustfmt.toml` or `rustfmt.toml` nearest it within the tree, passed as
 `--config-path`, else `/dev/null`, so that a configuration above the tree or the user's own under `~/.config/rustfmt`,

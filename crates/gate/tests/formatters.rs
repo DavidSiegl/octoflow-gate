@@ -181,3 +181,21 @@ fn a_tracked_file_deleted_without_staging_is_given_to_no_linter() {
     let (exit_code, out) = gate(&repo);
     assert_eq!(exit_code, 0, "{out}");
 }
+
+/// A function whose second line rustfmt rewraps but cannot rid of the spaces it ends with, so that it says
+/// `error[internal]: left behind trailing whitespace` there and prints no diff.
+const RUSTFMT_CANNOT: &str = "fn f() {\n    let _ = a.b().c().d(|x| { x   \n    }).\
+                              eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee();\n}\n";
+
+#[test]
+fn an_older_line_rustfmt_cannot_format_is_counted() {
+    let repo = Repo::with(&[("w.rs", RUSTFMT_CANNOT.as_bytes()), ("a.rs", b"fn a() {}\n")]);
+    repo.put("a.rs", b"fn a() {}\nfn b() {}\n");
+    counts_one(&repo);
+}
+
+#[test]
+fn an_added_line_rustfmt_cannot_format_fails_the_gate() {
+    let repo = changed("w.rs", "", RUSTFMT_CANNOT);
+    fails_on(&repo, "`w.rs:2` error rustfmt: cannot format line 2: left behind trailing whitespace");
+}

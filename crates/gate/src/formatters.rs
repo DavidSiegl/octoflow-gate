@@ -28,20 +28,23 @@ pub enum Formatter {
     Gofmt,
 }
 
-/// One rewrite a formatter would make: a hunk of its diff.
+/// One rewrite a formatter would make, a hunk of its diff, or a line it says it cannot format.
 struct Hunk {
     /// The file, as the formatter printed it: absolute from rustfmt, as it was given from ruff and gofmt.
     path: Vec<u8>,
     /// From 1: the lines of the working tree's file the hunk would rewrite or remove, and the two either side of a
-    /// line it would insert.
+    /// line it would insert; the one line it cannot format.
     lines: BTreeSet<u32>,
+    /// Why the formatter cannot format the line, as it said; None for a rewrite.
+    cannot: Option<String>,
 }
 
 /// The findings of `formatter`, the linter `name`, over `files`, the judged files it reads ([`Formatter::reads`]
 /// among them), in the tree whose top level is `root`, and the failed conditions it caused, as linters::Linter::run
 /// says. Each hunk of what it would rewrite in one of `files` is one `error` named `name`, at the first of the hunk's
 /// lines that `changed`, the lines the change added, holds, else at the hunk's first line, so that the finding is only
-/// counted; a Rust file is judged by its own edition and configuration alone, never by those of a file that declares
+/// counted, and so is each line rustfmt says it cannot format (an `error[internal]`, as trailing whitespace it leaves
+/// behind); a Rust file is judged by its own edition and configuration alone, never by those of a file that declares
 /// it as a module. `rules` is the pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its
 /// defaults. A formatter that is missing, does not finish, says it could not read a file, as one that does not parse,
 /// or says it would rewrite something and prints nothing the gate can read, is a failed condition quoting what it
@@ -69,7 +72,7 @@ pub fn run(
             return (vec![], vec![format!("`{name}` failed with exit status {}: {}", done.status, done.said())]);
         }
         let hunks = match formatter {
-            Formatter::Rustfmt => rustfmt_hunks(&done.stdout),
+            Formatter::Rustfmt => rustfmt_hunks(&done.stdout).into_iter().chain(rustfmt_cannot(&done.stderr)).collect(),
             Formatter::RuffFormat | Formatter::Gofmt => unified_hunks(&done.stdout),
         };
         if done.status == 1 && hunks.is_empty() {
@@ -80,7 +83,7 @@ pub fn run(
             // rustfmt also formats the modules a file declares, by that file's settings; a module among `files` is
             // judged by the run it is given to, with its own.
             let Some(path) = judged.name_of(&hunk.path, root).filter(|p| given.contains(&p)) else { continue };
-            found.push(finding(name, path, &hunk.lines, changed));
+            found.push(finding(name, path, &hunk, changed));
         }
     }
     // rustfmt reports a module once for each file of its run that declares it, and once as itself.
@@ -89,15 +92,15 @@ pub fn run(
     (found, vec![])
 }
 
-/// The finding of `name` for a hunk that would rewrite `lines`, never empty, of the file `path`: at the first of them
-/// `changed` holds, else at the first.
-fn finding(name: &str, path: OsString, lines: &BTreeSet<u32>, changed: &ChangedLines) -> Finding {
+/// The finding of `name` for `hunk`, of the file `path`: at the first of its lines `changed` holds, else at the first.
+fn finding(name: &str, path: OsString, hunk: &Hunk, changed: &ChangedLines) -> Finding {
+    let lines = &hunk.lines;
     let (first, last) = (*lines.first().expect("a hunk rewrites a line"), *lines.last().expect("as above"));
     let added = changed.get(&path).and_then(|added| lines.iter().find(|n| added.contains(n)));
-    let message = if first == last {
-        format!("would reformat line {first}")
-    } else {
-        format!("would reformat lines {first} to {last}")
+    let message = match &hunk.cannot {
+        Some(why) => format!("cannot format line {first}: {why}"),
+        None if first == last => format!("would reformat line {first}"),
+        None => format!("would reformat lines {first} to {last}"),
     };
     Finding {
         path: Some(path),
@@ -160,15 +163,19 @@ impl Formatter {
     /// Whether a run that exited with `exit_code`, having written `stderr`, failed rather than said what it would
     /// rewrite. Each exits 1 when it would rewrite something. ruff's formatter exits 2 when it fails, and writes a
     /// count of the files it would rewrite to standard error; rustfmt also exits 1 when it fails, and writes an
-    /// `error` there then, beside warnings, as for an option of its configuration only nightly takes; gofmt writes
-    /// there only why it failed.
+    /// `error` there then, beside warnings, as for an option of its configuration only nightly takes, but for an
+    /// `error[internal]`, a line it cannot format ([`rustfmt_cannot`]); gofmt writes there only why it failed.
     fn failed(self, exit_code: i32, stderr: &[u8]) -> bool {
         let stderr = String::from_utf8_lossy(stderr);
         let found_or_none = matches!(exit_code, 0 | 1);
         match self {
             Formatter::RuffFormat => !found_or_none,
             Formatter::Rustfmt => {
-                !found_or_none || stderr.lines().any(|l| l.trim_start().to_ascii_lowercase().starts_with("error"))
+                let error = |l: &str| {
+                    let l = l.trim_start().to_ascii_lowercase();
+                    l.starts_with("error") && !l.starts_with(RUSTFMT_CANNOT)
+                };
+                !found_or_none || stderr.lines().any(error)
             }
             Formatter::Gofmt => !found_or_none || !crate::text::py_strip(&stderr).is_empty(),
         }
@@ -242,7 +249,7 @@ fn unified_hunks(output: &[u8]) -> Vec<Hunk> {
         let Some(header) = hunk_header(header) else { continue };
         let rewritten = hunk_lines(&mut lines, header);
         if !rewritten.is_empty() {
-            out.push(Hunk { path: path.clone(), lines: rewritten });
+            out.push(Hunk { path: path.clone(), lines: rewritten, cannot: None });
         }
     }
     out
@@ -293,7 +300,7 @@ fn rustfmt_hunks(output: &[u8]) -> Vec<Hunk> {
     let mut open: Option<(Vec<u8>, Walk)> = None;
     let mut close = |open: Option<(Vec<u8>, Walk)>| {
         if let Some((path, walk)) = open.filter(|(_, w)| !w.lines.is_empty()) {
-            out.push(Hunk { path, lines: walk.lines });
+            out.push(Hunk { path, lines: walk.lines, cannot: None });
         }
     };
     for line in output.split(|&b| b == b'\n') {
@@ -306,6 +313,36 @@ fn rustfmt_hunks(output: &[u8]) -> Vec<Hunk> {
     }
     close(open);
     out
+}
+
+/// How rustfmt begins what it says of a line it cannot format: `error[internal]: <why>`, then ` --> <path>:<line>:…`.
+const RUSTFMT_CANNOT: &str = "error[internal]: ";
+
+/// The lines rustfmt says on standard error, `stderr`, that it cannot format, each a hunk of one line.
+fn rustfmt_cannot(stderr: &[u8]) -> Vec<Hunk> {
+    let mut out = vec![];
+    let mut why: Option<String> = None;
+    for line in stderr.split(|&b| b == b'\n') {
+        if let Some(said) = line.strip_prefix(RUSTFMT_CANNOT.as_bytes()) {
+            why = Some(String::from_utf8_lossy(said).into_owned());
+        } else if let Some(why) = why.take() {
+            out.extend(rustfmt_location(line).map(|(path, n)| Hunk { path, lines: [n].into(), cannot: Some(why) }));
+        }
+    }
+    out
+}
+
+/// The path and line of a ` --> <path>:<line>:<line>:<column>` line, as rustfmt 1.8 writes it, or ` --> <path>:<line>:
+/// <column>`; None for any other.
+fn rustfmt_location(line: &[u8]) -> Option<(Vec<u8>, u32)> {
+    let mut rest = line.trim_ascii_start().strip_prefix(b"--> ")?;
+    let mut numbers = vec![];
+    while let Some(colon) = rest.iter().rposition(|&b| b == b':') {
+        let Some(n) = std::str::from_utf8(&rest[colon + 1..]).ok().and_then(|n| n.parse::<u32>().ok()) else { break };
+        numbers.push(n);
+        rest = &rest[..colon];
+    }
+    (numbers.len() >= 2).then(|| (rest.to_vec(), *numbers.last().expect("two numbers")))
 }
 
 /// The path and first line of a `Diff in <path>:<line>:` line; None for any other.
@@ -385,10 +422,22 @@ mod tests {
     }
 
     #[test]
+    fn a_line_rustfmt_cannot_format_is_read_from_the_location_after_its_error_after_a_path_that_may_hold_a_colon() {
+        let stderr = b"error[internal]: left behind trailing whitespace\n --> /r/a:b.rs:7:7:32\n  |\n\
+                       error[internal]: line formatted, but exceeded maximum width\n --> /r/c.rs:3:9\n\
+                       warning: rustfmt has failed to format. See previous 2 errors.\n";
+        let found: Vec<_> = rustfmt_cannot(stderr).into_iter().map(|h| (h.path.clone(), lines(&h), h.cannot)).collect();
+        let why = |s: &str| Some(s.to_string());
+        let left = why("left behind trailing whitespace");
+        let exceeded = why("line formatted, but exceeded maximum width");
+        assert_eq!(found, [(b"/r/a:b.rs".to_vec(), vec![7], left), (b"/r/c.rs".to_vec(), vec![3], exceeded)]);
+    }
+
+    #[test]
     fn a_finding_lies_at_the_first_added_line_of_its_hunk_else_at_its_first() {
-        let lines: BTreeSet<u32> = [3, 4, 5].into();
+        let hunk = Hunk { path: vec![], lines: [3, 4, 5].into(), cannot: None };
         let added: ChangedLines = [(OsString::from("a.rs"), [4, 5].into())].into();
-        let at = |path: &str| finding("rustfmt", path.into(), &lines, &added);
+        let at = |path: &str| finding("rustfmt", path.into(), &hunk, &added);
         assert_eq!((at("a.rs").line, at("a.rs").message.as_str()), (Some(4), "would reformat lines 3 to 5"));
         assert_eq!(at("b.rs").line, Some(3));
     }

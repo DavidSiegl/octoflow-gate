@@ -77,6 +77,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   finding is only weighed. Closes by pairing every top-level item added whole with one removed whole, by a digest of
   its code as model::Function::declaration pairs functions, and by leaving out a `package` clause or import that only
   goes with code moved.
+- **The lock-file check leaves out every Go module of a `go.work` workspace.** `go mod tidy -diff` ignores go.work, so
+  in a workspace where one module requires an unpublished sibling, resolved only through go.work, it fails though the
+  tree builds; as cross-review 58 put it (R1-2, 2026-12-03): "every `.go` edit in that module yields '`b/go.mod` could
+  not be checked', failing the gate though the tree builds". `go_condition` in
+  `crates/gate/src/lock_files.rs` now skips such modules (those a `go.work` uses), so a stale go.mod
+  or go.sum in a workspace passes. Closes by checking a workspace module some other way, as `GOFLAGS=-mod=mod go list
+  -m all` diffed against go.mod, or `go work sync` in a copy.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of

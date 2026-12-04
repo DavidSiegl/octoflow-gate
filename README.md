@@ -28,6 +28,8 @@ against it, but for the doc references the change broke.
   each Go module, gitleaks for secrets in every file, and the formatters rustfmt, ruff format and gofmt, each over its
   language's files, whose findings are the lines they would rewrite. Their findings on added lines fail the gate, and
   so does a linter that is missing or fails, or a Cargo workspace or Go module that does not compile.
+- **Lock files**: a `uv.lock`, `go.mod` or `go.sum` the change leaves out of step with what it locks fails the gate,
+  as `uv lock --check` and `go mod tidy -diff` say, and a stale `Cargo.lock` through clippy's `--locked`.
 - **Tests and coverage**, from JUnit reports and Cobertura, LCOV or Go coverage reports: a failing test fails the
   gate, and so does coverage below 80% on 20 or more new lines to cover.
 - **Checks of what the change did**: tests it weakened (removed, skipped, fewer assertions, expected values changed
@@ -112,10 +114,12 @@ or Markdown files; shellcheck, actionlint, clippy and rustfmt likewise, for shel
 files, and gofmt for Go files. The
 flaky-tests, passes-at-base and surviving-mutants checks of a change to Python run pytest, pytest-randomly and mutmut
 through the project's Python, which `gate.toml`'s `python` or `--python` names, `python3` without either; those of a
-change to Rust run cargo-nextest and cargo-mutants, and the flaky-tests, passes-at-base and surviving-mutants checks
-of a change to Go run go test and gremlins. golangci-lint, and the go tool it and gremlins run, come from `PATH` for a
+change to Rust run cargo-nextest and cargo-mutants, and the flaky-tests, passes-at-base and surviving-mutants checks of
+a change to Go run go test and gremlins. golangci-lint, and the go tool it and gremlins run, come from `PATH` for a
 project that tracks Go files; a Go project runs its tests with gotestsum
-([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)).
+([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)). uv, and go 1.23 or later, come from `PATH` for a
+change that touches a uv project's `pyproject.toml` or `uv.lock`, or a Go module's code, `go.mod` or `go.sum`, which
+they check are in step ([the gate](docs/quality-gate.md#the-gate)).
 
 A linter that is missing is a failed condition naming it, and for clippy that is a `cargo clippy --version` that
 fails, as it does where rustup's `clippy` component is not installed; a check that cannot run is one of its own

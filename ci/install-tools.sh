@@ -2,7 +2,8 @@
 # Put the pinned releases below into <dir> and exit 0; exit non-zero, saying why on standard error, when one cannot be
 # downloaded or its archive does not match its pinned sha256. A tool <dir> already holds from the same pinned archive
 # is kept, not downloaded again; one from another pin is replaced. scripts/gate runs it, with .tools/bin, which it then
-# puts first on PATH, when one of them is not on PATH, as on the Jenkins agent, whose image does not provide them:
+# puts first on PATH, when one of them is not on PATH, as on the Jenkins agent, whose image does not provide them; the
+# Jenkinsfile's Package stage runs it with the same directory, for the gitleaks its smoke check's gate runs:
 #
 # - cargo-llvm-cov and cargo-nextest, with which the gate's cargo-nextest command (gate.toml) runs the workspace's
 #   tests and measures their coverage, and which the gate's passes-at-base check runs a change's Rust tests with.
@@ -11,16 +12,18 @@
 #   those two checks fail, rather than skip, without them.
 # - osv-scanner, with which the gate's advisories check matches a change's packages against OSV's database. This
 #   repository's gate.toml leaves that check off, but its tests fail, rather than skip, without it.
+# - gitleaks, a linter the gate runs over every file, which it fails without, as do its tests.
 #
 # Go's tools are not among them: the agent image provides go, gotestsum, golangci-lint and gremlins on PATH, as it
 # provides rustup's components, and the tests of the gate's Go linter, Go coverage and Go mutants fail, rather than
 # skip, without them.
 #
-# Each is pinned to the sha256 of its linux x86_64 archive as its release publishes it: cargo-nextest's in the .sha256
-# file beside the archive, osv-scanner's, a bare executable rather than an archive, in osv-scanner_SHA256SUMS, and
-# cargo-llvm-cov's and cargo-mutants' as the asset's digest on its GitHub release page, as neither publishes a
-# checksums file. The musl builds of cargo-llvm-cov and cargo-nextest are static, as osv-scanner, built by Go, is, so
-# they run whatever C library the agent image has; cargo-mutants releases only a glibc build for linux x86_64.
+# Each is pinned to the sha256 of its linux x86_64 archive as its release publishes it: gitleaks's in
+# gitleaks_<version>_checksums.txt, cargo-nextest's in the .sha256 file beside the archive, osv-scanner's, a bare
+# executable rather than an archive, in osv-scanner_SHA256SUMS, and cargo-llvm-cov's and cargo-mutants' as the asset's
+# digest on its GitHub release page, as neither publishes a checksums file. The musl builds of cargo-llvm-cov and
+# cargo-nextest are static, as gitleaks's and osv-scanner's, built by Go, are, so they run whatever C library the agent
+# image has; cargo-mutants releases only a glibc build for linux x86_64.
 set -eu
 
 [ $# -eq 1 ] || { echo "usage: install-tools.sh <dir>" >&2; exit 2; }
@@ -73,3 +76,9 @@ fetch_tool osv-scanner "$version" \
     "https://github.com/google/osv-scanner/releases/download/v$version/osv-scanner_linux_amd64" \
     fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
 "$dir/osv-scanner" --version
+
+version=8.30.1
+fetch_tool gitleaks "$version" \
+    "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_x64.tar.gz" \
+    551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+"$dir/gitleaks" version

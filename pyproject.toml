@@ -26,7 +26,15 @@ dev = [
 # Then a docstring on every public module, class, method and function, presence only. Not D105 or D107: a class's
 # docstring documents its magic methods and __init__. No blind except Exception (BLE001) is in ruff's defaults, which
 # extend-select keeps; a select would drop it.
-extend-select = ["B", "SIM", "UP", "S", "C90", "PLE", "PLW", "W505", "D100", "D101", "D102", "D103", "D104", "D106"]
+# Then what a change leaves unfinished (docs/quality-gate.md's table of leftovers, under "The gate"). The gate's own
+# Python is scripts that answer it on stdout, so they may print.
+extend-select = [
+    "B", "SIM", "UP", "S", "C90", "PLE", "PLW", "W505", "D100", "D101", "D102", "D103", "D104", "D106", "T10", "T20",
+    "FIX",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"crates/gate/src/**/*.py" = ["T201"]
 
 [tool.ruff.lint.pycodestyle]
 max-doc-length = 120

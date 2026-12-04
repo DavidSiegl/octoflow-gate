@@ -144,10 +144,10 @@ pipeline {
         // that release already there. gh creates the tag v<version> on GitHub at the commit built, so Jenkins needs
         // no git push credentials. The release image goes first, to ghcr.io with GitHub-CR, a classic token, which
         // ghcr.io needs and GitHub-Agents is not (ci/image.sh publish), so that the release notes can name its
-        // digest. GitHub-CR reaches every package of the account and agents' branch builds can bind it, an exposure
-        // the owner accepted (Homelab's README, "The image builder"). The first push makes the package, private: a
-        // person makes it public once, in its settings, and links it to this repository. Modelled on octoflow-ai's
-        // Release stage.
+        // digest. GitHub-CR reaches every package of the account and sits in Jenkins' global store, so every build can
+        // bind it, an exposure the owner accepted (Homelab's README, "The image builder"). The first push makes the
+        // package, private: a person makes it public once, in its settings, and links it to this repository. Modelled
+        // on octoflow-ai's Release stage.
         stage('Release') {
             when { branch 'main' }
             steps {

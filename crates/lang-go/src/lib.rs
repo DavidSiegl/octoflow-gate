@@ -103,7 +103,7 @@ fn parse(source: &[u8]) -> Result<(tree_sitter::Tree, Text<'_>), Unreadable> {
     };
     let root = tree.root_node();
     let text = Text(text);
-    if let Some(error) = first_error(root) {
+    if let Some(error) = parse_tree::first_error(root) {
         let what = if error.is_missing() {
             format!("expected `{}`", error.kind())
         } else {
@@ -113,22 +113,6 @@ fn parse(source: &[u8]) -> Result<(tree_sitter::Tree, Text<'_>), Unreadable> {
         return Err(Unreadable { line: Some(line(error)), why: format!("does not parse as Go ({what})") });
     }
     Ok((tree, text))
-}
-
-/// The first node, in the order the file is written, that tree-sitter could not parse: an error, or a token it took
-/// to be missing.
-fn first_error(root: Node) -> Option<Node> {
-    if !root.has_error() {
-        return None;
-    }
-    let mut at = root;
-    loop {
-        if at.is_error() || at.is_missing() {
-            return Some(at);
-        }
-        let mut cursor = at.walk();
-        at = at.children(&mut cursor).find(|c| c.has_error() || c.is_missing())?;
-    }
 }
 
 /// The functions and methods with a body that `root` declares, in the order they start, each test code when

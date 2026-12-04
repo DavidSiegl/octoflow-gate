@@ -460,6 +460,7 @@ version = "0.0.0"
 dependencies = [
  "checks",
  "model",
+ "parse-tree",
  "tree-sitter",
  "tree-sitter-go",
 ]
@@ -470,6 +471,7 @@ version = "0.0.0"
 dependencies = [
  "checks",
  "model",
+ "parse-tree",
  "tree-sitter",
  "tree-sitter-python",
 ]
@@ -480,6 +482,7 @@ version = "0.0.0"
 dependencies = [
  "checks",
  "model",
+ "parse-tree",
  "tree-sitter",
  "tree-sitter-rust",
 ]
@@ -632,6 +635,14 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link",
+]
+
+[[package]]
+name = "parse-tree"
+version = "0.0.0"
+dependencies = [
+ "model",
+ "tree-sitter",
 ]
 
 [[package]]

@@ -144,26 +144,11 @@ fn parse(text: &str) -> Result<Tree, Unreadable> {
             None => break tree,
         }
     };
-    match first_error(tree.root_node()) {
+    match parse_tree::first_error(tree.root_node()) {
         Some(error) => {
             Err(Unreadable { line: Some(line_of(error.start_position().row)), why: "does not parse as Python".into() })
         }
         None => Ok(tree),
-    }
-}
-
-/// The first node, in the order the file is written, that tree-sitter could not parse: an error, or a token it took
-/// to be missing.
-fn first_error(root: Node) -> Option<Node> {
-    if !root.has_error() {
-        return None;
-    }
-    let mut at = root;
-    loop {
-        if at.is_error() || at.is_missing() {
-            return Some(at);
-        }
-        at = children(at).into_iter().find(|c| c.has_error() || c.is_missing())?;
     }
 }
 

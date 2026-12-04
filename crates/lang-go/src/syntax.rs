@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 
 use tree_sitter::Node;
 
+pub use parse_tree::{children, fields, line, named};
+
 /// The source a tree was parsed from, UTF-8.
 #[derive(Clone, Copy)]
 pub struct Text<'t>(pub &'t str);
@@ -16,31 +18,11 @@ impl<'t> Text<'t> {
     }
 }
 
-/// The line, from 1, that `node` starts on.
-pub fn line(node: Node) -> u32 {
-    u32::try_from(node.start_position().row + 1).unwrap_or(u32::MAX)
-}
-
 /// The line, from 1, of `node`'s last byte.
 pub fn end_line(node: Node) -> u32 {
     let end = node.end_position();
     let row = if end.column == 0 && end.row > 0 && node.end_byte() > node.start_byte() { end.row - 1 } else { end.row };
-    u32::try_from(row + 1).unwrap_or(u32::MAX)
-}
-
-/// `node`'s children, named and anonymous alike (punctuation and keywords too), in source order.
-pub fn children(node: Node) -> Vec<Node> {
-    node.children(&mut node.walk()).collect()
-}
-
-/// `node`'s named children, comments included, in source order.
-pub fn named(node: Node) -> Vec<Node> {
-    node.named_children(&mut node.walk()).collect()
-}
-
-/// The children of `node` under `field`, in source order: a parameter declaration's several names, say.
-pub fn fields<'a>(node: Node<'a>, field: &str) -> Vec<Node<'a>> {
-    node.children_by_field_name(field, &mut node.walk()).collect()
+    parse_tree::line_of(row)
 }
 
 /// Whether `node` is one literal token of Go: a number, a rune or a string. `true`, `false`, `nil` and `iota` are
@@ -79,8 +61,8 @@ pub fn tokens<'t>(node: Node, text: Text<'t>) -> Vec<&'t str> {
     out
 }
 
-/// A digest of `node`'s [`tokens`]: equal for two nodes of the same code whatever their layout and comments. 64-bit
-/// FNV-1a (<http://www.isthe.com/chongo/tech/comp/fnv/>), as lang-rust's, as 16 hexadecimal digits.
+/// A digest of `node`'s [`tokens`]: equal for two nodes of the same code whatever their layout and comments, as
+/// [`parse_tree::digest`] gives it.
 pub fn digest(node: Node, text: Text) -> String {
     digest_of(&tokens(node, text))
 }
@@ -94,14 +76,9 @@ pub fn declaration_digest(node: Node, text: Text) -> String {
     digest_of(&parts.flat_map(|c| tokens(c, text)).collect::<Vec<_>>())
 }
 
-/// The FNV-1a digest of `tokens`, joined by spaces, as [`digest`] gives a node's.
+/// The [`parse_tree::digest`] of `tokens`, joined by spaces, as [`digest`] gives a node's.
 pub fn digest_of(tokens: &[&str]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in tokens.join(" ").bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    parse_tree::digest(&tokens.join(" "))
 }
 
 /// The name of the type a method's `receiver`, its parameter list, names, without a pointer, type arguments or

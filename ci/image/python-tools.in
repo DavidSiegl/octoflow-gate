@@ -1,0 +1,9 @@
+# The Python linters the release image ships (ci/image/Containerfile), each pinned to the version this repository's
+# uv.lock holds, so the image judges with the linters the gate's own tests run. mypy is not among them: it imports
+# the judged project's packages, so it comes from the project's environment, which `uv run` puts first on PATH.
+# python-tools.txt is this file compiled, with every distribution's sha256; after an edit here, run:
+#
+#   uv pip compile --generate-hashes --python-version 3.14 --python-platform x86_64-unknown-linux-gnu \
+#       --custom-compile-command 'see ci/image/python-tools.in' ci/image/python-tools.in -o ci/image/python-tools.txt
+ruff==0.17.2
+pymarkdownlnt==0.9.41

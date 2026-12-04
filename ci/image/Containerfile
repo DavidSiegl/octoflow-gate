@@ -1,0 +1,120 @@
+# The release image, ghcr.io/davidsiegl/octoflow-gate:v<version> (README.md, "The release image"): the release
+# tarball's gate, with git and every linter and test tool the gate runs, so that it judges alike wherever the image
+# runs. Not ready for every project: the project's own toolchain, a Rust from its rust-toolchain.toml or a Go its
+# go.mod asks for, its Python dependencies, is the project's to add.
+#
+# ci/image.sh builds it, from a context it assembles of this directory, ci/install-tools.sh and the release tarball as
+# octoflow-gate.tar.gz; its header says what it passes as build arguments. Stage `image` is the image; it cannot be
+# built without stage `smoke` passing first, so no image that failed its smoke check is ever pushed.
+#
+# Every tool is pinned: an image by digest, a download by its sha256, a Go module by version (the Go checksum
+# database vouches for its contents), a Python package by version and sha256 (python-tools.txt). The versions are the
+# Jenkins agent's (Homelab's jenkins/Dockerfile.agent), so that the gate judges alike in the image and on the agent;
+# a bump to one belongs in the other. Debian's packages, git and the C compiler cargo links with, are the release of
+# the pinned base's apt sources on the day of the build.
+
+# Named in the image's labels, so a project can see which toolchain it extends.
+ARG RUST_VERSION=1.99.1
+ARG GO_VERSION=1.27.4
+
+# Debian 13, whose glibc, 2.41, is the Jenkins agent's, which builds the gate.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS toolchain
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# gcc and libc6-dev are the linker cargo and cgo call.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl git gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+# A checkout mounted into the container belongs to the caller's uid, not the container's: git would refuse to read it
+# ("dubious ownership"), and the gate reads the change with git.
+RUN git config --system --add safe.directory '*'
+
+# Rust through rustup, so that a project's rust-toolchain.toml still picks its own toolchain, with clippy, which the
+# gate lints with, and llvm-tools, which cargo-llvm-cov measures coverage with.
+ARG RUST_VERSION
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+RUN curl -fsSL -o /tmp/rustup-init \
+        https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init \
+    && echo 'b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  /tmp/rustup-init' | sha256sum -c --quiet - \
+    && chmod +x /tmp/rustup-init \
+    && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" \
+        --component clippy,llvm-tools \
+    && rm /tmp/rustup-init
+
+# Go, and the Go tools the gate runs: gotestsum, whose JUnit report a Go project's [[test]] command writes, and
+# gremlins, which mutation-tests the Go a change edits. Static, as the agent's are.
+ARG GO_VERSION
+ENV PATH=/usr/local/go/bin:$PATH
+RUN curl -fsSL -o /tmp/go.tar.gz "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz" \
+    && echo '7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840  /tmp/go.tar.gz' | sha256sum -c --quiet - \
+    && tar -xzf /tmp/go.tar.gz -C /usr/local \
+    && rm /tmp/go.tar.gz \
+    && export GOBIN=/usr/local/bin CGO_ENABLED=0 GOTOOLCHAIN=local GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+    && go install gotest.tools/gotestsum@v1.13.0 \
+    && go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0 \
+    && rm -rf /tmp/gopath /tmp/gocache
+
+# Linters that ship as static binaries in images of their own.
+COPY --from=koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d \
+    /bin/shellcheck /usr/local/bin/shellcheck
+COPY --from=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+    /usr/local/bin/actionlint /usr/local/bin/actionlint
+# golangci-lint's image is a whole Go toolchain: its release archive is the binary alone.
+RUN curl -fsSL -o /tmp/golangci-lint.tar.gz \
+        https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz \
+    && echo '9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea  /tmp/golangci-lint.tar.gz' \
+        | sha256sum -c --quiet - \
+    && tar -xzf /tmp/golangci-lint.tar.gz -C /usr/local/bin --strip-components=1 \
+        golangci-lint-2.15.0-linux-amd64/golangci-lint \
+    && rm /tmp/golangci-lint.tar.gz
+
+# cargo-llvm-cov, cargo-nextest, cargo-mutants and gitleaks, as this repository's builds install them.
+COPY install-tools.sh /tmp/install-tools.sh
+RUN sh /tmp/install-tools.sh /usr/local/lib/gate-tools && rm /tmp/install-tools.sh
+ENV PATH=/usr/local/lib/gate-tools:$PATH
+
+# uv, and the Python it installs as python3, which the gate runs a project's pytest and mutmut with when neither
+# gate.toml nor --python names another. A project's `uv run` takes its own Python, downloading one when it asks for
+# another version.
+COPY --from=ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb \
+    /uv /uvx /usr/local/bin/
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
+RUN uv python install --no-bin 3.14 \
+    && ln -s "$(uv python find --managed-python 3.14)" /usr/local/bin/python3
+
+# ruff and pymarkdown, which import nothing of the project's, in an environment of their own (python-tools.in).
+COPY python-tools.txt /tmp/python-tools.txt
+RUN uv venv --quiet --python 3.14 /opt/python-tools \
+    && uv pip install --quiet --python /opt/python-tools/bin/python --require-hashes -r /tmp/python-tools.txt \
+    && ln -s /opt/python-tools/bin/ruff /opt/python-tools/bin/pymarkdown /usr/local/bin/ \
+    && rm /tmp/python-tools.txt
+
+# The release's own files, last, so that a new gate leaves the tools' layers cached.
+RUN --mount=type=bind,source=octoflow-gate.tar.gz,target=/tmp/octoflow-gate.tar.gz \
+    mkdir /opt/octoflow-gate \
+    && tar -xzf /tmp/octoflow-gate.tar.gz -C /opt/octoflow-gate \
+    && ln -s /opt/octoflow-gate/gate /usr/local/bin/gate
+
+# The gate, judging a fixture project with a change in every language it lints (smoke.sh says what must hold).
+FROM toolchain AS smoke
+ARG GATE_VERSION
+RUN --mount=type=bind,source=smoke.sh,target=/tmp/smoke.sh \
+    bash /tmp/smoke.sh "$GATE_VERSION" /tmp/smoke-passed
+
+FROM toolchain AS image
+# Only for the dependency: this stage builds after stage smoke has passed, and takes nothing from it.
+RUN --mount=type=bind,from=smoke,source=/tmp/smoke-passed,target=/tmp/smoke-passed true
+ARG RUST_VERSION
+ARG GO_VERSION
+ARG GATE_VERSION
+ARG REVISION
+LABEL org.opencontainers.image.title="octoflow-gate" \
+      org.opencontainers.image.description="The octoflow quality gate, with the linters and test tools it runs" \
+      org.opencontainers.image.source="https://github.com/DavidSiegl/octoflow-gate" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.opencontainers.image.version="$GATE_VERSION" \
+      org.opencontainers.image.revision="$REVISION" \
+      io.github.davidsiegl.octoflow-gate.rust="$RUST_VERSION" \
+      io.github.davidsiegl.octoflow-gate.go="$GO_VERSION"
+WORKDIR /src
+CMD ["gate", "--help"]

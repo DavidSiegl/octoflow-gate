@@ -100,7 +100,9 @@ pipeline {
         // release; RELEASE_TARBALL is its path, which the Release stage publishes. CARGO_HOME and TMPDIR as
         // scripts/gate sets them, for the reasons its header gives: package.sh builds Rust in TMPDIR, and the smoke
         // check runs the gate and clippy there. The smoke check's gate also runs gitleaks, which the agent image does
-        // not provide: install-tools.sh puts it in .tools/bin, where scripts/gate puts it too.
+        // not provide: install-tools.sh puts it in .tools/bin, where scripts/gate puts it too. Then the release image
+        // of that tarball, built and smoke-checked inside itself by the BuildKit daemon beside the agent
+        // (ci/image.sh build), and pushed by no build but Release's.
         stage('Package') {
             environment {
                 CARGO_HOME = "${env.WORKSPACE}/.cargo-home"
@@ -114,6 +116,7 @@ pipeline {
                 sh '''
                     ci/install-tools.sh "$WORKSPACE/.tools/bin"
                     PATH="$WORKSPACE/.tools/bin:$PATH" cargo xtask smoke-release "$RELEASE_TARBALL"
+                    ci/image.sh build "$RELEASE_TARBALL"
                 '''
             }
         }
@@ -139,11 +142,15 @@ pipeline {
 
         // A merge into main that raises the version in crates/gate/Cargo.toml releases it; any other build of main finds
         // that release already there. gh creates the tag v<version> on GitHub at the commit built, so Jenkins needs
-        // no git push credentials. Modelled on octoflow-ai's Release stage.
+        // no git push credentials. The release image goes first, to ghcr.io with GitHub-CR, a classic token, which
+        // ghcr.io needs and GitHub-Agents is not (ci/image.sh publish), so that the release notes can name its
+        // digest. Modelled on octoflow-ai's Release stage.
         stage('Release') {
             when { branch 'main' }
             steps {
-                withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
+                withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN'),
+                                 usernamePassword(credentialsId: 'GitHub-CR', usernameVariable: 'REGISTRY_USER',
+                                                  passwordVariable: 'REGISTRY_TOKEN')]) {
                     sh '''
                         # Package built and checked it in this build; a restart from this stage has none.
                         [ -f "${RELEASE_TARBALL:-}" ] || { echo "no release tarball; run the whole build" >&2; exit 1; }
@@ -175,12 +182,15 @@ pipeline {
                         *'(HTTP 404)'*) ;;
                         *) echo "$tagged" >&2; exit 1 ;;
                         esac
-                        # A release's own words, docs/releases/v<version>.md, when there is such a file: GitHub puts
-                        # them before the notes it generates from the pull requests.
-                        notes=docs/releases/$tag.md
-                        set --
-                        [ ! -f "$notes" ] || set -- --notes-file "$notes"
-                        gh release create "$tag" "$@" "$RELEASE_TARBALL" "$RELEASE_TARBALL.sha256" \\
+                        image=$(ci/image.sh publish "$RELEASE_TARBALL")
+                        # A release's own words, docs/releases/v<version>.md, when there is such a file, then the
+                        # image by digest, for a pin: GitHub puts them before the notes it generates from the pull
+                        # requests.
+                        notes=$(mktemp)
+                        trap 'rm -f "$notes"' EXIT
+                        [ ! -f "docs/releases/$tag.md" ] || { cat "docs/releases/$tag.md"; echo; } >"$notes"
+                        printf 'The release image (README.md, "The release image"): `%s`\\n' "$image" >>"$notes"
+                        gh release create "$tag" --notes-file "$notes" "$RELEASE_TARBALL" "$RELEASE_TARBALL.sha256" \\
                             --target "$(git rev-parse HEAD)" --title "$tag" --generate-notes
                     '''
                 }

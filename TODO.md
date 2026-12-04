@@ -8,6 +8,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **The release image's tool versions and the Jenkins agent's are kept in step by hand.** `ci/image/Containerfile`
+  pins Rust, Go, shellcheck, actionlint, golangci-lint, gotestsum, gremlins and uv at the versions Homelab's
+  `jenkins/Dockerfile.agent` has, so that the gate judges alike in both, and Renovate bumps only the agent's. A bump
+  to one without the other makes the image's verdict differ from CI's without anything failing. Closes with the agent
+  image built `FROM` the release image (issue #96's "a base for the Jenkins agent's image"), or a check that compares
+  the two.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of

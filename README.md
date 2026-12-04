@@ -92,7 +92,8 @@ published. Releases up to 0.6.0 are judged by `gate.py`, the gate's first form, 
 its pin from one of them.
 
 The release's `gate` is linked against the GNU C library of the Jenkins agent that built it, and does not start on a
-machine whose glibc is older; there, and on another platform, build it from this repository at the release's tag:
+machine whose glibc is older; there, run [the release image](#the-release-image), or, on another platform, build it
+from this repository at the release's tag:
 
 ```bash
 cargo build --release --locked --manifest-path path/to/octoflow-gate/Cargo.toml --package gate
@@ -117,6 +118,39 @@ fails, as it does where rustup's `clippy` component is not installed; a check th
 findings. The rules of ruff, mypy, pymarkdown and mutmut come from the `pyproject.toml` beside the project's
 `gate.toml`, and are the tools' defaults where there is none, as [whose rules judge a
 change](docs/quality-gate.md#whose-rules-judge-a-change) says.
+
+### The release image
+
+Each release from 0.21.0 on also publishes `ghcr.io/davidsiegl/octoflow-gate:v<version>`, a Linux x86_64 image of
+Debian 13 that holds the release's `gate` and what it runs: git, gitleaks, ruff, pymarkdown, shellcheck, actionlint,
+golangci-lint, gotestsum, gremlins, cargo-nextest, cargo-llvm-cov and cargo-mutants, a Rust through rustup with clippy
+and llvm-tools, a Go, and uv with a Python 3.14 as `python3`. Its labels `io.github.davidsiegl.octoflow-gate.rust` and
+`.go` name the Rust and Go versions; [ci/image/Containerfile](ci/image/Containerfile) pins the rest. The release notes
+name the image by digest: pin that, as a project pins the tarball by its sha256.
+
+The image judges alike wherever it runs, but it is a base, not every project's toolchain. mypy, pytest,
+pytest-randomly and mutmut import the project's code, so they come from the project's own environment: run the gate
+under `uv run`, which puts that environment first on `PATH`. A project whose `rust-toolchain.toml` names another Rust
+gets it from rustup, and one whose `go.mod` asks for a newer Go downloads it, each when it first runs; whatever else
+its tests need is the project's to add. Either mount the project's checkout and take the toolchain the image has:
+
+```bash
+image=ghcr.io/davidsiegl/octoflow-gate:v<version>@sha256:<digest>
+docker run --rm -v "$PWD:/src" "$image" uv run gate --base origin/main --out quality.md
+```
+
+or extend the image with what the project needs, and run that the same way:
+
+```dockerfile
+FROM ghcr.io/davidsiegl/octoflow-gate:v<version>@sha256:<digest>
+RUN rustup toolchain install 1.92.0 --component clippy,llvm-tools
+```
+
+The container's working directory is `/src`, so a checkout mounted there is the change. It must hold the `--base`
+commit: a shallow clone, as CI checks out by default, needs that commit fetched first. `--config`, `--out` and
+`--json` name paths inside the container, so keep them under `/src`; the files the gate writes there belong to the
+container's user, root unless `docker run --user` names another, which then needs a writable `HOME` and
+`CARGO_HOME` (`-e HOME=/tmp -e CARGO_HOME=/tmp/cargo`).
 
 ## Settings: `gate.toml`
 

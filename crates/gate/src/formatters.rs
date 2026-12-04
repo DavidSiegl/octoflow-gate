@@ -57,7 +57,10 @@ pub fn run(
 ) -> (Vec<Finding>, Vec<String>) {
     let mut found = vec![];
     for (options, given) in formatter.commands(root, rules, files) {
-        let argv: Vec<&OsStr> = options.iter().chain(given.iter().copied()).map(OsString::as_os_str).collect();
+        // `--` ends the options, so that a file named like one, as `--stdin-filename=a.py`, is still a file.
+        let end = OsString::from("--");
+        let argv: Vec<&OsStr> =
+            options.iter().chain([&end]).chain(given.iter().copied()).map(OsString::as_os_str).collect();
         let done = match tool_process(name, &argv, root) {
             Ok(done) => done,
             Err(problem) => return (vec![], vec![problem]),

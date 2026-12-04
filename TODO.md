@@ -24,6 +24,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   mode does not: `stat` needs no read permission on it, and a directory without search permission above it hides the
   judged `.rs` file as well (round 5). Closes with them telling not-found from other errors and making the others a
   failed condition, as an unreadable file is elsewhere.
+- **The linters other than the formatters take a file named like an option as one.** `argv`
+  (`crates/gate/src/linters.rs`) puts the files straight after the options, with no `--`, so a changed file at the
+  top of the tree named `--stdin-filename=a.py` has `ruff check` lint standard input instead of the real files and
+  pass them silently; mypy fails on it instead (cross-review 64, audit S1, where the formatters got their `--`).
+  Closes with `argv` ending the options with `--` before the files, checked against each linter's parser (pymarkdown
+  takes the files after `scan`).
 - **doc-references sees only Markdown links and code spans that hold one path.** Left out by gate-additions/09
   as noisier (`crates/gate/src/doc_references.rs`): `path:line` references, whose line can move without the file going;
   backticked function names; paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`

@@ -987,15 +987,15 @@ as one list, issues first, at most 50 in all, then a count:
 
 - **Suppressions added** (`# noqa`, `# type: ignore`, `# shellcheck disable`, `<!-- pyml disable`, `# pragma: no cover`,
   `# pragma: no branch`, `# pragma: no mutate`, ruff's formatter's `# fmt: off`, `# fmt: skip` and `# yapf: disable`,
-  and Rust's `#[allow(`, `#[expect(` and `#[rustfmt::skip]`) are listed, not failed, so the reviewer weighs each one. A
-  `# pragma: no cover` or `no branch` is listed because it takes lines or branches out of the coverage condition, a
-  `# pragma: no mutate` because it takes them out of the surviving-mutants check, and a formatter's skip because it
-  takes them out of the formatter's. Each counts only in the syntax of the files that what it silences reads: in a
-  Python file (a `.py` file or a `#!` python script), only within a comment, so the same words in a string or a
-  docstring are not one, but in a file that does not parse, where the two cannot be told apart, on any line;
-  `# shellcheck disable` in a `.sh` file or a workflow under `.github/workflows/`; in Markdown, a `<!-- pyml disable`
-  pragma that is a line of its own, from its first column, as pymarkdown reads one; the attributes in Rust; in Go,
-  golangci-lint's `//nolint`, with or without a space after the `//`, staticcheck's `//lint:ignore` and
+  and Rust's `#[allow(`, `#[expect(`, `#[rustfmt::skip]` and its older `#[rustfmt_skip]`) are listed, not failed, so the
+  reviewer weighs each one. A `# pragma: no cover` or `no branch` is listed because it takes lines or branches out of
+  the coverage condition, a `# pragma: no mutate` because it takes them out of the surviving-mutants check, and a
+  formatter's skip because it takes them out of the formatter's. Each counts only in the syntax of the files that what
+  it silences reads: in a Python file (a `.py` file or a `#!` python script), only within a comment, so the same words
+  in a string or a docstring are not one, but in a file that does not parse, where the two cannot be told apart, on any
+  line; `# shellcheck disable` in a `.sh` file or a workflow under `.github/workflows/`; in Markdown, a
+  `<!-- pyml disable` pragma that is a line of its own, from its first column, as pymarkdown reads one; the attributes
+  in Rust; in Go, golangci-lint's `//nolint`, with or without a space after the `//`, staticcheck's `//lint:ignore` and
   `//lint:file-ignore`, and the generated-code header `// Code generated ... DO NOT EDIT.`, which takes the whole file
   out of the checks that read Go ([reading the source](#reading-the-source)). Any other file has none of these. In every
   file, a line that holds `gitleaks:allow`, anywhere on it, is listed too, since gitleaks leaves out what it finds on

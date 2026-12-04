@@ -48,12 +48,14 @@ static SYNTAXES: [Syntax; 4] = [
     // An attribute for clippy and rustc: an allow or expect inside one attribute's brackets, also inside a cfg_attr,
     // as in `#![cfg_attr(test, allow(...))]`, or alone on a line, as rustfmt wraps a long cfg_attr's; and
     // cargo-mutants' own `#[mutants::skip]`, which keeps a function from being mutated, and rustfmt's
-    // `#[rustfmt::skip]`, which keeps an item from being formatted, each also inside a cfg_attr, wrapped or not.
+    // `#[rustfmt::skip]`, which keeps an item from being formatted, with its older spelling `rustfmt_skip`, which
+    // rustfmt 1.x still takes, as in `#[cfg_attr(rustfmt, rustfmt_skip)]`; each also inside a cfg_attr, wrapped or not.
     Syntax {
         holds: |path| path.ends_with(b".rs"),
         pattern: concat!(
             r"#!?\[[^\]]*\b(?:allow|expect)\s*\(|^\s*(?:allow|expect)\s*\(",
-            r"|#!?\[[^\]]*\b(?:mutants|rustfmt)::skip\b|^\s*(?:mutants|rustfmt)::skip\b"
+            r"|#!?\[[^\]]*\b(?:mutants::skip|rustfmt::skip|rustfmt_skip)\b",
+            r"|^\s*(?:mutants::skip|rustfmt::skip|rustfmt_skip)\b"
         ),
     },
     // A directive for golangci-lint, `//nolint` or `//nolint:linter,...`, and `// nolint`, which its 1.x releases also
@@ -243,13 +245,18 @@ mod tests {
     #[test]
     fn what_keeps_a_formatter_off_a_line_is_a_suppression() {
         let root = tree(&[
-            ("a.rs", b"#[rustfmt::skip]\nfn  a() {}\n#![cfg_attr(x, rustfmt::skip)]\nlet rustfmt = 1;\n"),
+            (
+                "a.rs",
+                b"#[rustfmt::skip]\nfn  a() {}\n#![cfg_attr(x, rustfmt::skip)]\nlet rustfmt = 1;\n#[rustfmt_skip]\n\
+                  #[cfg_attr(rustfmt, rustfmt_skip)]\n    rustfmt_skip\nlet rustfmt_skipped = 1;\n",
+            ),
             ("b.py", b"x = [1,2]  # fmt: skip\n# fmt: off\ns = \"# fmt: off\"\n# yapf: disable\n"),
         ]);
-        let all = [1, 2, 3, 4];
-        let found = added_suppressions(&root, &lines(&[("a.rs", &all), ("b.py", &all)])).unwrap();
+        let all = [1, 2, 3, 4, 5, 6, 7, 8];
+        let found = added_suppressions(&root, &lines(&[("a.rs", &all), ("b.py", &all[..4])])).unwrap();
         let at: Vec<(&str, u32)> = found.iter().map(|(p, n, _)| (p.to_str().unwrap(), *n)).collect();
-        assert_eq!(at, [("a.rs", 1), ("a.rs", 3), ("b.py", 1), ("b.py", 2), ("b.py", 4)]);
+        let rust = [1, 3, 5, 6, 7].map(|n| ("a.rs", n));
+        assert_eq!(at, [&rust[..], &[("b.py", 1), ("b.py", 2), ("b.py", 4)]].concat());
     }
 
     #[test]

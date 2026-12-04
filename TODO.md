@@ -39,6 +39,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   saw Go's run timed at 0.55 s of a 2 s budget against its bound of 1 s, and
   `a_run_stopped_by_the_budget_says_so_with_what_it_found` (`crates/gate/tests/python_mutants.rs`) took 16.4 s against
   its bound of 15; both pass alone. Closes with bounds that hold under load, as 0f8291f gave two others.
+- **Under `cargo test`, a unit test removes the scratch directories of the tests beside it.**
+  `a_scratch_directory_is_removed_when_the_gate_stops` (`crates/gate/src/scratch_directory.rs`) calls
+  `remove_scratch_directories`, which removes every `ScratchDirectory` the process holds, the `git::tests` ones in the
+  system's temporary directory among them: `cargo test -p gate --lib` failed `untracked_files_are_judged_…` and
+  `an_untracked_file_outside_a_sparse_checkout_…` with git's "could not read commit message" (2026-12-04, at the
+  gate-additions batch's head; main's code alike). nextest, which CI and `scripts/gate` run, gives each test a
+  process, so they do not meet there. Closes with that test run in a process of its own, or removing only the
+  directories under the parent it was given.
 - **doc-references sees only Markdown links and code spans that hold one path.** Left out by gate-additions/09
   as noisier (`crates/gate/src/doc_references.rs`): `path:line` references, whose line can move without the file going;
   backticked function names; paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`

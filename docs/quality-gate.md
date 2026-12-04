@@ -1392,9 +1392,10 @@ another line or its message counts something else; every failing test, with its 
 gate read them, line breaks included. The failed conditions, and the text each fingerprint is taken over, are instead as
 the quality file writes them, a line break escaped, so that a reader gets the same condition and fingerprint from either
 file. Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command,
-linter and check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with how many findings each linter and check raised and how surviving-mutants and passes-at-base spent
-their budgets, per language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the
-golden files hold them as a report that was not timed writes them. A reader checks itself against the
+linter and check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with
+how many findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per
+language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them
+as a report that was not timed writes them. A reader checks itself against the
 `tests/golden/*.json` files, which the gate's tests hold its report to (`crates/gate/tests/golden_reports.rs`) and a
 release ships as `golden/`, each beside the quality file of the same report.
 

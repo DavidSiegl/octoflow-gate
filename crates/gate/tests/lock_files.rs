@@ -219,3 +219,21 @@ fn a_module_a_go_work_does_not_use_is_checked() {
     assert_eq!(exit_code, 1, "{out}");
     assert!(out.contains("- `go/go.mod` is out of step"), "{out}");
 }
+
+#[test]
+fn a_uv_project_deleted_without_staging_is_not_checked() {
+    let repo = uv_repo();
+    std::fs::remove_dir_all(repo.repo.join("py")).unwrap();
+    let bin = repo.stub("uv", "exit 3");
+    let (exit_code, out) = gate(&repo, Some(&bin));
+    assert_eq!(exit_code, 0, "{out}");
+}
+
+#[test]
+fn a_go_module_deleted_without_staging_is_not_checked() {
+    let repo = go_repo();
+    std::fs::remove_dir_all(repo.repo.join("go")).unwrap();
+    let bin = repo.stub("go", "exit 3");
+    let (exit_code, out) = gate(&repo, Some(&bin));
+    assert_eq!(exit_code, 0, "{out}");
+}

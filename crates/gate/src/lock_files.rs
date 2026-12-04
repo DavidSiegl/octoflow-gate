@@ -12,7 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
-use crate::change::Change;
+use crate::change::{still_held, Change};
 use crate::glob::Globs;
 use crate::golangci::linted_module;
 use crate::tool::tool_process;
@@ -29,7 +29,9 @@ use crate::text;
 /// `go mod tidy` ignores the workspace, so it cannot resolve a sibling module the workspace alone provides. Call it
 /// before any command that may rewrite a lock file, as `uv run` does a stale one.
 pub fn stale_lock_files(change: &Change) -> Vec<String> {
-    let judged: HashSet<&[u8]> = change.judged.iter().map(|p| p.as_bytes()).collect();
+    // A project or module the change deleted without staging is no longer there to check.
+    let judged: HashSet<&[u8]> =
+        change.judged.iter().filter(|p| still_held(&change.root, p)).map(|p| p.as_bytes()).collect();
     let touched: Vec<&[u8]> = change
         .files
         .iter()
@@ -49,7 +51,7 @@ pub fn stale_lock_files(change: &Change) -> Vec<String> {
 
 /// The `uv.lock` files and the `go.mod` files, by path from the tree's top, whose projects and modules a change that
 /// touches the files `touched` must leave in step, as [`stale_lock_files`] chooses them, `judged` being the working
-/// tree's files and `test_support` the globs of a test's support files.
+/// tree's files that it still holds and `test_support` the globs of a test's support files.
 fn locks_to_check(
     touched: &[&[u8]],
     judged: &HashSet<&[u8]>,

@@ -11,7 +11,7 @@ use regex::bytes::Regex;
 
 use crate::glob::Globs;
 use crate::scratch_directory::in_scratch_directory;
-use crate::change::under_mutmut_state;
+use crate::change::{still_held, under_mutmut_state};
 use crate::diff::ChangedLines;
 use crate::formatters::Formatter;
 use crate::report::Finding;
@@ -186,16 +186,15 @@ impl Linter {
     }
 
     /// The files of `judged` the linter reads, by `settings`, in byte order, none under mutmut's state, which no
-    /// part of the judgement reads, and none that the working tree at `root` no longer holds, as a tracked file
-    /// deleted or moved away from without staging, which the tool could not read. A file whose presence cannot be told,
-    /// as below a directory the gate may not search, is kept, for the tool to say it cannot read it.
+    /// part of the judgement reads, and none the working tree at `root` no longer holds ([`still_held`]), which the
+    /// tool could not read.
     pub fn files(&self, root: &Path, judged: &JudgedFiles, settings: &Settings) -> Vec<OsString> {
         judged
             .listed
             .iter()
             .filter(|f| !under_mutmut_state(f))
             .filter(|f| self.reads(settings, f))
-            .filter(|f| root.join(f).try_exists().unwrap_or(true))
+            .filter(|f| still_held(root, f))
             .cloned()
             .collect()
     }

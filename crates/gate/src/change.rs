@@ -93,6 +93,13 @@ fn program(named: &Path, start: &Path) -> PathBuf {
     }
 }
 
+/// Whether the working tree at `root` still holds `path`, one of [`Change::judged`], which also lists a tracked file
+/// deleted or moved away from without staging; true where that cannot be told, as below a directory the gate may not
+/// search, for whatever reads the file to say it cannot.
+pub fn still_held(root: &Path, path: &OsStr) -> bool {
+    root.join(path).try_exists().unwrap_or(true)
+}
+
 /// Whether `path`, relative to the tree's top, is [`MUTMUT_STATE`] or under it.
 pub fn under_mutmut_state(path: &OsStr) -> bool {
     let path = path.as_bytes();

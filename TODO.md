@@ -8,13 +8,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
-- **Two tests fail under load.** `gremlins_finds_none_of_mutmut_s_state_in_the_copy`
-  (`crates/gate/tests/python_mutants.rs`) runs mutmut, then gremlins, within the 60 seconds its `findings` helper gives
-  `--mutation-budget`; in a full `cargo nextest run --workspace` on a loaded host mutmut's run took the whole budget, so
-  gremlins was never reached and its stub wrote nothing to read (seen 2026-12-02, 58.9 s; 36 s alone).
-  `a_server_a_test_leaves_holding_the_output_does_not_hold_up_the_reruns` (`crates/gate/tests/flaky_tests.rs`) failed
-  the same way, two gate runs sharing the host (64 s and 71 s; 41 s and 49 s alone). Closes with bounds the tests cannot
-  use up on a loaded host, or stub tools in place of the real ones.
 - **This repository's own Rust is not as rustfmt writes it, so a release with the formatters fails nearly every Rust
   change here.** It has no `rustfmt.toml`, and its lines are wrapped by hand at 120 columns; on 2026-12-02 `rustfmt
   --check` over its tracked `.rs` files printed 3690 hunks, and `ruff format --check` would reformat 2 Python files.
@@ -38,12 +31,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   like this one's, where TODO.md alone cites hundreds of `path:line`s.
 - **This repo's release notes are judged by doc-references.** `docs/releases/*.md` name the files of their release,
   so the first change that renames one fails on a note it should leave alone. gate.toml cannot exempt them while
-  `ci/gate.pin` names a release before 0.23.0, which would refuse the `doc-references` key. Closes by adding
-  `[doc-references] exempt = ["docs/releases/**"]` to gate.toml with or after the pin's raise to 0.23.0.
-- **This repo's own tests would be weighed as slow once `ci/gate.pin` names 0.23.0.** Its integration tests often run
+  `ci/gate.pin` names a release before 0.21.0, which would refuse the `doc-references` key. Closes by adding
+  `[doc-references] exempt = ["docs/releases/**"]` to gate.toml with or after the pin's raise to 0.21.0.
+- **This repo's own tests would be weighed as slow once `ci/gate.pin` names 0.21.0.** Its integration tests often run
   10 to 40 seconds each (`crates/gate/tests/`), over slow-tests' default limit of 5, so a change that adds or edits one
   gets a finding to weigh for each. Its `gate.toml` cannot raise `[budgets] changed-test` before the pin does, as the
-  pinned release refuses the key. Closes with the pin raised to 0.23.0 or later and the key set in `gate.toml` in one
+  pinned release refuses the key. Closes with the pin raised to 0.21.0 or later and the key set in `gate.toml` in one
   change.
 - **A changed Rust test can take a namesake's time in slow-tests, and its run in never-ran.** A Rust case is matched
   to a changed test by its package's name and the end of its path, never by its Cargo project or its target

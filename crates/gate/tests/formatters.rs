@@ -211,3 +211,16 @@ fn a_file_whose_name_holds_a_line_break_is_a_failed_condition() {
     assert_eq!(exit_code, 1, "{out}");
     assert!(out.contains("- `rustfmt` cannot be given `a.rs:1:1:1\\x0a.rs`: its name holds a line break"), "{out}");
 }
+
+#[test]
+fn a_file_with_added_lines_that_a_test_command_deletes_leaves_the_change_unjudged() {
+    // No linter is given a file the working tree no longer holds after the tests (Linter::files), so that it is this,
+    // not the linters, that keeps the file's added lines from going unjudged (review 64, R2-2).
+    let gate_toml: &[u8] = b"[[test]]\nname = \"rm\"\ncommand = [\"rm\", \"-r\", \"gen\"]\n";
+    let repo = Repo::with(&[("gate.toml", gate_toml)]);
+    repo.put("gen/x.py", b"y=2\n");
+    let done = repo.gate_command("HEAD").output().unwrap();
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert_eq!(done.status.code(), Some(2), "{said}");
+    assert!(said.contains("cannot read gen/x.py, which the change edits"), "{said}");
+}

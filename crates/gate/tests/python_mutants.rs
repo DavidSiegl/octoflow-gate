@@ -260,10 +260,13 @@ fn gremlins_finds_none_of_mutmut_s_state_in_the_copy() {
     let seen = repo.outside.join("seen");
     let bin = repo.stub("gremlins", &format!("ls -A > '{}'\nexit 1", seen.display()));
     let path: OsString = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()).into();
-    let found = findings(&repo, Gate { env: vec![("PATH", path)], ..Gate::default() });
+    // mutmut and gremlins share the budget, and gremlins does not start once mutmut has left it too little: mutmut
+    // alone takes over the default 60 seconds on a loaded host. The stub ends gremlins at once, so the bound costs
+    // nothing where the host is idle.
+    let found = findings(&repo, Gate { budget: Some(600), env: vec![("PATH", path)], ..Gate::default() });
     let mutated = |(path, _, rule, _): &Found| path.as_deref() == Some("calc.py") && rule == "survived";
     assert!(found.iter().any(mutated), "{found:?}");
-    let listed = std::fs::read_to_string(&seen).unwrap();
+    let listed = std::fs::read_to_string(&seen).unwrap_or_else(|e| panic!("gremlins never ran ({e}): {found:?}"));
     assert!(listed.lines().any(|name| name == "calc.go"), "{listed}");
     assert!(!listed.lines().any(|name| name == "mutants"), "{listed}");
 }

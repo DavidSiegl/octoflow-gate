@@ -100,7 +100,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         let files = linter.files(&judged, &change.settings);
         if !files.is_empty() {
             let ran = Instant::now();
-            let (found, problems) = linter.run(&root, rules, &files, &judged);
+            let (found, problems) = linter.run(&root, rules, &files, &judged, changed);
             steps.push(Step::linter(linter.name, ran.elapsed(), found.len()));
             findings.extend(found);
             conditions.extend(problems);

@@ -14,6 +14,7 @@ mod copies;
 mod coverage;
 mod diff;
 mod flaky_tests;
+mod formatters;
 mod git;
 mod gitleaks;
 mod glob;

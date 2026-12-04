@@ -141,6 +141,8 @@ fn a_cargo_without_clippy_fails_naming_it() {
 #[test]
 fn an_added_allow_attribute_is_listed_as_a_suppression_in_a_rust_file_alone() {
     let repo = crate_repo();
+    // rustfmt would join the wrapped cfg_attr below, which is the shape the test is of.
+    repo.commit(&[("gate.toml", b"[linters]\nrustfmt = []\n")], "rustfmt off");
     let lib = format!(
         "#![cfg_attr(not(test), allow(clippy::all))]\n{LIB}#[allow(clippy::needless_return)]\n{TWO}\
          #[cfg_attr(\n    not(test),\n    allow(clippy::needless_return)\n)]\npub fn three() {{}}\n\

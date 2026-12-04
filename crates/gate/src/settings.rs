@@ -18,8 +18,19 @@ pub const RULES_FILE: &str = "pyproject.toml";
 /// Files a change may edit that alter how the gate judges it: its rules and the versions of the linters it runs.
 pub const BUILD_CONFIG_FILES: [&str; 2] = [RULES_FILE, "uv.lock"];
 /// The linters gate.toml may choose the files of, each a name its `[linters]` table may hold.
-pub const LINTER_NAMES: [&str; 8] =
-    ["ruff", "mypy", "pymarkdown", "shellcheck", "actionlint", "clippy", "golangci-lint", "gitleaks"];
+pub const LINTER_NAMES: [&str; 11] = [
+    "ruff",
+    "mypy",
+    "pymarkdown",
+    "shellcheck",
+    "actionlint",
+    "clippy",
+    "golangci-lint",
+    "gitleaks",
+    "rustfmt",
+    "ruff-format",
+    "gofmt",
+];
 
 /// The settings a project is judged by: [`Settings::default`] for one without gate.toml, else what its gate.toml
 /// says, a default for each key it leaves out.

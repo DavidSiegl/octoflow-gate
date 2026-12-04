@@ -30,6 +30,10 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   pass them silently; mypy fails on it instead (cross-review 64, audit S1, where the formatters got their `--`).
   Closes with `argv` ending the options with `--` before the files, checked against each linter's parser (pymarkdown
   takes the files after `scan`).
+- **A go.mod `replace` edit lists no lock edit.** `go_requires` (`crates/gate/src/lock_edits.rs`) reads only
+  `require` directives, so retargeting `replace example.com/a => ...` to a fork changes what the build fetches while
+  build_config shows no package entry (cross-review 64 R1-8). Report-only. Closes with replace targets listed as the
+  module's source, or the docs saying they are not.
 - **doc-references sees only Markdown links and code spans that hold one path.** Left out by gate-additions/09
   as noisier (`crates/gate/src/doc_references.rs`): `path:line` references, whose line can move without the file going;
   backticked function names; paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`

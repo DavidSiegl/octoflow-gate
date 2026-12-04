@@ -48,8 +48,9 @@ struct Hunk {
 /// it as a module. `rules` is the pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its
 /// defaults. A formatter that is missing, does not finish, says it could not read a file, as one that does not parse,
 /// or says it would rewrite something and prints nothing the gate can read, is a failed condition quoting what it
-/// said. So is each of `files` whose name holds a line break, which no formatter is then given: each prints its
-/// findings a line at a time, where such a name could read as another file's location.
+/// said. So is each of `files` whose name holds a line break or a tab, which no formatter is then given: each prints
+/// its findings a line at a time, and ruff's formatter and gofmt end a name at a tab, where such a name could read as
+/// another file's location.
 pub fn run(
     formatter: Formatter,
     name: &str,
@@ -61,8 +62,8 @@ pub fn run(
 ) -> (Vec<Finding>, Vec<String>) {
     let broken: Vec<String> = files
         .iter()
-        .filter(|f| f.as_encoded_bytes().contains(&b'\n'))
-        .map(|f| format!("`{name}` cannot be given `{}`: its name holds a line break", f.to_string_lossy()))
+        .filter(|f| f.as_encoded_bytes().iter().any(|b| matches!(b, b'\n' | b'\t')))
+        .map(|f| format!("`{name}` cannot be given `{}`: its name holds a line break or a tab", f.to_string_lossy()))
         .collect();
     if !broken.is_empty() {
         return (vec![], broken);

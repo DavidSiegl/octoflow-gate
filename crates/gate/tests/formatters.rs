@@ -209,7 +209,22 @@ fn a_file_whose_name_holds_a_line_break_is_a_failed_condition() {
     repo.put(forged, RUSTFMT_CANNOT.as_bytes());
     let (exit_code, out) = gate(&repo);
     assert_eq!(exit_code, 1, "{out}");
-    assert!(out.contains("- `rustfmt` cannot be given `a.rs:1:1:1\\x0a.rs`: its name holds a line break"), "{out}");
+    let condition = "- `rustfmt` cannot be given `a.rs:1:1:1\\x0a.rs`: its name holds a line break or a tab";
+    assert!(out.contains(condition), "{out}");
+}
+
+#[test]
+fn a_file_whose_name_holds_a_tab_is_a_failed_condition() {
+    // ruff's formatter and gofmt print `+++ a.py\t1.py` for the second file, read up to the tab as the first, so that
+    // what they would rewrite there lies at an older line of `a.py` and is only counted (review 64, S3).
+    let gate_toml: &[u8] = b"[linters]\nruff = []\nmypy = []\n";
+    let forged = "a.py\t1.py";
+    let repo = Repo::with(&[("gate.toml", gate_toml), ("a.py", b"x = 1\n"), (forged, b"")]);
+    repo.put(forged, b"y=2\n");
+    let (exit_code, out) = gate(&repo);
+    assert_eq!(exit_code, 1, "{out}");
+    let condition = "- `ruff-format` cannot be given `a.py\t1.py`: its name holds a line break or a tab";
+    assert!(out.contains(condition), "{out}");
 }
 
 #[test]

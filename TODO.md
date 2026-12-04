@@ -18,11 +18,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   line there that rustfmt would rewrite fails the gate, where `cargo fmt` would leave the file alone (cross-review 54,
   round 3). A project can leave such a file out with `[linters] rustfmt` globs. Closes with rustfmt run from each crate
   root, as `cargo fmt` runs it, or the gate reading the `#[rustfmt::skip]` on a `mod` and leaving its files out.
-- **`rustfmt_config` and `edition` (`crates/gate/src/formatters.rs`) read an I/O error as no file.** They ask
-  `Path::is_file`, so a `rustfmt.toml` or `Cargo.toml` that cannot be read for a reason other than its absence, such as
-  a permission, is passed over silently and the next one up, or none, decides (cross-review 54, round 2). Closes with
-  them telling not-found from other errors and making the others a failed condition, as an unreadable file is
-  elsewhere.
+- **`rustfmt_config` and `edition` (`crates/gate/src/formatters.rs`) read a failed stat as no file.** They ask
+  `Path::is_file`, so a `rustfmt.toml` or `Cargo.toml` whose `stat` fails with an error other than not-found, such as
+  EIO or ELOOP, is passed over silently and the next one up, or none, decides (cross-review 54, round 2). A file's own
+  mode does not: `stat` needs no read permission on it, and a directory without search permission above it hides the
+  judged `.rs` file as well (round 5). Closes with them telling not-found from other errors and making the others a
+  failed condition, as an unreadable file is elsewhere.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of

@@ -1,6 +1,8 @@
 //! The `gate` binary with the real rustfmt, ruff and gofmt on PATH, over repositories of one file of each language:
 //! a line the formatter would rewrite fails the gate when the change added it, and is only counted when it is older.
 
+use std::os::unix::ffi::OsStrExt;
+
 use common::Repo;
 
 mod common;
@@ -200,6 +202,9 @@ fn an_added_line_rustfmt_cannot_format_fails_the_gate() {
     fails_on(&repo, "`w.rs:2` error rustfmt: cannot format line 2: left behind trailing whitespace");
 }
 
+/// Why a formatter is given no file whose name its output could not give back as it is, as a failed condition ends.
+const REFUSED_NAME: &str = ": its name is not UTF-8 or holds a line break or a tab";
+
 #[test]
 fn a_file_whose_name_holds_a_line_break_is_a_failed_condition() {
     // rustfmt would print its `-->` line for the second file as ` --> <root>/a.rs:1:1:1`, which reads as line 1 of
@@ -209,8 +214,8 @@ fn a_file_whose_name_holds_a_line_break_is_a_failed_condition() {
     repo.put(forged, RUSTFMT_CANNOT.as_bytes());
     let (exit_code, out) = gate(&repo);
     assert_eq!(exit_code, 1, "{out}");
-    let condition = "- `rustfmt` cannot be given `a.rs:1:1:1\\x0a.rs`: its name holds a line break or a tab";
-    assert!(out.contains(condition), "{out}");
+    let condition = format!("- `rustfmt` cannot be given `a.rs:1:1:1\\x0a.rs`{REFUSED_NAME}");
+    assert!(out.contains(&condition), "{out}");
 }
 
 #[test]
@@ -223,8 +228,21 @@ fn a_file_whose_name_holds_a_tab_is_a_failed_condition() {
     repo.put(forged, b"y=2\n");
     let (exit_code, out) = gate(&repo);
     assert_eq!(exit_code, 1, "{out}");
-    let condition = "- `ruff-format` cannot be given `a.py\t1.py`: its name holds a line break or a tab";
-    assert!(out.contains(condition), "{out}");
+    let condition = format!("- `ruff-format` cannot be given `a.py\t1.py`{REFUSED_NAME}");
+    assert!(out.contains(&condition), "{out}");
+}
+
+#[test]
+fn a_file_whose_name_is_not_utf_8_is_a_failed_condition() {
+    // ruff's formatter prints `+++ a\u{FFFD}.py` for `a\xff.py`, which names the other file, at an older line, so that
+    // what it would rewrite there is only counted (review 64, S4).
+    let gate_toml: &[u8] = b"[linters]\nruff = []\nmypy = []\n";
+    let repo = Repo::with(&[("gate.toml", gate_toml), ("a\u{FFFD}.py", b"x = 1\n")]);
+    repo.put(std::ffi::OsStr::from_bytes(b"a\xff.py"), b"y=2\n");
+    let (exit_code, out) = gate(&repo);
+    assert_eq!(exit_code, 1, "{out}");
+    let condition = format!("- `ruff-format` cannot be given `a\\xff.py`{REFUSED_NAME}");
+    assert!(out.contains(&condition), "{out}");
 }
 
 #[test]

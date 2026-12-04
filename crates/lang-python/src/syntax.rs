@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use tree_sitter::Node;
 
+pub use parse_tree::{children, fields, line, line_of};
+
 /// The text a tree was parsed from.
 #[derive(Clone, Copy)]
 pub struct Text<'t>(pub &'t str);
@@ -14,16 +16,6 @@ impl<'t> Text<'t> {
     pub fn of(&self, node: Node) -> &'t str {
         self.0.get(node.byte_range()).unwrap_or_default()
     }
-}
-
-/// The line, from 1, `node` starts on.
-pub fn line(node: Node) -> u32 {
-    line_of(node.start_position().row)
-}
-
-/// The line, from 1, of tree-sitter's row `row`, from 0.
-pub fn line_of(row: usize) -> u32 {
-    u32::try_from(row + 1).unwrap_or(u32::MAX)
 }
 
 /// The line, from 1, that `node`'s code ends on: its last token's, not that of a comment after it, which tree-sitter
@@ -41,19 +33,9 @@ pub fn is_trivia(node: Node) -> bool {
     matches!(node.kind(), "comment" | "line_continuation")
 }
 
-/// `node`'s children, punctuation and keywords too, in source order.
-pub fn children(node: Node) -> Vec<Node> {
-    node.children(&mut node.walk()).collect()
-}
-
 /// `node`'s named children that are code ([`is_trivia`]), in source order.
 pub fn named(node: Node) -> Vec<Node> {
     node.named_children(&mut node.walk()).filter(|c| !is_trivia(*c)).collect()
-}
-
-/// `node`'s children in its field `field`, in source order.
-pub fn fields<'a>(node: Node<'a>, field: &str) -> Vec<Node<'a>> {
-    node.children_by_field_name(field, &mut node.walk()).collect()
 }
 
 /// `node`'s children of the kind `kind`, in source order.
@@ -270,8 +252,8 @@ fn prefix(string: Node, text: Text) -> String {
     start.chars().filter(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_lowercase()).filter(|&c| c != 'u').collect()
 }
 
-/// What `root`'s code does, without its comments or its layout, as 16 hexadecimal digits: equal for two pieces of
-/// code with the same [`tokens`]. 64-bit FNV-1a (<http://www.isthe.com/chongo/tech/comp/fnv/>), as lang-rust's.
+/// What `root`'s code does, without its comments or its layout, as [`parse_tree::digest`] gives it: equal for two
+/// pieces of code with the same [`tokens`].
 pub fn digest(root: Node, text: Text) -> String {
     digest_of(&[root], text)
 }
@@ -279,27 +261,25 @@ pub fn digest(root: Node, text: Text) -> String {
 /// [`digest`] of the code of `roots` read one after the other, as of the head of an `except` clause without its
 /// body.
 pub fn digest_of(roots: &[Node], text: Text) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut add = |bytes: &[u8]| {
-        // Each token ends with a byte no token holds, so that no two runs of tokens hash as one.
-        for byte in bytes.iter().chain(&[0]) {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
+    let mut code = String::new();
+    let mut add = |token: &str| {
+        // Each token ends with a character no token holds, so that no two runs of tokens join alike.
+        code.push_str(token);
+        code.push('\0');
     };
     for root in roots {
         tokens(*root, text, &mut |token| match token {
             Token::Open(kind) => {
-                add(b"(");
-                add(kind.as_bytes());
+                add("(");
+                add(kind);
             }
-            Token::Close => add(b")"),
-            Token::Word(word) => add(word.as_bytes()),
+            Token::Close => add(")"),
+            Token::Word(word) => add(word),
             Token::Literal(literal) => {
-                add(b"$");
-                add(literal.as_bytes());
+                add("$");
+                add(&literal);
             }
         });
     }
-    format!("{hash:016x}")
+    parse_tree::digest(&code)
 }

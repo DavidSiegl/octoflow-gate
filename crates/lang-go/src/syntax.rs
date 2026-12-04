@@ -1,8 +1,6 @@
 //! What the passes over a Go file's tree-sitter tree share: the text of a node, its lines, its tokens and a digest of
 //! them, and the shapes of Go that more than one pass reads.
 
-use std::collections::BTreeSet;
-
 use tree_sitter::Node;
 
 pub use parse_tree::{children, fields, line, named};
@@ -126,24 +124,4 @@ pub fn function_name(node: Node, text: Text) -> String {
         Some(ty) => format!("{ty}.{name}"),
         None => name.into(),
     }
-}
-
-/// The lines, from 1, that a token of the tree at `root` spans, but for the nodes `left_out` takes, and all they hold.
-pub fn code_lines(root: Node, left_out: impl Fn(Node) -> bool) -> BTreeSet<u32> {
-    let mut out = BTreeSet::new();
-    // A stack rather than recursion, as deep as the code nests.
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        if left_out(node) {
-            continue;
-        }
-        if node.child_count() == 0 {
-            let (first, last) = (node.start_position().row, node.end_position().row);
-            out.extend((first..=last).map(|row| u32::try_from(row + 1).unwrap_or(u32::MAX)));
-            continue;
-        }
-        let mut cursor = node.walk();
-        pending.extend(node.children(&mut cursor));
-    }
-    out
 }

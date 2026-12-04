@@ -7,8 +7,6 @@
 //! `cognitive_complexity` reads no macro. tree-sitter leaves them a token tree, so [`Walk::macro_args`] parses each
 //! argument again on its own.
 
-use std::collections::BTreeSet;
-
 use model::{first_line, Assertion, Binding, Constant, Flow, Weakening, WeakeningKind};
 use tree_sitter::{Node, Parser, Tree};
 
@@ -1177,24 +1175,4 @@ fn is_literal(node: Node) -> bool {
 /// `name` without the `r#` of a raw identifier.
 pub fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
-}
-
-/// The lines, from 1, that a token of the tree at `root` spans, but for the nodes `left_out` takes, and all they hold.
-pub fn code_lines(root: Node, left_out: impl std::ops::Fn(Node) -> bool) -> BTreeSet<u32> {
-    let mut out = BTreeSet::new();
-    // A stack rather than recursion, as deep as the code nests.
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        if left_out(node) {
-            continue;
-        }
-        if node.child_count() == 0 {
-            let (first, last) = (node.start_position().row, node.end_position().row);
-            out.extend((first..=last).map(|row| u32::try_from(row + 1).unwrap_or(u32::MAX)));
-            continue;
-        }
-        let mut cursor = node.walk();
-        pending.extend(node.children(&mut cursor));
-    }
-    out
 }

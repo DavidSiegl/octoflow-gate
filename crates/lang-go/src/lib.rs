@@ -74,7 +74,7 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
         tests,
         test_groups: vec![],
         test_lines: if among_tests { vec![Lines { first: 1, last: n }] } else { vec![] },
-        code_lines: syntax::code_lines(root, |n| n.kind() == "comment"),
+        code_lines: parse_tree::code_lines(root, |n| n.kind() == "comment", |_| false),
         weakenings,
         bindings: binds::bindings(root, text),
         constants: testing::constants(root, text),

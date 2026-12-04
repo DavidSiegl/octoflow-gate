@@ -1,7 +1,6 @@
 //! What the readers of a Python file's tree-sitter tree share: a node's text and lines, its children without the
 //! comments tree-sitter leaves among them, and its tokens, which say what code does whatever its layout.
 
-use std::collections::BTreeSet;
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -292,24 +291,4 @@ pub fn digest_of(roots: &[Node], text: Text) -> String {
         });
     }
     parse_tree::digest(&code)
-}
-
-/// The lines, from 1, that a token of the tree at `root` spans, but for the nodes `left_out` takes, and all they hold.
-/// A string spans each of its lines: tree-sitter keeps the text between its escapes in no node.
-pub fn code_lines(root: Node, left_out: impl Fn(Node) -> bool) -> BTreeSet<u32> {
-    let mut out = BTreeSet::new();
-    // A stack rather than recursion, as deep as the code nests.
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        if left_out(node) {
-            continue;
-        }
-        if node.child_count() == 0 || node.kind() == "string" {
-            out.extend(line(node)..=end_line(node));
-            continue;
-        }
-        let mut cursor = node.walk();
-        pending.extend(node.children(&mut cursor));
-    }
-    out
 }

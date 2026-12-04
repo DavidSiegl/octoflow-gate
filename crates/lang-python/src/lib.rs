@@ -54,7 +54,10 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
     let mut file = SourceFile {
         functions: functions(root, text),
         bindings: bindings(root, text),
-        code_lines: syntax::code_lines(root, |n| n.kind() == "comment" || docstring(n, text)),
+        // tree-sitter-python keeps the text between a string's escapes in no node, so a string is one token.
+        code_lines: parse_tree::code_lines(root, |n| n.kind() == "comment" || docstring(n, text), |n| {
+            n.kind() == "string"
+        }),
         ..SourceFile::default()
     };
     if among_tests {

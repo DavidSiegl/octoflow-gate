@@ -15,11 +15,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   finding is only weighed. Closes by pairing every top-level item added whole with one removed whole, by a digest of
   its code as model::Function::declaration pairs functions, and by leaving out a `package` clause or import that only
   goes with code moved.
-- **Each front end has its own copy of `code_lines`.** lang-python's, lang-rust's and lang-go's `syntax.rs` each hold
-  the same walk over a tree-sitter tree, as they hold their own token and line helpers; Python's alone takes a string
-  whole, as its grammar keeps the text between escapes in no node. As cross-review 57 put it (R1-9, 2026-12-03):
-  "finding 2's fix, if it moved into the walk, would need repeating". Closes with the crate shared by the three front
-  ends that gate-additions/18 plans.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of

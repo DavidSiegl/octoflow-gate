@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use model::{first_line, Assertion, Function, Lines, SourceFile, Test, TestGroup, Unreadable, Weakening, WeakeningKind};
-use tree_sitter::Parser;
+use tree_sitter::{Node, Parser};
 
 mod code_tokens;
 mod imports;
@@ -59,7 +59,8 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
         return Err(Unreadable { line: Some(line), why: format!("does not parse as Rust ({what})") });
     }
     let items = syntax::collect(&tree, Text::of_file(source), &lines, &mut parser);
-    let code_lines = syntax::code_lines(tree.root_node(), |n| matches!(n.kind(), "line_comment" | "block_comment"));
+    let comment = |n: Node| matches!(n.kind(), "line_comment" | "block_comment");
+    let code_lines = parse_tree::code_lines(tree.root_node(), comment, |_| false);
     Ok(model(&items, among_tests, lines.count(), code_lines))
 }
 

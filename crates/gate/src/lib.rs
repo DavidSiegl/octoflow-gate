@@ -15,6 +15,7 @@ mod coverage;
 mod diff;
 mod flaky_tests;
 mod git;
+mod gitleaks;
 mod glob;
 mod golangci;
 mod gotest;
@@ -37,6 +38,7 @@ mod suppressions;
 mod surviving_mutants;
 mod test_commands;
 mod text;
+mod tool;
 mod untested_edit;
 mod xml;
 

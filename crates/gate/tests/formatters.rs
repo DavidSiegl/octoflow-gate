@@ -170,3 +170,14 @@ fn a_file_named_like_an_option_does_not_turn_ruff_s_formatter_off() {
     repo.put("--stdin-filename=b.py", b"z = 3\nw = 4\n");
     fails_on(&repo, "`a.py:2` error ruff-format: would reformat line 2");
 }
+
+#[test]
+fn a_tracked_file_deleted_without_staging_is_given_to_no_linter() {
+    let repo = Repo::with(&[("a.rs", b"fn a() {}\n"), ("b.go", b"package b\n"), ("c.py", b"x = 1\n"), ("d.rs", b"")]);
+    for gone in ["a.rs", "b.go", "c.py"] {
+        std::fs::remove_file(repo.repo.join(gone)).unwrap();
+    }
+    repo.put("d.rs", b"fn d() {}\n");
+    let (exit_code, out) = gate(&repo);
+    assert_eq!(exit_code, 0, "{out}");
+}

@@ -186,13 +186,16 @@ impl Linter {
     }
 
     /// The files of `judged` the linter reads, by `settings`, in byte order, none under mutmut's state, which no
-    /// part of the judgement reads.
-    pub fn files(&self, judged: &JudgedFiles, settings: &Settings) -> Vec<OsString> {
+    /// part of the judgement reads, and none that the working tree at `root` no longer holds, as a tracked file
+    /// deleted or moved away from without staging, which the tool could not read. A file whose presence cannot be told,
+    /// as below a directory the gate may not search, is kept, for the tool to say it cannot read it.
+    pub fn files(&self, root: &Path, judged: &JudgedFiles, settings: &Settings) -> Vec<OsString> {
         judged
             .listed
             .iter()
             .filter(|f| !under_mutmut_state(f))
             .filter(|f| self.reads(settings, f))
+            .filter(|f| root.join(f).try_exists().unwrap_or(true))
             .cloned()
             .collect()
     }

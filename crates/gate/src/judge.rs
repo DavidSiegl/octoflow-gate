@@ -110,7 +110,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let mut reads: Vec<(&Linter, Vec<OsString>)> = vec![];
     let mut steps = std::mem::take(&mut tests.steps);
     for linter in &LINTERS {
-        let files = linter.files(&judged, &change.settings);
+        let files = linter.files(&root, &judged, &change.settings);
         if !files.is_empty() {
             let ran = Instant::now();
             let (found, problems) = linter.run(&root, rules, &files, &judged, changed);

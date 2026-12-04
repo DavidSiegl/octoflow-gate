@@ -129,6 +129,11 @@ fn scan(
             let copy = tree.join(path);
             let parent = copy.parent().unwrap_or(&tree);
             std::fs::create_dir_all(parent).map_err(|e| failed("make", parent, &e))?;
+            // The working tree's copy keeps the file's mode, which may not let it be written over.
+            match std::fs::remove_file(&copy) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed("remove", &copy, &e)),
+                _ => {}
+            }
             std::fs::write(&copy, bytes).map_err(|e| failed("write", &copy, &e))
         })
     });

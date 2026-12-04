@@ -567,3 +567,17 @@ fn a_lock_file_a_test_command_rewrites_is_judged_as_the_change_left_it() {
     assert_eq!(failed_conditions(&report), Vec::<String>::new());
     assert_eq!(advisories(&report), []);
 }
+
+#[test]
+fn a_read_only_lock_file_is_scanned() {
+    // The copy of the working tree keeps the file's mode, and the side read before the tests is written over it.
+    let repo = Repo::with(&[ADVISORIES_ON, ("Cargo.lock", cargo_lock(&[("smallvec", "1.6.1")]).as_bytes())]);
+    repo.put("Cargo.lock", cargo_lock(&[("smallvec", "1.6.0")]).as_bytes());
+    let lock = repo.repo.join("Cargo.lock");
+    std::fs::set_permissions(&lock, std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
+    let db = database(&repo, &RECORDS);
+
+    let report = report(&repo, None, &db);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    assert_eq!(advisories(&report).len(), 1, "{report}");
+}

@@ -137,9 +137,9 @@ fn the_file_of_a_failing_change_is_golden() {
     assert_golden("gate_error", [file, json], &[(base, "<base>"), (head, "<head>")]);
 }
 
-/// quality.json times each step the gate ran: here gate.toml's one `[[test]]` command, ruff and mypy of the linters
-/// for f.py, gitleaks over the change, and every check, never-ran too as the command writes a JUnit report, the budgeted ones with the budget
-/// given, which f.py, untested, leaves unused.
+/// quality.json times each step the gate ran: here gate.toml's one `[[test]]` command, ruff, mypy and ruff's formatter
+/// for f.py, gitleaks over the change, and every check but advisories, which gate.toml leaves off, never-ran too as the
+/// command writes a JUnit report, the budgeted ones with the budget given, which f.py, untested, leaves unused.
 #[test]
 fn quality_json_times_each_step_the_gate_ran() {
     let repo = repo();
@@ -161,20 +161,26 @@ fn quality_json_times_each_step_the_gate_ran() {
         "cognitive-complexity",
         "dependency-cycles",
         "duplicated-blocks",
+        "doc-references",
         "never-ran",
+        "slow-tests",
         "flaky-tests",
         "surviving-mutants",
         "passes-at-base",
         "vague-names",
+        "untested-edit",
     ];
-    let tools = ["test unit", "linter ruff", "linter mypy", "linter gitleaks"].map(String::from);
+    let tools = ["test unit", "linter ruff", "linter mypy", "linter gitleaks", "linter ruff-format"].map(String::from);
     let expected: Vec<String> = tools.into_iter().chain(checks.map(|c| format!("check {c}"))).collect();
     assert_eq!(ran, expected);
     assert_eq!(steps[0].get("findings"), None, "{}", steps[0]);
     for step in steps {
         assert!(step["seconds"].as_f64().unwrap() <= timings["seconds"].as_f64().unwrap(), "{step}");
     }
-    assert!(steps[1..].iter().all(|step| step["findings"] == 0), "{steps:?}");
+    // Each linter and check finds nothing but untested-edit, which finds f.py's added line, touched by no test.
+    for step in &steps[1..] {
+        assert_eq!(step["findings"], u64::from(step["name"] == "untested-edit"), "{step}");
+    }
     let spent: Vec<&serde_json::Value> = steps.iter().filter_map(|s| s.get("budget")).collect();
     let none_run = serde_json::json!({"seconds": 60, "reached": false, "languages": {}});
     assert_eq!(spent, [&none_run, &none_run]);

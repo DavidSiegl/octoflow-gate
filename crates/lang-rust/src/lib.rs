@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use model::{first_line, Assertion, Function, Lines, SourceFile, Test, TestGroup, Unreadable, Weakening, WeakeningKind};
-use tree_sitter::{Node, Parser};
+use tree_sitter::Parser;
 
 mod code_tokens;
 mod imports;
@@ -47,7 +47,7 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
         return Err(Unreadable { line: None, why: "could not be parsed: tree-sitter gave no tree".into() });
     };
     let lines = syntax::Lines::of(source);
-    if let Some(error) = first_error(tree.root_node()) {
+    if let Some(error) = parse_tree::first_error(tree.root_node()) {
         let file = Text::of_file(source);
         let what = if error.is_missing() {
             format!("expected `{}`", error.kind())
@@ -60,22 +60,6 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
     }
     let items = syntax::collect(&tree, Text::of_file(source), &lines, &mut parser);
     Ok(model(&items, among_tests, lines.count()))
-}
-
-/// The first node, in the order the file is written, that tree-sitter could not parse: an error, or a token it took
-/// to be missing.
-fn first_error(root: Node) -> Option<Node> {
-    if !root.has_error() {
-        return None;
-    }
-    let mut at = root;
-    loop {
-        if at.is_error() || at.is_missing() {
-            return Some(at);
-        }
-        let mut cursor = at.walk();
-        at = at.children(&mut cursor).find(|c| c.has_error() || c.is_missing())?;
-    }
 }
 
 /// The model of a file of `n` lines whose items are `items`.

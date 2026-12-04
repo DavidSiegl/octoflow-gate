@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::change::Change;
 use crate::copies::{copy_working_tree, failed};
-use crate::linters::tool_process;
+use crate::tool::tool_process;
 use crate::lock_edits::{own_packages, LockFile};
 use crate::report::Finding;
 use crate::scratch_directory::in_scratch_directory;

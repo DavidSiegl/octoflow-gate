@@ -1,8 +1,8 @@
 //! A Python file's code as the duplicated-blocks check compares it: its tokens, normalised, imports left out.
 
-use model::{token_shape, CodeToken};
-
-use crate::syntax::{children, line, Text};
+use model::CodeToken;
+use parse_tree::TokenKinds;
+use tree_sitter::Node;
 
 /// The tokens of the Python source `source`'s code, in the order they are written, each a [`CodeToken`]: a literal
 /// stands for its kind (a string, adjacent strings and f-strings included, an integer, a float), any other name
@@ -15,27 +15,18 @@ use crate::syntax::{children, line, Text};
 pub fn code_tokens(source: &[u8]) -> Vec<CodeToken> {
     let Ok(decoded) = crate::decode::decode(source) else { return vec![] };
     let Ok(tree) = crate::parse(&decoded) else { return vec![] };
-    let text = Text(&decoded);
-    let mut out = vec![];
-    // A stack rather than recursion, as syntax::tokens walks: a sum of a few thousand terms is that deep.
-    let mut pending = vec![tree.root_node()];
-    while let Some(node) = pending.pop() {
-        let kind = node.kind();
-        if node.is_extra() || matches!(kind, "import_statement" | "import_from_statement" | "future_import_statement")
-        {
-            continue;
-        }
-        let shown = if matches!(kind, "string" | "concatenated_string" | "integer" | "float") {
-            format!("${kind}")
-        } else if node.child_count() > 0 {
-            pending.extend(children(node).into_iter().rev());
-            continue;
-        } else if node.is_named() {
-            format!("${kind}")
-        } else {
-            text.of(node).to_string()
-        };
-        out.push(CodeToken { shape: token_shape(&shown), line: line(node) });
+    parse_tree::code_tokens(tree.root_node(), &decoded, &Python)
+}
+
+/// Python's kinds, as [`parse_tree::code_tokens`] reads them.
+struct Python;
+
+impl TokenKinds for Python {
+    fn left_out(&self, node: Node) -> bool {
+        matches!(node.kind(), "import_statement" | "import_from_statement" | "future_import_statement")
     }
-    out
+
+    fn is_literal(&self, node: Node) -> bool {
+        matches!(node.kind(), "string" | "concatenated_string" | "integer" | "float")
+    }
 }

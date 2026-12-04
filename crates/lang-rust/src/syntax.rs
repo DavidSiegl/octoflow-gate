@@ -10,6 +10,8 @@
 use model::{first_line, Assertion, Binding, Constant, Flow, Weakening, WeakeningKind};
 use tree_sitter::{Node, Parser, Tree};
 
+pub use parse_tree::{children, named};
+
 /// The macros a test asserts with, by the last segment of their path.
 const ASSERTION_MACROS: &[&str] =
     &["assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne", "panic"];
@@ -304,7 +306,7 @@ impl Walk<'_> {
             let constant = spelled.map(|v| Constant {
                 name: name.clone(),
                 line: self.line(text, node),
-                expression: digest(&tokens(v, text).join(" ")),
+                expression: parse_tree::digest(&tokens(v, text).join(" ")),
             });
             self.consts.push((name.clone(), constant));
         }
@@ -425,7 +427,7 @@ impl Walk<'_> {
             asserts: vec![],
             discards: vec![],
             tautologies: vec![],
-            body: body.map(|b| digest(&tokens(b, text).join(" "))),
+            body: body.map(|b| parse_tree::digest(&tokens(b, text).join(" "))),
             flow,
         });
         let outer = self.current_fn.replace(self.items.fns.len() - 1);
@@ -1165,24 +1167,4 @@ fn is_literal(node: Node) -> bool {
 /// `name` without the `r#` of a raw identifier.
 pub fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
-}
-
-/// `node`'s children, named and anonymous alike (punctuation and keywords too), in source order.
-pub fn children(node: Node) -> Vec<Node> {
-    node.children(&mut node.walk()).collect()
-}
-
-/// `node`'s named children, comments included.
-pub fn named(node: Node) -> Vec<Node> {
-    node.named_children(&mut node.walk()).collect()
-}
-
-/// 64-bit FNV-1a of `text`, as 16 hexadecimal digits (http://www.isthe.com/chongo/tech/comp/fnv/).
-fn digest(text: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
 }

@@ -10,9 +10,10 @@ use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_pat
 use crate::coverage::new_coverage;
 use crate::diff::ChangedLines;
 use crate::flaky_tests::flaky_tests;
-use crate::linters::{JudgedFiles, Linter, LINTERS};
+use crate::linters::{Linter, LINTERS};
 use crate::lock_files::stale_lock_files;
 use crate::never_ran::never_ran;
+use crate::tool::JudgedFiles;
 use crate::surviving_mutants::surviving_mutants;
 use crate::parser_checks::{dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests};
 use crate::passes_at_base::passes_at_base;

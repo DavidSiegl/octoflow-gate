@@ -24,9 +24,9 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::linters::{tool_process, JudgedFiles};
 use crate::report::Finding;
 use crate::text;
+use crate::tool::{tool_process, JudgedFiles};
 
 /// The linter golangci-lint reports a package that does not compile under, as it reports a lint under its own.
 const TYPECHECK: &str = "typecheck";

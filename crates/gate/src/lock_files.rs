@@ -15,7 +15,7 @@ use std::path::Path;
 use crate::change::Change;
 use crate::glob::Globs;
 use crate::golangci::linted_module;
-use crate::linters::tool_process;
+use crate::tool::tool_process;
 use crate::text;
 
 /// The failed conditions for the lock files `change` leaves out of step, in path order, uv's first: one for each

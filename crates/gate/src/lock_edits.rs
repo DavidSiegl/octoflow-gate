@@ -66,7 +66,8 @@ struct Packages {
 
 /// Each file of `change` named as one of [`LOCK_FILES`] on a side, in the change's order, with both its sides. A
 /// rename from one of those names to another, as from `Cargo.lock` to `uv.lock`, is two files, the first deleted and
-/// the second added. Errs when git cannot show the base's side or the working tree's side cannot be read.
+/// the second added. Call it before any command that may rewrite a lock file, as a test command may. Errs when git
+/// cannot show the base's side or the working tree's side cannot be read.
 pub fn lock_files(change: &Change) -> Result<Vec<LockFile>, Unjudged> {
     let named = |path: &Option<OsString>| path.clone().filter(|p| lock_file_name(p).is_some());
     let mut sides: Vec<(Option<OsString>, Option<OsString>)> = vec![];

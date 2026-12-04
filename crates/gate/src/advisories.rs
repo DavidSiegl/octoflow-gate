@@ -19,9 +19,9 @@ use crate::text::{self, series};
 /// The program the check runs, which it finds on PATH.
 const OSV_SCANNER: &str = "osv-scanner";
 
-/// The advisories the working-tree sides of `locks`, the lock files of `change`, bring in, as findings to weigh, and
-/// the failed conditions, each a sentence, when osv-scanner could not say; none of either when `database` is None,
-/// which leaves the check off.
+/// The advisories the working-tree sides of `locks`, the lock files of `change` as they were read, bring in, as
+/// findings to weigh, and the failed conditions, each a sentence, when osv-scanner could not say; none of either when
+/// `database` is None, which leaves the check off.
 ///
 /// osv-scanner matches every package each side of each lock file locks against `database`. An advisory is brought in
 /// when it affects a version of a package a lock file locks in the working tree and no version of the same package, by
@@ -114,18 +114,24 @@ fn scan(
         ),
         false => ("working tree", dir.join("head"), "--call-analysis=go"),
     };
-    let copied = match at_base {
-        true => sides.iter().try_for_each(|(k, path)| {
-            let Ok(Some(bytes)) = &locks[*k].base else {
+    // The working tree's code, for the call analysis, then each side as `locks` read it, before any test command
+    // could rewrite the working tree's.
+    let code = match at_base {
+        true => Ok(()),
+        false => copy_working_tree(change, &tree),
+    };
+    let copied = code.and_then(|()| {
+        sides.iter().try_for_each(|(k, path)| {
+            let side = if at_base { &locks[*k].base } else { &locks[*k].head };
+            let Ok(Some(bytes)) = side else {
                 return Ok(());
             };
             let copy = tree.join(path);
             let parent = copy.parent().unwrap_or(&tree);
             std::fs::create_dir_all(parent).map_err(|e| failed("make", parent, &e))?;
             std::fs::write(&copy, bytes).map_err(|e| failed("write", &copy, &e))
-        }),
-        false => copy_working_tree(change, &tree),
-    };
+        })
+    });
     // osv-scanner names each file it scanned by its path under the directory it runs in as the system resolves it,
     // symbolic links followed.
     let tree = copied

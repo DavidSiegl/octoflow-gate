@@ -100,8 +100,10 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let rules = rules.as_deref();
     let change = Change::from_tree(&root, &base_sha, settings, given.python.as_deref())?;
     let changed = &change.changed;
-    // Before the test commands run: one may rewrite a stale lock file, as `uv run` without `--locked` does.
+    // Before the test commands run: one may rewrite a lock file, as `uv run` without `--locked` does a stale one, and
+    // the change is judged by the lock files it left.
     let stale_locks = stale_lock_files(&change);
+    let locks = lock_files(&change)?;
     let mut tests = test_results(&root, &change.settings.test_commands, &given.tests, &given.coverage)?;
 
     let judged = JudgedFiles::new(change.judged.clone());
@@ -140,7 +142,6 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
     let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
     let mut to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
-    let locks = lock_files(&change)?;
     let ran = Instant::now();
     let (found, problems) = advisories(&change, &locks, change.settings.advisories);
     if change.settings.advisories.is_some() {

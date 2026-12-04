@@ -250,3 +250,18 @@ fn a_lock_file_renamed_to_another_kind_is_one_deleted_and_one_added() {
         ]
     );
 }
+
+#[test]
+fn a_lock_file_a_test_command_rewrites_is_listed_as_the_change_left_it() {
+    let gate_toml = [NO_PYTHON_LINTERS.1, b"\n[[test]]\nname = \"relock\"\ncommand = [\"cp\", \"relocked\", \"Cargo.lock\"]\n"];
+    let repo = Repo::with(&[
+        ("gate.toml", &gate_toml.concat()),
+        ("Cargo.lock", cargo_lock(&[("serde", "1.0.1", true)]).as_bytes()),
+        ("relocked", cargo_lock(&[("serde", "1.0.9", true)]).as_bytes()),
+    ]);
+    repo.put("Cargo.lock", cargo_lock(&[("serde", "1.0.2", true)]).as_bytes());
+
+    let (items, _) = lock_items(&repo);
+    let texts: Vec<&str> = items.iter().map(|(_, text, _)| text.as_str()).collect();
+    assert_eq!(texts, ["The change to `Cargo.lock` moves `serde` from 1.0.1 to 1.0.2."]);
+}

@@ -549,3 +549,21 @@ fn a_go_advisory_on_a_module_only_the_base_s_go_sum_names_is_not_brought_in() {
     assert_eq!(failed_conditions(&report), Vec::<String>::new());
     assert_eq!(advisories(&report), []);
 }
+
+#[test]
+fn a_lock_file_a_test_command_rewrites_is_judged_as_the_change_left_it() {
+    // The change moves smallvec from one fixed version to another; the test command, as a `cargo test` without
+    // `--locked` may, relocks it into the version the advisory affects.
+    let gate_toml = [ADVISORIES_ON.1, b"\n[[test]]\nname = \"relock\"\ncommand = [\"cp\", \"relocked\", \"Cargo.lock\"]\n"];
+    let repo = Repo::with(&[
+        ("gate.toml", &gate_toml.concat()),
+        ("Cargo.lock", cargo_lock(&[("smallvec", "1.6.1")]).as_bytes()),
+        ("relocked", cargo_lock(&[("smallvec", "1.6.0")]).as_bytes()),
+    ]);
+    repo.put("Cargo.lock", cargo_lock(&[("smallvec", "1.6.2")]).as_bytes());
+    let db = database(&repo, &RECORDS);
+
+    let report = report(&repo, None, &db);
+    assert_eq!(failed_conditions(&report), Vec::<String>::new());
+    assert_eq!(advisories(&report), []);
+}

@@ -38,6 +38,7 @@ mod suppressions;
 mod surviving_mutants;
 mod test_commands;
 mod text;
+mod timings;
 mod tool;
 mod xml;
 

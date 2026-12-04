@@ -21,7 +21,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use toml::Table;
 
-use crate::copies::{finding, remove_entry, Budget, OnCopy, ScratchCopy};
+use crate::copies::{finding, remove_entry, Budget, OnCopy, ScratchCopy, BUDGET_REACHED};
 use crate::glob::fnmatch;
 use crate::change::{Change, MUTMUT_STATE};
 use crate::sources::{python_test, PythonChange};
@@ -529,7 +529,7 @@ fn on_copy(
              its mutants were not tried.",
             budget.seconds
         );
-        out.push(finding(None, None, "budget-reached", message));
+        out.push(finding(None, None, BUDGET_REACHED, message));
         return out;
     };
     let ran = give_mutmut(copy, &table, &config).and_then(|()| {
@@ -1075,7 +1075,7 @@ fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cu
         ));
     }
     message.push('.');
-    finding(None, None, "budget-reached", message)
+    finding(None, None, BUDGET_REACHED, message)
 }
 
 /// Why mutmut 3.8.0 made no mutant of `unit`, a function it was given, as a clause: the one cause the gate can tell

@@ -1248,9 +1248,12 @@ finding, with `fails` saying whether it fails the gate and a `fingerprint` that 
 another line or its message counts something else; every failing test, with its whole detail; and the strings as the
 gate read them, line breaks included. The failed conditions, and the text each fingerprint is taken over, are instead as
 the quality file writes them, a line break escaped, so that a reader gets the same condition and fingerprint from either
-file. A reader checks itself against the `tests/golden/*.json` files, which the gate's tests hold its report to
-(`crates/gate/tests/golden_reports.rs`) and a release ships as `golden/`, each beside the quality file of the same
-report.
+file. Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command,
+linter and check, with how many findings each linter and check raised and how surviving-mutants and passes-at-base spent
+their budgets, per language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the
+golden files hold them as a report that was not timed writes them. A reader checks itself against the
+`tests/golden/*.json` files, which the gate's tests hold its report to (`crates/gate/tests/golden_reports.rs`) and a
+release ships as `golden/`, each beside the quality file of the same report.
 
 The quality file is prose for the people and agents who answer it and review the answer, and its wording and layout may
 change in any release; a program reads `quality.json`. The parts below are the exception: a reader that has no

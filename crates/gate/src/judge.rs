@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crate::change::{Change, MUTMUT_STATE};
 use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_paths};
@@ -24,6 +25,7 @@ use crate::settings::JudgedBy;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
 use crate::test_commands::{test_results, Case};
 use crate::text::{self, series};
+use crate::timings::{Laps, Step, Timings};
 use crate::{git, Unjudged};
 
 /// What the command line names for the judgement beside the base; each left empty means the tree's own, or none.
@@ -62,7 +64,8 @@ pub struct Given {
 /// test command's tests could not be judged; or when the coverage reports put new code below the minimum
 /// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's
 /// ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the
-/// linters. Suppressions the change added are listed, not counted against it.
+/// linters. Suppressions the change added are listed, not counted against it. The report times the judgement and each
+/// test command, linter and check it ran (timings::Timings).
 ///
 /// Errs when it cannot judge: `cwd` is not in a git work tree, `base` names no commit, the settings cannot be read
 /// or the rules are no file, a test or coverage report cannot be read, a report a test command names cannot be
@@ -70,6 +73,7 @@ pub struct Given {
 /// cannot be shown at the base or read in the working tree. Ctrl-C, SIGTERM or SIGHUP during a process it runs ends the
 /// gate (process::run).
 pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityReport, Unjudged> {
+    let start = Instant::now();
     let done = git::run(cwd, &["rev-parse", "--show-toplevel"])?;
     if done.status != 0 {
         return Err(Unjudged(format!("{} is not in a git work tree", text::shown_path(cwd.as_os_str()))));
@@ -85,16 +89,19 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let rules = rules.as_deref();
     let change = Change::from_tree(&root, &base_sha, settings, given.python.as_deref())?;
     let changed = &change.changed;
-    let tests = test_results(&root, &change.settings.test_commands, &given.tests, &given.coverage)?;
+    let mut tests = test_results(&root, &change.settings.test_commands, &given.tests, &given.coverage)?;
 
     let judged = JudgedFiles::new(change.judged.clone());
     let mut conditions = mutmut_state_condition(&change.mutmut_state);
     let mut findings = vec![];
     let mut reads: Vec<(&Linter, Vec<OsString>)> = vec![];
+    let mut steps = std::mem::take(&mut tests.steps);
     for linter in &LINTERS {
         let files = linter.files(&judged, &change.settings);
         if !files.is_empty() {
+            let ran = Instant::now();
             let (found, problems) = linter.run(&root, rules, &files, &judged);
+            steps.push(Step::linter(linter.name, ran.elapsed(), found.len()));
             findings.extend(found);
             conditions.extend(problems);
         }
@@ -118,7 +125,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let sources = Sources::read(&change)?;
     // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
     let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
-    let to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues)?;
+    let to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
 
     let failing = tests.failing();
     conditions.extend(tests.problems);
@@ -147,16 +154,17 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         rules_from,
         settings_from,
         config_notes: change.settings.build_config.clone(),
+        timings: Timings { seconds: start.elapsed(), steps },
     })
 }
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, cognitive-complexity,
 /// dependency-cycles, duplicated-blocks, never-ran, by `cases`, the cases of the JUnit reports read, and only when
 /// some are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the seconds `budgets`
-/// gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names. Appends to
-/// `conditions` a failed condition for each check with findings of severity "error", in that order, and to `issues`
-/// those findings; returns the others, to weigh. Errs as [`dependency_cycles`] and [`duplicated_blocks`] do, having
-/// appended nothing.
+/// gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names. Appends to `conditions` a failed
+/// condition for each check with findings of severity "error", in that order, to `issues` those findings, and to
+/// `steps` the time of each check that ran; returns the others, to weigh. Errs as [`dependency_cycles`] and
+/// [`duplicated_blocks`] do, having appended nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -164,18 +172,29 @@ fn judge_checks(
     (mutation_budget, base_run_budget): (u64, u64),
     conditions: &mut Vec<String>,
     issues: &mut Vec<Finding>,
+    steps: &mut Vec<Step>,
 ) -> Result<Vec<Finding>, Unjudged> {
-    let found = [
-        weakened_tests(sources),
-        too_complex(sources),
-        dependency_cycles(sources)?,
-        duplicated_blocks(sources)?,
-        cases.map_or(vec![], |cases| never_ran(sources, cases)),
-        named("flaky-tests", flaky_tests(sources)),
-        named("surviving-mutants", surviving_mutants(sources, mutmut, mutation_budget)),
-        named("passes-at-base", passes_at_base(sources, base_run_budget)),
-        vague_names(sources),
-    ];
+    let mut found = vec![];
+    let mut laps = Laps::start();
+    // Each check's findings, kept until all have run, and its step (timings::Step::seconds says what its time holds):
+    // `findings` is evaluated before the call, so the lap ends after the check.
+    let mut ran = |check: &str, findings: Vec<Finding>, budget| {
+        steps.push(Step::check(check, laps.lap(), findings.len(), budget));
+        found.push(findings);
+    };
+    ran("test-integrity", weakened_tests(sources), None);
+    ran("cognitive-complexity", too_complex(sources), None);
+    ran("dependency-cycles", dependency_cycles(sources)?, None);
+    ran("duplicated-blocks", duplicated_blocks(sources)?, None);
+    if let Some(cases) = cases {
+        ran("never-ran", never_ran(sources, cases), None);
+    }
+    ran("flaky-tests", named("flaky-tests", flaky_tests(sources)), None);
+    let (mutants, spent) = surviving_mutants(sources, mutmut, mutation_budget);
+    ran("surviving-mutants", named("surviving-mutants", mutants), Some(spent));
+    let (at_base, spent) = passes_at_base(sources, base_run_budget);
+    ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
+    ran("vague-names", vague_names(sources), None);
     let mut to_weigh = vec![];
     for found in found {
         let (errors, weighed): (Vec<Finding>, Vec<Finding>) = found.into_iter().partition(|f| f.severity == "error");

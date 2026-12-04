@@ -3,10 +3,12 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crate::junit::{junit_outcomes, Outcome};
 use crate::process;
 use crate::settings::TestCommand;
+use crate::timings::Step;
 use crate::Unjudged;
 
 /// A test case of a JUnit report: (test, outcome, what failed or why it was skipped), as junit::junit_outcomes gives
@@ -22,6 +24,9 @@ pub struct TestResults {
     pub coverage: Vec<PathBuf>,
     /// A failed condition for each command whose tests could not be judged.
     pub problems: Vec<String>,
+    /// The time each command took to run, its reports' reading included, in the order they ran; none when no command
+    /// ran.
+    pub steps: Vec<Step>,
 }
 
 impl TestResults {
@@ -56,7 +61,8 @@ pub fn test_results(
             }
             Some(cases)
         };
-        return Ok(TestResults { cases, coverage: coverage.iter().map(absolute).collect(), problems: vec![] });
+        let coverage = coverage.iter().map(absolute).collect();
+        return Ok(TestResults { cases, coverage, ..Default::default() });
     }
     run_test_commands(root, commands)
 }
@@ -85,7 +91,10 @@ pub fn run_test_commands(root: &Path, commands: &[TestCommand]) -> Result<TestRe
                 _ => {}
             }
         }
-        match run_test_command(root, command) {
+        let start = Instant::now();
+        let done = run_test_command(root, command);
+        results.steps.push(Step::test(&command.name, start.elapsed()));
+        match done {
             Err(problem) => results
                 .problems
                 .push(format!("The test command `{}` {problem}, so its tests were not judged.", command.name)),
@@ -161,6 +170,8 @@ mod tests {
             TestCommand { command: vec!["gate-no-such-program".into()], ..command("missing", "", &[], &[]) },
         ];
         let results = run_test_commands(&root, &commands).unwrap();
+        let ran: Vec<&str> = results.steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(ran, ["ok", "fails", "stale", "broken", "garbled", "missing"]);
         assert_eq!(results.failing(), Some(vec![("t.x".into(), "m".into())]));
         assert_eq!(results.coverage, [root.join("c.xml")]);
         assert_eq!(

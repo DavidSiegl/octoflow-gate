@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **Two tests fail under load.** `gremlins_finds_none_of_mutmut_s_state_in_the_copy`
+  (`crates/gate/tests/python_mutants.rs`) runs mutmut, then gremlins, within the 60 seconds its `findings` helper gives
+  `--mutation-budget`; in a full `cargo nextest run --workspace` on a loaded host mutmut's run took the whole budget, so
+  gremlins was never reached and its stub wrote nothing to read (seen 2026-12-02, 58.9 s; 36 s alone).
+  `a_server_a_test_leaves_holding_the_output_does_not_hold_up_the_reruns` (`crates/gate/tests/flaky_tests.rs`) failed
+  the same way, two gate runs sharing the host (64 s and 71 s; 41 s and 49 s alone). Closes with bounds the tests cannot
+  use up on a loaded host, or stub tools in place of the real ones.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of
@@ -86,18 +93,18 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 - **`passes-at-base` builds a Rust package's dependencies anew on every run.** `base_run_findings`
   (`crates/gate/src/passes_at_base/rust.rs`) gives each run a target directory in its scratch directory, outside the
   copy, so every gate run compiles the base's dependencies before it runs a test, within `--base-run-budget`; on a
-  package of many crates that may use the whole budget, which is a `budget-reached` finding. Not measured on Jenkins:
-  gate-rust-checks ticket 05 asked for the Gate stage's added time, which needs a Jenkins build of a Rust change on the
-  branch. Decided against for now: the working tree's own `target/`, where the base's build would overwrite the binaries
-  Cargo copies up to `target/debug`. Closes, if the budget runs out on real changes, with a target directory that lasts
+  package of many crates that may use the whole budget, which is a `budget-reached` finding. Not measured on Jenkins
+  yet: quality.json's `timings` (0.21.0) gives the check's seconds and its Rust run's on each build of a Rust change.
+  Decided against for now: the working tree's own `target/`, where the base's build would overwrite the binaries Cargo
+  copies up to `target/debug`. Closes, if the budget runs out on real changes, with a target directory that lasts
   between gate runs outside every workspace, as the lock file of octoflow-ai's `ci/cargo-lock.sh` does. Moved from
   octoflow-ai on 2026-11-05.
 - **`surviving-mutants` splits its budget by language, not by work, and builds Rust anew.** `surviving_mutants`
   (`crates/gate/src/surviving_mutants/mod.rs`) gives mutmut, cargo-mutants and gremlins in turn an equal share of what
   is left of the `--mutation-budget` among the languages still to run, however many functions each language has; and
   cargo-mutants builds into a new target directory outside the check's copy of the working tree on every run, so it
-  compiles the workspace and its dependencies before its baseline. Not measured on Jenkins: gate-rust-checks ticket 06
-  asked for the Gate stage's added time on a Rust change, which needs a Jenkins build on the branch. Found by ticket 06
+  compiles the workspace and its dependencies before its baseline. Not measured on Jenkins yet: quality.json's
+  `timings` (0.21.0) gives each language's seconds and whether the budget was reached, on each build. Found by ticket 06
   (2026-10-30). Closes, if the run metrics show any language starved, with the budget split by each language's changed
   functions, and a target directory that lasts between gate runs (the same as passes-at-base's above). Moved from
   octoflow-ai on 2026-11-05.

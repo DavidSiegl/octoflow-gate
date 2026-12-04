@@ -12,7 +12,7 @@ use checks::{ChangedFile, Finding, Side};
 use regex::bytes::Regex;
 
 use crate::change::MUTMUT_STATE;
-use crate::copies::{finding, remove_entry, Budget, ScratchCopy};
+use crate::copies::{finding, remove_entry, Budget, ScratchCopy, BUDGET_REACHED};
 use crate::git::shell_quote_bytes;
 use crate::sources::{project_dir, GoChange, GO_MANIFEST};
 use crate::paths::rel_path;
@@ -203,7 +203,7 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget) 
              to run and stop it, so its mutants were not tried.",
             budget.seconds
         );
-        return (vec![finding(None, None, "budget-reached", message)], true);
+        return (vec![finding(None, None, BUDGET_REACHED, message)], true);
     };
     let path = match git_for_gremlins(run.scratch, &diff_of(module, functions)) {
         Ok(path) => path,
@@ -302,7 +302,7 @@ fn run_findings(done: &Finished, module: &Path, functions: &[&Edited], place: &s
             "budget reached {when}: it was stopped at {budget} seconds (`--mutation-budget`), so the mutants it did \
              not try may survive too."
         );
-        out.push(finding(None, None, "budget-reached", message));
+        out.push(finding(None, None, BUDGET_REACHED, message));
     }
     out
 }

@@ -10,7 +10,7 @@ use checks::Finding;
 use serde_json::Value;
 
 use crate::clippy::workspaces;
-use crate::copies::{finding, Budget, ScratchCopy};
+use crate::copies::{finding, Budget, ScratchCopy, BUDGET_REACHED};
 use crate::process::{run_with, Extras, Finished};
 use crate::sources::{project_dir, RustChange};
 use crate::text;
@@ -174,7 +174,7 @@ fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget
             dir_name(root),
             budget.seconds
         );
-        return (vec![finding(None, None, "budget-reached", message)], true);
+        return (vec![finding(None, None, BUDGET_REACHED, message)], true);
     };
     if let Err(e) = std::fs::create_dir_all(run.scratch) {
         let problem = format!("could not make the directory for cargo-mutants' output: {e}");
@@ -259,7 +259,7 @@ fn run_findings(done: &Finished, output: &Path, root: &OsStr, budget: u64) -> Ve
             "budget reached {when}: it was stopped at {budget} seconds (`--mutation-budget`), so the mutants it did \
              not try may survive too."
         );
-        out.push(finding(None, None, "budget-reached", message));
+        out.push(finding(None, None, BUDGET_REACHED, message));
     }
     out
 }
@@ -714,7 +714,7 @@ mod tests {
             let message = format!("budget reached before cargo-mutants started on the workspace at `{at}`: the 30 \
                                    seconds of `--mutation-budget` left too little to run and stop it, so its mutants \
                                    were not tried.");
-            (vec![finding(None, None, "budget-reached", message)], true)
+            (vec![finding(None, None, BUDGET_REACHED, message)], true)
         };
         // 15 seconds are the stop's grace and the wait for what a killed run printed.
         assert_eq!(workspace_run(&tree, &scratch, "engine", "engine/src/a.rs", 15), reached("engine"));

@@ -196,13 +196,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `Equal(t, 3, Add(1, 2))` is no assertion, and removing it or changing its 3 beside the code is not seen. Rare, and
   linters warn against dot imports. As cross-review 22 put it (F9), go-support/01 (2026-11-11). Closes with a
   dot-imported testify package's exported functions, called unqualified, read as its assertions, `New` excepted.
-- **Each language's front end repeats the same tree-sitter helpers.** `crates/lang-rust/src/syntax.rs`,
-  `crates/lang-python/src/syntax.rs` and `crates/lang-go/src/syntax.rs` each have their own `named`, `children`, line
-  numbering, a token digest (FNV-1a) and a `first_error`, and the digests must agree with what the checks compare only
-  within a language, so nothing breaks; but a fix to one is a fix to three. Found with go-support/01 (2026-11-11), which
-  followed the two front ends before it. structural-checks/03 added one more: each front end's `code_tokens` walks its
-  tree the same way, but for which kinds are literals, imports and test code. Closes with a small crate of the shared
-  helpers that the three depend on.
 - **`NEWEST_RELEASE` is raised by hand with each Go release.** A release tag in a test file's `//go:build` counts as set
   only up to `NEWEST_RELEASE` in `crates/lang-go/src/constraint.rs`, `go1.27`, so a test file naming a later release's
   tag is a failing `skip` rather than a `platform-only` finding to weigh. Go 1.28's release candidates already set

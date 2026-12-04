@@ -150,7 +150,7 @@ fn walk(node: Node, text: Text, scope: &mut Vec<String>, test: bool, out: &mut P
             }
         }
         "scoped_identifier" | "scoped_type_identifier" if !test => match segments(node, text) {
-            Some(segments) => out.add_path(scope, segments, line(node), lines(node)),
+            Some(segments) => out.add_path(scope, segments, end_line(node), lines(node)),
             None => walk_children(node, text, scope, test, out),
         },
         "use_declaration" | "scoped_identifier" | "scoped_type_identifier" | "attribute_item"
@@ -198,7 +198,7 @@ fn use_tree(node: Node, text: Text, prefix: &[String], leaf: &mut dyn FnMut(Vec<
         }
         "use_wildcard" => match named(node).into_iter().find(|c| !c.is_extra()) {
             Some(path) => use_tree(path, text, prefix, leaf),
-            None if !prefix.is_empty() => leaf(prefix.to_vec(), line(node)),
+            None if !prefix.is_empty() => leaf(prefix.to_vec(), end_line(node)),
             None => {}
         },
         _ => {
@@ -206,7 +206,7 @@ fn use_tree(node: Node, text: Text, prefix: &[String], leaf: &mut dyn FnMut(Vec<
             if path.len() > 1 && path.last().is_some_and(|s| s == "self") {
                 path.pop();
             }
-            leaf(path, line(node));
+            leaf(path, end_line(node));
         }
     }
 }
@@ -226,13 +226,13 @@ fn segments(node: Node, text: Text) -> Option<Vec<String>> {
 }
 
 /// The line, from 1, `node` ends on, where the last segment of a path is.
-fn line(node: Node) -> u32 {
-    u32::try_from(node.end_position().row + 1).unwrap_or(u32::MAX)
+fn end_line(node: Node) -> u32 {
+    parse_tree::line_of(node.end_position().row)
 }
 
 /// The lines, from 1, `node` starts and ends on.
 fn lines(node: Node) -> RangeInclusive<u32> {
-    u32::try_from(node.start_position().row + 1).unwrap_or(u32::MAX)..=line(node)
+    parse_tree::line(node)..=end_line(node)
 }
 
 /// The value of `#[path = "..."]` on the declaration `node`, without its quotes.

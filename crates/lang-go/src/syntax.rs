@@ -20,7 +20,7 @@ impl<'t> Text<'t> {
 pub fn end_line(node: Node) -> u32 {
     let end = node.end_position();
     let row = if end.column == 0 && end.row > 0 && node.end_byte() > node.start_byte() { end.row - 1 } else { end.row };
-    u32::try_from(row + 1).unwrap_or(u32::MAX)
+    parse_tree::line_of(row)
 }
 
 /// Whether `node` is one literal token of Go: a number, a rune or a string. `true`, `false`, `nil` and `iota` are

@@ -2,7 +2,7 @@
 //! out.
 
 use model::CodeToken;
-use parse_tree::Language;
+use parse_tree::TokenKinds;
 use tree_sitter::Node;
 
 use crate::syntax::{children, holds_only_under_test, opens_test_only, parse_whole, Text};
@@ -20,16 +20,16 @@ const HOLDING_ATTRIBUTES: [&str; 3] = ["match_arm", "field_initializer", "shorth
 ///
 /// None where `source` is not UTF-8 or does not parse as Rust: such a file is read by nothing else either.
 pub fn code_tokens(source: &[u8]) -> Vec<CodeToken> {
+    let Ok(text) = std::str::from_utf8(source) else { return vec![] };
     let Some(tree) = parse_whole(source) else { return vec![] };
-    // parse_whole reads only UTF-8.
-    let Ok(source) = std::str::from_utf8(source) else { return vec![] };
-    parse_tree::code_tokens(tree.root_node(), source, &Rust)
+    parse_tree::code_tokens(tree.root_node(), text, &Rust(Text::of_file(source)))
 }
 
-/// Rust's kinds, as [`parse_tree::code_tokens`] reads them.
-struct Rust;
+/// Rust's kinds, as [`parse_tree::code_tokens`] reads them, in the file whose text it holds: whether a node is test
+/// code turns on its attributes' text.
+struct Rust<'t>(Text<'t>);
 
-impl Language for Rust {
+impl TokenKinds for Rust<'_> {
     fn left_out(&self, node: Node) -> bool {
         matches!(node.kind(), "use_declaration" | "extern_crate_declaration")
     }
@@ -39,12 +39,11 @@ impl Language for Rust {
     }
 
     /// None of them where `node` is test code as a whole, else all but the items marked as test code.
-    fn tokens_in<'n>(&self, node: Node<'n>, source: &str) -> Vec<Node<'n>> {
-        let text = Text::of_file(source.as_bytes());
-        if test_only(node, text) {
+    fn tokens_in<'n>(&self, node: Node<'n>) -> Vec<Node<'n>> {
+        if test_only(node, self.0) {
             return vec![];
         }
-        outside_tests(node, text)
+        outside_tests(node, self.0)
     }
 }
 

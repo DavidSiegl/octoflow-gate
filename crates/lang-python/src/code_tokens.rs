@@ -1,7 +1,7 @@
 //! A Python file's code as the duplicated-blocks check compares it: its tokens, normalised, imports left out.
 
 use model::CodeToken;
-use parse_tree::Language;
+use parse_tree::TokenKinds;
 use tree_sitter::Node;
 
 /// The tokens of the Python source `source`'s code, in the order they are written, each a [`CodeToken`]: a literal
@@ -21,7 +21,7 @@ pub fn code_tokens(source: &[u8]) -> Vec<CodeToken> {
 /// Python's kinds, as [`parse_tree::code_tokens`] reads them.
 struct Python;
 
-impl Language for Python {
+impl TokenKinds for Python {
     fn left_out(&self, node: Node) -> bool {
         matches!(node.kind(), "import_statement" | "import_from_statement" | "future_import_statement")
     }

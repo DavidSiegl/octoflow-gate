@@ -1,7 +1,7 @@
 //! A Go file's code as the duplicated-blocks check compares it: its tokens, normalised, imports left out.
 
 use model::CodeToken;
-use parse_tree::Language;
+use parse_tree::TokenKinds;
 use tree_sitter::Node;
 
 use crate::syntax::is_literal;
@@ -22,7 +22,7 @@ pub fn code_tokens(source: &[u8]) -> Vec<CodeToken> {
 /// Go's kinds, as [`parse_tree::code_tokens`] reads them.
 struct Go;
 
-impl Language for Go {
+impl TokenKinds for Go {
     fn left_out(&self, node: Node) -> bool {
         matches!(node.kind(), "package_clause" | "import_declaration")
     }

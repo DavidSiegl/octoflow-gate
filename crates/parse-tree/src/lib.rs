@@ -1,6 +1,6 @@
 //! What the gate's language front ends (crates/lang-rust, lang-python, lang-go) share in reading a tree-sitter tree:
 //! a node's children and line, the first node that did not parse, a digest of code, and the tokens the
-//! duplicated-blocks check compares. What differs by language stays in its front end, and [`Language`] says it here.
+//! duplicated-blocks check compares. What differs by language stays in its front end, and [`TokenKinds`] says it here.
 
 use model::{token_shape, CodeToken};
 use tree_sitter::Node;
@@ -53,8 +53,8 @@ pub fn digest(code: &str) -> String {
     format!("{:016x}", token_shape(code))
 }
 
-/// What the token walk of [`code_tokens`] needs to know of a language.
-pub trait Language {
+/// What the token walk of [`code_tokens`] needs to know of a language's kinds of node.
+pub trait TokenKinds {
     /// Whether `node`, which is no comment, is left out with all it holds, as an import is.
     fn left_out(&self, node: Node) -> bool;
 
@@ -63,29 +63,27 @@ pub trait Language {
     fn is_literal(&self, node: Node) -> bool;
 
     /// The children of `node`, neither left out nor a literal, whose tokens are its own; by default all of them.
-    /// `source` is the text the tree was parsed from.
-    fn tokens_in<'n>(&self, node: Node<'n>, source: &str) -> Vec<Node<'n>> {
-        let _ = source;
+    fn tokens_in<'n>(&self, node: Node<'n>) -> Vec<Node<'n>> {
         children(node)
     }
 }
 
 /// The tokens of the code under `root`, whose tree was parsed from `source`, in the order they are written, each a
-/// [`CodeToken`]: a literal of `language` stands for its kind, any other name tree-sitter gives a kind of its own (an
+/// [`CodeToken`]: a literal of `kinds` stands for its kind, any other name tree-sitter gives a kind of its own (an
 /// identifier, a type's name) for that kind, and a keyword, an operator or a punctuation mark for itself. Left out are
-/// comments and other extras, and what `language` leaves out.
-pub fn code_tokens(root: Node, source: &str, language: &impl Language) -> Vec<CodeToken> {
+/// comments and other extras, and what `kinds` leaves out.
+pub fn code_tokens(root: Node, source: &str, kinds: &impl TokenKinds) -> Vec<CodeToken> {
     let mut out = vec![];
     // A stack rather than recursion: an expression a few thousand terms long is that deep.
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
-        if node.is_extra() || language.left_out(node) {
+        if node.is_extra() || kinds.left_out(node) {
             continue;
         }
-        let shown = if language.is_literal(node) {
+        let shown = if kinds.is_literal(node) {
             format!("${}", node.kind())
         } else if node.child_count() > 0 {
-            pending.extend(language.tokens_in(node, source).into_iter().rev());
+            pending.extend(kinds.tokens_in(node).into_iter().rev());
             continue;
         } else if node.is_named() {
             format!("${}", node.kind())

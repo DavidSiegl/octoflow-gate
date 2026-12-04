@@ -1,8 +1,10 @@
 //! A Go file's code as the duplicated-blocks check compares it: its tokens, normalised, imports left out.
 
-use model::{token_shape, CodeToken};
+use model::CodeToken;
+use parse_tree::TokenKinds;
+use tree_sitter::Node;
 
-use crate::syntax::{children, is_literal, line};
+use crate::syntax::is_literal;
 
 /// The tokens of the Go source `source`'s code, in the order they are written, each a [`CodeToken`]: a literal of a
 /// basic type stands for its kind (an interpreted or raw string, a rune, an integer, a float, an imaginary number),
@@ -14,25 +16,18 @@ use crate::syntax::{children, is_literal, line};
 /// else either.
 pub fn code_tokens(source: &[u8]) -> Vec<CodeToken> {
     let Ok((tree, text)) = crate::parse(source) else { return vec![] };
-    let mut out = vec![];
-    // A stack rather than recursion, as syntax::tokens walks.
-    let mut pending = vec![tree.root_node()];
-    while let Some(node) = pending.pop() {
-        let kind = node.kind();
-        if node.is_extra() || matches!(kind, "package_clause" | "import_declaration") {
-            continue;
-        }
-        let shown = if is_literal(node) {
-            format!("${kind}")
-        } else if node.child_count() > 0 {
-            pending.extend(children(node).into_iter().rev());
-            continue;
-        } else if node.is_named() {
-            format!("${kind}")
-        } else {
-            text.of(node).to_string()
-        };
-        out.push(CodeToken { shape: token_shape(&shown), line: line(node) });
+    parse_tree::code_tokens(tree.root_node(), text.0, &Go)
+}
+
+/// Go's kinds, as [`parse_tree::code_tokens`] reads them.
+struct Go;
+
+impl TokenKinds for Go {
+    fn left_out(&self, node: Node) -> bool {
+        matches!(node.kind(), "package_clause" | "import_declaration")
     }
-    out
+
+    fn is_literal(&self, node: Node) -> bool {
+        is_literal(node)
+    }
 }

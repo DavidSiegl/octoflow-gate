@@ -30,6 +30,7 @@ use crate::junit::Case;
 use crate::test_commands::test_results;
 use crate::text::{self, series};
 use crate::timings::{Laps, Step, Timings};
+use crate::untested_edit::untested_edit;
 use crate::{git, Unjudged};
 
 /// What the command line names for the judgement beside the base; each left empty means the tree's own, or none.
@@ -165,11 +166,11 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, cognitive-complexity,
 /// dependency-cycles, duplicated-blocks, doc-references, never-ran and slow-tests, both judging by `cases`, the cases
 /// of the JUnit reports read, and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the
-/// last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, and
-/// vague-names. Appends to `conditions` a failed condition for each check with findings of severity "error", in that
-/// order, to `issues` those findings, and to `steps` the time of each check that ran; returns the others, to weigh.
-/// Errs as [`dependency_cycles`], [`duplicated_blocks`] and [`doc_references`] do, having appended nothing to
-/// `conditions` and `issues`.
+/// last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says,
+/// vague-names and untested-edit. Appends to `conditions` a failed condition for each check with findings of severity
+/// "error", in that order, to `issues` those findings, and to `steps` the time of each check that ran; returns the
+/// others, to weigh. Errs as [`dependency_cycles`], [`duplicated_blocks`] and [`doc_references`] do, having appended
+/// nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -203,6 +204,7 @@ fn judge_checks(
     let (at_base, spent) = passes_at_base(sources, base_run_budget);
     ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
     ran("vague-names", vague_names(sources), None);
+    ran("untested-edit", untested_edit(sources), None);
     let mut to_weigh = vec![];
     for found in found {
         let (errors, weighed): (Vec<Finding>, Vec<Finding>) = found.into_iter().partition(|f| f.severity == "error");

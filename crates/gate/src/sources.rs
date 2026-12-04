@@ -370,7 +370,7 @@ impl<'a> GoChange<'a> {
 }
 
 /// Whether `path`, from the tree's top, lies in a `testdata` directory, where Go keeps a test's inputs.
-fn in_testdata(path: &[u8]) -> bool {
+pub(crate) fn in_testdata(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').any(|part| part == b"testdata")
 }
 

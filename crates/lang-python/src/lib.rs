@@ -23,7 +23,7 @@ pub use code_tokens::code_tokens;
 pub use imports::imports;
 pub use units::{header_ends_outside, units, Statement, Unit};
 
-use syntax::{children, decorated, digest, end_line, fields, line, line_of, named, Text};
+use syntax::{children, declaration_digest, decorated, digest, end_line, fields, line, line_of, named, Text};
 
 /// The Python source `source`, the file at `path` from the tree's top level, as the model has it. `among_tests` says
 /// whether the project places the file among its tests (gate.toml's `test-files.python`), which makes the whole of
@@ -51,8 +51,15 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
     let decoded = decode::decode(source)?;
     let tree = parse(&decoded)?;
     let (root, text) = (tree.root_node(), Text(&decoded));
-    let mut file =
-        SourceFile { functions: functions(root, text), bindings: bindings(root, text), ..SourceFile::default() };
+    let mut file = SourceFile {
+        functions: functions(root, text),
+        bindings: bindings(root, text),
+        // tree-sitter-python keeps the text between a string's escapes in no node, so a string is one token.
+        code_lines: parse_tree::code_lines(root, |n| n.kind() == "comment" || docstring(n, text), |n| {
+            n.kind() == "string"
+        }),
+        ..SourceFile::default()
+    };
     if among_tests {
         let spellings = testing::module_spellings(root, path, text);
         (file.tests, file.test_groups) = testing::tests(root, &spellings, text);
@@ -62,6 +69,29 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
         file.constants = testing::constants(root, text);
     }
     Ok(file)
+}
+
+/// Whether `node` is a docstring: an expression statement of a string alone that opens a module's, a class's or a
+/// function's body, comments aside, with no `f` or `b` prefix, which Python takes for no docstring.
+fn docstring(node: Node, text: Text) -> bool {
+    // A string's own first token is its prefix and its opening quotes, as `rb"""`.
+    let plain = |s: Node| s.child(0).is_some_and(|start| !text.of(start).contains(['f', 'F', 'b', 'B']));
+    let string = node.kind() == "expression_statement"
+        && node.named_child_count() == 1
+        && node.named_child(0).is_some_and(|c| match c.kind() {
+            "string" => plain(c),
+            "concatenated_string" => syntax::named(c).into_iter().all(plain),
+            _ => false,
+        });
+    let Some(body) = node.parent().filter(|_| string) else { return false };
+    let documented = match body.kind() {
+        "module" => true,
+        "block" => body.parent().is_some_and(|d| matches!(d.kind(), "function_definition" | "class_definition")),
+        _ => false,
+    };
+    let mut cursor = body.walk();
+    let first = body.named_children(&mut cursor).find(|c| c.kind() != "comment");
+    documented && first == Some(node)
 }
 
 /// How much of a file's first line [`is_python`] reads, in bytes: enough for any `#!` line.
@@ -196,6 +226,7 @@ fn functions(root: Node, text: Text) -> Vec<Function> {
                 line: line(f.definition),
                 lines: Lines { first: line(decorated(f.definition)), last: end_line(f.definition) },
                 body: body.first().map(|body| digest(*body, text)).unwrap_or_default(),
+                declaration: declaration_digest(f.definition, text),
                 exempt: false,
                 calls: calls.into_iter().collect(),
                 flow: flow::flow(body, None, text),

@@ -34,8 +34,8 @@ const HELP: &str = "
 Judges the change the git working tree around the current directory makes since --base: by ruff, mypy, pymarkdown,
 shellcheck, actionlint, clippy, golangci-lint, gitleaks and the formatters rustfmt, ruff format and gofmt over the files
 the repository tracks, the checks test-integrity, cognitive-complexity, vague-names, duplicated-blocks, never-ran,
-slow-tests, surviving-mutants and passes-at-base over Python, Rust and Go, flaky-tests over Python and Go,
-dependency-cycles over Python and Rust, doc-references over Markdown, gate.toml's [[test]] commands, the tests and
+slow-tests, surviving-mutants, passes-at-base and untested-edit over Python, Rust and Go, flaky-tests over Python and
+Go, dependency-cycles over Python and Rust, doc-references over Markdown, gate.toml's [[test]] commands, the tests and
 coverage they report, files committed under mutmut's mutants/, stray line ends, suppressions added and edited build
 configuration. It writes the quality file: GATE: OK or GATE: ERROR on its first line, then the failed conditions, the
 findings on lines added since --base, failing tests, coverage of new code, suppressions added and edited build

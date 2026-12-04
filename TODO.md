@@ -70,6 +70,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `changed_files`, so nextest's `calc.adds` counts as pytest's again and its test is `unreported`". Both hold at
   170b4f6 too. Closes by reading `python_files` from the project's pytest configuration, or by telling the runners'
   reports apart by the `[[test]]` command that wrote them.
+- **untested-edit takes a move of anything but a whole function for an edit of code.** A class, struct, type or
+  constant moved unchanged, and the `package` clause of a new Go file a function moves into, are lines of code the
+  change adds, so splitting a file gives the finding (`moved` in `crates/gate/src/untested_edit.rs`). As cross-review
+  57 put it (R2-2, 2026-12-03): "a Go move into a new file, the usual way of splitting a file, is always found". The
+  finding is only weighed. Closes by pairing every top-level item added whole with one removed whole, by a digest of
+  its code as model::Function::declaration pairs functions, and by leaving out a `package` clause or import that only
+  goes with code moved.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of

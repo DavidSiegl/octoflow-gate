@@ -44,6 +44,7 @@ mod test_commands;
 mod text;
 mod timings;
 mod tool;
+mod untested_edit;
 mod xml;
 
 pub use change::Change;
@@ -59,6 +60,7 @@ pub use report::{Finding, QualityReport, Verdict, GATE_VERSION, QUALITY_FINDINGS
 pub use settings::{Settings, RULES_FILE};
 pub use sources::Sources;
 pub use text::{one_line, py_strip, series, shown_path};
+pub use untested_edit::untested_edit;
 
 /// A failure that stops the gate judging a change, so that it writes neither report and exits 2; the message, a
 /// sentence fragment, is shown to whoever ran it.

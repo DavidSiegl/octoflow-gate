@@ -190,6 +190,7 @@ committed by accident. Deleting such files is no fault.
 | `surviving-mutants` | no | changes to the functions the change edits that no test notices |
 | `passes-at-base` | no | tests the change adds or edits that pass without the rest of the change |
 | `vague-names` | no | names the change binds that fit anything, such as `data` or `raw_info` |
+| `untested-edit` | no | a change that edits code and adds or edits no test |
 
 **Test integrity** compares each test file the change touches, outside `mutants/` as above, with its base, so a
 change cannot weaken its tests unseen. Each of these is a finding:
@@ -950,6 +951,25 @@ function, method, type or interface method, or an import's own name. Which inter
 whether its name was the author's choice, cannot be told from its file, so every method's name is read, as an
 override without `@override` is in Python: `func (v Version) Value() (driver.Value, error)` is a finding to weigh.
 
+**Untested edit** is one finding to weigh, `untested-edit`, for a change that adds or removes a line of code and adds
+or edits no line of a test, whatever its size: coverage is judged only from 20 new lines up, and a test the change did
+not touch may run a line it changed without checking what the line does. A line of code is one of a Python, Rust or Go
+file that is code under test as **Passes at base** counts it, outside its test code, that holds a token other than a
+comment's or, in Python, a docstring's ([reading the source](#reading-the-source)); so a change to comments, docstrings
+or blank lines alone, or a rename alone, edits no code, and deleting a file edits its lines of code. A function the
+change moves edits none either: one it adds whole that has the name and the rest of the code, decorators or attributes,
+signature and body, layout and comments aside, of one it removes whole from a file of the same language, so that one
+whose parameters, result type or decorators change as it moves counts as edited. Any other code moved, as a class, a
+struct or a constant, counts as edited, and so does the `package` clause of a new Go file a function moves into. Every
+line of a file of code that cannot be read counts. A line of a test is one of a file's test code that holds code, in
+the working tree, as **Rust tests** and **Go tests** under test integrity and gate.toml's test files say, a Rust
+`#[cfg(test)]` module's included, but for a test moved as above; a test the change only removes, or whose comments
+alone it edits, is no test added or edited. A doctest, in a Rust doc comment or a Python docstring, is neither code nor
+a test. A file the change adds or edits that no front end reads, as a fixture's data, counts as a test touched when
+`test-files.support` or `test-files.golden` names it or it lies in a `testdata` directory, as a fixture is part of what
+a test checks. The finding is on the first line of code the change adds, Python's files first, then Rust's, then Go's,
+or, where it adds none, on the first file it removes code from.
+
 The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
 
 - a finding on a line the change adds, or a finding of a failing check that it does not weigh;
@@ -1181,15 +1201,19 @@ be misread.
   `struct`, `enum`, `union`, `trait`, type alias or associated type, a `const`, a `static`, and the new name of a
   `use ... as name`. A pattern binds each identifier in it that does not start with an uppercase letter: a parser
   cannot tell `None` or a `const` from a new name, and Rust names those in CamelCase or capitals, its bindings in
-  snake case. `_` binds nothing. Bindings inside a macro's tokens are read only where the assertions are.
+  snake case. `_` binds nothing. Bindings inside a macro's tokens are read only where the assertions are;
+- the lines that hold code: each line a token spans, a multi-line string's every line, but for comments, doc comments
+  included.
 
 **What is read of a Go file** is what each check's text above names: its functions and methods with a body, with the
 flow of each and the calls in it; in a `_test.go` file, its tests and subtests, their assertions, its skips, its
-`//go:build` lines and the errors it throws away; and every name it binds.
+`//go:build` lines and the errors it throws away; every name it binds; and the lines that hold code, as Rust's are.
 
 **What is read of a Python file** is what each check's text above names: its functions, each `def` that no other
 `def` holds, named by its classes as `C.D.f`, with the flow of its body; in a test file, its tests, their assertions,
-the names that skip a test, the `except`s that swallow an error and the module's constants; and every name it binds.
+the names that skip a test, the `except`s that swallow an error and the module's constants; every name it binds; and
+the lines that hold code, as Rust's are, a docstring's left out with the comments: a string alone, without an `f` or
+`b` prefix, that opens a module's, a class's or a function's body.
 
 ### The gate's settings
 

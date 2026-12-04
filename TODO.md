@@ -15,6 +15,21 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `a_server_a_test_leaves_holding_the_output_does_not_hold_up_the_reruns` (`crates/gate/tests/flaky_tests.rs`) failed
   the same way, two gate runs sharing the host (64 s and 71 s; 41 s and 49 s alone). Closes with bounds the tests cannot
   use up on a loaded host, or stub tools in place of the real ones.
+- **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
+  `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
+  which removes every `ScratchDirectory` the process holds, so the directories of
+  `git::tests::untracked_files_are_judged_and_diffed_as_added_but_for_ignored_ones_and_a_repository_of_their_own` and
+  `git::tests::an_untracked_file_outside_a_sparse_checkout_s_cone_is_diffed_as_added`, running beside it, vanish
+  (seen 2026-12-02). cargo-nextest, which `gate.toml` and Jenkins run, gives each test a process of its own, so neither
+  sees it. Closes with the git tests taking the tests' `scratch::ScratchDir`, which the sweep leaves alone, or the
+  sweep's test running in a child process.
+- **The copies the gate's checks run in are full copies when the temporary directory is on another filesystem.** As
+  cross-review 53 put it (R1-7, 2026-12-02): "`hard_link` fails across filesystems (EXDEV), and the fallback `fs::copy`
+  then duplicates the whole judged tree … A repo with large tracked assets can fill it, and the ENOSPC becomes 'could
+  not copy … to scan it'". gitleaks' copy (`crates/gate/src/gitleaks.rs`) falls back to a copy there; the copies of
+  the working tree and the base (`crates/gate/src/copies.rs`) always copy byte by byte, wherever they are. Both make
+  them under `std::env::temp_dir()`, and `scripts/gate` and Jenkins put TMPDIR in the workspace. Closes with one place
+  for them on the tree's filesystem, as under the git directory, taken by all of them together.
 - **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the
   gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
   `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly
@@ -79,7 +94,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   (`crates/gate/src/passes_at_base/rust.rs`) gives each run a target directory in its scratch directory, outside the
   copy, so every gate run compiles the base's dependencies before it runs a test, within `--base-run-budget`; on a
   package of many crates that may use the whole budget, which is a `budget-reached` finding. Not measured on Jenkins
-  yet: quality.json's `timings` (0.19.0) gives the check's seconds and its Rust run's on each build of a Rust change.
+  yet: quality.json's `timings` (0.21.0) gives the check's seconds and its Rust run's on each build of a Rust change.
   Decided against for now: the working tree's own `target/`, where the base's build would overwrite the binaries Cargo
   copies up to `target/debug`. Closes, if the budget runs out on real changes, with a target directory that lasts
   between gate runs outside every workspace, as the lock file of octoflow-ai's `ci/cargo-lock.sh` does. Moved from
@@ -89,7 +104,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   is left of the `--mutation-budget` among the languages still to run, however many functions each language has; and
   cargo-mutants builds into a new target directory outside the check's copy of the working tree on every run, so it
   compiles the workspace and its dependencies before its baseline. Not measured on Jenkins yet: quality.json's
-  `timings` (0.19.0) gives each language's seconds and whether the budget was reached, on each build. Found by ticket 06
+  `timings` (0.21.0) gives each language's seconds and whether the budget was reached, on each build. Found by ticket 06
   (2026-10-30). Closes, if the run metrics show any language starved, with the budget split by each language's changed
   functions, and a target directory that lasts between gate runs (the same as passes-at-base's above). Moved from
   octoflow-ai on 2026-11-05.

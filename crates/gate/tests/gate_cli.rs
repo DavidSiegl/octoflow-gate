@@ -163,7 +163,7 @@ fn quality_json_times_each_step_the_gate_ran() {
         "passes-at-base",
         "vague-names",
     ];
-    let tools = ["test unit", "linter ruff", "linter mypy"].map(String::from);
+    let tools = ["test unit", "linter ruff", "linter mypy", "linter gitleaks"].map(String::from);
     let expected: Vec<String> = tools.into_iter().chain(checks.map(|c| format!("check {c}"))).collect();
     assert_eq!(ran, expected);
     assert_eq!(steps[0].get("findings"), None, "{}", steps[0]);

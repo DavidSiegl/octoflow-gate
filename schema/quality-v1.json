@@ -110,7 +110,7 @@
       }
     },
     "timings": {
-      "description": "How long the gate took to judge the change, and each step of it, in seconds to the millisecond: numbers for a program that measures the gate, which differ on every run and which the quality file does not show. Absent from a report of a gate before 0.19.0.",
+      "description": "How long the gate took to judge the change, and each step of it, in seconds to the millisecond: numbers for a program that measures the gate, which differ on every run and which the quality file does not show. Absent from a report of a gate before 0.21.0.",
       "type": "object",
       "required": ["seconds", "steps"],
       "properties": {

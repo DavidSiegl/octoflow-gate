@@ -31,6 +31,15 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   mode does not: `stat` needs no read permission on it, and a directory without search permission above it hides the
   judged `.rs` file as well (round 5). Closes with them telling not-found from other errors and making the others a
   failed condition, as an unreadable file is elsewhere.
+- **doc-references sees only Markdown links and code spans that hold one path.** Left out by gate-additions/09
+  as noisier (`crates/gate/src/doc_references.rs`): `path:line` references, whose line can move without the file going;
+  backticked function names; paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`
+  to headings the change renamed. Closes, each, by a rule that tells a reference from a word without flooding a tree
+  like this one's, where TODO.md alone cites hundreds of `path:line`s.
+- **This repo's release notes are judged by doc-references.** `docs/releases/*.md` name the files of their release,
+  so the first change that renames one fails on a note it should leave alone. gate.toml cannot exempt them while
+  `ci/gate.pin` names a release before 0.23.0, which would refuse the `doc-references` key. Closes by adding
+  `[doc-references] exempt = ["docs/releases/**"]` to gate.toml with or after the pin's raise to 0.23.0.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of

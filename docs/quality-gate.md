@@ -183,6 +183,7 @@ committed by accident. Deleting such files is no fault.
 | `cognitive-complexity` | yes | functions the change edits or adds that it takes over a cognitive complexity of 15 |
 | `dependency-cycles` | yes | imports the change adds that close a cycle of imports between the project's Python or Rust modules |
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
+| `doc-references` | yes | links and backticked paths in the tree's Markdown files that named a file of the tree at the base and lead nowhere now |
 | `never-ran` | yes, but for skipped tests and unreadable manifests | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
 | `flaky-tests` | no | tests the change adds or edits that pass in one order and fail in another |
 | `surviving-mutants` | no | changes to the functions the change edits that no test notices |
@@ -532,6 +533,21 @@ tokens that the judged files hold more than 32 times is a pattern, a table or a 
 files the settings exempt, by default the tests, fixtures and `testdata`, are neither judged nor matched: tests of one
 shape repeat each other by design. Nothing is read at the base: a block the change moves leaves no copy behind. No
 comment suppresses a finding; it is one to weigh.
+
+**Doc references** finds the references of the tree's Markdown files to its own files that the change broke: a rename
+or a deletion leaves a doc pointing nowhere, and the change that made it is the one to fix the doc. It reads every
+judged `.md` file of the working tree (`crates/gate/src/doc_references.rs`), whether the change touched it or not, but
+for those the settings exempt, by default the changelogs, whose entries name the files of their day. A reference is the
+destination of a link or an image that is no URL, `#anchor` and `?query` dropped, from the file's own directory, or
+from the tree's top when it opens with `/`; or an inline code span that holds one path, with no space or `:`, from the
+tree's top or from the file's directory. A one-word span such as `` `main` `` is a path too, which only a file or
+directory of that name at the base makes a reference. Code blocks are no references, nor is a `path:line` span. A
+reference is broken when it named a file or directory git tracked at the base, read from where the base held the
+Markdown file, and names none of the files the gate judges, but for those the change deleted or renamed, nor a
+directory holding one. Each is a finding at its line, an inline link's at the line of its destination, which fails
+the gate, naming the path it led to and, when git saw a rename of it, or of a file under it, where it went, or that the
+change moved the Markdown file away from it. A reference that never resolved, as one to a file still to be written, is
+no finding.
 
 **Never ran** reads every case of the JUnit reports the gate read, those of gate.toml's `[[test]]` commands or of
 `--tests`, and judges the tests the change adds or edits by them, picked as flaky-tests and passes-at-base pick them
@@ -1180,6 +1196,7 @@ trailing `/**` for all below.
 | `dependency-cycles.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py` | files that take part in no dependency cycle, their imports and the imports of them both left out |
 | `duplicated-blocks.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/*_test.go`, `**/testdata/**`, `**/fixtures/**` | files duplicated-blocks neither judges nor matches a block against |
 | `duplicated-blocks.min-tokens` | 50 | the fewest tokens a block duplicated-blocks reports may hold, a whole number, at least 1 |
+| `doc-references.exempt` | `**/CHANGELOG.md`, `**/CHANGES.md`, `**/HISTORY.md` | Markdown files doc-references does not read |
 | `build-config` | none | a table of file to note, a sentence the quality file gives after "The change edits `file`." |
 | `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy`, `golangci-lint`, `gitleaks`, `rustfmt`, `ruff-format` or `gofmt`; `[]` runs it on none. gofmt still leaves out the files the go tool does (above), whatever its globs say. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |

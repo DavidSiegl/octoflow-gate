@@ -3,8 +3,9 @@
 #
 #   ci/image.sh build TARBALL     build the image, which runs its smoke check (ci/image/smoke.sh) on the way, and
 #                                 push nothing; exit 0 when both pass
-#   ci/image.sh publish TARBALL   see that ghcr.io/davidsiegl/octoflow-gate:v<version> holds HEAD's image, pushing it
-#                                 when the tag does not exist yet, and print that image's reference by digest,
+#   ci/image.sh publish TARBALL   see that ghcr.io/davidsiegl/octoflow-gate:v<version> holds HEAD's image, pushing it,
+#                                 built afresh with its smoke check, when the tag does not exist yet, and print
+#                                 that image's reference by digest,
 #                                 ghcr.io/davidsiegl/octoflow-gate:v<version>@sha256:<digest>
 #
 # <version> is the tarball's, from its name, octoflow-gate-<version>.tar.gz. The image is HEAD's: built from HEAD's
@@ -28,16 +29,20 @@ usage() { echo "usage: image.sh build|publish TARBALL" >&2; exit 2; }
 command=$1 tarball=$2
 case $command in build | publish) ;; *) usage ;; esac
 [ -f "$tarball" ] || { echo "image.sh: no tarball $tarball" >&2; exit 1; }
+tarball=$(realpath "$tarball")
 
 repository=davidsiegl/octoflow-gate
-version=${tarball##*/octoflow-gate-}
+version=${tarball##*/}
+version=${version#octoflow-gate-}
 version=${version%.tar.gz}
 tag=ghcr.io/$repository:v$version
 
 cd "$(git rev-parse --show-toplevel)"
 revision=$(git rev-parse HEAD)
+# The build context, which BuildKit receives whole, and publish's registry files, the login among them, apart from it.
 context=$(mktemp -d)
-trap 'rm -rf "$context"' EXIT
+registry=$(mktemp -d)
+trap 'rm -rf "$context" "$registry"' EXIT
 git archive HEAD ci/image ci/install-tools.sh | tar -x -C "$context"
 mv "$context/ci/image/"* "$context/ci/install-tools.sh" "$context/"
 rm -r "$context/ci"
@@ -59,25 +64,25 @@ fi
 : "${REGISTRY_USER:?publish needs REGISTRY_USER}" "${REGISTRY_TOKEN:?publish needs REGISTRY_TOKEN}"
 
 # The revision label of the image the tag names, or nothing when the tag does not exist; fails on any other answer
-# from the registry. The digest it names goes to $context/digest.
+# from the registry. The digest it names goes to $registry/digest.
 pushed_revision() {
     local token
     token=$(curl -fsS -u "$REGISTRY_USER:$REGISTRY_TOKEN" \
             "https://ghcr.io/token?scope=repository:$repository:pull" |
         python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
     local status
-    status=$(curl -sS -o "$context/manifest" -D "$context/headers" -w '%{http_code}' \
+    status=$(curl -sS -o "$registry/manifest" -D "$registry/headers" -w '%{http_code}' \
         -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
         "https://ghcr.io/v2/$repository/manifests/v$version")
     case $status in
     404) return 0 ;;
     200) ;;
-    *) echo "image.sh: ghcr.io answered $status for $tag: $(cat "$context/manifest")" >&2; return 1 ;;
+    *) echo "image.sh: ghcr.io answered $status for $tag: $(cat "$registry/manifest")" >&2; return 1 ;;
     esac
-    tr -d '\r' <"$context/headers" | awk 'tolower($1) == "docker-content-digest:" { print $2 }' >"$context/digest"
+    tr -d '\r' <"$registry/headers" | awk 'tolower($1) == "docker-content-digest:" { print $2 }' >"$registry/digest"
     local config
     config=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["config"]["digest"])' \
-        "$context/manifest")
+        "$registry/manifest")
     curl -fsSL -H "Authorization: Bearer $token" "https://ghcr.io/v2/$repository/blobs/$config" |
         python3 -c 'import json, sys
 print(json.load(sys.stdin)["config"].get("Labels", {}).get("org.opencontainers.image.revision", "(none)"))'
@@ -86,16 +91,19 @@ print(json.load(sys.stdin)["config"].get("Labels", {}).get("org.opencontainers.i
 pushed=$(pushed_revision)
 if [ -z "$pushed" ]; then
     # The login goes to a configuration of this run's own, which buildctl reads the way docker does.
-    export DOCKER_CONFIG=$context/docker
+    export DOCKER_CONFIG=$registry/docker
     mkdir -m 700 "$DOCKER_CONFIG"
     printf '{"auths": {"ghcr.io": {"auth": "%s"}}}\n' \
         "$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_TOKEN" | base64 -w0)" >"$DOCKER_CONFIG/config.json"
-    buildctl_build --output "type=image,name=$tag,push=true,oci-mediatypes=true" --metadata-file "$context/metadata.json" >&2
+    # From nothing the daemon has cached: every build on the agent can write that cache, and what it holds would
+    # otherwise go out as the release's image (Homelab's README, "The image builder").
+    buildctl_build --no-cache --output "type=image,name=$tag,push=true,oci-mediatypes=true" \
+        --metadata-file "$registry/metadata.json" >&2
     python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' \
-        "$context/metadata.json" >"$context/digest"
+        "$registry/metadata.json" >"$registry/digest"
 elif [ "$pushed" != "$revision" ]; then
     echo "image.sh: $tag already holds the image of $pushed, not of HEAD ($revision): delete that package version" \
          "on GitHub, or raise the version" >&2
     exit 1
 fi
-echo "$tag@$(cat "$context/digest")"
+echo "$tag@$(cat "$registry/digest")"

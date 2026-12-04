@@ -3,11 +3,13 @@
 #
 #   smoke.sh VERSION PASSED
 #
-# Passes when `gate --version` names VERSION and the gate judges a fixture project as a project runs it in the image,
-# under `uv run`, which puts the project's mypy on PATH: a change of Python, a shell script, Markdown, a GitHub
-# workflow, a Rust crate and a Go module, each clean, must come out GATE: OK. Any linter or test tool the image lacks
-# would be a failed condition naming it, and so fail the check. Then it writes PASSED, an empty file; otherwise it
-# exits non-zero, saying what does not hold on standard error, with the quality file when the gate wrote one.
+# Passes when `gate --version` names VERSION, the test and mutation tools the gate runs are on PATH, and the gate judges
+# a fixture project as a project runs it in the image, under `uv run`, which puts the project's mypy on PATH: a change
+# of Python, a shell script, Markdown, a GitHub workflow, a Rust crate and a Go module, each clean, must come out
+# GATE: OK. A linter the image lacks is a failed condition naming it, and so fails the check; a missing test or
+# mutation tool would only be a warning, and the fixture's one test command runs none of them, hence the PATH check.
+# Then it writes PASSED, an empty file; otherwise it exits non-zero, saying what does not hold on standard error, with
+# the quality file when the gate wrote one.
 set -euo pipefail
 
 [ $# -eq 2 ] || { echo "usage: smoke.sh VERSION PASSED" >&2; exit 2; }
@@ -15,6 +17,10 @@ version=$1 passed=$2
 
 said=$(gate --version)
 [ "$said" = "gate $version" ] || { echo "smoke.sh: gate --version said '$said', not 'gate $version'" >&2; exit 1; }
+for tool in cargo-nextest cargo-llvm-cov cargo-mutants gotestsum gremlins; do
+    command -v "$tool" >/dev/null || { echo "smoke.sh: $tool is not on PATH" >&2; exit 1; }
+done
+rustup component list --installed | grep -q '^llvm-tools' || { echo "smoke.sh: rustup has no llvm-tools" >&2; exit 1; }
 
 project=$(mktemp -d)
 cd "$project"
@@ -43,6 +49,8 @@ dev = ["mypy==2.4.0"]
 
 [tool.uv]
 package = false
+# mypy and its dependencies as PyPI had them then, whose files it never changes: the fixture keeps no uv.lock.
+exclude-newer = "2026-12-01T00:00:00Z"
 
 [tool.mypy]
 files = ["app.py"]

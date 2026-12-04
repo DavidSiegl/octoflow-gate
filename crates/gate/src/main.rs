@@ -159,10 +159,10 @@ fn unjudged(message: &str) -> ExitCode {
 
 /// The command line `argv`, without the program's name: each option as `--name value` or `--name=value`, a
 /// single-valued one given twice taking the last; `--help` or `-h`, or `--version`, as an option asks for help or the
-/// version, whatever else is there, the first of them winning. Errs, with the message for after "error: ", on an
-/// unknown or incomplete option, a missing --base, a budget that is not a whole number of seconds of at least 1,
-/// --config naming a pyproject.toml, which up to 0.6.0 it took for the rules, or --json naming the file --out writes.
-/// It takes no abbreviation of an option's name.
+/// version, the first of them winning over unknown options and those after it, unless an option before it failed or
+/// took it for its value. Errs, with the message for after "error: ", on an unknown or incomplete option, a missing
+/// --base, a budget that is not a whole number of seconds of at least 1, --config naming a pyproject.toml, which up to
+/// 0.6.0 it took for the rules, or --json naming the file --out writes. It takes no abbreviation of an option's name.
 fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String> {
     let mut argv = argv.into_iter();
     let mut base = None;

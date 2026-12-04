@@ -136,7 +136,7 @@ its tests need is the project's to add. Either mount the project's checkout and 
 
 ```bash
 image=ghcr.io/davidsiegl/octoflow-gate:v<version>@sha256:<digest>
-docker run --rm -v "$PWD:/src" "$image" uv run gate --base origin/main --out quality.md
+docker run --rm -v "$PWD:/src" -e UV_PROJECT_ENVIRONMENT=/tmp/venv "$image" uv run gate --base origin/main --out quality.md
 ```
 
 or extend the image with what the project needs, and run that the same way:
@@ -150,7 +150,8 @@ The container's working directory is `/src`, so a checkout mounted there is the 
 commit: a shallow clone, as CI checks out by default, needs that commit fetched first. `--config`, `--out` and
 `--json` name paths inside the container, so keep them under `/src`; the files the gate writes there belong to the
 container's user, root unless `docker run --user` names another, which then needs a writable `HOME` and
-`CARGO_HOME` (`-e HOME=/tmp -e CARGO_HOME=/tmp/cargo`).
+`CARGO_HOME` (`-e HOME=/tmp -e CARGO_HOME=/tmp/cargo`). `UV_PROJECT_ENVIRONMENT` keeps the container's Python
+environment out of the checkout, whose own `.venv` uv would otherwise replace with one for the container's Python.
 
 ## Settings: `gate.toml`
 

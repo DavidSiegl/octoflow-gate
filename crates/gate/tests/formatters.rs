@@ -199,3 +199,15 @@ fn an_added_line_rustfmt_cannot_format_fails_the_gate() {
     let repo = changed("w.rs", "", RUSTFMT_CANNOT);
     fails_on(&repo, "`w.rs:2` error rustfmt: cannot format line 2: left behind trailing whitespace");
 }
+
+#[test]
+fn a_file_whose_name_holds_a_line_break_is_a_failed_condition() {
+    // rustfmt would print its `-->` line for the second file as ` --> <root>/a.rs:1:1:1`, which reads as line 1 of
+    // the first, an older line, so that what it cannot format would only be counted (review 64, S2).
+    let forged = "a.rs:1:1:1\n.rs";
+    let repo = Repo::with(&[("a.rs", b"fn a() {}\n"), (forged, b"")]);
+    repo.put(forged, RUSTFMT_CANNOT.as_bytes());
+    let (exit_code, out) = gate(&repo);
+    assert_eq!(exit_code, 1, "{out}");
+    assert!(out.contains("- `rustfmt` cannot be given `a.rs:1:1:1\\x0a.rs`: its name holds a line break"), "{out}");
+}

@@ -48,9 +48,10 @@ struct Hunk {
 /// it as a module. `rules` is the pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its
 /// defaults. A formatter that is missing, does not finish, says it could not read a file, as one that does not parse,
 /// or says it would rewrite something and prints nothing the gate can read, is a failed condition quoting what it
-/// said. So is each of `files` whose name the formatter's output cannot give back as it is, which no formatter is then
-/// given: one that is not UTF-8, which it prints with U+FFFD, or holds a line break, its output being read a line at a
-/// time, or a tab, at which [`unified_hunks`] ends a name; else such a name could read as another file's location.
+/// said. So is each of `files` whose name a formatter's output may not give back as it is, which no formatter is then
+/// given, else such a name could read as another file's location: one that holds a line break, the output being read
+/// a line at a time, or a tab, at which [`unified_hunks`] ends a name, or that is not UTF-8, which ruff's formatter
+/// prints with U+FFFD and rustfmt panics on; gofmt prints that as given, but the one rule holds for all three.
 pub fn run(
     formatter: Formatter,
     name: &str,

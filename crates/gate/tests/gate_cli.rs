@@ -133,8 +133,8 @@ fn the_file_of_a_failing_change_is_golden() {
     assert_golden("gate_error", [file, json], &[(base, "<base>"), (head, "<head>")]);
 }
 
-/// quality.json times each step the gate ran: here gate.toml's one `[[test]]` command, ruff and mypy of the linters,
-/// for f.py, and every check, never-ran too as the command writes a JUnit report, the budgeted ones with the budget
+/// quality.json times each step the gate ran: here gate.toml's one `[[test]]` command, ruff and mypy of the linters
+/// for f.py, gitleaks over the change, and every check, never-ran too as the command writes a JUnit report, the budgeted ones with the budget
 /// given, which f.py, untested, leaves unused.
 #[test]
 fn quality_json_times_each_step_the_gate_ran() {

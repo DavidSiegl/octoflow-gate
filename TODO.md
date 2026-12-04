@@ -8,10 +8,10 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
-- **This repo's own tests would be weighed as slow once `ci/gate.pin` names 0.21.0.** Its integration tests often run
+- **This repo's own tests would be weighed as slow once `ci/gate.pin` names 0.23.0.** Its integration tests often run
   10 to 40 seconds each (`crates/gate/tests/`), over slow-tests' default limit of 5, so a change that adds or edits one
   gets a finding to weigh for each. Its `gate.toml` cannot raise `[budgets] changed-test` before the pin does, as the
-  pinned release refuses the key. Closes with the pin raised to 0.21.0 or later and the key set in `gate.toml` in one
+  pinned release refuses the key. Closes with the pin raised to 0.23.0 or later and the key set in `gate.toml` in one
   change.
 - **A changed Rust test can take a namesake's time in slow-tests, and its run in never-ran.** A Rust case is matched
   to a changed test by its package's name and the end of its path, never by its Cargo project or its target

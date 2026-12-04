@@ -40,6 +40,36 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   so the first change that renames one fails on a note it should leave alone. gate.toml cannot exempt them while
   `ci/gate.pin` names a release before 0.23.0, which would refuse the `doc-references` key. Closes by adding
   `[doc-references] exempt = ["docs/releases/**"]` to gate.toml with or after the pin's raise to 0.23.0.
+- **This repo's own tests would be weighed as slow once `ci/gate.pin` names 0.23.0.** Its integration tests often run
+  10 to 40 seconds each (`crates/gate/tests/`), over slow-tests' default limit of 5, so a change that adds or edits one
+  gets a finding to weigh for each. Its `gate.toml` cannot raise `[budgets] changed-test` before the pin does, as the
+  pinned release refuses the key. Closes with the pin raised to 0.23.0 or later and the key set in `gate.toml` in one
+  change.
+- **A changed Rust test can take a namesake's time in slow-tests, and its run in never-ran.** A Rust case is matched
+  to a changed test by its package's name and the end of its path, never by its Cargo project or its target
+  (`rust_cases` in `crates/gate/src/changed_cases.rs`). `TestCases::shared` catches a namesake only when the test's
+  own cases are there too and name another target or path. As cross-review 55 put it (R2-2, 2026-12-03):
+  "`tests/a.rs` and `tests/b.rs` both define `adds`; the change edits a.rs's; the command runs
+  `cargo nextest run --test b` (or a.rs is under `autotests = false` with no `[[test]]`); the only case is
+  `calc::b.adds`, 30 s; slow-tests reports '`adds` ran for 30 seconds' at tests/a.rs." never-ran likewise takes the
+  a.rs test for run. And (R3-1): "two Cargo projects of one tree that are not one workspace may share a
+  `[package] name`. Concrete: `a/Cargo.toml` and `b/Cargo.toml` both `name = \"calc\"`, each with `tests/t.rs`
+  `fn adds`; two `[[test]]` commands each write a report; a's case `calc::t.adds` 0.1 s, b's `calc::t.adds` 30 s; the
+  change edits a's `adds`. Both cases match, `names_two` is false (one name), and slow-tests reports '`adds` ran for
+  30 seconds' at a/tests/t.rs." Closes by matching a case to the test's own project (by the report of the `[[test]]`
+  command run in its directory, or by refusing a package name two projects share), to its target by the binary id
+  (`tests/<stem>.rs` is `<pkg>::<stem>`, a `src/` file the library or its bin target, a `[[test]]` `path` its
+  `name`), and by the test's whole module path in that target equal to the case's path, not ending it: `src/lib.rs`'s
+  `tests::adds` and `src/calc.rs`'s `calc::tests::adds` are of one binary id (R3-3).
+- **Whether a JUnit case is pytest's is guessed from file names, not from pytest's own collection rules.** A case
+  counts as pytest's when it opens with the module path of a `test_*.py` or `*_test.py` file or of a changed test's
+  file (`module_ends` in `crates/gate/src/changed_cases.rs`), and Python tests are judged only when some case is.
+  As cross-review 55 put it (round 5, raised and not recorded, 2026-12-03): "with pytest's `python_files =
+  check_*.py`, a changed `check_*.py` test that never ran is not reported when the reports hold only other, unchanged
+  `check_*.py` files' cases", and "a changed `tests/calc.py` helper holding a `test`-named function enters
+  `changed_files`, so nextest's `calc.adds` counts as pytest's again and its test is `unreported`". Both hold at
+  170b4f6 too. Closes by reading `python_files` from the project's pytest configuration, or by telling the runners'
+  reports apart by the `[[test]]` command that wrote them.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of
@@ -59,7 +89,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
   `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly
   weakening is treated the same way. On a Linux agent where no `[[test]]` command runs `sub/`, a new `TestX` in
-  `calc_linux_test.go` should have run there, yet it gets a `skipped` warning" (`go_findings` and `turned_off` in
+  `calc_linux_test.go` should have run there, yet it gets a `skipped` warning" (`never_ran` and `turned_off` in
   `crates/gate/src/never_ran.rs`). Kept for now because reports `--tests` names can come from another platform, where
   an `unreported` error would fail a test that was never meant to run. Closes by judging the constraint against the
   platform of the gate's own `[[test]]` commands, and keeping the warning for `--tests`.

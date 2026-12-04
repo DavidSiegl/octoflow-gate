@@ -208,8 +208,10 @@ fn mixed_repo(cases: &str) -> Repo {
 
 #[test]
 fn cases_of_another_runner_or_of_a_nested_go_module_do_not_make_a_test_unreported() {
-    // cargo-nextest's case of a library's top-level test, and a case of the Go module in tools/x.y/.
+    // cargo-nextest's case of a library's top-level test, and a case of the Go module in tools/x.y/. A helper under
+    // tests/, which test-files.python names by default but pytest does not collect, shares the library's name.
     let repo = mixed_repo("calc.adds\nexample.com/calc/tools/x.y.TestTool");
+    repo.put("tests/calc.py", b"def helper():\n    return 1\n");
     let report = repo.outside.join("junit.xml");
     let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
     assert_eq!(found, [], "{said}");

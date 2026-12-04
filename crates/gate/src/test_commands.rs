@@ -5,15 +5,11 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::junit::{junit_outcomes, Outcome};
+use crate::junit::{junit_outcomes, Case, Outcome};
 use crate::process;
 use crate::settings::TestCommand;
 use crate::timings::Step;
 use crate::Unjudged;
-
-/// A test case of a JUnit report: (test, outcome, what failed or why it was skipped), as junit::junit_outcomes gives
-/// it.
-pub type Case = (String, Outcome, String);
 
 /// What the gate judges of a tree's tests.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -32,8 +28,7 @@ pub struct TestResults {
 impl TestResults {
     /// (test, what failed) of each failing case of [`TestResults::cases`]; None when no JUnit report was read.
     pub fn failing(&self) -> Option<Vec<(String, String)>> {
-        let failed =
-            |(name, outcome, detail): &Case| (*outcome == Outcome::Failed).then(|| (name.clone(), detail.clone()));
+        let failed = |case: &Case| (case.outcome == Outcome::Failed).then(|| (case.name.clone(), case.detail.clone()));
         self.cases.as_ref().map(|cases| cases.iter().filter_map(failed).collect())
     }
 }
@@ -125,7 +120,7 @@ fn run_test_command(root: &Path, command: &TestCommand) -> Result<Vec<Case>, Str
             format!("left `{report}`, which gate.toml names as its report, unreadable as JUnit")
         })?);
     }
-    if status != 0 && !found.iter().any(|(_, outcome, _)| *outcome == Outcome::Failed) {
+    if status != 0 && !found.iter().any(|case| case.outcome == Outcome::Failed) {
         return Err(format!("exited {status}, but its JUnit reports list no failing test"));
     }
     Ok(found)

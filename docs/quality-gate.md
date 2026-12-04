@@ -185,6 +185,7 @@ committed by accident. Deleting such files is no fault.
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
 | `doc-references` | yes | links and backticked paths in the tree's Markdown files that named a file of the tree at the base and lead nowhere now |
 | `never-ran` | yes, but for skipped tests and unreadable manifests | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
+| `slow-tests` | no | tests the change adds or edits that the JUnit reports show running longer than gate.toml allows, 5 seconds by default |
 | `flaky-tests` | no | tests the change adds or edits that pass in one order and fail in another |
 | `surviving-mutants` | no | changes to the functions the change edits that no test notices |
 | `passes-at-base` | no | tests the change adds or edits that pass without the rest of the change |
@@ -582,9 +583,25 @@ the module path of a `test_*.py` or `*_test.py` file or of a changed test's file
 lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
 `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test
 runs one only with an output comment. Two Python test files that share a name, or two Rust tests of one package that
-share a path in their files, can be taken for each other, which can let a test pass unreported but never fails one
-that ran. A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that
-project's tests unjudged, and is a `not-run` finding to weigh at the manifest.
+share a path in their files, or of two Cargo projects whose packages share a name, can be taken for each other, which
+can let a test pass unreported but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that
+cannot be read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at
+the manifest.
+
+**Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran
+does not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5
+seconds unless it says otherwise: the time, rounded to hundredths of a second, must be over the limit, and the
+finding names it. A slow test slows every run after it, the gate's own among them: flaky-tests reruns it,
+passes-at-base runs it at the base, and mutation testing runs it against each mutant. A test is judged by its longest
+case, not by their sum: a Go test's case already holds the time of its subtests, and each parameter set of a pytest
+test is a test of its own. A case whose report gives no time counts for nothing. A test whose cases may be another's
+is not judged, as the time could be the other's: a Rust test with cases of another target of its package beside its
+own, for a test of the same path in its file there, or of another path its own ends, as `tests::adds` ends
+`calc::tests::adds`; or a Python test whose case names a module that two test files could be, as pytest names
+`a/test_calc.py` and `b/test_calc.py` both `test_calc` when it roots each in its own directory. A Rust test that did
+not run while such a namesake did takes the namesake's time, and so does one of a package whose name another Cargo
+project of the tree gives its own, which the gate takes for one package. A test the change leaves alone is not judged
+however slow; with no report of the base's run, the gate cannot tell a test the change made slower.
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of
 the order is caught. A test counts when the change adds or removes a line of it in a test file outside `mutants/`, as
@@ -1201,6 +1218,7 @@ trailing `/**` for all below.
 | `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy`, `golangci-lint`, `gitleaks`, `rustfmt`, `ruff-format` or `gofmt`; `[]` runs it on none. gofmt still leaves out the files the go tool does (above), whatever its globs say. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |
 | `budgets.base-run` | 120 | seconds, as `--base-run-budget`, which replaces it |
+| `budgets.changed-test` | 5 | seconds a test the change adds or edits may run before slow-tests weighs it, a whole number, at least 1 |
 | `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level). The gate runs them, as [running the tests](#running-the-tests) says |
 
 The linters' rules stay in their own files, as below. A CI that passes `main`'s `gate.toml` with `--config`, with

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::change::{Change, MUTMUT_STATE};
+use crate::changed_cases::changed_cases;
 use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_paths};
 use crate::coverage::new_coverage;
 use crate::diff::ChangedLines;
@@ -23,8 +24,10 @@ use crate::surviving_mutants::Mutmut;
 use crate::report::{Finding, QualityReport};
 use crate::sources::{RustChange, Sources};
 use crate::settings::JudgedBy;
+use crate::slow_tests::slow_tests;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
-use crate::test_commands::{test_results, Case};
+use crate::junit::Case;
+use crate::test_commands::test_results;
 use crate::text::{self, series};
 use crate::timings::{Laps, Step, Timings};
 use crate::{git, Unjudged};
@@ -160,14 +163,13 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 }
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, cognitive-complexity,
-/// Runs the checks beside the linters on `change`, in this order: test-integrity, cognitive-complexity,
-/// dependency-cycles, duplicated-blocks, doc-references, never-ran, by `cases`, the cases of the JUnit reports read,
-/// and only when some are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the
-/// seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, and vague-names. Appends to
-/// `conditions` a failed condition for each check with findings of severity "error", in that order, to `issues` those
-/// findings, and to `steps` the time of each check that ran; returns the others, to weigh. Errs as
-/// [`dependency_cycles`], [`duplicated_blocks`] and [`doc_references`] do, having appended nothing to `conditions` and
-/// `issues`.
+/// dependency-cycles, duplicated-blocks, doc-references, never-ran and slow-tests, both judging by `cases`, the cases
+/// of the JUnit reports read, and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the
+/// last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, and
+/// vague-names. Appends to `conditions` a failed condition for each check with findings of severity "error", in that
+/// order, to `issues` those findings, and to `steps` the time of each check that ran; returns the others, to weigh.
+/// Errs as [`dependency_cycles`], [`duplicated_blocks`] and [`doc_references`] do, having appended nothing to
+/// `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -177,6 +179,7 @@ fn judge_checks(
     issues: &mut Vec<Finding>,
     steps: &mut Vec<Step>,
 ) -> Result<Vec<Finding>, Unjudged> {
+    let changed = cases.map(|cases| changed_cases(sources, cases));
     let mut found = vec![];
     let mut laps = Laps::start();
     // Each check's findings, kept until all have run, and its step (timings::Step::seconds says what its time holds):
@@ -190,8 +193,9 @@ fn judge_checks(
     ran("dependency-cycles", dependency_cycles(sources)?, None);
     ran("duplicated-blocks", duplicated_blocks(sources)?, None);
     ran("doc-references", doc_references(sources.change)?, None);
-    if let Some(cases) = cases {
-        ran("never-ran", never_ran(sources, cases), None);
+    if let Some(changed) = &changed {
+        ran("never-ran", never_ran(sources, changed), None);
+        ran("slow-tests", slow_tests(changed, sources.change.settings.changed_test_budget), None);
     }
     ran("flaky-tests", named("flaky-tests", flaky_tests(sources)), None);
     let (mutants, spent) = surviving_mutants(sources, mutmut, mutation_budget);

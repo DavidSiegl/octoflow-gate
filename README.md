@@ -163,10 +163,11 @@ RUN rustup toolchain install 1.92.0 --component clippy,rustfmt,llvm-tools
 The container's working directory is `/src`, so a checkout mounted there is the change. It must hold the `--base`
 commit: a shallow clone, as CI checks out by default, needs that commit fetched first. `--config`, `--out` and `--json`
 name paths inside the container, so keep them under `/src`; the files the gate writes there belong to the container's
-user, root unless `docker run --user` names another, which then needs a writable `HOME` and `CARGO_HOME` (`-e HOME=/tmp
--e CARGO_HOME=/tmp/cargo`) and gets no Rust but the image's: extend the image for another. `UV_PROJECT_ENVIRONMENT`
-keeps the container's Python environment out of the checkout, whose own `.venv` uv would otherwise replace with one for
-the container's Python.
+user, root unless `docker run --user` names another. That user needs a writable `HOME` and `CARGO_HOME`, and, for a
+project on a Python other than the image's 3.14, a writable `UV_PYTHON_INSTALL_DIR` for uv to download it into
+(`-e HOME=/tmp -e CARGO_HOME=/tmp/cargo -e UV_PYTHON_INSTALL_DIR=/tmp/uv-python`); it gets no Rust but the image's, so
+extend the image for another. `UV_PROJECT_ENVIRONMENT` keeps the container's Python environment out of the checkout,
+whose own `.venv` uv would otherwise replace with one for the container's Python.
 
 ## Settings: `gate.toml`
 

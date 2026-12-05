@@ -29,8 +29,8 @@ RUN apt-get update \
 # ("dubious ownership"), and the gate reads the change with git.
 RUN git config --system --add safe.directory '*'
 
-# Rust through rustup, so that a project's rust-toolchain.toml still picks its own toolchain, with clippy, which the
-# gate lints with, and llvm-tools, which cargo-llvm-cov measures coverage with.
+# Rust through rustup, so that a project's rust-toolchain.toml still picks its own toolchain, with clippy and rustfmt,
+# which the gate lints and checks formatting with, and llvm-tools, which cargo-llvm-cov measures coverage with.
 ARG RUST_VERSION
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 RUN curl -fsSL -o /tmp/rustup-init \
@@ -38,7 +38,7 @@ RUN curl -fsSL -o /tmp/rustup-init \
     && echo 'b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  /tmp/rustup-init' | sha256sum -c --quiet - \
     && chmod +x /tmp/rustup-init \
     && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" \
-        --component clippy,llvm-tools \
+        --component clippy,rustfmt,llvm-tools \
     && rm /tmp/rustup-init
 
 # Go, and the Go tools the gate runs: gotestsum, whose JUnit report a Go project's [[test]] command writes, and
@@ -68,7 +68,7 @@ RUN curl -fsSL -o /tmp/golangci-lint.tar.gz \
         golangci-lint-2.15.0-linux-amd64/golangci-lint \
     && rm /tmp/golangci-lint.tar.gz
 
-# cargo-llvm-cov, cargo-nextest, cargo-mutants and gitleaks, as this repository's builds install them.
+# cargo-llvm-cov, cargo-nextest, cargo-mutants, osv-scanner and gitleaks, as this repository's builds install them.
 COPY install-tools.sh /tmp/install-tools.sh
 RUN sh /tmp/install-tools.sh /usr/local/lib/gate-tools && rm /tmp/install-tools.sh
 ENV PATH=/usr/local/lib/gate-tools:$PATH

@@ -134,10 +134,10 @@ change](docs/quality-gate.md#whose-rules-judge-a-change) says.
 
 ### The release image
 
-Each release from 0.21.0 on also publishes `ghcr.io/davidsiegl/octoflow-gate:v<version>`, a Linux x86_64 image of
+Each release from 0.22.0 on also publishes `ghcr.io/davidsiegl/octoflow-gate:v<version>`, a Linux x86_64 image of
 Debian 13 that holds the release's `gate` and what it runs: git, gitleaks, ruff, pymarkdown, shellcheck, actionlint,
-golangci-lint, gotestsum, gremlins, cargo-nextest, cargo-llvm-cov and cargo-mutants, a Rust through rustup with clippy
-and llvm-tools, a Go, and uv with a Python 3.14 as `python3`. Its labels `io.github.davidsiegl.octoflow-gate.rust` and
+golangci-lint, gotestsum, gremlins, cargo-nextest, cargo-llvm-cov, cargo-mutants and osv-scanner, a Rust through rustup
+with clippy, rustfmt and llvm-tools, a Go, and uv with a Python 3.14 as `python3`. Its labels `io.github.davidsiegl.octoflow-gate.rust` and
 `.go` name the Rust and Go versions; [ci/image/Containerfile](ci/image/Containerfile) pins the rest. The release notes
 name the image by digest: pin that, as a project pins the tarball by its sha256.
 
@@ -156,7 +156,7 @@ or extend the image with what the project needs, and run that the same way:
 
 ```dockerfile
 FROM ghcr.io/davidsiegl/octoflow-gate:v<version>@sha256:<digest>
-RUN rustup toolchain install 1.92.0 --component clippy,llvm-tools
+RUN rustup toolchain install 1.92.0 --component clippy,rustfmt,llvm-tools
 ```
 
 The container's working directory is `/src`, so a checkout mounted there is the change. It must hold the `--base`

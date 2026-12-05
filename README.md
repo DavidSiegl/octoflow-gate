@@ -141,11 +141,12 @@ with clippy, rustfmt and llvm-tools, a Go, and uv with a Python 3.14 as `python3
 `.go` name the Rust and Go versions; [ci/image/Containerfile](ci/image/Containerfile) pins the rest. The release notes
 name the image by digest: pin that, as a project pins the tarball by its sha256.
 
-The image judges alike wherever it runs, but it is a base, not every project's toolchain. mypy, pytest,
-pytest-randomly and mutmut import the project's code, so they come from the project's own environment: run the gate
-under `uv run`, which puts that environment first on `PATH`. A project whose `rust-toolchain.toml` names another Rust
-gets it from rustup, and one whose `go.mod` asks for a newer Go downloads it, each when it first runs; whatever else
-its tests need is the project's to add. Either mount the project's checkout and take the toolchain the image has:
+The image judges alike wherever it runs, but it is a base, not every project's toolchain. mypy, pytest, pytest-randomly
+and mutmut import the project's code, so they come from the project's own environment: run the gate under `uv run`,
+which puts that environment first on `PATH`. A project whose `rust-toolchain.toml` names another Rust gets it from
+rustup when it first runs as root, the container's user (rustup's home, `/usr/local/rustup`, is root's), and one whose
+`go.mod` asks for a newer Go downloads it when it first runs; whatever else its tests need is the project's to add.
+Either mount the project's checkout and take the toolchain the image has:
 
 ```bash
 image=ghcr.io/davidsiegl/octoflow-gate:v<version>@sha256:<digest>
@@ -160,11 +161,12 @@ RUN rustup toolchain install 1.92.0 --component clippy,rustfmt,llvm-tools
 ```
 
 The container's working directory is `/src`, so a checkout mounted there is the change. It must hold the `--base`
-commit: a shallow clone, as CI checks out by default, needs that commit fetched first. `--config`, `--out` and
-`--json` name paths inside the container, so keep them under `/src`; the files the gate writes there belong to the
-container's user, root unless `docker run --user` names another, which then needs a writable `HOME` and
-`CARGO_HOME` (`-e HOME=/tmp -e CARGO_HOME=/tmp/cargo`). `UV_PROJECT_ENVIRONMENT` keeps the container's Python
-environment out of the checkout, whose own `.venv` uv would otherwise replace with one for the container's Python.
+commit: a shallow clone, as CI checks out by default, needs that commit fetched first. `--config`, `--out` and `--json`
+name paths inside the container, so keep them under `/src`; the files the gate writes there belong to the container's
+user, root unless `docker run --user` names another, which then needs a writable `HOME` and `CARGO_HOME` (`-e HOME=/tmp
+-e CARGO_HOME=/tmp/cargo`) and gets no Rust but the image's: extend the image for another. `UV_PROJECT_ENVIRONMENT`
+keeps the container's Python environment out of the checkout, whose own `.venv` uv would otherwise replace with one for
+the container's Python.
 
 ## Settings: `gate.toml`
 

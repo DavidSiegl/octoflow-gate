@@ -16,6 +16,8 @@
 # Named in the image's labels, so a project can see which toolchain it extends.
 ARG RUST_VERSION=1.99.1
 ARG GO_VERSION=1.27.4
+# The sha256 of go.dev's go$GO_VERSION.linux-amd64.tar.gz: a GO_VERSION given at build time needs its own.
+ARG GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
 
 # Debian 13, whose glibc, 2.41, is the Jenkins agent's, which builds the gate.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS toolchain
@@ -44,9 +46,10 @@ RUN curl -fsSL -o /tmp/rustup-init \
 # Go, and the Go tools the gate runs: gotestsum, whose JUnit report a Go project's [[test]] command writes, and
 # gremlins, which mutation-tests the Go a change edits. Static, as the agent's are.
 ARG GO_VERSION
+ARG GO_SHA256
 ENV PATH=/usr/local/go/bin:$PATH
 RUN curl -fsSL -o /tmp/go.tar.gz "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz" \
-    && echo '7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840  /tmp/go.tar.gz' | sha256sum -c --quiet - \
+    && echo "$GO_SHA256  /tmp/go.tar.gz" | sha256sum -c --quiet - \
     && tar -xzf /tmp/go.tar.gz -C /usr/local \
     && rm /tmp/go.tar.gz \
     && export GOBIN=/usr/local/bin CGO_ENABLED=0 GOTOOLCHAIN=local GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \

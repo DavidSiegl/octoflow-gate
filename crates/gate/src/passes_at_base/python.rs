@@ -7,11 +7,11 @@ use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::Instant;
 
 use regex::bytes::Regex;
 
-use crate::copies::{failed, finding, Budget, OnCopy, ScratchCopy};
+use crate::budget::Budget;
+use crate::copies::{failed, finding, OnCopy, ScratchCopy};
 use crate::change::Change;
 use crate::junit::{junit_outcomes, Case, Outcome};
 use crate::sources::PythonChange;
@@ -136,7 +136,7 @@ fn base_run_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests, b
                 let message = format!(
                     "the run at the base used its {} seconds (`--base-run-budget`) before it reached {}, so \
                      they were not run there.",
-                    budget.seconds,
+                    budget.seconds(),
                     later.label()
                 );
                 finding(None, None, "not-run", message)
@@ -182,7 +182,7 @@ fn group_findings(
     if ids.is_empty() {
         return (vec![], false);
     }
-    let left = base_copy.budget.deadline.saturating_duration_since(Instant::now());
+    let left = base_copy.budget.left();
     if left.is_zero() {
         return reached(format!("once it had collected {which}, before it ran them"));
     }
@@ -339,7 +339,7 @@ fn collect(base_copy: &BaseCopy, setup: &Setup, tests: &Tests) -> Result<Vec<OsS
         let mut args: Vec<OsString> =
             ["-p", "no:randomly", "--collect-only", "--continue-on-collection-errors"].map(OsString::from).into();
         args.extend(files.iter().map(|file| setup.argument(file)));
-        let left = base_copy.budget.deadline.saturating_duration_since(Instant::now());
+        let left = base_copy.budget.left();
         // Exit status 1: some file could not be collected, which --continue-on-collection-errors lets the others
         // outlive; 4, a usage error, which a conftest.py that fails to load gives; 5: no test was collected.
         let collected = match pytest::run(setup, COLLECTING, &args, left, &[0, 1, 4, 5], base_copy.env) {

@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use checks::Finding;
 use serde::Deserialize;
 
 use crate::changed_tests::{changed_tests, ChangedTest};
-use crate::copies::{failed, finding, Budget, OnCopy, ScratchCopy};
+use crate::budget::Budget;
+use crate::copies::{failed, finding, OnCopy, ScratchCopy};
 use crate::junit::{junit_outcomes, nextest_case, Outcome};
 use crate::process::{run_with, Extras};
 use crate::sources::{project_dir, RustChange};
@@ -237,8 +237,8 @@ struct CrateLayout {
     /// What `cargo metadata` read, run in each directory of the copy it has been run in, by the directory's path from
     /// the copy's top; or why that failed.
     packages: HashMap<PathBuf, Result<Workspace, Unplaced>>,
-    /// When `cargo metadata` is stopped, as the budget of the runs at the base says.
-    deadline: Instant,
+    /// The budget of the runs at the base, which `cargo metadata` is stopped at.
+    budget: Budget,
 }
 
 /// The Cargo workspace one run of `cargo metadata --no-deps` reads.
@@ -285,7 +285,7 @@ impl CrateLayout {
         let mut files = vec![];
         rust_files(&tree, Path::new(""), &mut files)?;
         let modules = lang_rust::modules(&files);
-        Ok(CrateLayout { tree, modules, packages: HashMap::new(), deadline: budget.deadline })
+        Ok(CrateLayout { tree, modules, packages: HashMap::new(), budget: budget.clone() })
     }
 
     /// The targets that build the Rust file at `path`, a path from the copy's top: for each crate root whose module
@@ -366,7 +366,7 @@ impl CrateLayout {
     fn cargo_metadata(&self, dir: &Path) -> Result<Workspace, Unplaced> {
         let argv = ["cargo", "metadata", "--no-deps", "--format-version", "1"].map(OsStr::new);
         let extras = Extras { env: &[("CARGO_TERM_COLOR", OsStr::new("never"))], ..Extras::default() };
-        let left = self.deadline.saturating_duration_since(Instant::now());
+        let left = self.budget.left();
         let shown = if dir.as_os_str().is_empty() {
             "the top level".to_string()
         } else {
@@ -433,7 +433,7 @@ enum Ran {
 fn run_target(run: &Run, target: &Target, named: &[&str], budget: &Budget) -> Ran {
     let reached = |when: String| Ran::Stopped(budget_reached(budget, "cargo nextest", &when));
     let not_run = |message: String| Ran::NotRun(finding(None, None, "not-run", message));
-    let left = budget.deadline.saturating_duration_since(Instant::now());
+    let left = budget.left();
     if left.is_zero() {
         return reached(format!("before it built {}", target.label()));
     }
@@ -500,6 +500,8 @@ fn run_target(run: &Run, target: &Target, named: &[&str], budget: &Budget) -> Ra
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::scratch::ScratchDir;
 
@@ -547,7 +549,7 @@ mod tests {
             put(&tree, path);
             std::fs::write(tree.join(path), source).unwrap();
         }
-        let budget = Budget { seconds: 60, deadline: Instant::now() + std::time::Duration::from_secs(60) };
+        let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget).unwrap();
         let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let target = |package: &str, args: &[&str], module: &[&str]| {
@@ -590,7 +592,7 @@ mod tests {
         put(&tree, "broken/Cargo.toml");
         put(&tree, "broken/src/lib.rs");
         std::fs::write(tree.join("broken/Cargo.toml"), "[package\n").unwrap();
-        let budget = Budget { seconds: 60, deadline: Instant::now() + std::time::Duration::from_secs(60) };
+        let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget).unwrap();
         let why = "no Cargo.toml lies above its crate root `loose/a.rs` at the base";
         assert_eq!(layout.targets(OsStr::new("loose/a.rs")), Err(Unplaced::Unbuilt(why.into())));
@@ -614,7 +616,7 @@ mod tests {
             put(&tree, path);
             std::fs::write(tree.join(path), source).unwrap();
         }
-        let budget = Budget { seconds: 60, deadline: Instant::now() + std::time::Duration::from_secs(60) };
+        let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget).unwrap();
         let Err(Unplaced::Unbuilt(why)) = layout.targets(OsStr::new("shared.rs")) else { panic!("placed") };
         assert!(why.starts_with("`cargo metadata` at `broken` exited with status 101 at the base: "), "{why}");
@@ -632,7 +634,7 @@ mod tests {
             put(&tree, path);
             std::fs::write(tree.join(path), source).unwrap();
         }
-        let budget = Budget { seconds: 60, deadline: Instant::now() + std::time::Duration::from_secs(60) };
+        let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget).unwrap();
         let lib = Target { package: "".into(), args: vec!["--lib".into()], locked: false };
         assert_eq!(layout.targets(OsStr::new("src/shared.rs")), Ok(vec![(lib, vec!["shared".to_string()])]));
@@ -653,7 +655,7 @@ mod tests {
             put(&tree, path);
             std::fs::write(tree.join(path), source).unwrap();
         }
-        let budget = Budget { seconds: 60, deadline: Instant::now() + std::time::Duration::from_secs(60) };
+        let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget).unwrap();
         let why = "no Cargo target at the base is built from its crate root `src/gen.rs`";
         assert_eq!(layout.targets(OsStr::new("src/shared.rs")), Err(Unplaced::Unbuilt(why.into())));
@@ -675,7 +677,7 @@ mod tests {
             put(&tree, path);
             std::fs::write(tree.join(path), source).unwrap();
         }
-        let budget = Budget { seconds: 60, deadline: Instant::now() + std::time::Duration::from_secs(60) };
+        let budget = Budget::ending_in(60, Duration::from_secs(60));
         let member = OsStr::new("m/src/lib.rs");
         let lib = |package: &str| Target { package: package.into(), args: vec!["--lib".into()], locked: false };
         // Each layout's map of runs is hashed afresh, so the runs are looked through in a new order each time.
@@ -701,11 +703,11 @@ mod tests {
         }
         let test = |path: &str, name: &str| ChangedTest { path: path.into(), name: name.into(), line: 2 };
         let tests = [test("src/a.rs", "one"), test("src/b.rs", "two")];
-        let budget = Budget { seconds: 60, deadline: Instant::now() + std::time::Duration::from_secs(60) };
+        let budget = Budget::ending_in(60, Duration::from_secs(60));
         let (found, groups) = group_by_target(CrateLayout::of(&tree, &budget).unwrap(), &tests, &budget);
         let lib = Target { package: "".into(), args: vec!["--lib".into()], locked: false };
         assert_eq!((found, groups), (vec![], vec![(lib, vec![(0, "a::one".into()), (1, "b::two".into())])]));
-        let spent = Budget { seconds: 1, deadline: Instant::now() };
+        let spent = Budget::ending_in(1, Duration::ZERO);
         let (found, groups) = group_by_target(CrateLayout::of(&tree, &spent).unwrap(), &tests, &spent);
         let message = "cargo metadata was stopped at 1 seconds (`--base-run-budget`) while it read the Cargo targets \
                        at the top level, so none of them was judged.";
@@ -718,7 +720,7 @@ mod tests {
         let missing = dir.join("missing");
         let run = Run { tree: &missing, target_dir: &dir, config: &dir, store: &dir };
         let target = Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false };
-        let budget = Budget { seconds: 60, deadline: Instant::now() + std::time::Duration::from_secs(60) };
+        let budget = Budget::ending_in(60, Duration::from_secs(60));
         let Ran::NotRun(found) = run_target(&run, &target, &["adds"], &budget) else { panic!("the run started") };
         assert!(found.message.starts_with("could not start cargo nextest to run the changed Rust tests of `--test \
                                            calc` of the package at the top level at the base: "), "{}", found.message);
@@ -729,7 +731,7 @@ mod tests {
         let dir = ScratchDir::new();
         let run = Run { tree: &dir, target_dir: &dir, config: &dir, store: &dir };
         let target = Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false };
-        let budget = Budget { seconds: 1, deadline: Instant::now() };
+        let budget = Budget::ending_in(1, Duration::ZERO);
         let Ran::Stopped(found) = run_target(&run, &target, &["adds"], &budget) else { panic!("the run went on") };
         assert_eq!(found, finding(None, None, "budget-reached", "cargo nextest was stopped at 1 seconds \
             (`--base-run-budget`) before it built `--test calc` of the package at the top level, so none of them was \

@@ -1,11 +1,11 @@
 //! Go's half of the passes-at-base check (mod.rs): the Go tests a change adds or edits, run with go test against the
 //! code the change started from.
 
-use std::time::Instant;
 
 use checks::Finding;
 
-use crate::copies::{finding, Budget, OnCopy, ScratchCopy};
+use crate::budget::Budget;
+use crate::copies::{finding, OnCopy, ScratchCopy};
 use crate::gotest::{self, Packages, Ran};
 use crate::junit::Outcome;
 use crate::sources::GoChange;
@@ -45,7 +45,7 @@ fn base_run_findings(copy: &ScratchCopy, packages: &Packages, budget: &Budget) -
     let mut out = vec![];
     for (n, (package, tests)) in packages.iter().enumerate() {
         let label = gotest::label(package);
-        let left = budget.deadline.saturating_duration_since(Instant::now());
+        let left = budget.left();
         let names: Vec<&str> = tests.iter().map(|t| t.name.as_str()).collect();
         let doing = format!("running the changed tests of {label} at the base");
         let ran = (!left.is_zero()).then(|| gotest::run(&tree.join(package), &names, &[], left, &doing));

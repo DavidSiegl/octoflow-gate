@@ -12,7 +12,8 @@ use checks::{ChangedFile, Finding, Side};
 use regex::bytes::Regex;
 
 use crate::change::MUTMUT_STATE;
-use crate::copies::{finding, remove_entry, Budget, ScratchCopy, BUDGET_REACHED};
+use crate::budget::{Budget, BUDGET_REACHED};
+use crate::copies::{finding, remove_entry, ScratchCopy};
 use crate::git::shell_quote_bytes;
 use crate::sources::{project_dir, GoChange, GO_MANIFEST};
 use crate::paths::rel_path;
@@ -201,7 +202,7 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget) 
         let message = format!(
             "budget reached before gremlins started on {place}: the {} seconds of `--mutation-budget` left too little \
              to run and stop it, so its mutants were not tried.",
-            budget.seconds
+            budget.seconds()
         );
         return (vec![finding(None, None, BUDGET_REACHED, message)], true);
     };
@@ -245,7 +246,7 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget) 
     let env = [("PATH", path.as_os_str()), ("NO_COLOR", OsStr::new("1")), ("GOFLAGS", goflags.as_os_str())];
     let extras = Extras { env: &env, soft_stop: Some(STOP_GRACE), ..Extras::default() };
     match run_with(&argv, &run.tree.join(module), left, &extras) {
-        Ok(done) => (run_findings(&done, module, functions, &place, budget.seconds), done.stopped),
+        Ok(done) => (run_findings(&done, module, functions, &place, budget.seconds()), done.stopped),
         Err(e) => (vec![not_run(&format!("could not start gremlins: {e}"), LANGUAGE)], false),
     }
 }

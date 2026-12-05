@@ -14,14 +14,15 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use lang_python::Unit;
 use regex::Regex;
 use serde_json::{json, Value};
 use toml::Table;
 
-use crate::copies::{finding, remove_entry, Budget, OnCopy, ScratchCopy, BUDGET_REACHED};
+use crate::budget::{Budget, BUDGET_REACHED};
+use crate::copies::{finding, remove_entry, OnCopy, ScratchCopy};
 use crate::glob::fnmatch;
 use crate::change::{Change, MUTMUT_STATE};
 use crate::sources::{python_test, PythonChange};
@@ -523,21 +524,22 @@ fn on_copy(
     };
     // The whole share, not Budget::before_soft_stop's: the stop's overrun past it goes into the check's bound
     // (docs/quality-gate.md, `--mutation-budget`), and a share shorter than the stop still tries mutants.
-    let Some(left) = budget.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
+    let left = budget.left();
+    if left.is_zero() {
         let message = format!(
             "budget reached before mutmut started: readying its run took all {} seconds of `--mutation-budget`, so \
              its mutants were not tried.",
-            budget.seconds
+            budget.seconds()
         );
         out.push(finding(None, None, BUDGET_REACHED, message));
         return out;
-    };
+    }
     let ran = give_mutmut(copy, &table, &config).and_then(|()| {
         copy.mutmut(&["run"], left)
             .map_err(|e| format!("could not start mutmut with the Python `{}`: {e}", copy.python_named()))
     });
     match ran {
-        Ok(run) => out.extend(mutmut_findings(copy, functions, &run, budget.seconds, &table)),
+        Ok(run) => out.extend(mutmut_findings(copy, functions, &run, budget.seconds(), &table)),
         Err(problem) => out.push(not_run(&problem, LANGUAGE)),
     }
     out
@@ -1227,15 +1229,15 @@ mod tests {
         std::fs::write(&python, "#!/bin/sh\ntrap '' INT\nexec sleep 60\n").unwrap();
         std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
         let copy = TreeCopy { python: &python, tree: &tree };
-        let listing = Budget { seconds: 2, deadline: Instant::now() + STOP_GRACE + KILL_WAIT + Duration::from_secs(2) };
+        let listing = Budget::ending_in(2, STOP_GRACE + KILL_WAIT + Duration::from_secs(2));
         let listed = mutant_statuses(&copy, &listing);
-        let late = Instant::now().checked_duration_since(listing.deadline);
+        let ended_in_time = !listing.left().is_zero();
         assert_eq!(listed, Err(format!("mutmut did not list its results within {LISTING_TIMEOUT} seconds")));
-        assert_eq!(late, None, "the listing ended after its deadline");
+        assert!(ended_in_time, "the listing ended after its deadline");
         // With no time left for a listing and its stop, none is started: a Python that is not there would be an
         // error of its own.
         let copy = TreeCopy { python: &tree.join("no-python"), tree: &tree };
-        let spent = Budget { seconds: 0, deadline: Instant::now() + STOP_GRACE + KILL_WAIT };
+        let spent = Budget::ending_in(0, STOP_GRACE + KILL_WAIT);
         assert_eq!(mutant_statuses(&copy, &spent), listed);
     }
 

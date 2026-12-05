@@ -10,7 +10,8 @@ use checks::Finding;
 use serde_json::Value;
 
 use crate::clippy::workspaces;
-use crate::copies::{finding, Budget, ScratchCopy, BUDGET_REACHED};
+use crate::budget::{Budget, BUDGET_REACHED};
+use crate::copies::{finding, ScratchCopy};
 use crate::process::{run_with, Extras, Finished};
 use crate::sources::{project_dir, RustChange};
 use crate::text;
@@ -172,7 +173,7 @@ fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget
             "budget reached before cargo-mutants started on the workspace at `{}`: the {} seconds of \
              `--mutation-budget` left too little to run and stop it, so its mutants were not tried.",
             dir_name(root),
-            budget.seconds
+            budget.seconds()
         );
         return (vec![finding(None, None, BUDGET_REACHED, message)], true);
     };
@@ -200,7 +201,7 @@ fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget
     let env = [("CARGO_TERM_COLOR", OsStr::new("never"))];
     let extras = Extras { env: &env, soft_stop: Some(STOP_GRACE), ..Extras::default() };
     match run_with(&argv, run.tree, left, &extras) {
-        Ok(done) => (run_findings(&done, &run.scratch.join("mutants.out"), root, budget.seconds), done.stopped),
+        Ok(done) => (run_findings(&done, &run.scratch.join("mutants.out"), root, budget.seconds()), done.stopped),
         Err(e) => (vec![not_run(&format!("could not start cargo-mutants: {e}"), LANGUAGE)], false),
     }
 }
@@ -408,7 +409,7 @@ impl Mutant {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use serde_json::json;
 
@@ -701,7 +702,7 @@ mod tests {
     fn workspace_run(tree: &Path, scratch: &Path, root: &str, path: &str, seconds: u64) -> (Vec<Finding>, bool) {
         let run = Run { tree, scratch };
         let f = edited(path, 1, 3);
-        let budget = Budget { seconds: 30, deadline: Instant::now() + Duration::from_secs(seconds) };
+        let budget = Budget::ending_in(30, Duration::from_secs(seconds));
         run_workspace(&run, OsStr::new(root), &[&f], &budget)
     }
 

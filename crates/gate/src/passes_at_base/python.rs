@@ -158,8 +158,8 @@ fn write_beside_the_copy(scratch: &Path, plugins: &Path) -> Result<(), String> {
 /// [`base_run_findings`]' findings on `tests`, keyed by their paths from `group`'s directory, as pytest names them
 /// there, collected and run in `base_copy` by `group`'s configuration, writing the run's reports to paths that
 /// start with `reports`; the findings' paths are from the tree's top (pytest::Group::in_tree). [`Turn::Stopped`]
-/// when `base_copy`'s budget stopped it, which leaves no time for another group. `label` names the group's tests in a finding about all of them
-/// (pytest::labels). When the run imported the project's code from the working tree
+/// when `base_copy`'s budget stopped it, which leaves no time for another group. `label` names the group's tests in
+/// a finding about all of them (pytest::labels). When the run imported the project's code from the working tree
 /// ([`imported_from_working_tree`]), no test is judged, and one `not-run` finding names it.
 fn group_findings(
     base_copy: &BaseCopy,

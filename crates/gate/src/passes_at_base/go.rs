@@ -50,8 +50,8 @@ fn base_run_findings(copy: &ScratchCopy, packages: &Packages, budget: &Budget) -
     )
 }
 
-/// The findings on `tests`, the changed tests of the package in `dir`, named `label` in findings
-/// (gotest::label), run there within `budget`.
+/// The findings on `tests`, the changed tests of the package in `dir`, named `label` in findings (gotest::label), run
+/// there within `budget`: [`Turn::Stopped`] when the budget was spent before go test started, or go test overran it.
 fn package_findings(dir: &Path, label: &str, tests: &[ChangedTest], budget: &Budget) -> Turn {
     let left = budget.left();
     let names: Vec<&str> = tests.iter().map(|t| t.name.as_str()).collect();

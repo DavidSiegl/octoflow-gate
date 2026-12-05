@@ -45,8 +45,10 @@ impl Budget {
     /// One of `parts` equal shares of what is left of this budget from now: a deadline that share from now, and its
     /// length in whole seconds, rounded. `parts` of 0 is taken as 1.
     pub fn share(&self, parts: u32) -> Budget {
-        let share = self.left() / parts.max(1);
-        Budget { seconds: share.as_secs_f64().round() as u64, deadline: Instant::now() + share }
+        // One reading of the clock, so that the share ends by this budget's deadline.
+        let now = Instant::now();
+        let share = self.deadline.saturating_duration_since(now) / parts.max(1);
+        Budget { seconds: share.as_secs_f64().round() as u64, deadline: now + share }
     }
 
     /// The timeout to give a run that is stopped softly with `grace` (process::Extras::soft_stop), so that it ends by

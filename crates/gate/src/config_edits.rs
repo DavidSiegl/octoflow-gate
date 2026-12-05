@@ -23,6 +23,9 @@ const CARGO_CONFIG_NAMES: [&str; 2] = ["config", "config.toml"];
 const GO_CONFIG_NAMES: [&str; 6] =
     ["go.mod", "go.work", ".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"];
 
+/// The files rustfmt takes its rules from, wherever they are: the one nearest the file it formats.
+const RUSTFMT_CONFIG_NAMES: [&str; 2] = ["rustfmt.toml", ".rustfmt.toml"];
+
 /// The name gitleaks takes its rules from, and the one it takes the fingerprints it ignores from, at the top of the
 /// directory it scans.
 pub const GITLEAKS_CONFIG_NAMES: [&str; 2] = [".gitleaks.toml", ".gitleaksignore"];
@@ -39,14 +42,15 @@ pub struct ToolConfig {
 }
 
 /// Those of `touched`, a change's [`touched_paths`], that a tool takes its configuration from, one [`ToolConfig`] for
-/// each tool with any: clippy's ([`clippy_config_files`], `cargo_home` as there), then Go's, then gitleaks': the
+/// each tool with any: clippy's ([`clippy_config_files`], `cargo_home` as there), then rustfmt's, the files
+/// [`RUSTFMT_CONFIG_NAMES`] names, then Go's, then gitleaks': the
 /// [`GITLEAKS_CONFIG_NAMES`] at the tree's top, the only place it reads them. Go's are the files
 /// [`GO_CONFIG_NAMES`] names, and each file under the `vendor` directory of a Go module, a dependency's code the go
 /// tool builds in place of the module's download, which go does not check against go.sum. A Go module is a directory
 /// with a go.mod in the working tree at `root`, the tree's top, or with one among `touched`, as a go.mod the change
 /// deletes is.
 pub fn tool_config(root: &Path, touched: &BTreeSet<OsString>, cargo_home: Option<&Path>) -> Vec<ToolConfig> {
-    let named_go = |path: &Path| GO_CONFIG_NAMES.iter().any(|n| path.file_name() == Some(OsStr::new(n)));
+    let named = |names: &[&str], path: &Path| names.iter().any(|n| path.file_name() == Some(OsStr::new(n)));
     let module = |dir: &Path| {
         let manifest = dir.join("go.mod");
         root.join(&manifest).is_file() || touched.contains(manifest.as_os_str())
@@ -55,11 +59,14 @@ pub fn tool_config(root: &Path, touched: &BTreeSet<OsString>, cargo_home: Option
         let mut vendor_dirs = path.ancestors().skip(1).filter(|d| d.file_name() == Some(OsStr::new("vendor")));
         vendor_dirs.any(|vendor| module(vendor.parent().unwrap_or(Path::new(""))))
     };
-    let go = touched.iter().filter(|p| named_go(Path::new(p)) || vendored(Path::new(p))).cloned().collect();
+    let go_s = |p: &&OsString| named(&GO_CONFIG_NAMES, Path::new(p)) || vendored(Path::new(p));
+    let go = touched.iter().filter(go_s).cloned().collect();
+    let rustfmt = touched.iter().filter(|p| named(&RUSTFMT_CONFIG_NAMES, Path::new(p))).cloned().collect();
     let clippy = clippy_config_files(touched, cargo_home);
     let gitleaks = GITLEAKS_CONFIG_NAMES.into_iter().map(OsString::from).filter(|f| touched.contains(f)).collect();
     [
         (clippy, "clippy takes its rules or its toolchain from; it judged the change by the edited ones"),
+        (rustfmt, "rustfmt takes its rules from; it judged the change by the edited ones"),
         (go, "the go tool builds a module by or with, as a vendored dependency, or golangci-lint takes its rules from"),
         (gitleaks, "gitleaks takes its rules or the findings it leaves out from; it judged the change by the edited ones"),
     ]
@@ -162,6 +169,15 @@ mod tests {
         assert!(found[1].what.starts_with("the go tool builds"));
         let readme = touched_paths(b"--- a/README.md\n", &Default::default());
         assert_eq!(tool_config(Path::new("/nonexistent"), &readme, None), []);
+    }
+
+    #[test]
+    fn rustfmt_s_configuration_is_named_wherever_it_is_after_clippy_s() {
+        let diff = b"--- a/crates/x/rustfmt.toml\n--- a/.rustfmt.toml\n--- a/Cargo.toml\n--- a/rustfmt.md\n";
+        let found = tool_config(Path::new("/nonexistent"), &touched_paths(diff, &Default::default()), None);
+        let files: Vec<Vec<&OsStr>> = found.iter().map(|t| t.files.iter().map(OsString::as_os_str).collect()).collect();
+        assert_eq!(files, [vec!["Cargo.toml"], vec![".rustfmt.toml", "crates/x/rustfmt.toml"]]);
+        assert!(found[1].what.starts_with("rustfmt takes its rules"));
     }
 
     #[test]

@@ -70,6 +70,28 @@ impl ScratchDirectory {
     }
 }
 
+/// What `run` gives, (findings, failed conditions), called with the path of a new [`ScratchDirectory`] in the system's
+/// temporary directory for the tool `name` to run in, which is removed after it returns. A directory that cannot be
+/// made is the one failed condition "`name` did not run: …", and `run` is not called; one that cannot be removed adds a
+/// failed condition after those `run` gives. Each condition is a sentence.
+pub(crate) fn in_scratch_directory<T>(
+    name: &str,
+    run: impl FnOnce(&Path) -> (Vec<T>, Vec<String>),
+) -> (Vec<T>, Vec<String>) {
+    let dir = match ScratchDirectory::new(&std::env::temp_dir()) {
+        Ok(dir) => dir,
+        Err(e) => {
+            return (vec![], vec![format!("`{name}` did not run: could not make a directory to run it in: {e}.")]);
+        }
+    };
+    let (found, mut conditions) = run(dir.path());
+    let path = dir.path().to_path_buf();
+    if let Err(e) = dir.remove() {
+        conditions.push(format!("Could not remove the directory `{name}` ran in, `{}`: {e}.", path.display()));
+    }
+    (found, conditions)
+}
+
 impl Drop for ScratchDirectory {
     /// After [`ScratchDirectory::remove`], finds nothing to remove; otherwise removes what it can, as a panicking check
     /// has no one to tell that it could not.

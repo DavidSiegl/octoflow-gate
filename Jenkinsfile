@@ -15,8 +15,10 @@ pipeline {
 
     options {
         buildDiscarder(logRotator(numToKeepStr: '30'))
-        // The Gate stage has taken 40 minutes, and the octoflow stage, its own 30 at most, comes on top.
-        timeout(time: 90, unit: 'MINUTES')
+        // The Gate stage has taken 40 minutes on its own and 89 beside another build on the node (PR-142's fourth
+        // build, which this timeout cut off with half its tests run); Package takes about 17, and the octoflow stage's
+        // runs 20 each at most (ci/octoflow-check.sh), plus its wait for octoflow's builds on the node.
+        timeout(time: 120, unit: 'MINUTES')
         // One build per branch at a time, so a build's previous one has always finished.
         // The mail on a pass after a failure then compares each build with the one before
         // it (post).
@@ -124,16 +126,15 @@ pipeline {
         // Whether octoflow can drive the tarball Package built: octoflow's main runs its e2e scenario real_gate on it
         // (ci/octoflow-check.sh, which says what it needs; CLAUDE.md, "Releases", how a change octoflow must follow
         // first gets through). On every build, before Release, so a release octoflow cannot drive is never published.
-        // CARGO_HOME and TMPDIR as Package's; the check's clone and build go under TMPDIR, which cleanup empties. Its
-        // own timeout, since it waits for octoflow's builds on the node (ci/cargo-lock.sh) and builds octoflow cold, so
-        // that a slow check fails here, naming this stage, rather than as the whole build's timeout.
+        // CARGO_HOME and TMPDIR as Package's; the check's clone and build go under TMPDIR, which cleanup empties. The
+        // check times each run itself, from when it holds octoflow's lock on the node (ci/cargo-lock.sh), so that a
+        // slow check fails naming itself while a wait for another build's cargo steps fails nothing: a stage timeout
+        // counted that wait, and cut off PR-146's second build after 23 minutes of it. The whole build's timeout bounds
+        // the wait.
         stage('octoflow') {
             environment {
                 CARGO_HOME = "${env.WORKSPACE}/.cargo-home"
                 TMPDIR = "${env.WORKSPACE_TMP}/tmp"
-            }
-            options {
-                timeout(time: 30, unit: 'MINUTES')
             }
             steps {
                 sh 'ci/octoflow-check.sh "$RELEASE_TARBALL" "$TMPDIR/octoflow-check"'

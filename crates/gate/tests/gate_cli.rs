@@ -46,8 +46,12 @@ fn coverage(repo: &Repo, hits: &[(u32, u32)]) -> PathBuf {
 }
 
 /// Runs `gate --base base --tests results.xml --coverage coverage --out <outside>/quality.md` in `repo` with the
-/// linters' stubs; gives back the finished process and the quality file and quality.json it wrote.
+/// linters' stubs, and a stub of uv that finds every lock file in step; gives back the finished process and the
+/// quality file and quality.json it wrote.
 fn golden_run(repo: &Repo, base: &str, coverage: &Path) -> (Output, [String; 2]) {
+    // The failing change edits a uv.lock that is no lock file, to show the edit noted; what the real uv would say of
+    // it depends on its version, which a golden report must not.
+    repo.stub("uv", "exit 0");
     let out = repo.outside.join("quality.md");
     let mut gate = repo.gate_command(base);
     gate.args(["--python".as_ref(), common::python().as_os_str()]);
@@ -57,11 +61,23 @@ fn golden_run(repo: &Repo, base: &str, coverage: &Path) -> (Output, [String; 2])
     (done, written)
 }
 
+/// quality.json's timings, the last of its fields, as a report that was not timed writes them: a run's differ each
+/// time.
+const UNTIMED: &str = "  \"timings\": {\n    \"seconds\": 0.0,\n    \"steps\": []\n  }\n}\n";
+
+/// `json`, quality.json as the gate wrote it, with its timings as [`UNTIMED`] writes them, and the timings it had.
+fn untimed(json: &str) -> (String, serde_json::Value) {
+    let (kept, timings) = json.rsplit_once("  \"timings\": ").unwrap_or_else(|| panic!("{json}"));
+    let timings = timings.strip_suffix("\n}\n").unwrap_or_else(|| panic!("{json}"));
+    (format!("{kept}{UNTIMED}"), serde_json::from_str(timings).unwrap())
+}
+
 /// Passes when `written`, the quality file and quality.json, are tests/golden/<name>.txt and .json, with each sha of
-/// `shas` written as its name there and the JSON's gate_version as `<version>`.
+/// `shas` written as its name there, the JSON's gate_version as `<version>` and its timings as [`UNTIMED`].
 fn assert_golden(name: &str, written: [String; 2], shas: &[(String, &str)]) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden");
-    for (text, ext) in written.into_iter().zip(["txt", "json"]) {
+    let [file, json] = written;
+    for (text, ext) in [file, untimed(&json).0].into_iter().zip(["txt", "json"]) {
         let version = format!("\"gate_version\": \"{GATE_VERSION}\"");
         let mut text = text.replace(&version, "\"gate_version\": \"<version>\"");
         for (sha, shown) in shas {
@@ -119,6 +135,55 @@ fn the_file_of_a_failing_change_is_golden() {
     assert!(last.contains("\"rule\": \"flaky-tests not-rerun\""), "{last}");
     let json = format!("{kept}\n  ],\n  \"findings_total\": 3,{rest}");
     assert_golden("gate_error", [file, json], &[(base, "<base>"), (head, "<head>")]);
+}
+
+/// quality.json times each step the gate ran: here gate.toml's one `[[test]]` command, ruff, mypy and ruff's formatter
+/// for f.py, gitleaks over the change, and every check but advisories, which gate.toml leaves off, never-ran too as the
+/// command writes a JUnit report, the budgeted ones with the budget given, which f.py, untested, leaves unused.
+#[test]
+fn quality_json_times_each_step_the_gate_ran() {
+    let repo = repo();
+    repo.put("f.py", b"line1 = 1\nline2 = 2\nline3 = 3\nnew4 = 4\n");
+    repo.put("gate.toml", b"[[test]]\nname = \"unit\"\njunit = [\"results.xml\"]\n\
+                            command = [\"sh\", \"-c\", \
+                                       \"echo '<testsuite><testcase name=\\\"t\\\"/></testsuite>' > results.xml\"]\n");
+    let budgets = ["--mutation-budget", "60", "--base-run-budget", "60"];
+    let out = repo.outside.join("quality.md");
+    let mut gate = repo.gate_command("HEAD");
+    gate.args(budgets).arg("--out").arg(&out);
+    let done = gate.env("PATH", repo.stub_linters()).output().unwrap();
+    assert_eq!(done.status.code(), Some(0), "{}", String::from_utf8_lossy(&done.stderr));
+    let (_, timings) = untimed(&std::fs::read_to_string(repo.outside.join("quality.json")).unwrap());
+    let steps = timings["steps"].as_array().unwrap();
+    let ran: Vec<String> = steps.iter().map(|s| format!("{} {}", s["kind"], s["name"]).replace('"', "")).collect();
+    let checks = [
+        "test-integrity",
+        "cognitive-complexity",
+        "dependency-cycles",
+        "duplicated-blocks",
+        "doc-references",
+        "never-ran",
+        "slow-tests",
+        "flaky-tests",
+        "surviving-mutants",
+        "passes-at-base",
+        "vague-names",
+        "untested-edit",
+    ];
+    let tools = ["test unit", "linter ruff", "linter mypy", "linter gitleaks", "linter ruff-format"].map(String::from);
+    let expected: Vec<String> = tools.into_iter().chain(checks.map(|c| format!("check {c}"))).collect();
+    assert_eq!(ran, expected);
+    assert_eq!(steps[0].get("findings"), None, "{}", steps[0]);
+    for step in steps {
+        assert!(step["seconds"].as_f64().unwrap() <= timings["seconds"].as_f64().unwrap(), "{step}");
+    }
+    // Each linter and check finds nothing but untested-edit, which finds f.py's added line, touched by no test.
+    for step in &steps[1..] {
+        assert_eq!(step["findings"], u64::from(step["name"] == "untested-edit"), "{step}");
+    }
+    let spent: Vec<&serde_json::Value> = steps.iter().filter_map(|s| s.get("budget")).collect();
+    let none_run = serde_json::json!({"seconds": 60, "reached": false, "languages": {}});
+    assert_eq!(spent, [&none_run, &none_run]);
 }
 
 #[test]

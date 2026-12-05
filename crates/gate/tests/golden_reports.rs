@@ -6,7 +6,8 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use gate::{
-    tool_config, touched_paths, Finding, NewCoverage, QualityReport, ToolConfig, GATE_VERSION, QUALITY_FINDINGS_LIMIT,
+    tool_config, touched_paths, Finding, LockEdit, NewCoverage, PackageEdit, QualityReport, ToolConfig, GATE_VERSION,
+    QUALITY_FINDINGS_LIMIT,
 };
 
 /// Passes when `report`'s quality file and quality.json are tests/golden/<name>.txt and .json, the JSON's
@@ -18,6 +19,17 @@ fn assert_golden(name: &str, report: &QualityReport) {
     let version = format!("\"gate_version\": \"{GATE_VERSION}\"");
     let json = report.json().replace(&version, "\"gate_version\": \"<version>\"");
     assert_eq!(json, read("json"), "{name}.json");
+}
+
+/// `n` packages a lock file's edit alters: p0 added, p1 removed, p2 moved, and so on.
+fn packages(n: usize) -> Vec<PackageEdit> {
+    let versions = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+    let edit = |k: usize| match k % 3 {
+        0 => (versions(&[]), versions(&["1.0"])),
+        1 => (versions(&["1.0"]), versions(&[])),
+        _ => (versions(&["1.0"]), versions(&["1.1", "2.0"])),
+    };
+    (0..n).map(|k| PackageEdit { name: format!("p{k:02}"), base: edit(k).0, head: edit(k).1 }).collect()
 }
 
 fn report() -> QualityReport {
@@ -108,6 +120,10 @@ fn an_error_report_with_every_section() {
         settings_from: Some("`main.toml`".into()),
         config_notes: vec![("Jenkinsfile".into(), "The quality job reads it from `main`.".into())],
         tool_config: vec![clippy((0..7).map(|k| format!("c{k}/Cargo.toml")).collect())],
+        lock_edits: vec![
+            LockEdit { path: "uv.lock".into(), packages: Ok(packages(12)) },
+            LockEdit { path: "Cargo.lock".into(), packages: Err("does not parse: expected `]`".into()) },
+        ],
         ..report()
     };
     assert_golden("quality_report_error", &r);

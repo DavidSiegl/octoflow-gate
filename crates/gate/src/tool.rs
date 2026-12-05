@@ -1,6 +1,6 @@
 //! What a linter that runs a tool of its own needs (linters::LINTERS): running the tool, and reading a path it printed
-//! as one of the files the gate judges. A module apart from linters.rs, so that clippy.rs, golangci.rs and gitleaks.rs,
-//! which linters.rs calls, do not depend on it in turn.
+//! as one of the files the gate judges. A module apart from linters.rs, so that clippy.rs, golangci.rs, gitleaks.rs and
+//! formatters.rs, which linters.rs calls, do not depend on it in turn.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};

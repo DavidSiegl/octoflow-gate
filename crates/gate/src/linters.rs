@@ -10,8 +10,10 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 
 use crate::glob::Globs;
-use crate::scratch_directory::ScratchDirectory;
-use crate::change::under_mutmut_state;
+use crate::scratch_directory::in_scratch_directory;
+use crate::change::{still_held, under_mutmut_state};
+use crate::diff::ChangedLines;
+use crate::formatters::Formatter;
 use crate::report::Finding;
 use crate::settings::Settings;
 use crate::text;
@@ -52,10 +54,12 @@ enum Kind {
     GolangciLint,
     /// gitleaks over a copy of the files, as [`gitleaks::run`] runs it.
     Gitleaks,
+    /// A formatter asked what it would rewrite in the files, as [`formatters::run`] runs it.
+    Formatter(Formatter),
 }
 
 /// The linters, in the order the gate runs them.
-pub static LINTERS: [Linter; 8] = [
+pub static LINTERS: [Linter; 11] = [
     Linter {
         name: "ruff",
         globs: &["**/*.py"],
@@ -147,6 +151,16 @@ pub static LINTERS: [Linter; 8] = [
     // gitleaks numbers lines at "\n" alone: observed with gitleaks 8.30.1, whose finding below a line holding a "\r",
     // NEL, U+2028 and U+2029 was on git's line.
     Linter { name: "gitleaks", globs: &["**/*"], line_ends: &[], kind: Kind::Gitleaks },
+    // The formatters number lines as the linters of their languages do: rustfmt as rustc, ruff's formatter as ruff's
+    // linter, gofmt as the go tool.
+    Linter { name: "rustfmt", globs: &["**/*.rs"], line_ends: &[], kind: Kind::Formatter(Formatter::Rustfmt) },
+    Linter {
+        name: "ruff-format",
+        globs: &["**/*.py"],
+        line_ends: &['\r'],
+        kind: Kind::Formatter(Formatter::RuffFormat),
+    },
+    Linter { name: "gofmt", globs: &["**/*.go"], line_ends: &[], kind: Kind::Formatter(Formatter::Gofmt) },
 ];
 
 /// `words`, then `path` when given, then `more`, then `files`, as an argv.
@@ -159,21 +173,28 @@ fn argv(words: &[&str], path: Option<&Path>, more: &[&str], files: &[OsString]) 
 }
 
 impl Linter {
-    /// Whether the linter reads the file at `path`, by the globs gate.toml gives it, else its own.
+    /// Whether the linter reads the file at `path`, by the globs gate.toml gives it, else its own, and for a formatter
+    /// also by what it leaves out whatever the globs say ([`Formatter::reads`]).
     pub fn reads(&self, settings: &Settings, path: &OsStr) -> bool {
         static OWN: LazyLock<Vec<Globs>> = LazyLock::new(|| LINTERS.iter().map(|l| Globs::new(l.globs)).collect());
         let own = LINTERS.iter().position(|l| l.name == self.name).map(|k| &OWN[k]);
-        settings.linter_globs(self.name).or(own).is_some_and(|globs| globs.matches(path))
+        let formatter_reads = match self.kind {
+            Kind::Formatter(formatter) => formatter.reads(Path::new(path)),
+            _ => true,
+        };
+        formatter_reads && settings.linter_globs(self.name).or(own).is_some_and(|globs| globs.matches(path))
     }
 
     /// The files of `judged` the linter reads, by `settings`, in byte order, none under mutmut's state, which no
-    /// part of the judgement reads.
-    pub fn files(&self, judged: &JudgedFiles, settings: &Settings) -> Vec<OsString> {
+    /// part of the judgement reads, and none the working tree at `root` no longer holds ([`still_held`]), which the
+    /// tool could not read.
+    pub fn files(&self, root: &Path, judged: &JudgedFiles, settings: &Settings) -> Vec<OsString> {
         judged
             .listed
             .iter()
             .filter(|f| !under_mutmut_state(f))
             .filter(|f| self.reads(settings, f))
+            .filter(|f| still_held(root, f))
             .cloned()
             .collect()
     }
@@ -181,37 +202,33 @@ impl Linter {
     /// The linter's findings over `files`, the judged files it reads ([`Linter::files`]), in the tree whose top
     /// level is `root`, an absolute path, wherever they are, and the failed conditions it caused, each a sentence;
     /// none when it ran as it should. `rules` is the pyproject.toml whose rules decide, an absolute path, for a
-    /// linter that takes them: with None such a linter runs on its defaults. A linter that is missing, fails or does
-    /// not finish within [`crate::process::TOOL_TIMEOUT`] seconds is a condition, as is a directory to run it in that
-    /// cannot be made or removed.
+    /// linter that takes them: with None such a linter runs on its defaults. `changed`, the lines the change added, is
+    /// where a formatter puts the finding for a rewrite that spans lines of both kinds. A linter that is missing,
+    /// fails or does not finish within [`crate::process::TOOL_TIMEOUT`] seconds is a condition, as is a directory to
+    /// run it in that cannot be made or removed.
     pub fn run(
         &self,
         root: &Path,
         rules: Option<&Path>,
         files: &[OsString],
         judged: &JudgedFiles,
+        changed: &ChangedLines,
     ) -> (Vec<Finding>, Vec<String>) {
         let (command, apart, detail) = match self.kind {
             Kind::Lines { command, apart, detail } => (command, apart, detail),
             Kind::Clippy => return crate::clippy::run(self.name, root, files, judged),
             Kind::GolangciLint => return crate::golangci::run(self.name, root, files, judged),
             Kind::Gitleaks => return crate::gitleaks::run(self.name, root, files, judged),
+            Kind::Formatter(formatter) => {
+                return crate::formatters::run(formatter, self.name, root, rules, files, judged, changed);
+            }
         };
         let name = self.name;
         if !apart {
             return read_run(name, detail, &command(rules, files), root, root, judged);
         }
-        let dir = match ScratchDirectory::new(&std::env::temp_dir()) {
-            Ok(dir) => dir,
-            Err(e) => return (vec![], vec![format!("`{name}` did not run: could not make a directory to run it in: {e}.")]),
-        };
         let files: Vec<OsString> = files.iter().map(|f| root.join(f).into_os_string()).collect();
-        let (found, mut conditions) = read_run(name, detail, &command(rules, &files), dir.path(), root, judged);
-        let path = dir.path().to_path_buf();
-        if let Err(e) = dir.remove() {
-            conditions.push(format!("Could not remove the directory `{name}` ran in, `{}`: {e}.", path.display()));
-        }
-        (found, conditions)
+        in_scratch_directory(name, |dir| read_run(name, detail, &command(rules, &files), dir, root, judged))
     }
 }
 
@@ -406,7 +423,8 @@ mod tests {
         let Kind::Lines { detail, .. } = linter("shellcheck").kind else { unreachable!() };
         let kind = Kind::Lines { command: |_, _| vec!["gate-no-such-program".into()], apart: false, detail };
         let missing = Linter { kind, ..*linter("shellcheck") };
-        let (found, conditions) = missing.run(Path::new("."), None, &[], &JudgedFiles::new(vec![]));
+        let none = JudgedFiles::new(vec![]);
+        let (found, conditions) = missing.run(Path::new("."), None, &[], &none, &ChangedLines::new());
         assert!(found.is_empty());
         assert_eq!(conditions, ["`shellcheck` is not installed: `gate-no-such-program` is not on PATH."]);
         let argv = [OsStr::new("gate-no-such-program")];

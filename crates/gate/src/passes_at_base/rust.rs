@@ -491,9 +491,9 @@ fn run_target(run: &Run, target: &Target, named: &[&str], budget: &Budget) -> Ra
     // A name the target builds into several binaries, as --bins can, or that two tests of one module share under
     // cfgs, passed only if each passed.
     let mut passed: BTreeMap<String, bool> = BTreeMap::new();
-    for (case, outcome, _) in cases {
-        let name = nextest_case(&case).map_or(case.as_str(), |(_, name)| name).to_string();
-        *passed.entry(name).or_insert(true) &= outcome == Outcome::Passed;
+    for case in cases {
+        let name = nextest_case(&case.name).map_or(case.name.as_str(), |(_, name)| name).to_string();
+        *passed.entry(name).or_insert(true) &= case.outcome == Outcome::Passed;
     }
     Ran::Outcomes(named.iter().map(|&t| passed.get(t) == Some(&true)).collect())
 }

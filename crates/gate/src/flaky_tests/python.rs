@@ -142,11 +142,11 @@ fn rerun<'a>(
         Outcome::Failed => 3,
     };
     let mut out: HashMap<&OsStr, Outcome> = HashMap::new();
-    for (case, outcome, _) in cases {
-        if let Some(id) = by_case.get(&case) {
+    for case in cases {
+        if let Some(id) = by_case.get(&case.name) {
             let so_far = out.entry(id).or_insert(Outcome::Skipped);
-            if rank(outcome) >= rank(*so_far) {
-                *so_far = outcome;
+            if rank(case.outcome) >= rank(*so_far) {
+                *so_far = case.outcome;
             }
         }
     }

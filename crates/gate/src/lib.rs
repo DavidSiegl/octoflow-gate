@@ -6,14 +6,18 @@
 //! under tests/ use; every module is private. The library is not published: a release's contract is the binary's
 //! (docs/quality-gate.md, "The report as a contract").
 
+mod advisories;
 mod change;
+mod changed_cases;
 mod changed_tests;
 mod clippy;
 mod config_edits;
 mod copies;
 mod coverage;
 mod diff;
+mod doc_references;
 mod flaky_tests;
+mod formatters;
 mod git;
 mod gitleaks;
 mod glob;
@@ -22,6 +26,8 @@ mod gotest;
 mod judge;
 mod junit;
 mod linters;
+mod lock_files;
+mod lock_edits;
 mod never_ran;
 mod parser_checks;
 mod passes_at_base;
@@ -33,12 +39,15 @@ mod report;
 mod scratch;
 mod scratch_directory;
 mod settings;
+mod slow_tests;
 mod sources;
 mod suppressions;
 mod surviving_mutants;
 mod test_commands;
 mod text;
+mod timings;
 mod tool;
+mod untested_edit;
 mod xml;
 
 pub use change::Change;
@@ -47,6 +56,7 @@ pub use coverage::NewCoverage;
 pub use diff::{changed_lines, unquote};
 pub use glob::Globs;
 pub use judge::{judge_change, Given};
+pub use lock_edits::{LockEdit, PackageEdit};
 pub use parser_checks::{dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests};
 pub use paths::real_path;
 pub use process::{catch_interrupt, exit_interrupted, interrupted};
@@ -54,6 +64,7 @@ pub use report::{Finding, QualityReport, Verdict, GATE_VERSION, QUALITY_FINDINGS
 pub use settings::{Settings, RULES_FILE};
 pub use sources::Sources;
 pub use text::{one_line, py_strip, series, shown_path};
+pub use untested_edit::untested_edit;
 
 /// A failure that stops the gate judging a change, so that it writes neither report and exits 2; the message, a
 /// sentence fragment, is shown to whoever ran it.

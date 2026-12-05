@@ -96,7 +96,7 @@ fn run_gate(repo: &Repo, gate_exit: i32) -> Judged {
 fn run_gate_with(repo: &Repo, gate_exit: i32, env: &[(&str, &Path)]) -> Judged {
     let uv = "[ \"$1\" = sync ] && exit 0\nshift\nwhile [ \"${1#--}\" != \"$1\" ]; do shift; done\nexec \"$@\"";
     let mut bin = repo.stub("uv", uv);
-    let installed = "echo clippy-x\necho llvm-tools-x";
+    let installed = "echo clippy-x\necho llvm-tools-x\necho rustfmt-x";
     for (tool, script) in [("rustup", installed), ("cargo-llvm-cov", ""), ("cargo-nextest", ""), ("cargo-mutants", "")] {
         bin = repo.stub(tool, script);
     }

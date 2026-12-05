@@ -1,11 +1,13 @@
 //! Go's half of the passes-at-base check (mod.rs): the Go tests a change adds or edits, run with go test against the
 //! code the change started from.
 
+use std::path::Path;
 
 use checks::Finding;
 
-use crate::budget::Budget;
+use crate::budget::{run_in_turn, Budget, Turn};
 use crate::copies::{finding, OnCopy, ScratchCopy};
+use crate::changed_tests::ChangedTest;
 use crate::gotest::{self, Packages, Ran};
 use crate::junit::Outcome;
 use crate::sources::GoChange;
@@ -41,33 +43,37 @@ pub(super) fn go_at_base<'a>(go: &'a GoChange, budget: &'a Budget) -> (Vec<Findi
 
 /// The findings on `packages`, run within `budget` in `copy`, a copy of the base.
 fn base_run_findings(copy: &ScratchCopy, packages: &Packages, budget: &Budget) -> Vec<Finding> {
-    let tree = &copy.tree;
-    let mut out = vec![];
-    for (n, (package, tests)) in packages.iter().enumerate() {
-        let label = gotest::label(package);
-        let left = budget.left();
-        let names: Vec<&str> = tests.iter().map(|t| t.name.as_str()).collect();
-        let doing = format!("running the changed tests of {label} at the base");
-        let ran = (!left.is_zero()).then(|| gotest::run(&tree.join(package), &names, &[], left, &doing));
-        let outcomes = match ran {
-            Some(Ok(Ran::Outcomes(outcomes))) => outcomes,
-            Some(Ok(Ran::Unbuilt)) => continue,
-            None | Some(Err(gotest::Problem { overran: true, .. })) => {
-                let when = if left.is_zero() { "before it ran" } else { "while it ran" };
-                out.push(budget_reached(budget, "go test", &format!("{when} the changed tests of {label}")));
-                out.extend(packages.keys().skip(n + 1).map(|later| not_reached(budget, &gotest::label(later))));
-                break;
-            }
-            Some(Err(problem)) => {
-                out.push(finding(None, None, "not-run", format!("{}; they were not run there.", problem.clause)));
-                continue;
-            }
-        };
-        for t in tests.iter().filter(|t| outcomes.get(&t.name) == Some(&Outcome::Passed)) {
-            let message = format!("`{}` passes without the change, so it does not test it.", t.name);
-            out.push(finding(Some(t.path.as_os_str()), Some(t.line), "passes-at-base", message));
+    run_in_turn(
+        packages.iter(),
+        |(package, tests)| package_findings(&copy.tree.join(package), &gotest::label(package), tests, budget),
+        |(later, _)| not_reached(budget, &gotest::label(later)),
+    )
+}
+
+/// The findings on `tests`, the changed tests of the package in `dir`, named `label` in findings
+/// (gotest::label), run there within `budget`.
+fn package_findings(dir: &Path, label: &str, tests: &[ChangedTest], budget: &Budget) -> Turn {
+    let left = budget.left();
+    let names: Vec<&str> = tests.iter().map(|t| t.name.as_str()).collect();
+    let doing = format!("running the changed tests of {label} at the base");
+    let ran = (!left.is_zero()).then(|| gotest::run(dir, &names, &[], left, &doing));
+    let outcomes = match ran {
+        Some(Ok(Ran::Outcomes(outcomes))) => outcomes,
+        Some(Ok(Ran::Unbuilt)) => return Turn::Finished(vec![]),
+        None | Some(Err(gotest::Problem { overran: true, .. })) => {
+            let when = if left.is_zero() { "before it ran" } else { "while it ran" };
+            let found = budget_reached(budget, "go test", &format!("{when} the changed tests of {label}"));
+            return Turn::Stopped(vec![found]);
         }
-    }
-    out
+        Some(Err(problem)) => {
+            let found = finding(None, None, "not-run", format!("{}; they were not run there.", problem.clause));
+            return Turn::Finished(vec![found]);
+        }
+    };
+    let passed = tests.iter().filter(|t| outcomes.get(&t.name) == Some(&Outcome::Passed)).map(|t| {
+        let message = format!("`{}` passes without the change, so it does not test it.", t.name);
+        finding(Some(t.path.as_os_str()), Some(t.line), "passes-at-base", message)
+    });
+    Turn::Finished(passed.collect())
 }
 

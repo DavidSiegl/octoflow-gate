@@ -15,3 +15,9 @@ The words the gate's code and docs use for what it judges. docs/quality-gate.md 
   tests in.
 - **Beside the tests**: a path of the change that a copy of the base takes from the working tree, since it goes with
   the tests rather than with the code they test: the test files, their data and support files (`beside_tests`).
+- **Budget**: the time a check's tool runs may take, `--mutation-budget` or `--base-run-budget`, or a language's
+  share of it (crates/gate/src/budget.rs).
+- **Budget stop**: a run the budget ended, or left too little time to start; the run gives it as `Turn::Stopped`, and
+  nearly always with a `budget-reached` finding.
+- **Unreached**: a project, a Cargo workspace or target, Go module or package, or group of Python tests, that a
+  check did not run because an earlier one's run was a budget stop; it is a `not-run` finding.

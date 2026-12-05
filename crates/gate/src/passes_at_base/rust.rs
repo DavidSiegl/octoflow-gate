@@ -10,7 +10,7 @@ use checks::Finding;
 use serde::Deserialize;
 
 use crate::changed_tests::{changed_tests, ChangedTest};
-use crate::budget::Budget;
+use crate::budget::{run_in_turn, Budget, Turn};
 use crate::copies::{failed, finding, OnCopy, ScratchCopy};
 use crate::junit::{junit_outcomes, nextest_case, Outcome};
 use crate::process::{run_with, Extras};
@@ -139,28 +139,34 @@ fn group_by_target(mut layout: CrateLayout, tests: &[ChangedTest], budget: &Budg
 /// passes in each of them. When the budget stops a run, each target after it is a `not-run` finding, and a test of
 /// the stopped target or a later one did not pass; one built only in targets that finished is judged by them.
 fn run_groups(run: &Run, groups: &[Group], tests: &[ChangedTest], budget: &Budget) -> Vec<Finding> {
-    let mut out = vec![];
-    // Whether each test passed in every target run so far that builds it; false for one in no target.
+    // For each group, whether each of its tests passed there, in its order; None for a target whose run did not
+    // finish or was not made.
+    let mut outcomes: Vec<Option<Vec<bool>>> = vec![None; groups.len()];
+    let mut out = run_in_turn(
+        groups.iter().zip(&mut outcomes),
+        |((target, mine), outcome)| {
+            let named: Vec<&str> = mine.iter().map(|(_, named)| named.as_str()).collect();
+            match run_target(run, target, &named, budget) {
+                Ran::Outcomes(each) => {
+                    *outcome = Some(each);
+                    Turn::Finished(vec![])
+                }
+                Ran::NotRun(f) => Turn::Finished(vec![f]),
+                Ran::Stopped(f) => Turn::Stopped(vec![f]),
+            }
+        },
+        |((later, _), _)| not_reached(budget, &later.label()),
+    );
+    // Whether each test passed in every target that builds it; false for one in no target.
     let mut passed = vec![false; tests.len()];
     for (_, mine) in groups {
         mine.iter().for_each(|&(i, _)| passed[i] = true);
     }
-    for (n, (target, mine)) in groups.iter().enumerate() {
-        let named: Vec<&str> = mine.iter().map(|(_, named)| named.as_str()).collect();
-        let each = match run_target(run, target, &named, budget) {
-            Ran::Outcomes(each) => each,
-            Ran::NotRun(f) => {
-                out.push(f);
-                vec![false; mine.len()]
-            }
-            Ran::Stopped(f) => {
-                out.push(f);
-                out.extend(groups[n + 1..].iter().map(|(later, _)| not_reached(budget, &later.label())));
-                groups[n..].iter().flat_map(|(_, theirs)| theirs).for_each(|&(i, _)| passed[i] = false);
-                break;
-            }
-        };
-        mine.iter().zip(each).for_each(|(&(i, _), ok)| passed[i] &= ok);
+    for ((_, mine), outcome) in groups.iter().zip(outcomes) {
+        match outcome {
+            Some(each) => mine.iter().zip(each).for_each(|(&(i, _), ok)| passed[i] &= ok),
+            None => mine.iter().for_each(|&(i, _)| passed[i] = false),
+        }
     }
     let found = tests.iter().zip(passed).filter(|(_, ok)| *ok).map(|(t, _)| {
         let message = format!("`{}` passes without the change, so it does not test it.", t.name);

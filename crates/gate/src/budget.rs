@@ -87,10 +87,90 @@ impl LanguageTimes {
 /// failed baseline or results its tool cannot list, may raise a `not-run` finding alone in its place.
 pub const BUDGET_REACHED: &str = "budget-reached";
 
+/// What one run of a check's tool on one project, a Cargo workspace or target, a Go module or package, or a group of
+/// Python tests, came to within its budget.
+#[derive(Debug, PartialEq)]
+pub enum Turn {
+    /// The run ended, or was not made for a reason of its own: its findings, in no order.
+    Finished(Vec<Finding>),
+    /// The budget stopped the run, or left too little time to start it: its findings, in no order, nearly always with
+    /// a [`BUDGET_REACHED`] one. No later project's run has time left.
+    Stopped(Vec<Finding>),
+}
+
+/// The findings of running each of `projects` in turn by `run`, until one run is [`Turn::Stopped`]: those of every
+/// run made, the stopped one's included, then `unreached(project)` for each project after it, which is not run, in
+/// their order. A check's run on one project decides for itself whether there is time to start it.
+pub fn run_in_turn<P>(
+    projects: impl IntoIterator<Item = P>,
+    mut run: impl FnMut(P) -> Turn,
+    unreached: impl FnMut(P) -> Finding,
+) -> Vec<Finding> {
+    let mut projects = projects.into_iter();
+    let mut out = vec![];
+    for project in projects.by_ref() {
+        match run(project) {
+            Turn::Finished(found) => out.extend(found),
+            Turn::Stopped(found) => {
+                out.extend(found);
+                break;
+            }
+        }
+    }
+    out.extend(projects.map(unreached));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::copies::{finding, ScratchCopy};
+
+    /// The projects `run_in_turn` ran, by name, and its findings, each project's run giving a finding of rule "ran"
+    /// named by it, stopped on the project named `stop_at`; an unreached project gives one of rule "unreached".
+    fn turns(projects: &[&str], stop_at: &str) -> (Vec<String>, Vec<(String, String)>) {
+        let mut ran = vec![];
+        let found = run_in_turn(
+            projects.iter(),
+            |p| {
+                ran.push(p.to_string());
+                let found = vec![finding(None, None, "ran", p.to_string())];
+                if *p == stop_at { Turn::Stopped(found) } else { Turn::Finished(found) }
+            },
+            |p| finding(None, None, "unreached", p.to_string()),
+        );
+        (ran, found.into_iter().map(|f| (f.rule, f.message)).collect())
+    }
+
+    fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
+        of.iter().map(|(rule, name)| (rule.to_string(), name.to_string())).collect()
+    }
+
+    #[test]
+    fn every_project_runs_when_none_is_stopped() {
+        let (ran, found) = turns(&["a", "b", "c"], "");
+        assert_eq!(ran, ["a", "b", "c"]);
+        assert_eq!(found, pairs(&[("ran", "a"), ("ran", "b"), ("ran", "c")]));
+    }
+
+    #[test]
+    fn the_projects_after_a_stopped_run_are_unreached_and_not_run() {
+        let (ran, found) = turns(&["a", "b", "c", "d"], "b");
+        assert_eq!(ran, ["a", "b"]);
+        assert_eq!(found, pairs(&[("ran", "a"), ("ran", "b"), ("unreached", "c"), ("unreached", "d")]));
+    }
+
+    #[test]
+    fn a_stop_on_the_last_project_leaves_none_unreached() {
+        let (ran, found) = turns(&["a", "b"], "b");
+        assert_eq!(ran, ["a", "b"]);
+        assert_eq!(found, pairs(&[("ran", "a"), ("ran", "b")]));
+    }
+
+    #[test]
+    fn no_projects_give_no_findings() {
+        assert_eq!(turns(&[], "a"), (vec![], vec![]));
+    }
 
     #[test]
     fn a_budget_is_reached_when_a_finding_says_so_and_each_run_is_timed_as_its_language_s() {

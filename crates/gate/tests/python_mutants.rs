@@ -1117,10 +1117,12 @@ fn a_run_stopped_by_the_budget_says_so_with_what_it_found() {
                    \x20   calc.x_unchecked__mutmut_2: not checked\n";
     let shown = unchecked_mutant("a * b", "a / b");
     let shows = [("calc.x_unchecked__mutmut_1", shown.as_str())];
-    let python = fake_mutmut(&repo, "exec sleep 30", Listing::Prints(results), &shows);
+    let python = fake_mutmut(&repo, "exec sleep 600", Listing::Prints(results), &shows);
     let started = Instant::now();
     let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
-    assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    // The budget stopped mutmut rather than its 600 seconds running out. The bound is that, not how long the gate
+    // takes here: about 10 seconds alone, and 26 with two other builds sharing the host (PR-152 build 3).
+    assert!(started.elapsed() < Duration::from_secs(300), "{:?}", started.elapsed());
     assert_eq!(places(&found), [whole("budget-reached"), (Some("calc.py"), Some(5), "survived")]);
     assert!(found[0].3.starts_with("budget reached after 2 of 3 mutants"), "{}", found[0].3);
     assert!(found[1].3.starts_with("1 of 1 mutants of `unchecked`"), "{}", found[1].3);

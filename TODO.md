@@ -46,11 +46,10 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `require` directives, so retargeting `replace example.com/a => ...` to a fork changes what the build fetches while
   build_config shows no package entry (cross-review 64 R1-8). Report-only. Closes with replace targets listed as the
   module's source, or the docs saying they are not.
-- **Two budget tests fail on a loaded host.** At a load average of 25 to 28 (2026-12-04, the gate-additions batch's
+- **A Go budget test fails on a loaded host.** At a load average of 25 to 28 (2026-12-04, the gate-additions batch's
   full run), `a_go_test_run_the_budget_stops_is_a_finding_and_judges_nothing` (`crates/gate/tests/go_passes_at_base.rs`)
-  saw Go's run timed at 0.55 s of a 2 s budget against its bound of 1 s, and
-  `a_run_stopped_by_the_budget_says_so_with_what_it_found` (`crates/gate/tests/python_mutants.rs`) took 16.4 s against
-  its bound of 15; both pass alone. Closes with bounds that hold under load, as 0f8291f gave two others.
+  saw Go's run timed at 0.55 s of a 2 s budget against its bound of 1 s; it passes alone. Closes with a bound that
+  holds under load, as 0f8291f and python_mutants' `a_run_stopped_by_the_budget_says_so_with_what_it_found` got.
 - **Under `cargo test`, a unit test removes the scratch directories of the tests beside it.**
   `a_scratch_directory_is_removed_when_the_gate_stops` (`crates/gate/src/scratch_directory.rs`) calls
   `remove_scratch_directories`, which removes every `ScratchDirectory` the process holds, the `git::tests` ones in the

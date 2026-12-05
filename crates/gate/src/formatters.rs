@@ -69,25 +69,10 @@ pub fn run(
     }
     let mut found = vec![];
     for (options, given) in formatter.commands(root, rules, files) {
-        // `--` ends the options, so that a file named like one, as `--stdin-filename=a.py`, is still a file.
-        let end = OsString::from("--");
-        let argv: Vec<&OsStr> =
-            options.iter().chain([&end]).chain(given.iter().copied()).map(OsString::as_os_str).collect();
-        let done = match tool_process(name, &argv, root) {
-            Ok(done) => done,
+        let hunks = match formatter.hunks(name, root, &options, &given) {
+            Ok(hunks) => hunks,
             Err(problem) => return (vec![], vec![problem]),
         };
-        if formatter.failed(done.status, &done.stderr) {
-            return (vec![], vec![format!("`{name}` failed with exit status {}: {}", done.status, done.said())]);
-        }
-        let hunks = match formatter {
-            Formatter::Rustfmt => rustfmt_hunks(&done.stdout).into_iter().chain(rustfmt_cannot(&done.stderr)).collect(),
-            Formatter::RuffFormat | Formatter::Gofmt => unified_hunks(&done.stdout),
-        };
-        if done.status == 1 && hunks.is_empty() {
-            let said = done.said();
-            return (vec![], vec![format!("`{name}` would reformat, but printed nothing the gate could read: {said}")]);
-        }
         for hunk in hunks {
             // rustfmt also formats the modules a file declares, by that file's settings; a module among `files` is
             // judged by the run it is given to, with its own.
@@ -149,6 +134,28 @@ impl Formatter {
             && !printed.contains(&b'\t')
             && judged.name_of(&printed, root).is_some_and(|named| named == file);
         (!given_back).then_some("its name, as it prints it, could name another file")
+    }
+
+    /// What the formatter, the linter `name`, would rewrite in `given`, run in `root` with `options`, as the hunks it
+    /// printed; Err with the failed condition when it is missing, does not finish, fails, or says it would rewrite
+    /// something and prints nothing the gate can read.
+    fn hunks(self, name: &str, root: &Path, options: &[OsString], given: &[&OsString]) -> Result<Vec<Hunk>, String> {
+        // `--` ends the options, so that a file named like one, as `--stdin-filename=a.py`, is still a file.
+        let end = OsString::from("--");
+        let argv: Vec<&OsStr> =
+            options.iter().chain([&end]).chain(given.iter().copied()).map(OsString::as_os_str).collect();
+        let done = tool_process(name, &argv, root)?;
+        if self.failed(done.status, &done.stderr) {
+            return Err(format!("`{name}` failed with exit status {}: {}", done.status, done.said()));
+        }
+        let hunks: Vec<Hunk> = match self {
+            Formatter::Rustfmt => rustfmt_hunks(&done.stdout).into_iter().chain(rustfmt_cannot(&done.stderr)).collect(),
+            Formatter::RuffFormat | Formatter::Gofmt => unified_hunks(&done.stdout),
+        };
+        if done.status == 1 && hunks.is_empty() {
+            return Err(format!("`{name}` would reformat, but printed nothing the gate could read: {}", done.said()));
+        }
+        Ok(hunks)
     }
 
     /// The runs that ask the formatter what it would rewrite in `files`, run in `root`, each its options and the files

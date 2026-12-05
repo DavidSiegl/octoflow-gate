@@ -92,89 +92,12 @@ fn scan(
     at_base: bool,
 ) -> Result<Vec<Vec<Affected>>, String> {
     let mut out: Vec<Vec<Affected>> = locks.iter().map(|_| vec![]).collect();
-    // Each side's path below the directory osv-scanner runs in: the base's under a directory named for its lock file's
-    // place in `locks`, so that two of one name do not meet, by its name at the base, which says how to parse it.
-    let sides: Vec<(usize, PathBuf)> = (locks.iter().enumerate())
-        .filter_map(|(k, lock)| match at_base {
-            true => matches!(lock.base, Ok(Some(_))).then(|| {
-                let name = Path::new(&lock.base_path).file_name().unwrap_or_default();
-                (k, Path::new(&k.to_string()).join(name))
-            }),
-            false => matches!(lock.head, Ok(Some(_))).then(|| (k, PathBuf::from(&lock.path))),
-        })
-        .collect();
+    let sides = sides(locks, at_base);
     if sides.is_empty() {
         return Ok(out);
     }
-    let (what, tree, analysis) = match at_base {
-        true => (
-            "base's lock files",
-            dir.join("base"),
-            "--no-call-analysis=all",
-        ),
-        false => ("working tree", dir.join("head"), "--call-analysis=go"),
-    };
-    // The working tree's code, for the call analysis, then each side as `locks` read it, before any test command
-    // could rewrite the working tree's.
-    let code = match at_base {
-        true => Ok(()),
-        false => copy_working_tree(change, &tree),
-    };
-    let copied = code.and_then(|()| {
-        sides.iter().try_for_each(|(k, path)| {
-            let side = if at_base { &locks[*k].base } else { &locks[*k].head };
-            let Ok(Some(bytes)) = side else {
-                return Ok(());
-            };
-            let copy = tree.join(path);
-            let parent = copy.parent().unwrap_or(&tree);
-            std::fs::create_dir_all(parent).map_err(|e| failed("make", parent, &e))?;
-            // The working tree's copy keeps the file's mode, which may not let it be written over.
-            match std::fs::remove_file(&copy) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed("remove", &copy, &e)),
-                _ => {}
-            }
-            std::fs::write(&copy, bytes).map_err(|e| failed("write", &copy, &e))
-        })
-    });
-    // osv-scanner names each file it scanned by its path under the directory it runs in as the system resolves it,
-    // symbolic links followed.
-    let tree = copied
-        .and_then(|()| {
-            tree.canonicalize()
-                .map_err(|e| failed("resolve", &tree, &e))
-        })
-        .map_err(|e| not_run(&format!("could not copy the {what} to scan: {e}")))?;
-    let mut argv: Vec<OsString> = [
-        OSV_SCANNER,
-        "scan",
-        "source",
-        "--format",
-        "json",
-        analysis,
-        // In place of the `osv-scanner.toml` beside a lock file, which would ignore the advisories it names.
-        "--config",
-        "/dev/null",
-    ]
-    .map(OsString::from)
-    .into();
-    argv.extend(
-        match database {
-            AdvisoryDatabase::Download => {
-                &["--offline-vulnerabilities", "--download-offline-databases"][..]
-            }
-            AdvisoryDatabase::Local => &["--offline"][..],
-        }
-        .iter()
-        .map(OsString::from),
-    );
-    for (_, path) in &sides {
-        // `<parser>:<path>`, the parser named as the file is, so that a colon in the path is not read as one's end.
-        let mut lockfile = path.file_name().unwrap_or_default().to_os_string();
-        lockfile.push(":");
-        lockfile.push(path.as_os_str());
-        argv.extend([OsString::from("--lockfile"), lockfile]);
-    }
+    let tree = scanned_tree(dir, change, &sides, at_base)?;
+    let argv = osv_scanner_argv(&sides, database, at_base);
     let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
     let done = tool_process(OSV_SCANNER, &argv, &tree)?;
     // 1 means it found advisories, 0 none, and 128 that the files lock no package between them
@@ -194,12 +117,115 @@ fn scan(
     for scanned in report.results {
         let side = sides
             .iter()
-            .find(|(_, path)| tree.join(path) == scanned.source.path);
-        if let Some((k, _)) = side {
-            out[*k].extend(scanned.packages);
+            .find(|side| tree.join(&side.path) == scanned.source.path);
+        if let Some(side) = side {
+            out[side.lock].extend(scanned.packages);
         }
     }
     Ok(out)
+}
+
+/// One side of a lock file that [`scan`] gives osv-scanner.
+struct Side<'a> {
+    /// The lock file's place in `locks`.
+    lock: usize,
+    /// Its path below the directory osv-scanner runs in: the base's under a directory named for `lock`, so that two of
+    /// one name do not meet, by its name at the base, which says how to parse it; the working tree's at its own path.
+    path: PathBuf,
+    /// Its bytes, as `locks` read them, before any test command could rewrite the working tree's.
+    bytes: &'a [u8],
+}
+
+/// The sides of `locks` that hold bytes, the base's when `at_base`, else the working tree's, in the order of `locks`.
+fn sides(locks: &[LockFile], at_base: bool) -> Vec<Side<'_>> {
+    let mut out = vec![];
+    for (lock, file) in locks.iter().enumerate() {
+        let (bytes, path) = match at_base {
+            true => {
+                let name = Path::new(&file.base_path).file_name().unwrap_or_default();
+                (&file.base, Path::new(&lock.to_string()).join(name))
+            }
+            false => (&file.head, PathBuf::from(&file.path)),
+        };
+        if let Ok(Some(bytes)) = bytes {
+            out.push(Side { lock, path, bytes });
+        }
+    }
+    out
+}
+
+/// The directory in `dir` that osv-scanner scans for `sides`, resolved with its symbolic links followed, as osv-scanner
+/// names each file it scanned: for the working tree's sides (`at_base` false), a copy of `change`'s working tree, for
+/// the Go call analysis; then in either, each side written at its path. Err with the failed condition when it cannot
+/// be made.
+fn scanned_tree(
+    dir: &Path,
+    change: &Change,
+    sides: &[Side],
+    at_base: bool,
+) -> Result<PathBuf, String> {
+    let (what, tree) = match at_base {
+        true => ("base's lock files", dir.join("base")),
+        false => ("working tree", dir.join("head")),
+    };
+    let code = match at_base {
+        true => Ok(()),
+        false => copy_working_tree(change, &tree),
+    };
+    let write = |side: &Side| write_copy(&tree.join(&side.path), side.bytes);
+    code.and_then(|()| sides.iter().try_for_each(write))
+        .and_then(|()| tree.canonicalize().map_err(|e| failed("resolve", &tree, &e)))
+        .map_err(|e| not_run(&format!("could not copy the {what} to scan: {e}")))
+}
+
+/// Writes `bytes` to `copy`, making its directory and first removing a file there, which the working tree's copy gives
+/// that file's mode, one that may not let it be written over. Err saying what could not be done.
+fn write_copy(copy: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = copy.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| failed("make", parent, &e))?;
+    }
+    match std::fs::remove_file(copy) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(failed("remove", copy, &e))
+        }
+        _ => {}
+    }
+    std::fs::write(copy, bytes).map_err(|e| failed("write", copy, &e))
+}
+
+/// osv-scanner's argv to scan `sides` against `database`, by their paths below the directory it runs in, with its Go
+/// call analysis on for the working tree's sides and off for the base's (`at_base`), which [`brought_in`] does not
+/// weigh.
+fn osv_scanner_argv(sides: &[Side], database: AdvisoryDatabase, at_base: bool) -> Vec<OsString> {
+    let analysis = if at_base { "--no-call-analysis=all" } else { "--call-analysis=go" };
+    let mut argv: Vec<OsString> = [
+        OSV_SCANNER,
+        "scan",
+        "source",
+        "--format",
+        "json",
+        analysis,
+        // In place of the `osv-scanner.toml` beside a lock file, which would ignore the advisories it names.
+        "--config",
+        "/dev/null",
+    ]
+    .map(OsString::from)
+    .into();
+    let offline: &[&str] = match database {
+        AdvisoryDatabase::Download => {
+            &["--offline-vulnerabilities", "--download-offline-databases"]
+        }
+        AdvisoryDatabase::Local => &["--offline"],
+    };
+    argv.extend(offline.iter().map(OsString::from));
+    for side in sides {
+        // `<parser>:<path>`, the parser named as the file is, so that a colon in the path is not read as one's end.
+        let mut lockfile = side.path.file_name().unwrap_or_default().to_os_string();
+        lockfile.push(":");
+        lockfile.push(side.path.as_os_str());
+        argv.extend([OsString::from("--lockfile"), lockfile]);
+    }
+    argv
 }
 
 /// The findings, on the lock file at `path`, of the advisories osv-scanner finds for its packages at `head`, and does

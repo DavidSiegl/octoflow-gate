@@ -63,27 +63,46 @@ fi
 
 : "${REGISTRY_USER:?publish needs REGISTRY_USER}" "${REGISTRY_TOKEN:?publish needs REGISTRY_TOKEN}"
 
+# curl_config NAME LINE: write LINE, a line of curl's config format (curl(1), -K) holding a credential, to
+# $registry/NAME and print that path, for `curl -K`. A credential on curl's command line would be readable by every
+# process on the host in /proc/<pid>/cmdline until curl masks it, and a header never is; $registry is mode 700.
+# Written by printf, a builtin, so the credential is in no argv on the way either.
+curl_config() {
+    printf '%s\n' "$2" >"$registry/$1"
+    echo "$registry/$1"
+}
+
 # The revision label of the image the tag names, or nothing when the tag does not exist; fails on any other answer
 # from the registry. The digest it names goes to $registry/digest.
 pushed_revision() {
     local token
-    token=$(curl -fsS -u "$REGISTRY_USER:$REGISTRY_TOKEN" \
+    token=$(curl -fsS -K "$(curl_config login.curl "user = \"$REGISTRY_USER:$REGISTRY_TOKEN\"")" \
             "https://ghcr.io/token?scope=repository:$repository:pull" |
         python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
+    local bearer
+    bearer=$(curl_config bearer.curl "header = \"Authorization: Bearer $token\"")
     local status
-    status=$(curl -sS -o "$registry/manifest" -D "$registry/headers" -w '%{http_code}' \
-        -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    # An index or manifest list among the types asked for, so that a tag naming one is found rather than read as absent.
+    status=$(curl -sS -o "$registry/manifest" -w '%{http_code}' -K "$bearer" \
+        -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+        -H 'Accept: application/vnd.oci.image.index.v1+json' \
+        -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
         "https://ghcr.io/v2/$repository/manifests/v$version")
     case $status in
     404) return 0 ;;
     200) ;;
     *) echo "image.sh: ghcr.io answered $status for $tag: $(cat "$registry/manifest")" >&2; return 1 ;;
     esac
-    tr -d '\r' <"$registry/headers" | awk 'tolower($1) == "docker-content-digest:" { print $2 }' >"$registry/digest"
+    # The digest of the manifest is that of its bytes as served, which a pin names.
+    echo "sha256:$(sha256sum <"$registry/manifest" | cut -d' ' -f1)" >"$registry/digest"
     local config
-    config=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["config"]["digest"])' \
-        "$registry/manifest")
-    curl -fsSL -H "Authorization: Bearer $token" "https://ghcr.io/v2/$repository/blobs/$config" |
+    config=$(python3 -c 'import json, sys
+manifest = json.load(open(sys.argv[1]))
+if "config" not in manifest:
+    sys.exit(f"image.sh: {sys.argv[2]} names an index, which no build here pushes: delete that package version on "
+             "GitHub, or raise the version")
+print(manifest["config"]["digest"])' "$registry/manifest" "$tag")
+    curl -fsSL -K "$bearer" "https://ghcr.io/v2/$repository/blobs/$config" |
         python3 -c 'import json, sys
 print(json.load(sys.stdin)["config"].get("Labels", {}).get("org.opencontainers.image.revision", "(none)"))'
 }

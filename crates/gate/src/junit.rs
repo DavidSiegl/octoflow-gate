@@ -1,6 +1,7 @@
 //! JUnit XML reports of a tree's tests, such as pytest's `--junitxml` and cargo-nextest's.
 
 use std::path::Path;
+use std::time::Duration;
 
 use crate::xml;
 use crate::Unjudged;
@@ -17,8 +18,20 @@ pub enum Outcome {
     Passed,
 }
 
-/// (test, outcome, what failed or why it was skipped) for each test case of the JUnit report at `report`, the test
-/// named `classname.name`; "" for Passed, and for a skip whose reason the report does not give.
+/// One test case of a JUnit report, as [`junit_outcomes`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Case {
+    /// The test, named `classname.name` with any dot at either end trimmed.
+    pub name: String,
+    pub outcome: Outcome,
+    /// What failed, or why the test was skipped; "" for Passed, and for a skip whose reason the report does not give.
+    pub detail: String,
+    /// How long the case ran, its `time` attribute; None when the report gives none, or one that is no number of
+    /// seconds at least 0.
+    pub time: Option<Duration>,
+}
+
+/// Each test case of the JUnit report at `report`, in the report's order.
 ///
 /// What failed is a failure's or an error's message, else, when the message is blank, its text. A message that the
 /// text opens with gives way to the text, which says more: cargo-nextest's message is only a panic's first line,
@@ -30,23 +43,25 @@ pub enum Outcome {
 /// `FAIL <package> [build failed]`. Why a test was skipped is the skip's message, else its text, either without
 /// `go test -v`'s framing, as gotestsum puts a `t.Skip`'s output in the message, and trimmed. Errs when the report
 /// cannot be read or parsed.
-pub fn junit_outcomes(report: &Path) -> Result<Vec<(String, Outcome, String)>, Unjudged> {
+pub fn junit_outcomes(report: &Path) -> Result<Vec<Case>, Unjudged> {
     let shown = || crate::text::shown_path(report.as_os_str());
     let doc = xml::parse_file(report).map_err(|e| Unjudged(format!("cannot read the test report {}: {e}", shown())))?;
     let mut out = vec![];
     for case in doc.descendants("testcase") {
         let name = format!("{}.{}", case.get("classname").unwrap_or(""), case.get("name").unwrap_or(""));
         let name = name.trim_matches('.').to_string();
-        if let Some(failed) = case.child("failure").or_else(|| case.child("error")) {
-            let detail = what_failed(failed.get("message").unwrap_or(""), &failed.text);
-            out.push((name, Outcome::Failed, detail));
+        let seconds: Option<f64> = case.get("time").and_then(|t| t.trim().parse().ok());
+        let time = seconds.and_then(|s| Duration::try_from_secs_f64(s).ok());
+        let (outcome, detail) = if let Some(failed) = case.child("failure").or_else(|| case.child("error")) {
+            (Outcome::Failed, what_failed(failed.get("message").unwrap_or(""), &failed.text))
         } else if let Some(skipped) = case.child("skipped") {
             let xfail = skipped.get("type") == Some("pytest.xfail");
             let why = skip_reason(skipped.get("message").unwrap_or(""), &skipped.text);
-            out.push((name, if xfail { Outcome::Xfailed } else { Outcome::Skipped }, why));
+            (if xfail { Outcome::Xfailed } else { Outcome::Skipped }, why)
         } else {
-            out.push((name, Outcome::Passed, String::new()));
-        }
+            (Outcome::Passed, String::new())
+        };
+        out.push(Case { name, outcome, detail, time });
     }
     Ok(out)
 }
@@ -115,8 +130,8 @@ mod tests {
         std::fs::write(
             &path,
             r#"<testsuites><testsuite>
-            <testcase classname="t.T" name="a"><failure message="boom">trace</failure></testcase>
-            <testcase classname="t.T" name="b"><error>only text</error></testcase>
+            <testcase classname="t.T" name="a" time="1.5"><failure message="boom">trace</failure></testcase>
+            <testcase classname="t.T" name="b" time="-1"><error>only text</error></testcase>
             <testcase name="c"><skipped type="pytest.xfail"/></testcase>
             <testcase classname="t" name="d"><skipped/></testcase>
             <testcase classname="t" name="f">
@@ -124,22 +139,28 @@ mod tests {
             <testcase classname="m" name="TestG"><skipped
                 message="=== RUN   TestG&#xA;    g_test.go:5: later&#xA;--- SKIP: TestG (0.00s)&#xA;"></skipped></testcase>
             <testcase classname="t" name="h"><skipped>only text</skipped></testcase>
-            <testcase classname="t" name="e"/>
+            <testcase classname="t" name="e" time=" 0.25 "/>
+            <testcase classname="t" name="g" time="soon"/>
             </testsuite></testsuites>"#,
         )
         .unwrap();
-        let got = junit_outcomes(&path).unwrap();
+        let got: Vec<_> = junit_outcomes(&path)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.name, c.outcome, c.detail, c.time.map(|t| t.as_millis())))
+            .collect();
         assert_eq!(
             got,
             [
-                ("t.T.a".into(), Outcome::Failed, "boom".into()),
-                ("t.T.b".into(), Outcome::Failed, "only text".into()),
-                ("c".into(), Outcome::Xfailed, "".into()),
-                ("t.d".into(), Outcome::Skipped, "".into()),
-                ("t.f".into(), Outcome::Skipped, "no network".into()),
-                ("m.TestG".into(), Outcome::Skipped, "g_test.go:5: later".into()),
-                ("t.h".into(), Outcome::Skipped, "only text".into()),
-                ("t.e".into(), Outcome::Passed, "".into()),
+                ("t.T.a".into(), Outcome::Failed, "boom".into(), Some(1500)),
+                ("t.T.b".into(), Outcome::Failed, "only text".into(), None),
+                ("c".into(), Outcome::Xfailed, "".into(), None),
+                ("t.d".into(), Outcome::Skipped, "".into(), None),
+                ("t.f".into(), Outcome::Skipped, "no network".into(), None),
+                ("m.TestG".into(), Outcome::Skipped, "g_test.go:5: later".into(), None),
+                ("t.h".into(), Outcome::Skipped, "only text".into(), None),
+                ("t.e".into(), Outcome::Passed, "".into(), Some(250)),
+                ("t.g".into(), Outcome::Passed, "".into(), None),
             ]
         );
         assert_eq!(failing_tests(&path).unwrap().len(), 2);

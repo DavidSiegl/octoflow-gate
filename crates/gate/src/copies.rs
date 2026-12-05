@@ -1,8 +1,10 @@
 //! What the checks that run a project's tools share: the copies of a tree they run them in, so that nothing they
 //! build or write lands in the tree the gate judges (a scratch directory of the gate's own, a copy of the working
-//! tree's files, and a copy of the base with the change's tests in it); the budget they run within; and the
-//! shape and order of their findings.
+//! tree's files, and a copy of the base with the change's tests in it); the budget they run within, and the time each
+//! language's run took of it; and the shape and order of their findings.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,7 @@ use crate::change::Change;
 use crate::process::KILL_WAIT;
 use crate::report::Finding;
 use crate::scratch_directory::ScratchDirectory;
+use crate::timings::BudgetSpent;
 use crate::{git, text, Unjudged};
 
 /// What a check runs in a copy of a tree, set up before the copy is made: the findings it gives there, in no order.
@@ -150,6 +153,35 @@ impl Budget {
     }
 }
 
+/// The time each language's run of a budgeted check took, as [`LanguageTimes::timing`] records it, until
+/// [`LanguageTimes::spent`] gives them as the check's [`BudgetSpent`].
+#[derive(Default)]
+pub struct LanguageTimes(RefCell<BTreeMap<&'static str, Duration>>);
+
+impl LanguageTimes {
+    /// `run`, as it is, but recording the time it takes as `language`'s, a lowercase name such as "python".
+    pub fn timing<'a>(&'a self, language: &'static str, run: OnCopy<'a>) -> OnCopy<'a> {
+        Box::new(move |copy| {
+            let start = Instant::now();
+            let found = run(copy);
+            self.0.borrow_mut().insert(language, start.elapsed());
+            found
+        })
+    }
+
+    /// What the check spent of `budget`, the whole of it as the check began, with the times recorded so far;
+    /// `findings` are the check's, each rule its own, without the check's name.
+    pub fn spent(self, budget: &Budget, findings: &[Finding]) -> BudgetSpent {
+        let reached = findings.iter().any(|f| f.rule == BUDGET_REACHED);
+        BudgetSpent { seconds: budget.seconds, reached, languages: self.0.into_inner() }
+    }
+}
+
+/// The rule of a budgeted check's finding that its budget, or a language's share of it, stopped a run or left one
+/// unstarted. Nearly every such stop raises one; a stopped run that left what cannot be read as findings, such as a
+/// failed baseline or results its tool cannot list, may raise a `not-run` finding alone in its place.
+pub const BUDGET_REACHED: &str = "budget-reached";
+
 /// Puts `findings` in the order a check gives them: by path and line, a finding on no path or line first.
 pub fn sort_by_place(findings: &mut [Finding]) {
     findings.sort_by(|a, b| {
@@ -169,7 +201,7 @@ pub fn finding(path: Option<&OsStr>, line: Option<u32>, rule: &str, message: Str
 /// or a directory holding a repository git does not track, as its directory; a listed file the working tree no longer
 /// holds is left out. Errs, a clause, when `dest` exists or a file cannot be copied; `dest` may then hold part of the
 /// copy.
-fn copy_working_tree(change: &Change, dest: &Path) -> Result<(), String> {
+pub(crate) fn copy_working_tree(change: &Change, dest: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest.parent().unwrap_or(Path::new("/"))).map_err(|e| failed("make", dest, &e))?;
     std::fs::create_dir(dest).map_err(|e| failed("make", dest, &e))?;
     for name in &change.judged {
@@ -368,6 +400,20 @@ mod tests {
     use crate::scratch::ScratchDir;
 
     #[test]
+    fn a_budget_is_reached_when_a_finding_says_so_and_each_run_is_timed_as_its_language_s() {
+        let times = LanguageTimes::default();
+        let copy = ScratchCopy { tree: "/nonexistent".into(), scratch: "/nonexistent".into() };
+        let found = times.timing("go", Box::new(|_| vec![]))(&copy);
+        assert!(found.is_empty());
+        let stopped = [finding(None, None, BUDGET_REACHED, "m".into())];
+        let spent = times.spent(&Budget::starting_now(60), &stopped);
+        assert!(spent.reached);
+        assert_eq!(spent.languages.keys().collect::<Vec<_>>(), [&"go"]);
+        let others = [finding(None, None, "not-run", "m".into())];
+        assert!(!LanguageTimes::default().spent(&Budget::starting_now(0), &others).reached);
+    }
+
+    #[test]
     fn a_share_of_a_budget_names_its_own_seconds() {
         let budget = Budget { seconds: 300, deadline: Instant::now() + Duration::from_secs(300) };
         let third = budget.share(3);
@@ -388,7 +434,6 @@ mod tests {
         assert!(Duration::from_secs(19) < left && left <= Duration::from_secs(20), "{left:?}");
     }
 
-    use std::cell::RefCell;
 
     /// A run on the copy that records the copy's top in `seen` and gives one finding of rule `rule`.
     fn recording<'a>(seen: &'a RefCell<Vec<PathBuf>>, rule: &'a str) -> OnCopy<'a> {

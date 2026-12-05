@@ -13,7 +13,7 @@ use regex::bytes::Regex;
 
 use crate::copies::{failed, finding, Budget, OnCopy, ScratchCopy};
 use crate::change::Change;
-use crate::junit::{junit_outcomes, Outcome};
+use crate::junit::{junit_outcomes, Case, Outcome};
 use crate::sources::PythonChange;
 use crate::paths::{real_path, rel_path};
 use crate::process::Finished;
@@ -251,14 +251,14 @@ fn cases_run(stdout: &[u8]) -> usize {
 /// The tests, as (path, qualified name) and sorted, of which `cases`, a run's outcomes as junit::junit_outcomes
 /// gives them, passed every case of `ids`, the node ids the run was given, that it did not skip; a test whose cases
 /// were all skipped is not one.
-fn passed_tests(cases: &[(String, Outcome, String)], ids: &[OsString]) -> Vec<(OsString, String)> {
+fn passed_tests(cases: &[Case], ids: &[OsString]) -> Vec<(OsString, String)> {
     let by_case: BTreeMap<String, &OsString> = ids.iter().map(|id| (junit_case(id), id)).collect();
     // Whether every case of a test that was not skipped passed.
     let mut passed: BTreeMap<(OsString, String), bool> = BTreeMap::new();
-    for (case, outcome, _) in cases {
-        if let Some(id) = by_case.get(case).filter(|_| *outcome != Outcome::Skipped) {
+    for case in cases {
+        if let Some(id) = by_case.get(&case.name).filter(|_| case.outcome != Outcome::Skipped) {
             let (path, name, _) = node_parts(id);
-            *passed.entry((path, name)).or_insert(true) &= *outcome == Outcome::Passed;
+            *passed.entry((path, name)).or_insert(true) &= case.outcome == Outcome::Passed;
         }
     }
     passed.into_iter().filter(|(_, passed)| *passed).map(|(test, _)| test).collect()
@@ -484,7 +484,12 @@ mod tests {
         let named = ["t.py::test_a[1]", "t.py::test_a[2]", "t.py::test_b[1]", "t.py::test_b[2]", "t.py::test_c"];
         let mut ids: Vec<OsString> = named.map(OsString::from).into();
         ids.push("t.py::TestX::test_d".into());
-        let case = |id: &str, outcome: Outcome| (junit_case(OsStr::new(id)), outcome, String::new());
+        let case = |id: &str, outcome: Outcome| Case {
+            name: junit_case(OsStr::new(id)),
+            outcome,
+            detail: String::new(),
+            time: None,
+        };
         let cases = [
             case("t.py::test_a[1]", Outcome::Passed),
             case("t.py::test_a[2]", Outcome::Skipped),

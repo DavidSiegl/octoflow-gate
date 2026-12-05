@@ -18,8 +18,19 @@ pub const RULES_FILE: &str = "pyproject.toml";
 /// Files a change may edit that alter how the gate judges it: its rules and the versions of the linters it runs.
 pub const BUILD_CONFIG_FILES: [&str; 2] = [RULES_FILE, "uv.lock"];
 /// The linters gate.toml may choose the files of, each a name its `[linters]` table may hold.
-pub const LINTER_NAMES: [&str; 8] =
-    ["ruff", "mypy", "pymarkdown", "shellcheck", "actionlint", "clippy", "golangci-lint", "gitleaks"];
+pub const LINTER_NAMES: [&str; 11] = [
+    "ruff",
+    "mypy",
+    "pymarkdown",
+    "shellcheck",
+    "actionlint",
+    "clippy",
+    "golangci-lint",
+    "gitleaks",
+    "rustfmt",
+    "ruff-format",
+    "gofmt",
+];
 
 /// The settings a project is judged by: [`Settings::default`] for one without gate.toml, else what its gate.toml
 /// says, a default for each key it leaves out.
@@ -40,6 +51,8 @@ pub struct Settings {
     pub duplicates_exempt: Globs,
     /// The fewest tokens a block the duplicated-blocks check reports may hold; at least 1.
     pub duplicates_min_tokens: usize,
+    /// Markdown files the doc-references check does not read, as a changelog that names files of the past.
+    pub doc_references_exempt: Globs,
     /// (path, note) for each file beyond BUILD_CONFIG_FILES that alters how the project is built or judged, in
     /// gate.toml's order: the note, a sentence, follows "The change edits `path`." in the quality file.
     pub build_config: Vec<(String, String)>,
@@ -49,10 +62,26 @@ pub struct Settings {
     /// Seconds; `--mutation-budget` and `--base-run-budget` replace them.
     pub mutation_budget: u64,
     pub base_run_budget: u64,
+    /// The seconds a test the change adds or edits may run, in its longest case, before the slow-tests check weighs
+    /// it; at least 1.
+    pub changed_test_budget: u64,
     pub test_commands: Vec<TestCommand>,
     /// The judged project's Python, which `--python` replaces: a path, absolute or relative to the tree's top level,
     /// or a name without a slash, which PATH finds. None for `python3`. Never blank.
     pub python: Option<String>,
+    /// Where the advisories check takes its database of known vulnerabilities from; None leaves the check off.
+    pub advisories: Option<AdvisoryDatabase>,
+}
+
+/// The database of known vulnerabilities the advisories check matches the change's packages against, as gate.toml's
+/// `advisories.database` names it: OSV's, as osv-scanner reads it (advisories.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdvisoryDatabase {
+    /// `"download"`: osv-scanner brings its local copy up to date over the network before it matches.
+    Download,
+    /// `"local"`: osv-scanner matches against the copy it holds, without the network, and fails without one.
+    Local,
 }
 
 /// A command that runs the project's tests, one `[[test]]` entry of gate.toml, which the gate runs and whose reports
@@ -95,12 +124,15 @@ impl Default for Settings {
                 "**/fixtures/**",
             ]),
             duplicates_min_tokens: 50,
+            doc_references_exempt: Globs::new(&["**/CHANGELOG.md", "**/CHANGES.md", "**/HISTORY.md"]),
             build_config: vec![],
             linters: vec![],
             mutation_budget: 600,
             base_run_budget: 120,
+            changed_test_budget: 5,
             test_commands: vec![],
             python: None,
+            advisories: None,
         }
     }
 }
@@ -144,6 +176,9 @@ impl Settings {
                 })?;
             }
         }
+        if let Some(exempt) = file.doc_references.and_then(|d| d.exempt) {
+            settings.doc_references_exempt = Globs::new(&exempt);
+        }
         for (name, note) in file.build_config.map(|n| n.0).unwrap_or_default() {
             settings.build_config.push(build_config_entry(name, note).map_err(invalid)?);
         }
@@ -153,7 +188,10 @@ impl Settings {
         if let Some(budgets) = file.budgets {
             settings.mutation_budget = budget("mutation", budgets.mutation, settings.mutation_budget).map_err(invalid)?;
             settings.base_run_budget = budget("base-run", budgets.base_run, settings.base_run_budget).map_err(invalid)?;
+            settings.changed_test_budget =
+                budget("changed-test", budgets.changed_test, settings.changed_test_budget).map_err(invalid)?;
         }
+        settings.advisories = file.advisories.map(|a| a.database);
         for (k, test) in file.test.unwrap_or_default().into_iter().enumerate() {
             settings.test_commands.push(test.command(k).map_err(invalid)?);
         }
@@ -288,11 +326,20 @@ struct File {
     dependency_cycles: Option<Exempt>,
     #[serde(rename = "duplicated-blocks")]
     duplicated_blocks: Option<DuplicatedBlocks>,
+    #[serde(rename = "doc-references")]
+    doc_references: Option<Exempt>,
     #[serde(rename = "build-config")]
     build_config: Option<InOrder<String>>,
     linters: Option<InOrder<Vec<String>>>,
     budgets: Option<Budgets>,
     test: Option<Vec<TestEntry>>,
+    advisories: Option<Advisories>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Advisories {
+    database: AdvisoryDatabase,
 }
 
 #[derive(Deserialize)]
@@ -325,6 +372,8 @@ struct Budgets {
     mutation: Option<i64>,
     #[serde(rename = "base-run")]
     base_run: Option<i64>,
+    #[serde(rename = "changed-test")]
+    changed_test: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -437,6 +486,7 @@ mod tests {
             ("[linters]\nflake8 = []\n", "<path>: unknown key `linters.flake8`"),
             ("[budgets]\nmutation = 0\n", "<path>: `budgets.mutation` must be a whole number of seconds, at least 1"),
             ("[budgets]\nmutation = true\n", ""),
+            ("[budgets]\nchanged-test = 0\n", "<path>: `budgets.changed-test` must be a whole number of seconds"),
             ("[duplicated-blocks]\nmin-tokens = 0\n", "<path>: `duplicated-blocks.min-tokens` must be a whole number"),
             ("[duplicated-blocks]\nmin_tokens = 30\n", "unknown field `min_tokens`"),
             ("[build-config]\n\"uv.lock\" = \"x\"\n", "<path>: `build-config.uv.lock` is build configuration already"),
@@ -444,6 +494,8 @@ mod tests {
             ("[linters]\nclippy = [\"**/*.rs\"]\n", "<path>: `linters.clippy` must take in the Cargo.toml"),
             ("[linters]\ngolangci-lint = [\"**/*.go\"]\n", "<path>: `linters.golangci-lint` must take in the go.mod"),
             ("[[test]]\nname = \"t\"\n", "missing field `command`"),
+            ("[advisories]\n", "missing field `database`"),
+            ("[advisories]\ndatabase = \"online\"\n", "unknown variant `online`, expected `download` or `local`"),
             ("[[test]]\nname = \"\"\ncommand = [\"x\"]\n", "<path>: `test[0].name` must be a non-empty string"),
             ("[[test]]\nname = \"t\"\ncommand = []\n", "<path>: `test[0].command` must be a non-empty list"),
             (
@@ -454,6 +506,14 @@ mod tests {
             let got = read(source).err().unwrap_or_else(|| panic!("{source:?} was read"));
             assert!(got.contains(why), "{source:?}: {got}");
         }
+    }
+
+    #[test]
+    fn advisories_are_off_unless_a_database_is_named() {
+        assert_eq!(read("").unwrap().advisories, None);
+        let database = |name: &str| read(&format!("[advisories]\ndatabase = \"{name}\"\n")).unwrap().advisories;
+        assert_eq!(database("download"), Some(AdvisoryDatabase::Download));
+        assert_eq!(database("local"), Some(AdvisoryDatabase::Local));
     }
 
     #[test]
@@ -468,6 +528,14 @@ mod tests {
         assert!(settings.linter_globs("shellcheck").unwrap().matches(OsStr::new("bin/x")));
         assert!(settings.linter_globs("clippy").unwrap().globs().is_empty());
         assert!(settings.linter_globs("ruff").is_none());
+    }
+
+    #[test]
+    fn doc_references_takes_its_globs_in_place_of_the_changelogs() {
+        assert!(read("").unwrap().doc_references_exempt.matches(OsStr::new("CHANGELOG.md")));
+        let settings = read("[doc-references]\nexempt = [\"docs/releases/**\"]\n").unwrap();
+        assert!(settings.doc_references_exempt.matches(OsStr::new("docs/releases/v1.0.0.md")));
+        assert!(!settings.doc_references_exempt.matches(OsStr::new("CHANGELOG.md")));
     }
 
     #[test]

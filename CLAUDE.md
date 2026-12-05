@@ -29,8 +29,8 @@ stages).
 - `TODO.md` is the ledger of known open issues.
 - Commit subjects say what the change does, in a full sentence, and name the ticket in parentheses at the end.
 - Run the tests with SIGINT ignored, as Jenkins runs them (`trap '' INT` first), so that a local run sees what a
-  build sees. Some tests run cargo-nextest, cargo-llvm-cov and cargo-mutants and fail without them on `PATH`;
-  `ci/install-tools.sh <dir>` puts them in `<dir>`. Others run the linters, pytest and mutmut of `pyproject.toml`'s
-  `dev` group, through `uv run --frozen`.
+  build sees. Some tests run cargo-nextest, cargo-llvm-cov, cargo-mutants and osv-scanner and fail without them on
+  `PATH`; `ci/install-tools.sh <dir>` puts them in `<dir>`. Others run the linters, pytest and mutmut of
+  `pyproject.toml`'s `dev` group, through `uv run --frozen`.
 
 @docs/agents/README.md

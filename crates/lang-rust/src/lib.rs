@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use model::{first_line, Assertion, Function, Lines, SourceFile, Test, TestGroup, Unreadable, Weakening, WeakeningKind};
-use tree_sitter::Parser;
+use tree_sitter::{Node, Parser};
 
 mod code_tokens;
 mod imports;
@@ -59,11 +59,13 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
         return Err(Unreadable { line: Some(line), why: format!("does not parse as Rust ({what})") });
     }
     let items = syntax::collect(&tree, Text::of_file(source), &lines, &mut parser);
-    Ok(model(&items, among_tests, lines.count()))
+    let comment = |n: Node| matches!(n.kind(), "line_comment" | "block_comment");
+    let code_lines = parse_tree::code_lines(tree.root_node(), comment, |_| false);
+    Ok(model(&items, among_tests, lines.count(), code_lines))
 }
 
-/// The model of a file of `n` lines whose items are `items`.
-fn model(items: &Items, among_tests: bool, n: u32) -> SourceFile {
+/// The model of a file of `n` lines whose items are `items` and whose code is on `code_lines`.
+fn model(items: &Items, among_tests: bool, n: u32, code_lines: BTreeSet<u32>) -> SourceFile {
     let test_lines: Vec<Lines> = if among_tests {
         vec![Lines { first: 1, last: n }]
     } else {
@@ -91,6 +93,7 @@ fn model(items: &Items, among_tests: bool, n: u32) -> SourceFile {
                 line: f.line,
                 lines: Lines { first: f.attrs_line, last: f.end },
                 body: f.body.clone().unwrap_or_default(),
+                declaration: f.declaration.clone(),
                 exempt: in_tests(f.line),
                 calls,
                 flow: f.flow.as_ref().map(|(flow, _)| flow.clone()).unwrap_or_default(),
@@ -113,6 +116,7 @@ fn model(items: &Items, among_tests: bool, n: u32) -> SourceFile {
             .map(|m| TestGroup { name: m.name.clone(), line: m.line, lines: Lines { first: m.attrs_line, last: m.end } })
             .collect(),
         test_lines,
+        code_lines,
         weakenings,
         bindings: items.bindings.clone(),
         constants: items.constants.clone(),

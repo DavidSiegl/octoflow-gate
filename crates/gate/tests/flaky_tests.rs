@@ -222,9 +222,11 @@ fn a_server_a_test_leaves_holding_the_output_does_not_hold_up_the_reruns() {
         let _ = Command::new("kill").args(["-9", pid]).status();
     }
     assert_eq!(found, vec![]);
-    // One server for each seed's run, so the reruns did happen, and none waited for its timeout of 30 seconds.
+    // One server for each seed's run, so the reruns did happen, and none waited for its timeout of 30 seconds: five
+    // runs that did would take 150 seconds at least. The bound is that, not how long the runs take here, 40 to 50
+    // seconds alone and over 90 with two gate builds sharing the host.
     assert_eq!(servers.split_whitespace().count(), 5);
-    assert!(took < Duration::from_secs(60), "{took:?}");
+    assert!(took < Duration::from_secs(5 * 30), "{took:?}");
 }
 
 #[test]

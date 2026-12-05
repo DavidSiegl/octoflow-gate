@@ -370,7 +370,7 @@ impl<'a> GoChange<'a> {
 }
 
 /// Whether `path`, from the tree's top, lies in a `testdata` directory, where Go keeps a test's inputs.
-fn in_testdata(path: &[u8]) -> bool {
+pub(crate) fn in_testdata(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').any(|part| part == b"testdata")
 }
 
@@ -628,7 +628,10 @@ fn in_its_project(change: &Change, gone: &HashSet<PathBuf>, path: &OsStr, langua
 /// (path, bytes) of each of `paths`, each a path of the tree at `change`'s base, that is a regular file there, as
 /// git's tree records it: not a symlink or a submodule. Errs when git cannot list the base's tree or show one of the
 /// files.
-fn regular_files_at_base(change: &Change, paths: &[OsString]) -> Result<HashMap<OsString, Vec<u8>>, Unjudged> {
+pub(crate) fn regular_files_at_base(
+    change: &Change,
+    paths: &[OsString],
+) -> Result<HashMap<OsString, Vec<u8>>, Unjudged> {
     if paths.is_empty() {
         return Ok(HashMap::new());
     }
@@ -651,7 +654,7 @@ fn regular_files_at_base(change: &Change, paths: &[OsString]) -> Result<HashMap<
 }
 
 /// Whether `path` is a regular file, not a symlink to one.
-fn regular_file(path: &Path) -> bool {
+pub(crate) fn regular_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
 }
 

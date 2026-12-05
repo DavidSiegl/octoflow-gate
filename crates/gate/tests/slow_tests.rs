@@ -1,0 +1,153 @@
+//! The slow-tests check over real git repositories, through the `gate` binary and its quality.json, judged by a JUnit
+//! report handed to it with `--tests` whose cases carry made-up times.
+
+use common::Repo;
+
+mod common;
+
+/// A finding of the check: its path, line and severity.
+type Found = (String, u32, String);
+
+/// The check's findings on the change from HEAD to the working tree of `repo`, every file in it tracked, judged by the
+/// JUnit report holding `cases`, (`classname.name`, time) each, in the order quality.json lists them; and their
+/// messages joined, for a failed assertion to show.
+fn findings(repo: &Repo, cases: &[(&str, Option<&str>)]) -> (Vec<Found>, String) {
+    let cases: String = cases
+        .iter()
+        .map(|(case, time)| {
+            let (class, name) = case.rsplit_once('.').unwrap();
+            let time = time.map_or(String::new(), |t| format!(" time=\"{t}\""));
+            format!("<testcase classname=\"{class}\" name=\"{name}\"{time}/>")
+        })
+        .collect();
+    let report = repo.outside.join("junit.xml");
+    std::fs::write(&report, format!("<testsuites><testsuite>{cases}</testsuite></testsuites>")).unwrap();
+    repo.git(&["add", "-A"]);
+    let json = repo.outside.join("quality.json");
+    let mut command = repo.gate_command("HEAD");
+    command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
+    let done = command.arg("--tests").arg(&report).output().unwrap();
+    assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
+    let quality: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    let (mut out, mut said) = (vec![], String::new());
+    for f in quality["findings"].as_array().unwrap().iter().filter(|f| f["rule"] == "slow-tests") {
+        let line = u32::try_from(f["line"].as_u64().unwrap()).unwrap();
+        out.push((f["path"].as_str().unwrap().into(), line, f["severity"].as_str().unwrap().into()));
+        said.push_str(&format!("{}\n", f["message"].as_str().unwrap()));
+    }
+    (out, said)
+}
+
+/// A repository of a Python module and a Go module, whose Python test `test_old` the change keeps as it was, and to
+/// whose tests it adds `test_slow`, `test_quick`, `test_params`, parametrized by 1 and 2, `test_untimed` and the Go
+/// `TestSlow`.
+fn changed_repo() -> Repo {
+    let repo = Repo::with(&[
+        ("gate.toml", &b"[linters]\nruff = []\nmypy = []\ngolangci-lint = []\n"[..]),
+        ("calc.py", b"def add(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", b"import pytest\n\n\ndef test_old():\n    assert True\n"),
+        ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
+        ("sub/calc.go", b"package calc\n"),
+    ]);
+    let tests = "import pytest\n\n\ndef test_old():\n    assert True\n\n\ndef test_slow():\n    assert True\n\n\n\
+                 def test_quick():\n    assert True\n\n\n@pytest.mark.parametrize(\"n\", [1, 2])\n\
+                 def test_params(n):\n    assert n\n\n\ndef test_untimed():\n    assert True\n";
+    repo.put("tests/test_calc.py", tests.as_bytes());
+    let go = "package calc\n\nimport \"testing\"\n\nfunc TestSlow(t *testing.T) {\n\
+              \tt.Run(\"one\", func(t *testing.T) {})\n\tt.Run(\"two\", func(t *testing.T) {})\n}\n";
+    repo.put("sub/calc_test.go", go.as_bytes());
+    repo
+}
+
+/// The cases of [`changed_repo`]'s report: `test_old`, `test_slow` and the Go test over 5 seconds, the Go test's
+/// subtests each under it, as are the parameter sets of `test_params`, which sum to more.
+const CASES: &[(&str, Option<&str>)] = &[
+    ("tests.test_calc.test_old", Some("9.0")),
+    ("tests.test_calc.test_slow", Some("6.5")),
+    ("tests.test_calc.test_quick", Some("0.2")),
+    ("tests.test_calc.test_params[1]", Some("3")),
+    ("tests.test_calc.test_params[2]", Some("3")),
+    ("tests.test_calc.test_untimed", None),
+    ("example.com/calc/sub.TestSlow", Some("7.25")),
+    ("example.com/calc/sub.TestSlow/one", Some("3")),
+    ("example.com/calc/sub.TestSlow/two", Some("4.25")),
+];
+
+#[test]
+fn changed_tests_whose_longest_case_is_over_the_limit_are_found() {
+    let repo = changed_repo();
+    let (found, said) = findings(&repo, CASES);
+    let expected =
+        [("sub/calc_test.go".into(), 5, "warning".into()), ("tests/test_calc.py".into(), 8, "warning".into())];
+    assert_eq!(found, expected, "{said}");
+    assert!(said.contains("`test_slow` ran for 6.5 seconds, over the 5 seconds"), "{said}");
+    assert!(said.contains("`TestSlow` ran for 7.25 seconds"), "{said}");
+}
+
+#[test]
+fn gate_toml_sets_the_limit() {
+    let repo = changed_repo();
+    repo.put("gate.toml", b"[linters]\nruff = []\nmypy = []\ngolangci-lint = []\n\n[budgets]\nchanged-test = 7\n");
+    let (found, said) = findings(&repo, CASES);
+    assert_eq!(found, [("sub/calc_test.go".into(), 5, "warning".into())], "{said}");
+    assert!(said.contains("over the 7 seconds"), "{said}");
+}
+
+#[test]
+fn a_time_over_the_limit_by_less_than_its_rounding_is_not_over_it() {
+    let repo = changed_repo();
+    let (found, said) = findings(&repo, &[("tests.test_calc.test_slow", Some("5.004"))]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_rust_test_whose_cases_could_be_a_namesake_s_is_not_judged() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let adds = b"#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
+    let repo = Repo::with(&[
+        ("gate.toml", &b"[linters]\nclippy = []\n"[..]),
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", b"pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n"),
+        ("tests/a.rs", adds),
+        ("tests/b.rs", adds),
+    ]);
+    let tests = "#[test]\nfn adds() {\n    assert_eq!(2 + 2, 4);\n}\n\n#[test]\nfn slow() {\n    assert_eq!(1, 1);\n}\n";
+    repo.put("tests/a.rs", tests.as_bytes());
+    // tests/b.rs's `adds` is the slow one, but its case's name ends as tests/a.rs's does.
+    let cases = [("calc::a.adds", Some("0.1")), ("calc::b.adds", Some("30")), ("calc::a.slow", Some("8"))];
+    let (found, said) = findings(&repo, &cases);
+    assert_eq!(found, [("tests/a.rs".into(), 7, "warning".into())], "{said}");
+}
+
+#[test]
+fn a_test_two_reports_hold_is_judged() {
+    let repo = changed_repo();
+    // Two commands that both run the test: one test, twice.
+    let twice = [("tests.test_calc.test_slow", Some("6.5")), ("tests.test_calc.test_slow", Some("6.5"))];
+    let (found, said) = findings(&repo, &twice);
+    assert_eq!(found, [("tests/test_calc.py".into(), 8, "warning".into())], "{said}");
+}
+
+/// The findings on a change to `changed`'s `test_slow`, in a tree whose base holds an unchanged `namesake` of the
+/// same file name with its own `test_slow`, and whose gate.toml says `test_files`, when the report holds one case for
+/// that name, 30 seconds long, named from the file's own directory as pytest names both files' cases.
+fn namesake_findings(test_files: &str, changed: &str, namesake: &str) -> (Vec<Found>, String) {
+    let test = b"def test_slow():\n    assert True\n";
+    let gate_toml = format!("[linters]\nruff = []\nmypy = []\n{test_files}");
+    let repo = Repo::with(&[("gate.toml", gate_toml.as_bytes()), (changed, &test[..]), (namesake, &test[..])]);
+    repo.put(changed, b"def test_slow():\n    assert 1 + 1 == 2\n");
+    let module = std::path::Path::new(changed).file_stem().unwrap().to_str().unwrap();
+    findings(&repo, &[(&format!("{module}.test_slow"), Some("30"))])
+}
+
+#[test]
+fn a_test_whose_case_another_file_could_give_is_not_judged() {
+    let (found, said) = namesake_findings("", "a/test_calc.py", "b/test_calc.py");
+    assert_eq!(found, [], "{said}");
+    // Files gate.toml names, though pytest's default names are not theirs; judged when the other is no namesake.
+    let check_files = "\n[test-files]\npython = [\"**/check_*.py\"]\n";
+    let (found, said) = namesake_findings(check_files, "a/check_calc.py", "b/check_calc.py");
+    assert_eq!(found, [], "{said}");
+    let (found, said) = namesake_findings(check_files, "a/check_calc.py", "b/check_other.py");
+    assert_eq!(found, [("a/check_calc.py".into(), 1, "warning".into())], "{said}");
+}

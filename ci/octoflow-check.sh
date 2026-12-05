@@ -16,10 +16,14 @@
 #
 # Needs git, curl, sha256sum, tar, openssl and the Rust toolchain octoflow's rust-toolchain.toml pins. octoflow's
 # ci/install-tools.sh puts gitleaks, which the scenario runs for real, in <dir>/tools (with octoflow's CI tools, which
-# the scenario does not use). The build holds octoflow's
-# ci/cargo-lock.sh lock, which every octoflow build on the node takes for its cargo steps, since their compiles share
-# the agent's memory.
+# the scenario does not use). Each run waits, with no time limit, for octoflow's ci/cargo-lock.sh lock, which every
+# octoflow build on the node takes for its cargo steps, since their compiles share the agent's memory; once it holds
+# the lock, a run that takes longer than OCTOFLOW_CHECK_RUN_LIMIT (timeout(1)'s duration, default 20m: the scenario's
+# cold build and run took 7.5 minutes beside another build) is killed, with every process in its group, and fails the
+# check, whichever tarball it ran on.
 set -eu
+
+run_limit=${OCTOFLOW_CHECK_RUN_LIMIT:-20m}
 
 [ $# -eq 2 ] || { echo "usage: octoflow-check.sh <tarball> <dir>" >&2; exit 2; }
 # Absolute: the scenario refuses a relative OCTOFLOW_GATE_TARBALL, and the steps below run in the clone.
@@ -35,11 +39,20 @@ echo "octoflow-check.sh: octoflow's main at $(git -C "$dir/octoflow" rev-parse H
 cd "$dir/octoflow"
 
 # real_gate TARBALL LOG: run the scenario on TARBALL, its output both shown and kept in LOG; exit with cargo's status.
+# A run that outlived run_limit exits the whole script instead, naming TARBALL: the control below must not take it for
+# the failure it expects.
 real_gate() {
     { PATH="$dir/tools:$PATH" OCTOFLOW_REAL_GATE=1 OCTOFLOW_GATE_TARBALL="$1" \
-          ci/cargo-lock.sh cargo test --locked -p octoflow-e2e --test e2e -- --exact real_gate::real_gate 2>&1
+          ci/cargo-lock.sh timeout --kill-after=30s "$run_limit" \
+          cargo test --locked -p octoflow-e2e --test e2e -- --exact real_gate::real_gate 2>&1
       echo $? > "$2.status"; } | tee "$2"
-    return "$(cat "$2.status")"
+    run_status=$(cat "$2.status")
+    # timeout(1) exits 124 after its TERM, and 137 when the command outlived that and was killed.
+    if [ "$run_status" -eq 124 ] || [ "$run_status" -eq 137 ]; then
+        echo "octoflow-check.sh: the real_gate scenario on $1 ran longer than $run_limit and was stopped" >&2
+        exit 1
+    fi
+    return "$run_status"
 }
 
 status=0

@@ -38,11 +38,12 @@
 # they build, and on the agent /tmp is the container's writable layer, where Falco reports
 # every program run from a file written there ("Drop and execute new binary in container").
 #
-# cargo-llvm-cov, cargo-nextest, cargo-mutants and gitleaks are taken from PATH when all four
-# are there, else downloaded by ci/install-tools.sh into .tools/bin, pinned; rustup's clippy and
-# llvm-tools components must be installed, since a build cannot add to the agent's rustup
-# home, which is root's. uv installs the Python tools pyproject.toml lists, the linters the
-# gate runs and what its tests run them and pytest with, and the gate runs among them.
+# cargo-llvm-cov, cargo-nextest, cargo-mutants, osv-scanner and gitleaks are taken from PATH
+# when all five are there, else downloaded by ci/install-tools.sh into .tools/bin, pinned;
+# rustup's clippy, llvm-tools and rustfmt components must be installed, since a build cannot add
+# to the agent's rustup home, which is root's; rustfmt is the formatter the tests and the smoke
+# check run. uv installs the Python tools pyproject.toml lists, the linters the gate runs and
+# what its tests run them and pytest with, and the gate runs among them.
 set -euo pipefail
 # Any failure before the gate runs is "could not judge", whatever the command's status.
 trap 'exit 2' ERR
@@ -157,7 +158,7 @@ if ! (cd "$empty" && "$next_gate" "${next_gate_args[@]}" >/dev/null); then
 fi
 
 installed=$(rustup component list --installed)
-for component in clippy llvm-tools; do
+for component in clippy llvm-tools rustfmt; do
 	if ! grep -q "^$component-" <<<"$installed"; then
 		echo "gate: rustup's $component component is not installed; the agent image must add it" >&2
 		exit 2
@@ -165,7 +166,7 @@ for component in clippy llvm-tools; do
 done
 # command -v succeeds when any one of several names is found, so each is asked alone.
 # install-tools.sh keeps what an earlier run downloaded from the same pins.
-for tool in cargo-llvm-cov cargo-nextest cargo-mutants gitleaks; do
+for tool in cargo-llvm-cov cargo-nextest cargo-mutants osv-scanner gitleaks; do
 	if ! command -v "$tool" >/dev/null; then
 		ci/install-tools.sh "$top/.tools/bin"
 		export PATH="$top/.tools/bin:$PATH"

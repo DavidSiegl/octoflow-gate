@@ -8,6 +8,120 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **This repository's own Rust is not as rustfmt writes it, so a release with the formatters fails nearly every Rust
+  change here.** It has no `rustfmt.toml`, and its lines are wrapped by hand at 120 columns; on 2026-12-02 `rustfmt
+  --check` over its tracked `.rs` files printed 3690 hunks, and `ruff format --check` would reformat 2 Python files.
+  Decided by the user (2026-12-03, cross-review 54 R1-9): before `ci/gate.pin` is raised to a release with `rustfmt`
+  (gate-additions/05), one commit adds a `rustfmt.toml` (`max_width = 120`, `use_small_heuristics = "Max"`) and
+  reformats `crates/` and `xtask/`, and `ruff format` the 2 Python files.
+- **rustfmt is given every `.rs` file itself, so a `#[rustfmt::skip] mod gen;` does not reach gen.rs.** An added
+  line there that rustfmt would rewrite fails the gate, where `cargo fmt` would leave the file alone (cross-review 54,
+  round 3). A project can leave such a file out with `[linters] rustfmt` globs. Closes with rustfmt run from each crate
+  root, as `cargo fmt` runs it, or the gate reading the `#[rustfmt::skip]` on a `mod` and leaving its files out.
+- **`rustfmt_config` and `edition` (`crates/gate/src/formatters.rs`) read a failed stat as no file.** They ask
+  `Path::is_file`, so a `rustfmt.toml` or `Cargo.toml` whose `stat` fails with an error other than not-found, such as
+  EIO or ELOOP, is passed over silently and the next one up, or none, decides (cross-review 54, round 2). A file's own
+  mode does not: `stat` needs no read permission on it, and a directory without search permission above it hides the
+  judged `.rs` file as well (round 5). Closes with them telling not-found from other errors and making the others a
+  failed condition, as an unreadable file is elsewhere.
+- **The linters other than the formatters take a file named like an option as one.** `argv`
+  (`crates/gate/src/linters.rs`) puts the files straight after the options, with no `--`, so a changed file at the
+  top of the tree named `--stdin-filename=a.py` has `ruff check` lint standard input instead of the real files and
+  pass them silently; mypy fails on it instead (cross-review 64, audit S1, where the formatters got their `--`).
+  Closes with `argv` ending the options with `--` before the files, checked against each linter's parser (pymarkdown
+  takes the files after `scan`).
+- **The linters other than the formatters can put a finding in a file whose name is not UTF-8 on another file.**
+  `JudgedFiles::name_of` (`crates/gate/src/tool.rs`) reads a printed name as a judged file's own before it reads it as
+  the U+FFFD showing of one that is not UTF-8, so where a tree holds both `a\xff.py` and `a\uFFFD.py`, what ruff's
+  linter says of the first is the second's, at an older line, and only counted. The formatters refuse such a file
+  (`Formatter::refusal`, cross-review 64 S4, round 8); the fix for the others is the same check before each run, or a
+  `name_of` that knows whether its tool prints U+FFFD.
+- **A go.mod `replace` edit lists no lock edit.** `go_requires` (`crates/gate/src/lock_edits.rs`) reads only
+  `require` directives, so retargeting `replace example.com/a => ...` to a fork changes what the build fetches while
+  build_config shows no package entry (cross-review 64 R1-8). Report-only. Closes with replace targets listed as the
+  module's source, or the docs saying they are not.
+- **Two budget tests fail on a loaded host.** At a load average of 25 to 28 (2026-12-04, the gate-additions batch's
+  full run), `a_go_test_run_the_budget_stops_is_a_finding_and_judges_nothing` (`crates/gate/tests/go_passes_at_base.rs`)
+  saw Go's run timed at 0.55 s of a 2 s budget against its bound of 1 s, and
+  `a_run_stopped_by_the_budget_says_so_with_what_it_found` (`crates/gate/tests/python_mutants.rs`) took 16.4 s against
+  its bound of 15; both pass alone. Closes with bounds that hold under load, as 0f8291f gave two others.
+- **Under `cargo test`, a unit test removes the scratch directories of the tests beside it.**
+  `a_scratch_directory_is_removed_when_the_gate_stops` (`crates/gate/src/scratch_directory.rs`) calls
+  `remove_scratch_directories`, which removes every `ScratchDirectory` the process holds, the `git::tests` ones in the
+  system's temporary directory among them: `cargo test -p gate --lib` failed `untracked_files_are_judged_…` and
+  `an_untracked_file_outside_a_sparse_checkout_…` with git's "could not read commit message" (2026-12-04, at the
+  gate-additions batch's head; main's code alike). nextest, which CI and `scripts/gate` run, gives each test a
+  process, so they do not meet there. Closes with that test run in a process of its own, or removing only the
+  directories under the parent it was given.
+- **doc-references sees only Markdown links and code spans that hold one path.** Left out by gate-additions/09
+  as noisier (`crates/gate/src/doc_references.rs`): `path:line` references, whose line can move without the file going;
+  backticked function names; paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`
+  to headings the change renamed. Closes, each, by a rule that tells a reference from a word without flooding a tree
+  like this one's, where TODO.md alone cites hundreds of `path:line`s.
+- **This repo's release notes are judged by doc-references.** `docs/releases/*.md` name the files of their release,
+  so the first change that renames one fails on a note it should leave alone. gate.toml cannot exempt them while
+  `ci/gate.pin` names a release before 0.21.0, which would refuse the `doc-references` key. Closes by adding
+  `[doc-references] exempt = ["docs/releases/**"]` to gate.toml with or after the pin's raise to 0.21.0.
+- **This repo's own tests would be weighed as slow once `ci/gate.pin` names 0.21.0.** Its integration tests often run
+  10 to 40 seconds each (`crates/gate/tests/`), over slow-tests' default limit of 5, so a change that adds or edits one
+  gets a finding to weigh for each. Its `gate.toml` cannot raise `[budgets] changed-test` before the pin does, as the
+  pinned release refuses the key. Closes with the pin raised to 0.21.0 or later and the key set in `gate.toml` in one
+  change.
+- **A changed Rust test can take a namesake's time in slow-tests, and its run in never-ran.** A Rust case is matched
+  to a changed test by its package's name and the end of its path, never by its Cargo project or its target
+  (`rust_cases` in `crates/gate/src/changed_cases.rs`). `TestCases::shared` catches a namesake only when the test's
+  own cases are there too and name another target or path. As cross-review 55 put it (R2-2, 2026-12-03):
+  "`tests/a.rs` and `tests/b.rs` both define `adds`; the change edits a.rs's; the command runs
+  `cargo nextest run --test b` (or a.rs is under `autotests = false` with no `[[test]]`); the only case is
+  `calc::b.adds`, 30 s; slow-tests reports '`adds` ran for 30 seconds' at tests/a.rs." never-ran likewise takes the
+  a.rs test for run. And (R3-1): "two Cargo projects of one tree that are not one workspace may share a
+  `[package] name`. Concrete: `a/Cargo.toml` and `b/Cargo.toml` both `name = \"calc\"`, each with `tests/t.rs`
+  `fn adds`; two `[[test]]` commands each write a report; a's case `calc::t.adds` 0.1 s, b's `calc::t.adds` 30 s; the
+  change edits a's `adds`. Both cases match, `names_two` is false (one name), and slow-tests reports '`adds` ran for
+  30 seconds' at a/tests/t.rs." Closes by matching a case to the test's own project (by the report of the `[[test]]`
+  command run in its directory, or by refusing a package name two projects share), to its target by the binary id
+  (`tests/<stem>.rs` is `<pkg>::<stem>`, a `src/` file the library or its bin target, a `[[test]]` `path` its
+  `name`), and by the test's whole module path in that target equal to the case's path, not ending it: `src/lib.rs`'s
+  `tests::adds` and `src/calc.rs`'s `calc::tests::adds` are of one binary id (R3-3).
+- **Whether a JUnit case is pytest's is guessed from file names, not from pytest's own collection rules.** A case
+  counts as pytest's when it opens with the module path of a `test_*.py` or `*_test.py` file or of a changed test's
+  file (`module_ends` in `crates/gate/src/changed_cases.rs`), and Python tests are judged only when some case is.
+  As cross-review 55 put it (round 5, raised and not recorded, 2026-12-03): "with pytest's `python_files =
+  check_*.py`, a changed `check_*.py` test that never ran is not reported when the reports hold only other, unchanged
+  `check_*.py` files' cases", and "a changed `tests/calc.py` helper holding a `test`-named function enters
+  `changed_files`, so nextest's `calc.adds` counts as pytest's again and its test is `unreported`". Both hold at
+  170b4f6 too. Closes by reading `python_files` from the project's pytest configuration, or by telling the runners'
+  reports apart by the `[[test]]` command that wrote them.
+- **untested-edit takes a move of anything but a whole function for an edit of code.** A class, struct, type or
+  constant moved unchanged, and the `package` clause of a new Go file a function moves into, are lines of code the
+  change adds, so splitting a file gives the finding (`moved` in `crates/gate/src/untested_edit.rs`). As cross-review
+  57 put it (R2-2, 2026-12-03): "a Go move into a new file, the usual way of splitting a file, is always found". The
+  finding is only weighed. Closes by pairing every top-level item added whole with one removed whole, by a digest of
+  its code as model::Function::declaration pairs functions, and by leaving out a `package` clause or import that only
+  goes with code moved.
+- **The lock-file check leaves out every Go module of a `go.work` workspace.** `go mod tidy -diff` ignores go.work, so
+  in a workspace where one module requires an unpublished sibling, resolved only through go.work, it fails though the
+  tree builds; as cross-review 58 put it (R1-2, 2026-12-03): "every `.go` edit in that module yields '`b/go.mod` could
+  not be checked', failing the gate though the tree builds". `go_condition` in
+  `crates/gate/src/lock_files.rs` now skips such modules (those a `go.work` uses), so a stale go.mod
+  or go.sum in a workspace passes. Closes by checking a workspace module some other way, as `GOFLAGS=-mod=mod go list
+  -m all` diffed against go.mod, or `go work sync` in a copy.
+- **The advisories check does not read a project's `osv-scanner.toml`.** An advisory the project has weighed and
+  ignored there comes back as a finding on every change to that lock file, since the check passes `--config /dev/null`
+  (`crates/gate/src/advisories.rs`), so that a change cannot ignore its own advisories unseen. Closes by reading the
+  base's file beside each lock file, or by a gate.toml key of ignored ids.
+- **The advisories check never weighs a module only a go.sum names.** For a go.mod whose `go` directive is below 1.17,
+  osv-scanner also reads the go.sum beside it and reports those modules under go.sum's path, which `scan`
+  (`crates/gate/src/advisories.rs`) matches against no side of the lock files, so an advisory on an indirect
+  dependency such a go.mod does not list is never a finding, on either side (cross-review 63 round 6, R6-1). Closes
+  by keeping go.sum's results with its go.mod's side, at the base from its bytes too, so that both sides read it.
+- **Under `cargo test`, a scratch_directory test deletes the git tests' directories.**
+  `a_scratch_directory_is_removed_when_the_gate_stops` in `crates/gate/src/scratch_directory.rs` calls
+  `remove_scratch_directories()`, which removes every ScratchDirectory the process holds. `cargo test` runs a crate's
+  unit tests on threads of one process, so two git.rs tests sometimes fail with "cannot change to '/tmp/gate-<pid>-<n>':
+  No such file or directory" (seen 2026-12-03). nextest, which the gate and CI run, gives each test a process of its
+  own and never shows it. Closes by having the test remove only its own directory, or by running the unit tests under
+  nextest alone, as CLAUDE.md would then say.
 - **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
   `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
   which removes every `ScratchDirectory` the process holds, so the directories of
@@ -27,7 +141,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
   `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly
   weakening is treated the same way. On a Linux agent where no `[[test]]` command runs `sub/`, a new `TestX` in
-  `calc_linux_test.go` should have run there, yet it gets a `skipped` warning" (`go_findings` and `turned_off` in
+  `calc_linux_test.go` should have run there, yet it gets a `skipped` warning" (`never_ran` and `turned_off` in
   `crates/gate/src/never_ran.rs`). Kept for now because reports `--tests` names can come from another platform, where
   an `unreported` error would fail a test that was never meant to run. Closes by judging the constraint against the
   platform of the gate's own `[[test]]` commands, and keeping the warning for `--tests`.
@@ -86,18 +200,18 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 - **`passes-at-base` builds a Rust package's dependencies anew on every run.** `base_run_findings`
   (`crates/gate/src/passes_at_base/rust.rs`) gives each run a target directory in its scratch directory, outside the
   copy, so every gate run compiles the base's dependencies before it runs a test, within `--base-run-budget`; on a
-  package of many crates that may use the whole budget, which is a `budget-reached` finding. Not measured on Jenkins:
-  gate-rust-checks ticket 05 asked for the Gate stage's added time, which needs a Jenkins build of a Rust change on the
-  branch. Decided against for now: the working tree's own `target/`, where the base's build would overwrite the binaries
-  Cargo copies up to `target/debug`. Closes, if the budget runs out on real changes, with a target directory that lasts
+  package of many crates that may use the whole budget, which is a `budget-reached` finding. Not measured on Jenkins
+  yet: quality.json's `timings` (0.21.0) gives the check's seconds and its Rust run's on each build of a Rust change.
+  Decided against for now: the working tree's own `target/`, where the base's build would overwrite the binaries Cargo
+  copies up to `target/debug`. Closes, if the budget runs out on real changes, with a target directory that lasts
   between gate runs outside every workspace, as the lock file of octoflow-ai's `ci/cargo-lock.sh` does. Moved from
   octoflow-ai on 2026-11-05.
 - **`surviving-mutants` splits its budget by language, not by work, and builds Rust anew.** `surviving_mutants`
   (`crates/gate/src/surviving_mutants/mod.rs`) gives mutmut, cargo-mutants and gremlins in turn an equal share of what
   is left of the `--mutation-budget` among the languages still to run, however many functions each language has; and
   cargo-mutants builds into a new target directory outside the check's copy of the working tree on every run, so it
-  compiles the workspace and its dependencies before its baseline. Not measured on Jenkins: gate-rust-checks ticket 06
-  asked for the Gate stage's added time on a Rust change, which needs a Jenkins build on the branch. Found by ticket 06
+  compiles the workspace and its dependencies before its baseline. Not measured on Jenkins yet: quality.json's
+  `timings` (0.21.0) gives each language's seconds and whether the budget was reached, on each build. Found by ticket 06
   (2026-10-30). Closes, if the run metrics show any language starved, with the budget split by each language's changed
   functions, and a target directory that lasts between gate runs (the same as passes-at-base's above). Moved from
   octoflow-ai on 2026-11-05.

@@ -171,4 +171,11 @@ fn a_go_test_run_the_budget_stops_is_a_finding_and_judges_nothing() {
     let message = "go test was stopped at 2 seconds (`--base-run-budget`) while it ran the changed tests of the \
                    package at the top level, so none of them was judged.";
     assert_eq!(found, [(None, None, "budget-reached".into(), message.into())], "{found:?}");
+    // quality.json's timings say the same: the budget given, reached, and Go's run timed.
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.outside.join("quality.json")).unwrap()).unwrap();
+    let steps = report["timings"]["steps"].as_array().unwrap();
+    let step = steps.iter().find(|s| s["name"] == "passes-at-base").unwrap();
+    assert_eq!((&step["budget"]["seconds"], &step["budget"]["reached"]), (&2.into(), &true.into()), "{step}");
+    assert!(step["budget"]["languages"]["go"].as_f64().unwrap() >= 1.0, "{step}");
 }

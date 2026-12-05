@@ -139,6 +139,9 @@ pub struct Fn {
     pub tautologies: Vec<Weakening>,
     /// A digest of its body's tokens; None for one without a body.
     pub body: Option<String>,
+    /// A digest of the tokens of its outer attributes and of the fn but its name: its qualifiers, generics,
+    /// parameters, result type, where clause and body.
+    pub declaration: String,
     /// For a fn with a body that no fn holds, the flow of that body and the path of each call in it, as written
     /// (`["f"]`, `["self", "f"]`, `["Type", "f"]`), the calls of the fns and closures it holds included; None for
     /// any other.
@@ -405,6 +408,10 @@ impl Walk<'_> {
         let body = node.child_by_field_name("body");
         let line = self.line(text, node);
         let (attrs_line, attrs) = outer_attributes(node, text, self.lines);
+        let name_node = node.child_by_field_name("name");
+        let unnamed = children(node).into_iter().filter(|c| Some(*c) != name_node);
+        let declared: Vec<&str> =
+            preceding_attributes(node).into_iter().chain(unnamed).flat_map(|n| tokens(n, text)).collect();
         let top = !self.holders.iter().any(|h| matches!(h, Holder::Fn(_)));
         let flow = body.filter(|_| top).map(|b| flow(b, text, self.parser));
         let fixed = self.trait_fixes_names();
@@ -428,6 +435,7 @@ impl Walk<'_> {
             discards: vec![],
             tautologies: vec![],
             body: body.map(|b| parse_tree::digest(&tokens(b, text).join(" "))),
+            declaration: parse_tree::digest(&declared.join(" ")),
             flow,
         });
         let outer = self.current_fn.replace(self.items.fns.len() - 1);

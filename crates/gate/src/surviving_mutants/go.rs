@@ -114,9 +114,10 @@ fn unchanged_declarations(go: &GoChange, file: &ChangedFile) -> Vec<bool> {
 /// files in its scratch directory, after removing mutmut's state from the copy. gremlins is told to diff against
 /// `base`, the change's.
 ///
-/// gremlins mutates only the lines it reads as changed from `git diff --merge-base <base>`, whose names it takes as
-/// paths from the module's directory: the git a run finds first on PATH gives it the module's edited functions as a
-/// diff ([`diff_of`]) instead, and passes any other command to git. So it mutates the edited functions whole, though
+/// gremlins mutates only the lines it reads as changed from `git diff --merge-base <base>`, run in the module's
+/// directory (`git -C <it> diff --relative --merge-base <base>` from 0.7.0), whose names it takes as paths from
+/// there: the git a run finds first on PATH gives it the module's edited functions as a diff ([`diff_of`]) instead,
+/// and passes any other command to git. So it mutates the edited functions whole, though
 /// the copy has no repository to diff. Each function with mutants that survived is a `survived` finding at its `func`
 /// line, with how many of the mutants tried of it they were and the first [`SURVIVOR_EXAMPLES`] of them; one with
 /// mutants on lines no test runs an `untested` one, with how many. A function gremlins makes no mutant of gives
@@ -252,7 +253,8 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget) 
     }
 }
 
-/// Writes `diff` and, beside it, an executable `git` that prints it when asked `git diff --merge-base ...` and runs
+/// Writes `diff` and, beside it, an executable `git` that prints it when asked for a diff, a command with `diff` and
+/// `--merge-base` among its arguments as gremlins 0.6.0 and 0.7.0 give them (internal/diff/parse.go), and runs
 /// the git of the gate's PATH for anything else, into `scratch`, a directory it makes; gives back the PATH that finds
 /// that `git` first. Errs when a file cannot be written.
 fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
@@ -261,9 +263,9 @@ fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
     let diff_file = scratch.join("change.diff");
     std::fs::write(&diff_file, diff)?;
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut script = b"#!/bin/sh\nif [ \"$1\" = diff ] && [ \"$2\" = --merge-base ]; then exec cat ".to_vec();
+    let mut script = b"#!/bin/sh\ncase \" $* \" in *\" diff \"*\"--merge-base \"*) exec cat ".to_vec();
     script.extend(shell_quote_bytes(diff_file.as_os_str().as_bytes()));
-    script.extend(b"; fi\nPATH=");
+    script.extend(b";;\nesac\nPATH=");
     script.extend(shell_quote_bytes(path.as_bytes()));
     script.extend(b" exec git \"$@\"\n");
     let git = bin.join("git");

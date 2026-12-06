@@ -182,10 +182,12 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
     let repo = repo("calc/");
     repo.put("calc/calc.go", format!("{CALC}{ADDED}").as_bytes());
     let record = repo.outside.join("record");
-    // The diff is what git gives when asked as gremlins asks; a SIGINT is recorded, and ends the stub.
+    // The diff is what git gives when asked as gremlins 0.6.0 asks and as 0.7.0 does, from the module's directory
+    // (internal/diff/parse.go); a SIGINT is recorded, and ends the stub.
     let script = format!(
         "{{ pwd; printf '%s\\n' \"$@\"; echo \"color=$NO_COLOR token=${{JENKINS_TOKEN-unset}} goflags=$GOFLAGS\"; \
-         git diff --merge-base \"${{12}}\"; git --version; }} > '{0}'\n\
+         git diff --merge-base \"${{12}}\"; git -C \"$PWD\" diff --relative --merge-base \"${{12}}\"; \
+         git --version; }} > '{0}'\n\
          echo '       LIVED CONDITIONALS_BOUNDARY at calc.go:15:11'\n\
          trap 'echo interrupted >> \"{0}\"; exit 0' INT\nsleep 30 & wait",
         record.display()
@@ -213,7 +215,8 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
     let diff = "diff --git a/calc.go b/calc.go\n--- a/calc.go\n+++ b/calc.go\n@@ -0,0 +9,3 @@\n+\n+\n+\n\
                 @@ -0,0 +14,3 @@\n+\n+\n+\n@@ -0,0 +19,3 @@\n+\n+\n+\n";
     assert_eq!(lines[17..32].join("\n") + "\n", diff);
-    assert!(lines[32].starts_with("git version "), "{recorded}");
+    assert_eq!(lines[32..47].join("\n") + "\n", diff);
+    assert!(lines[47].starts_with("git version "), "{recorded}");
     assert_eq!(lines.last(), Some(&"interrupted"));
 }
 

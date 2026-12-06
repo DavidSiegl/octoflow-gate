@@ -158,6 +158,7 @@ fn quality_json_times_each_step_the_gate_ran() {
     let ran: Vec<String> = steps.iter().map(|s| format!("{} {}", s["kind"], s["name"]).replace('"', "")).collect();
     let checks = [
         "test-integrity",
+        "test-sleeps",
         "cognitive-complexity",
         "dependency-cycles",
         "duplicated-blocks",

@@ -182,6 +182,7 @@ committed by accident. Deleting such files is no fault.
 | Check | Fails? | Finds |
 |---|---|---|
 | `test-integrity` | yes, but for removed tests, fewer assertions, tests with no assertion, changed expected values and Rust and Go tests left out on other platforms | tests the change weakened, in test files (by default `tests/**`, `test_*.py`, `*_test.py`; Rust's below) |
+| `test-sleeps` | no | calls that wait a fixed time the change adds to test code or to files that go with the tests |
 | `cognitive-complexity` | yes, but for a rise below the limit | functions the change edits or adds that it takes over a cognitive complexity of 15, and functions it edits whose score it raises by `complexity.growth`, 8 by default, without taking them over |
 | `dependency-cycles` | yes | imports the change adds that close a cycle of imports between the project's Python or Rust modules |
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
@@ -409,6 +410,18 @@ Go's tests run through a `[[test]]` command, as [Go tests and coverage](#go-test
 lints Go as the table above says, and the surviving-mutants check mutation-tests the functions a change edits with
 gremlins (**Go's mutants**, below). The flaky-tests check reruns the Go tests a change adds or edits, and passes-at-base
 runs them at the base (**Flaky tests** and **Passes at base**, below).
+
+**Test sleeps** finds the calls that wait a fixed time a change adds to test code, which slow every run and, on a loaded
+host, wait too little, so that a test fails by luck; waiting for the condition itself, with a deadline, does neither.
+Each is a finding to weigh, `test-sleeps`, on the call's first line the change added, naming the call. A call is one of
+`sleep` by that name alone or as an attribute of `time`, `asyncio`, `trio`, `anyio` or `gevent` in Python; one whose
+path ends in `sleep` in Rust, as `thread::sleep` or `tokio::time::sleep`, in a macro's arguments too, but not a method
+of `self`; and `time.Sleep` in Go. A Python or Go call whose one argument is a number literal that is zero, as
+`asyncio.sleep(0)`, yields rather than waits, and is none. Test code is what test integrity reads as such: a test file,
+by gate.toml's test files or Go's `_test.go`, and a Rust `#[cfg(test)]` item; and a file that goes with the tests by
+`test-files.support`, as a conftest.py. A polling loop's sleep is found too: the reviewer weighs it. A sleep the change
+moves is not found: as many calls of each code, whitespace aside, as the change removes lines of from test code, of a
+file of the same language, go unreported, the first in the order of the change's files.
 
 **Cognitive complexity** scores the functions the change edits, so that a change cannot pile branches into the function
 it is editing rather than split it. A function counts when the change adds a line to it, decorators included, in a

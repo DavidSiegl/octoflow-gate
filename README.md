@@ -59,6 +59,7 @@ These fail the gate:
 | Check | Finds | Fails the gate |
 |---|---|---|
 | `test-integrity` | tests the change weakened: skipped, an assertion that cannot fail, an error swallowed; also removed tests, fewer assertions, added tests with none, tests left out on other platforms, and expected values or golden files edited or deleted together with the code | yes, but those after "also" only to weigh |
+| `test-sleeps` | calls that wait a fixed time, such as `time.sleep(0.5)`, the change adds to tests or test support | no |
 | `cognitive-complexity` | functions the change takes over a cognitive complexity of 15; also functions it edits whose score it raises by 8 or more below that | yes, but those after "also" only to weigh |
 | `dependency-cycles` | imports the change adds that close a cycle between the project's Python or Rust modules | yes |
 | `doc-references` | links and backticked paths in the tree's Markdown that named a file the change renamed or deleted | yes |

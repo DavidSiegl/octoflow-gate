@@ -58,7 +58,9 @@ pub use diff::{changed_lines, unquote};
 pub use glob::Globs;
 pub use judge::{judge_change, Given};
 pub use lock_edits::{LockEdit, PackageEdit};
-pub use parser_checks::{dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests};
+pub use parser_checks::{
+    added_sleeps, dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests,
+};
 pub use paths::real_path;
 pub use process::{catch_interrupt, exit_interrupted, interrupted};
 pub use report::{Finding, QualityReport, Verdict, GATE_VERSION, QUALITY_FINDINGS_LIMIT};

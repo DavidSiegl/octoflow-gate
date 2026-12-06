@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
-use checks::{complexity, cycles, duplicates, integrity, names, Finding};
+use checks::{complexity, cycles, duplicates, integrity, names, sleeps, Finding};
 use model::{CodeToken, Import, ImportGraph};
 
 use crate::change::Change;
@@ -52,6 +52,16 @@ fn platform_named(go: &GoChange) -> Vec<Finding> {
         }
     }
     out
+}
+
+/// The test-sleeps check's findings on `sources`, by path and line: each language's files with test code told as its
+/// change's `beside_tests` tells a file that goes with the tests (PythonChange::beside_tests, RustChange::beside_tests,
+/// [`GoChange::beside_tests`]).
+pub fn added_sleeps(sources: &Sources) -> Vec<Finding> {
+    let mut out = sleeps::added_sleeps(&sources.python.files, &|p| sources.python.beside_tests(p));
+    out.extend(sleeps::added_sleeps(&sources.rust.files, &|p| sources.rust.beside_tests(p)));
+    out.extend(sleeps::added_sleeps(&sources.go.files, &|p| sources.go.beside_tests(p)));
+    by_path_and_line(out)
 }
 
 /// The cognitive-complexity check's findings on `sources`, but on the files gate.toml's `complexity.exempt` names,

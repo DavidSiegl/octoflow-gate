@@ -13,7 +13,8 @@ use std::time::Duration;
 use checks::Finding;
 use model::{Function, Unreadable};
 
-use crate::copies::{finding, in_working_tree_copy, sort_by_place, Budget, LanguageTimes, OnCopy};
+use crate::budget::{Budget, LanguageTimes};
+use crate::copies::{finding, in_working_tree_copy, sort_by_place, OnCopy};
 use crate::sources::Sources;
 use crate::text;
 use crate::timings::BudgetSpent;
@@ -47,7 +48,7 @@ const SURVIVOR_EXAMPLES: usize = 3;
 /// made is a `not-run` finding in place of all their runs, and one that cannot be removed afterwards a `not-removed`
 /// one.
 ///
-/// Gives with the findings how the check spent `budget`, each language's run timed (copies::LanguageTimes).
+/// Gives with the findings how the check spent `budget`, each language's run timed (budget::LanguageTimes).
 pub fn surviving_mutants(sources: &Sources, mutmut: &Mutmut, budget: u64) -> (Vec<Finding>, BudgetSpent) {
     let budget = Budget::starting_now(budget);
     let times = LanguageTimes::default();

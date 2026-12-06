@@ -7,6 +7,7 @@
 //! (docs/quality-gate.md, "The report as a contract").
 
 mod advisories;
+mod budget;
 mod change;
 mod changed_cases;
 mod changed_tests;

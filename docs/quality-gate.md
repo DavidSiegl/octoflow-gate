@@ -182,7 +182,7 @@ committed by accident. Deleting such files is no fault.
 | Check | Fails? | Finds |
 |---|---|---|
 | `test-integrity` | yes, but for removed tests, fewer assertions, tests with no assertion, changed expected values and Rust and Go tests left out on other platforms | tests the change weakened, in test files (by default `tests/**`, `test_*.py`, `*_test.py`; Rust's below) |
-| `cognitive-complexity` | yes | functions the change edits or adds that it takes over a cognitive complexity of 15 |
+| `cognitive-complexity` | yes, but for a rise below the limit | functions the change edits or adds that it takes over a cognitive complexity of 15, and functions it edits whose score it raises by `complexity.growth`, 8 by default, without taking them over |
 | `dependency-cycles` | yes | imports the change adds that close a cycle of imports between the project's Python or Rust modules |
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
 | `doc-references` | yes | links and backticked paths in the tree's Markdown files that named a file of the tree at the base and lead nowhere now |
@@ -474,6 +474,13 @@ is which. Each of these is a finding:
   passes, as if it were the original renamed and the edited one new, even when the edit takes the original below the
   limit, and wherever the copy is, in a file the check does not judge too. The cost is accepted (gate-standalone/06):
   telling a copy from a rename would take git's copy detection.
+- `grew`, to weigh: a function the change edits that it leaves at 15 or under but whose score it raised by at least
+  `complexity.growth` in `gate.toml`, 8 by default, at its `def` line, as "`_poll`: cognitive complexity 11, 3 at the
+  base, a rise of 8; the change may raise a function's by less than 8, and the limit is 15". A function reaches the
+  limit over several changes, and the last of them would carry the blame for all; this names each change that does
+  much of the climbing. Its base is found as `over-limit`'s is, a function over the limit taking a namesake first, and
+  a function with none, a new one among them, is left to the limit alone. A function taken over the limit is
+  `over-limit`'s, never this.
 - `not-scored`: a file the change adds lines to that could not be decoded or parsed, at the line the parser stopped
   at. Like any finding of the check, it fails the gate: a check that cannot do its work says so rather than pass. A
   base that cannot be decoded or parsed is not a finding: its file's functions are judged as new, as `test-integrity`
@@ -1294,6 +1301,7 @@ trailing `/**` for all below.
 | `test-files.support` | `**/conftest.py`, `**/tests/**` | files that go with the tests rather than the code, which the checks that run tests take from the working tree |
 | `test-files.golden` | `**/tests/**/golden/**`, `**/testdata/**/*.golden` | golden files, which test integrity reads as expected values |
 | `complexity.exempt` | `tests/**`, `**/tests/**/*.rs`, `**/tests.rs` | files whose functions cognitive complexity does not score |
+| `complexity.growth` | 8 | the rise in a function's score, from its base, at which cognitive complexity weighs a function the change edits without taking it over the limit, a whole number, at least 1; one over 15 weighs none |
 | `dependency-cycles.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py` | files that take part in no dependency cycle, their imports and the imports of them both left out |
 | `duplicated-blocks.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/*_test.go`, `**/testdata/**`, `**/fixtures/**` | files duplicated-blocks neither judges nor matches a block against |
 | `duplicated-blocks.min-tokens` | 50 | the fewest tokens a block duplicated-blocks reports may hold, a whole number, at least 1 |

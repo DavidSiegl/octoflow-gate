@@ -45,6 +45,9 @@ pub struct Settings {
     pub golden: Globs,
     /// Files whose functions the cognitive-complexity check does not score.
     pub complexity_exempt: Globs,
+    /// The rise in a function's cognitive complexity from its base at which the check weighs a function the change
+    /// edits that stays at most at the limit; at least 1.
+    pub complexity_growth: u32,
     /// Files the dependency-cycles check leaves out of every cycle, their imports and the imports of them both.
     pub cycles_exempt: Globs,
     /// Files the duplicated-blocks check neither judges nor matches a block against.
@@ -106,6 +109,7 @@ impl Default for Settings {
             test_support: Globs::new(&["**/conftest.py", "**/tests/**"]),
             golden: Globs::new(&["**/tests/**/golden/**", "**/testdata/**/*.golden"]),
             complexity_exempt: Globs::new(&["tests/**", "**/tests/**/*.rs", "**/tests.rs"]),
+            complexity_growth: 8,
             cycles_exempt: Globs::new(&[
                 "**/tests/**",
                 "**/tests.rs",
@@ -160,8 +164,15 @@ impl Settings {
             settings.test_support = globs(files.support, settings.test_support);
             settings.golden = globs(files.golden, settings.golden);
         }
-        if let Some(exempt) = file.complexity.and_then(|c| c.exempt) {
-            settings.complexity_exempt = Globs::new(&exempt);
+        if let Some(complexity) = file.complexity {
+            if let Some(exempt) = complexity.exempt {
+                settings.complexity_exempt = Globs::new(&exempt);
+            }
+            if let Some(n) = complexity.growth {
+                settings.complexity_growth = u32::try_from(n).ok().filter(|&n| n >= 1).ok_or_else(|| {
+                    invalid(format!("`complexity.growth` must be a whole number, at least 1, not {n}"))
+                })?;
+            }
         }
         if let Some(exempt) = file.dependency_cycles.and_then(|c| c.exempt) {
             settings.cycles_exempt = Globs::new(&exempt);
@@ -321,7 +332,7 @@ struct File {
     python: Option<String>,
     #[serde(rename = "test-files")]
     test_files: Option<TestFiles>,
-    complexity: Option<Exempt>,
+    complexity: Option<Complexity>,
     #[serde(rename = "dependency-cycles")]
     dependency_cycles: Option<Exempt>,
     #[serde(rename = "duplicated-blocks")]
@@ -351,11 +362,18 @@ struct TestFiles {
     golden: Option<Vec<String>>,
 }
 
-/// A check's table that holds only the globs of the files the check leaves alone, as `[complexity]`.
+/// A check's table that holds only the globs of the files the check leaves alone, as `[dependency-cycles]`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Exempt {
     exempt: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Complexity {
+    exempt: Option<Vec<String>>,
+    growth: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -489,6 +507,8 @@ mod tests {
             ("[budgets]\nchanged-test = 0\n", "<path>: `budgets.changed-test` must be a whole number of seconds"),
             ("[duplicated-blocks]\nmin-tokens = 0\n", "<path>: `duplicated-blocks.min-tokens` must be a whole number"),
             ("[duplicated-blocks]\nmin_tokens = 30\n", "unknown field `min_tokens`"),
+            ("[complexity]\ngrowth = 0\n", "<path>: `complexity.growth` must be a whole number, at least 1, not 0"),
+            ("[complexity]\ngrowth = 2.5\n", ""),
             ("[build-config]\n\"uv.lock\" = \"x\"\n", "<path>: `build-config.uv.lock` is build configuration already"),
             ("[build-config]\nx = \" \"\n", "<path>: `build-config.x` must be a sentence"),
             ("[linters]\nclippy = [\"**/*.rs\"]\n", "<path>: `linters.clippy` must take in the Cargo.toml"),
@@ -536,6 +556,15 @@ mod tests {
         let settings = read("[doc-references]\nexempt = [\"docs/releases/**\"]\n").unwrap();
         assert!(settings.doc_references_exempt.matches(OsStr::new("docs/releases/v1.0.0.md")));
         assert!(!settings.doc_references_exempt.matches(OsStr::new("CHANGELOG.md")));
+    }
+
+    #[test]
+    fn complexity_takes_its_globs_and_its_growth() {
+        let settings = read("[complexity]\nexempt = [\"gen/**\"]\ngrowth = 5\n").unwrap();
+        assert!(settings.complexity_exempt.matches(OsStr::new("gen/a.py")));
+        assert_eq!(settings.complexity_growth, 5);
+        assert_eq!(read("[complexity]\nexempt = []\n").unwrap().complexity_growth, 8);
+        assert_eq!(read("").unwrap().complexity_growth, 8);
     }
 
     #[test]

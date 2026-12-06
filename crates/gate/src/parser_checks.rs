@@ -54,13 +54,16 @@ fn platform_named(go: &GoChange) -> Vec<Finding> {
     out
 }
 
-/// The cognitive-complexity check's findings on `sources`, but on the files gate.toml's `complexity-exempt` names,
-/// by path and line. A function takes its base score only from a function of its own language.
+/// The cognitive-complexity check's findings on `sources`, but on the files gate.toml's `complexity.exempt` names,
+/// by path and line, with the rise its `complexity.growth` weighs. A function takes its base score only from a
+/// function of its own language.
 pub fn too_complex(sources: &Sources) -> Vec<Finding> {
-    let exempt = |path: &OsStr| sources.change.settings.complexity_exempt.matches(path);
-    let mut out = complexity::too_complex(&sources.python.files, &exempt);
-    out.extend(complexity::too_complex(&sources.rust.files, &exempt));
-    out.extend(complexity::too_complex(&sources.go.files, &exempt));
+    let settings = &sources.change.settings;
+    let exempt = |path: &OsStr| settings.complexity_exempt.matches(path);
+    let growth = settings.complexity_growth;
+    let mut out = complexity::too_complex(&sources.python.files, &exempt, growth);
+    out.extend(complexity::too_complex(&sources.rust.files, &exempt, growth));
+    out.extend(complexity::too_complex(&sources.go.files, &exempt, growth));
     by_path_and_line(out)
 }
 

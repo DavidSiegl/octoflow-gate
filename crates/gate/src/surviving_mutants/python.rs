@@ -14,14 +14,15 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use lang_python::Unit;
 use regex::Regex;
 use serde_json::{json, Value};
 use toml::Table;
 
-use crate::copies::{finding, remove_entry, Budget, OnCopy, ScratchCopy, BUDGET_REACHED};
+use crate::budget::{Budget, BUDGET_REACHED};
+use crate::copies::{finding, remove_entry, OnCopy, ScratchCopy};
 use crate::glob::fnmatch;
 use crate::change::{Change, MUTMUT_STATE};
 use crate::sources::{python_test, PythonChange};
@@ -43,8 +44,7 @@ const SKIP: &[u8] = b"  # pragma: no mutate block";
 /// function no test calls.
 const UNTRIED: [&str; 3] = ["not checked", "check was interrupted by user", "no tests"];
 
-/// The seconds listing mutmut's results and showing what the survivors change get in all, each call's stop
-/// included.
+/// The seconds listing mutmut's results gets, its stop included.
 const LISTING_TIMEOUT: u64 = 60;
 
 /// The seconds reading which tests `--test-contexts` records gets, and pytest's collection of mutmut's test
@@ -463,8 +463,8 @@ impl TreeCopy<'_> {
     /// It is stopped softly, with SIGINT and surviving_mutants::STOP_GRACE: on SIGINT mutmut stops trying mutants and
     /// keeps the results it has. So it returns within `timeout`, surviving_mutants::STOP_GRACE and
     /// process::KILL_WAIT. Its temporary files, and those of the tests it runs, go into the copy's .tmp, so
-    /// that what a test it killed left goes with the copy. Its mutant names and diffs hold paths and source lines, in
-    /// which only `\n` ends a line.
+    /// that what a test it killed left goes with the copy. Its mutant names hold paths and source lines, in which
+    /// only `\n` ends a line.
     fn mutmut(&self, args: &[&str], timeout: Duration) -> std::io::Result<Finished> {
         let tmp = self.tree.join(".tmp");
         std::fs::create_dir_all(&tmp)?;
@@ -523,21 +523,22 @@ fn on_copy(
     };
     // The whole share, not Budget::before_soft_stop's: the stop's overrun past it goes into the check's bound
     // (docs/quality-gate.md, `--mutation-budget`), and a share shorter than the stop still tries mutants.
-    let Some(left) = budget.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
+    let left = budget.left();
+    if left.is_zero() {
         let message = format!(
             "budget reached before mutmut started: readying its run took all {} seconds of `--mutation-budget`, so \
              its mutants were not tried.",
-            budget.seconds
+            budget.seconds()
         );
         out.push(finding(None, None, BUDGET_REACHED, message));
         return out;
-    };
+    }
     let ran = give_mutmut(copy, &table, &config).and_then(|()| {
         copy.mutmut(&["run"], left)
             .map_err(|e| format!("could not start mutmut with the Python `{}`: {e}", copy.python_named()))
     });
     match ran {
-        Ok(run) => out.extend(mutmut_findings(copy, functions, &run, budget.seconds, &table)),
+        Ok(run) => out.extend(mutmut_findings(copy, functions, &run, budget.seconds(), &table)),
         Err(problem) => out.push(not_run(&problem, LANGUAGE)),
     }
     out
@@ -839,8 +840,8 @@ fn with_table(own: &str, table: &Table) -> Result<String, String> {
     Ok(out)
 }
 
-/// What the run of mutmut in `copy` found of `functions`, as `mutmut results` and `mutmut show` tell it: `run` is
-/// how it ended, stopped by the budget of `seconds` or not, and `table` the `[tool.mutmut]` it ran by.
+/// What the run of mutmut in `copy` found of `functions`, as `mutmut results` and the mutants it wrote tell it:
+/// `run` is how it ended, stopped by the budget of `seconds` or not, and `table` the `[tool.mutmut]` it ran by.
 fn mutmut_findings(
     copy: &TreeCopy,
     functions: &[&Function],
@@ -889,7 +890,7 @@ fn mutmut_findings(
         })
         .collect();
     for (owner, mine) in &mutants {
-        out.extend(listed_findings(copy, functions[*owner], mine, &listing));
+        out.extend(listed_findings(copy, functions[*owner], mine));
     }
     if run.stopped {
         out.push(budget_reached(&statuses, seconds, &unreached, &cut_off));
@@ -917,14 +918,14 @@ fn mutants_by_function<'a>(functions: &[&Function], statuses: &'a Statuses) -> V
 }
 
 /// The findings for `f` from `mine`, the mutants mutmut listed of it: one for those that survived, with what
-/// [`survivors`] has mutmut show of them in `copy` by `listing`'s deadline, and one for those no test calls.
-fn listed_findings(copy: &TreeCopy, f: &Function, mine: &Listed, listing: &Budget) -> Vec<Finding> {
+/// [`survivors`] reads of them in `copy`, and one for those no test calls.
+fn listed_findings(copy: &TreeCopy, f: &Function, mine: &Listed) -> Vec<Finding> {
     let tried = mine.iter().filter(|(_, status)| !UNTRIED.contains(status)).count();
     let of = |wanted: &str| -> Vec<&str> { mine.iter().filter(|(_, s)| *s == wanted).map(|(m, _)| *m).collect() };
     let mut out = vec![];
     let survived = of("survived");
     if !survived.is_empty() {
-        out.push(survivors(copy, f, &survived, tried, listing));
+        out.push(survivors(copy, f, &survived, tried));
     }
     let untested = of("no tests").len();
     if untested > 0 {
@@ -1135,58 +1136,68 @@ fn mutmut_pragma(comment: &str) -> Option<&'static str> {
 }
 
 /// The finding for the mutants `survived` of `f`, of the `tried` ones mutmut ran against its tests: how many, and what
-/// the first surviving_mutants::SURVIVOR_EXAMPLES of them change, each as `mutmut show` gives it in `copy` by
-/// `listing`'s deadline.
-fn survivors(copy: &TreeCopy, f: &Function, survived: &[&str], tried: usize, listing: &Budget) -> Finding {
-    let shown = survived.iter().take(SURVIVOR_EXAMPLES).filter_map(|mutant| example(copy, &f.unit, mutant, listing));
+/// the first surviving_mutants::SURVIVOR_EXAMPLES of them change, as [`example`] reads each from the module mutmut
+/// wrote them into in `copy`, mutants/<f's path>.
+fn survivors(copy: &TreeCopy, f: &Function, survived: &[&str], tried: usize) -> Finding {
+    // A module that cannot be read or parsed leaves the survivors without examples; the finding still counts them.
+    let read = std::fs::read(copy.state().join(&f.path)).ok();
+    let mutated = read.and_then(|source| lang_python::units(&source).ok()).unwrap_or_default();
+    let shown = survived.iter().take(SURVIVOR_EXAMPLES).filter_map(|mutant| example(&f.unit, &mutated, mutant));
     let examples: Vec<String> = shown.collect();
     let said = format!("{} of {tried} mutants of `{}` survived its tests", survived.len(), f.unit.name);
     let message = match examples.is_empty() {
-        true => format!("{said}; mutmut did not show in time what they change."),
+        true => format!("{said}; the gate could not read from mutmut's mutants what they change."),
         false => format!("{said}: {}.", examples.join("; ")),
     };
     f.finding("survived", message)
 }
 
-/// What `mutant`, a mutant of `unit`, changes, as "line N, `before` became `after`"; None when mutmut does not show
-/// it in `copy` by `listing`'s deadline, which mutmut's stop is kept within.
-fn example(copy: &TreeCopy, unit: &Unit, mutant: &str, listing: &Budget) -> Option<String> {
-    let shown = copy.mutmut(&["show", mutant], listing.before_soft_stop(STOP_GRACE)?).ok()?;
-    if shown.stopped || shown.status != 0 {
-        return None;
-    }
-    let (at, old, new) = mutation(&text::lossless(&shown.stdout))?;
-    // `at` counts from the first line of the function's code as mutmut prints it, which takes in the comments right
-    // above it, so the line is the nearest one that reads as the mutant's removed one.
-    let expected = unit.lines.first.saturating_add(at).saturating_sub(1);
-    let reads_so = |line: &&String| old.first().is_some_and(|removed| text::py_strip(line) == removed);
-    let hits = unit.source.iter().enumerate().filter(|(_, line)| reads_so(line));
-    let hits = hits.filter_map(|(k, _)| u32::try_from(k).ok().map(|k| unit.lines.first + k));
-    let line = hits.min_by_key(|&n| n.abs_diff(expected)).unwrap_or(expected);
+/// What `mutant`, a mutant of `unit` as `mutmut results` names it, changes, as "line N, `before` became `after`", the
+/// line being `unit`'s; None when `mutated`, the units of the module mutmut wrote the mutant into, does not hold both
+/// the mutant and mutmut's copy of the function, or the two differ only in their names.
+///
+/// This is what `mutmut show` prints, read without starting mutmut once per mutant, which on a loaded host took
+/// longer than listing the results may (PR-156's builds). mutmut 3.8.0 writes the copy as `<prefix>__mutmut_orig`, the
+/// mutant under its own name, both beside the function, a method's in its class, and diffs the two
+/// (get_diff_for_mutant in mutmut/mutation/diff_apply.py). The copy keeps the function's decorators, so its lines
+/// are `unit`'s.
+fn example(unit: &Unit, mutated: &[Unit], mutant: &str) -> Option<String> {
+    let own = mutant.rsplit_once('.').map_or(mutant, |(_, own)| own);
+    let copy = format!("{}__mutmut_orig", prefix_of(own));
+    let own_name = |u: &Unit| u.name.rsplit_once('.').map_or(u.name.clone(), |(_, n)| n.to_string());
+    let named = |name: &str| mutated.iter().find(|u| own_name(u) == name);
+    let function = own_name(unit);
+    let (before, after) = (renamed(named(&copy)?, &copy, &function), renamed(named(own)?, own, &function));
+    let (at, old, new) = mutation(&before, &after)?;
+    let line = unit.lines.first.saturating_add(at).saturating_sub(1);
     Some(format!("line {line}, `{}` became `{}`", text::shortened(&old.join(" ")), text::shortened(&new.join(" "))))
 }
 
-/// What the first hunk of `diff`, `mutmut show`'s diff of a function and its mutant, changes: the line of the
-/// function's code where it starts, 1 for the first, and the lines it removes and adds there, stripped; None when it
-/// removes none.
-fn mutation(diff: &str) -> Option<(u32, Vec<String>, Vec<String>)> {
-    let mut lines = diff.split('\n').skip_while(|line| !line.starts_with("@@"));
-    let header = lines.next()?.strip_prefix("@@ -")?;
-    let digits = header.find(|c: char| !c.is_ascii_digit()).unwrap_or(header.len());
-    let mut n: u32 = header[..digits].parse().ok()?;
-    let (mut at, mut old, mut new) = (None, vec![], vec![]);
-    for line in lines.take_while(|line| !line.starts_with("@@")) {
-        if let Some(added) = line.strip_prefix('+') {
-            new.push(text::py_strip(added).to_string());
-            continue;
-        }
-        if let Some(removed) = line.strip_prefix('-') {
-            at = at.or(Some(n).filter(|&n| n > 0));
-            old.push(text::py_strip(removed).to_string());
-        }
-        n = n.saturating_add(1);
+/// The lines of `unit`, one mutmut generated under the name `generated`, with `function`, the name of the function it
+/// copies or mutates, in its place on the line of its `def`, as `mutmut show` prints them (read_original_function and
+/// read_mutant_function in mutmut/mutation/diff_apply.py).
+fn renamed(unit: &Unit, generated: &str, function: &str) -> Vec<String> {
+    let def = usize::try_from(unit.line.saturating_sub(unit.lines.first)).unwrap_or(usize::MAX);
+    let line = |(k, line): (usize, &String)| match k == def {
+        true => line.replacen(generated, function, 1),
+        false => line.clone(),
+    };
+    unit.source.iter().enumerate().map(line).collect()
+}
+
+/// Where `after`, the lines of a mutant, differs from `before`, those of the function it mutates, between the lines
+/// the two share at either end: the line of `before` where the difference starts, 1 for its first, and the lines it
+/// removes and adds there, stripped; None when it removes none.
+fn mutation(before: &[String], after: &[String]) -> Option<(u32, Vec<String>, Vec<String>)> {
+    let head = before.iter().zip(after).take_while(|(b, a)| b == a).count();
+    let (before_rest, after_rest) = (&before[head..], &after[head..]);
+    let tail = before_rest.iter().rev().zip(after_rest.iter().rev()).take_while(|(b, a)| b == a).count();
+    let removed = &before_rest[..before_rest.len() - tail];
+    if removed.is_empty() {
+        return None;
     }
-    at.map(|at| (at, old, new))
+    let stripped = |lines: &[String]| lines.iter().map(|line| text::py_strip(line).to_string()).collect();
+    Some((u32::try_from(head + 1).ok()?, stripped(removed), stripped(&after_rest[..after_rest.len() - tail])))
 }
 
 /// Finished::said of a mutmut that went wrong, leaving out the Python warnings it writes to standard error, such as
@@ -1227,15 +1238,15 @@ mod tests {
         std::fs::write(&python, "#!/bin/sh\ntrap '' INT\nexec sleep 60\n").unwrap();
         std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
         let copy = TreeCopy { python: &python, tree: &tree };
-        let listing = Budget { seconds: 2, deadline: Instant::now() + STOP_GRACE + KILL_WAIT + Duration::from_secs(2) };
+        let listing = Budget::ending_in(2, STOP_GRACE + KILL_WAIT + Duration::from_secs(2));
         let listed = mutant_statuses(&copy, &listing);
-        let late = Instant::now().checked_duration_since(listing.deadline);
+        let ended_in_time = !listing.left().is_zero();
         assert_eq!(listed, Err(format!("mutmut did not list its results within {LISTING_TIMEOUT} seconds")));
-        assert_eq!(late, None, "the listing ended after its deadline");
+        assert!(ended_in_time, "the listing ended after its deadline");
         // With no time left for a listing and its stop, none is started: a Python that is not there would be an
         // error of its own.
         let copy = TreeCopy { python: &tree.join("no-python"), tree: &tree };
-        let spent = Budget { seconds: 0, deadline: Instant::now() + STOP_GRACE + KILL_WAIT };
+        let spent = Budget::ending_in(0, STOP_GRACE + KILL_WAIT);
         assert_eq!(mutant_statuses(&copy, &spent), listed);
     }
 
@@ -1282,19 +1293,59 @@ mod tests {
         assert_eq!(mutmut_pragma("# no mutate block"), None);
     }
 
+    /// `lines` as the owned lines [`mutation`] takes.
+    fn owned(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| line.to_string()).collect()
+    }
+
     #[test]
-    fn a_diff_s_first_hunk_gives_the_line_and_what_it_removes_and_adds() {
-        let diff = "--- calc.py\n+++ calc.py\n@@ -1,4 +1,4 @@\n def x_add(a, b):\n     c = 1\n-    return a + b\n\
-                    +    return a - b\n+    # more\n rest\n@@ -9,2 +9,2 @@\n-    later\n+    other\n";
-        let found = mutation(diff);
+    fn a_mutation_is_the_lines_between_those_the_two_share_at_either_end() {
+        let before = owned(&["def f(a, b):", "    c = 1", "    return a + b", "    # end"]);
+        let after = owned(&["def f(a, b):", "    c = 1", "    return a - b", "    # more", "    # end"]);
+        let found = mutation(&before, &after);
         assert_eq!(found, Some((3, vec!["return a + b".to_string()], vec!["return a - b".into(), "# more".into()])));
     }
 
     #[test]
-    fn a_diff_that_removes_no_line_or_has_no_hunk_gives_nothing() {
-        assert_eq!(mutation("@@ -1,2 +1,3 @@\n def f():\n+    pass\n"), None);
-        assert_eq!(mutation("--- a\n+++ b\n"), None);
-        assert_eq!(mutation("@@ no numbers @@\n-x\n"), None);
+    fn a_mutation_that_removes_no_line_is_none() {
+        let before = owned(&["def f():", "    return 1"]);
+        assert_eq!(mutation(&before, &owned(&["def f():", "    pass", "    return 1"])), None);
+        assert_eq!(mutation(&before, &before), None);
+    }
+
+    /// A module as mutmut 3.8.0 writes calc.py of [`units`]' `f` and `Box.size` with one mutant of each, trimmed to
+    /// the generated functions.
+    const MUTATED: &str = "def x_f__mutmut_orig(a, b):\n    # why\n    return b * a\n\
+                           def x_f__mutmut_1(a, b):\n    # why\n    return b / a\n\n\n\
+                           class Box:\n    @staticmethod\n    def xǁBoxǁsize__mutmut_orig():\n        return 3\n\
+                           \x20   @staticmethod\n    def xǁBoxǁsize__mutmut_1():\n        return 4\n";
+
+    #[test]
+    fn a_mutant_s_change_is_read_at_its_function_s_line_from_the_module_mutmut_wrote() {
+        let tree = units("import os\n\n\ndef f(a, b):\n    # why\n    return b * a\n\n\n\
+                          class Box:\n    @staticmethod\n    def size():\n        return 3\n");
+        let mutated = units(MUTATED);
+        let found = example(&tree[0], &mutated, "calc.x_f__mutmut_1");
+        assert_eq!(found.as_deref(), Some("line 6, `return b * a` became `return b / a`"));
+        let found = example(&tree[1], &mutated, "pkg.calc.xǁBoxǁsize__mutmut_1");
+        assert_eq!(found.as_deref(), Some("line 12, `return 3` became `return 4`"));
+    }
+
+    #[test]
+    fn a_mutant_of_the_def_line_is_read_with_the_function_s_own_name() {
+        // mutmut 3.8.0 mutates a default that is a name, number or string (file_mutation.py:314-321).
+        let tree = units("def scale(x, factor=2):\n    return x * factor\n");
+        let mutated = units("def x_scale__mutmut_orig(x, factor=2):\n    return x * factor\n\
+                             def x_scale__mutmut_1(x, factor=3):\n    return x * factor\n");
+        let found = example(&tree[0], &mutated, "calc.x_scale__mutmut_1");
+        assert_eq!(found.as_deref(), Some("line 1, `def scale(x, factor=2):` became `def scale(x, factor=3):`"));
+    }
+
+    #[test]
+    fn a_mutant_the_module_does_not_hold_has_no_example() {
+        let tree = units("def f(a, b):\n    return b * a\n");
+        assert_eq!(example(&tree[0], &units(MUTATED), "calc.x_f__mutmut_2"), None);
+        assert_eq!(example(&tree[0], &[], "calc.x_f__mutmut_1"), None);
     }
 
     #[test]

@@ -46,13 +46,16 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `require` directives, so retargeting `replace example.com/a => ...` to a fork changes what the build fetches while
   build_config shows no package entry (cross-review 64 R1-8). Report-only. Closes with replace targets listed as the
   module's source, or the docs saying they are not.
-- **Two budget tests fail on a loaded host; each passes alone.**
+- **Budget tests fail on a loaded host; each passes alone.**
   - At a load average of 25 to 28 (2026-12-04, the gate-additions batch's full run),
     `a_go_test_run_the_budget_stops_is_a_finding_and_judges_nothing` (`crates/gate/tests/go_passes_at_base.rs`) saw
     Go's run timed at 0.55 s of a 2 s budget against its bound of 1 s.
   - At a load average of about 25 (2026-12-05, `scripts/gate` on readme-badges), `a_run_stopped_by_the_budget_is_a_finding`
     (`crates/gate/tests/passes_at_base.rs`) spent its whole 1 s budget in `cargo metadata`. The finding named that
     instead of the stubbed nextest, and the `not-run` for `--test more` never came.
+  - At a load average of about 41 (2026-12-06, python_mutants run beside `scripts/gate` on budget-turns),
+    `a_save_the_stop_cut_off_loses_that_module_s_results_alone` (`crates/gate/tests/python_mutants.rs`, a 40 s budget)
+    failed after 95 s; its output was not kept. It passed alone in 42 s.
 
   Closes with a bound, or a budget, that holds under load, as 0f8291f and python_mutants'
   `a_run_stopped_by_the_budget_says_so_with_what_it_found` got.

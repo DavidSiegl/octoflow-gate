@@ -756,13 +756,13 @@ Tests that reach a function only in a subprocess count neither in mutmut's own r
 `--mutation-budget SECONDS`, else the settings' `budgets.mutation`, 600 by default, bounds mutmut's run, counted from
 the start of the check: what readies the run, copying the tree, reading `--test-contexts` (at most 35 seconds) and
 collecting the selection (at most 35 more), takes from it. Stopping mutmut takes at most 15 seconds more: SIGINT, 10
-seconds to exit, a kill of its process group, and 5 seconds to read what it printed. Listing its results and showing
-the survivors then take at most 60 seconds, each call's stop included. So the check takes at most the budget and 75
-seconds; when readying the run outlasts the budget, mutmut does not start, and the check takes as long as readying
-did, with a `budget-reached` finding saying so. The defaults were set for octoflow, whose
-orchestrator gives a quality build 1200 seconds (its `QUALITY_TIMEOUT`): with the flaky-tests check's three minutes,
-passes-at-base's two and the test run, such a build stays inside them when Jenkins starts it without a wait in the
-queue.
+seconds to exit, a kill of its process group, and 5 seconds to read what it printed. Listing its results then takes at
+most 60 seconds, its stop included; what each survivor changes is read from the mutants mutmut wrote, as `mutmut show`
+reads it, with no process started. So the check takes at most the budget and 75 seconds; when readying the run outlasts
+the budget, mutmut does not start, and the check takes as long as readying did, with a `budget-reached` finding saying
+so. The defaults were set for octoflow, whose orchestrator gives a quality build 1200 seconds (its `QUALITY_TIMEOUT`):
+with the flaky-tests check's three minutes, passes-at-base's two and the test run, such a build stays inside them when
+Jenkins starts it without a wait in the queue.
 
 A table can keep mutmut off texts that no test reads word for word, such as argparse's help and descriptions:
 `do_not_mutate_patterns = ['\bhelp=', '\bdescription=']`. mutmut matches each pattern against each source line and
@@ -815,18 +815,19 @@ function of its name with the same declaration, its receiver, parameters, result
 layout, as an edit to its comments or layout alone changes nothing to mutate; a signature edited alone is an edit.
 gremlins runs as `gremlins unleash --silent=false --output-statuses lctkvsr --threshold-efficacy 0 --threshold-mcover 0
 --timeout-coefficient 10 --diff <base> --coverpkg ./... --integration`, with `-count=1` added to `GOFLAGS`, in the
-directory of the go.mod nearest above the functions' files, once per module, in the gate's copy of the working tree.
-It first runs the module's tests for their coverage of the whole module, then each mutant against all of the module's
+directory of the go.mod nearest above the functions' files, once per module, in the gate's copy of the working tree. It
+first runs the module's tests for their coverage of the whole module, then each mutant against all of the module's
 tests, so a mutant only another package's tests catch is caught, at the cost of the budget; and mutates only what it
-reads as changed from `git diff --merge-base <base>`: the gate puts a `git` first on its `PATH` that answers that one
-command with the edited functions' lines, and passes any other to git, so gremlins mutates the edited functions whole,
-though the copy has no repository. The flags pin what a module's `.gremlins.yaml` could otherwise change under the gate:
-every mutant's line printed, no threshold's exit status, and a timeout for each mutant's tests of ten times what
-gremlins' first run of the module's tests took, a run the test cache cannot shorten to milliseconds, which would time
-out every mutant and count it caught. Which mutators run stays the module's choice. gremlins writes its report only when
-it finishes, so the gate reads the line it prints for each mutant, which a run the budget stopped has printed for those
-it tried. A mutant that LIVED survived; a KILLED one, and one TIMED OUT, did not; one NOT COVERED is on a line no test
-runs; a NOT VIABLE one, which does not build, was not tried. The findings are mutmut's kinds:
+reads as changed from `git diff --merge-base <base>` (from gremlins 0.7.0, `git -C <module> diff --relative --merge-base
+<base>`): the gate puts a `git` first on its `PATH` that answers either with the edited functions' lines, and passes any
+other to git, so gremlins mutates the edited functions whole, though the copy has no repository. The flags pin what a
+module's `.gremlins.yaml` could otherwise change under the gate: every mutant's line printed, no threshold's exit
+status, and a timeout for each mutant's tests of ten times what gremlins' first run of the module's tests took, a run
+the test cache cannot shorten to milliseconds, which would time out every mutant and count it caught. Which mutators run
+stays the module's choice. gremlins writes its report only when it finishes, so the gate reads the line it prints for
+each mutant, which a run the budget stopped has printed for those it tried. A mutant that LIVED survived; a KILLED one,
+and one TIMED OUT, did not; one NOT COVERED is on a line no test runs; a NOT VIABLE one, which does not build, was not
+tried. The findings are mutmut's kinds:
 
 - `survived`: a function with mutants that lived, at its `func` line, with how many of its tried mutants survived and
   the first three, each by its line, column and gremlins' kind, such as `line 13, column 11: CONDITIONALS_BOUNDARY`;

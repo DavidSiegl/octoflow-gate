@@ -24,8 +24,8 @@ in a loop. It works in any project and ships as one binary.
 ## What it judges
 
 The gate judges the change, not the codebase. A linter finding on a line the change did not add is counted but does
-not fail the gate. A finding either fails the gate (an `error`) or is listed for the author to answer and the reviewer
-to weigh (a `warning`).
+not fail the gate. A check's finding either fails the gate (an `error`) or is listed for the author to answer and the
+reviewer to weigh (a `warning`).
 
 ### Linters
 
@@ -49,22 +49,22 @@ also fails when a linter is missing or fails, or when a Cargo workspace or Go mo
 These fail the gate:
 
 - A failing test, from the JUnit reports of the project's tests.
-- Coverage below 80% of the lines the change added, when it added 20 or more. The gate reads Cobertura, LCOV and Go
-  coverage reports.
+- Coverage below 80% of the new lines to cover, the added lines the coverage reports list, when there are 20 or more.
+  Branch outcomes count toward the percentage. The gate reads Cobertura, LCOV and Go coverage reports.
 - A lock file the change leaves out of step with what it locks: `uv.lock` (`uv lock --check`), `go.mod` and `go.sum`
-  (`go mod tidy -diff`), and `Cargo.lock`, which clippy runs with `--locked`.
+  (`go mod tidy -diff`), and `Cargo.lock` (clippy runs with `--locked`).
 
 ### Checks of what the change did
 
 | Check | Finds | Fails the gate |
 |---|---|---|
-| `test-integrity` | tests the change weakened: skipped, an assertion that cannot fail, an error swallowed; also removed tests, fewer assertions, added tests with none, tests left out on other platforms, edited golden files, and expected values changed together with the code | yes, but those after "also" only to weigh |
+| `test-integrity` | tests the change weakened: skipped, an assertion that cannot fail, an error swallowed; also removed tests, fewer assertions, added tests with none, tests left out on other platforms, and expected values or golden files edited or deleted together with the code | yes, but those after "also" only to weigh |
 | `cognitive-complexity` | functions the change takes over a cognitive complexity of 15 | yes |
 | `dependency-cycles` | imports the change adds that close a cycle between the project's Python or Rust modules | yes |
 | `doc-references` | links and backticked paths in the tree's Markdown that named a file the change renamed or deleted | yes |
-| `never-ran` | tests the change adds or edits that no JUnit report lists; also ones that ran skipped | yes, but skipped tests only to weigh |
-| `duplicated-blocks` | blocks of code the change adds that the tree already holds, names and literals aside | no |
-| `slow-tests` | tests the change adds or edits that ran longer than 5 seconds | no |
+| `never-ran` | tests the change adds or edits that no JUnit report lists; also ones that ran skipped, and projects whose tests the gate could not judge because it could not read their manifest | yes, but those after "also" only to weigh |
+| `duplicated-blocks` | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside | no |
+| `slow-tests` | tests the change adds or edits that ran longer than `gate.toml` allows, 5 seconds by default | no |
 | `flaky-tests` | tests the change adds or edits that pass in one order and fail in another | no |
 | `passes-at-base` | tests the change adds or edits that pass without the rest of the change | no |
 | `surviving-mutants` | mutants of the functions the change edits that no test kills | no |
@@ -150,8 +150,8 @@ cargo build --release --locked --manifest-path path/to/octoflow-gate/Cargo.toml 
 
 ### What it needs on the machine
 
-The gate finds each tool on `PATH` and needs it only for a project that has the files the tool judges. `uv run` puts a
-uv project's environment first on `PATH`.
+The gate finds each tool on `PATH`, but for those the table says come from the project's Python. `uv run` puts a uv
+project's environment first on `PATH`.
 
 | Tool | Needed for |
 |---|---|
@@ -160,7 +160,8 @@ uv project's environment first on `PATH`.
 | pymarkdown | Markdown files |
 | shellcheck, actionlint | shell scripts, GitHub workflows |
 | cargo with clippy and rustfmt, cargo-nextest, cargo-mutants | Rust files |
-| go 1.23 or later, golangci-lint, gremlins | Go files; a Go project runs its tests with gotestsum ([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)) |
+| go, gofmt, golangci-lint, gremlins | Go files; a Go project runs its tests with gotestsum ([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)) |
+| go 1.23 or later | a change to a Go module's code, `go.mod` or `go.sum`, for `go mod tidy -diff` |
 | pytest, pytest-randomly, mutmut | a change to Python, in the project's Python: `gate.toml`'s `python`, `--python`, or `python3` |
 | uv | a change to a uv project's `pyproject.toml` or `uv.lock` |
 | osv-scanner | a project whose `gate.toml` turns [advisories](docs/quality-gate.md#advisories) on |

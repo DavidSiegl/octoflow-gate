@@ -12,7 +12,8 @@ use std::ffi::OsStr;
 use checks::Finding;
 use model::Unreadable;
 
-use crate::copies::{finding, in_base_copy, sort_by_place, Budget, LanguageTimes, BUDGET_REACHED};
+use crate::budget::{Budget, LanguageTimes, BUDGET_REACHED};
+use crate::copies::{finding, in_base_copy, sort_by_place};
 use crate::sources::Sources;
 use crate::timings::BudgetSpent;
 
@@ -37,7 +38,7 @@ use rust::rust_at_base;
 /// one that imports it the base's. A copy that cannot be made is a `not-run` finding in place of all their runs,
 /// submodules it leaves empty one more, and a copy that cannot be removed afterwards a `not-removed` one.
 ///
-/// Gives with the findings how the check spent `budget`, each language's run timed (copies::LanguageTimes).
+/// Gives with the findings how the check spent `budget`, each language's run timed (budget::LanguageTimes).
 pub fn passes_at_base(sources: &Sources, budget: u64) -> (Vec<Finding>, BudgetSpent) {
     let budget = Budget::starting_now(budget);
     let times = LanguageTimes::default();
@@ -70,7 +71,7 @@ pub fn passes_at_base(sources: &Sources, budget: u64) -> (Vec<Finding>, BudgetSp
 fn budget_reached(budget: &Budget, runner: &str, when: &str) -> Finding {
     let message = format!(
         "{runner} was stopped at {} seconds (`--base-run-budget`) {when}, so none of them was judged.",
-        budget.seconds
+        budget.seconds()
     );
     finding(None, None, BUDGET_REACHED, message)
 }
@@ -81,7 +82,7 @@ fn not_reached(budget: &Budget, place: &str) -> Finding {
     let message = format!(
         "the run at the base used its {} seconds (`--base-run-budget`) before it reached {place}, so its changed tests \
          were not run there.",
-        budget.seconds
+        budget.seconds()
     );
     finding(None, None, "not-run", message)
 }

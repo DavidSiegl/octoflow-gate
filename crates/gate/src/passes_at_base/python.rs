@@ -7,11 +7,11 @@ use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::Instant;
 
 use regex::bytes::Regex;
 
-use crate::copies::{failed, finding, Budget, OnCopy, ScratchCopy};
+use crate::budget::{run_in_turn, Budget, Turn};
+use crate::copies::{failed, finding, OnCopy, ScratchCopy};
 use crate::change::Change;
 use crate::junit::{junit_outcomes, Case, Outcome};
 use crate::sources::PythonChange;
@@ -126,25 +126,22 @@ fn base_run_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests, b
         ("PYTHONPATH", python_path.as_os_str()),
     ];
     let base_copy = BaseCopy { change, tree, env: &env, budget };
-    let mut out = vec![];
-    for (n, (group, label)) in groups.iter().zip(labels(&groups)).enumerate() {
-        let reports = tmp.join(format!("pytest-reports-{n}"));
-        let (found, stopped) = group_findings(&base_copy, group, &group.own(tests), &reports, label.as_deref());
-        out.extend(found.into_iter().map(|f| group.in_tree(f)));
-        if stopped {
-            out.extend(groups[n + 1..].iter().map(|later| {
-                let message = format!(
-                    "the run at the base used its {} seconds (`--base-run-budget`) before it reached {}, so \
-                     they were not run there.",
-                    budget.seconds,
-                    later.label()
-                );
-                finding(None, None, "not-run", message)
-            }));
-            break;
-        }
-    }
-    out
+    run_in_turn(
+        groups.iter().zip(labels(&groups)).enumerate(),
+        |(n, (group, label))| {
+            let reports = tmp.join(format!("pytest-reports-{n}"));
+            group_findings(&base_copy, group, &group.own(tests), &reports, label.as_deref())
+        },
+        |(_, (later, _))| {
+            let message = format!(
+                "the run at the base used its {} seconds (`--base-run-budget`) before it reached {}, so they were \
+                 not run there.",
+                budget.seconds(),
+                later.label()
+            );
+            finding(None, None, "not-run", message)
+        },
+    )
 }
 
 /// Makes what the runs need beside the copy: `scratch`, their TMPDIR, and `plugins`, a directory that holds the
@@ -160,9 +157,9 @@ fn write_beside_the_copy(scratch: &Path, plugins: &Path) -> Result<(), String> {
 
 /// [`base_run_findings`]' findings on `tests`, keyed by their paths from `group`'s directory, as pytest names them
 /// there, collected and run in `base_copy` by `group`'s configuration, writing the run's reports to paths that
-/// start with `reports`; their paths are from `group`'s directory too. And whether `base_copy`'s budget stopped it,
-/// which leaves no time for another group. `label` names the group's tests in a finding about all of them
-/// (pytest::labels). When the run imported the project's code from the working tree
+/// start with `reports`; the findings' paths are from the tree's top (pytest::Group::in_tree). [`Turn::Stopped`]
+/// when `base_copy`'s budget stopped it, which leaves no time for another group. `label` names the group's tests in
+/// a finding about all of them (pytest::labels). When the run imported the project's code from the working tree
 /// ([`imported_from_working_tree`]), no test is judged, and one `not-run` finding names it.
 fn group_findings(
     base_copy: &BaseCopy,
@@ -170,19 +167,19 @@ fn group_findings(
     tests: &Tests,
     reports: &Path,
     label: Option<&str>,
-) -> (Vec<Finding>, bool) {
+) -> Turn {
     let which = label.unwrap_or("the changed tests");
-    let reached = |when: String| (vec![budget_reached(base_copy.budget, "pytest", &when)], true);
-    let not_run = |message: String| (vec![finding(None, None, "not-run", message)], false);
+    let reached = |when: String| Turn::Stopped(vec![budget_reached(base_copy.budget, "pytest", &when)]);
+    let not_run = |message: String| Turn::Finished(vec![finding(None, None, "not-run", message)]);
     let ids = match collect(base_copy, &group.setup, tests) {
         Ok(ids) => ids,
         Err(Uncollected::Stopped) => return reached(format!("while it collected {which}")),
         Err(Uncollected::Problem(problem)) => return not_run(format!("{problem}; {which} were not run there.")),
     };
     if ids.is_empty() {
-        return (vec![], false);
+        return Turn::Finished(vec![]);
     }
-    let left = base_copy.budget.deadline.saturating_duration_since(Instant::now());
+    let left = base_copy.budget.left();
     if left.is_zero() {
         return reached(format!("once it had collected {which}, before it ran them"));
     }
@@ -235,9 +232,9 @@ fn group_findings(
     let passed = passed_tests(&cases, &ids).into_iter().filter_map(|(path, name)| {
         let line = tests.get(&(path.clone(), name.clone()))?;
         let message = format!("`{name}` passes without the change, so it does not test it.");
-        Some(finding(Some(&path), Some(*line), "passes-at-base", message))
+        Some(group.in_tree(finding(Some(&path), Some(*line), "passes-at-base", message)))
     });
-    (passed.collect(), false)
+    Turn::Finished(passed.collect())
 }
 
 /// How many test cases a pytest run that was stopped had run, by the progress lines of `stdout`, what it printed
@@ -339,7 +336,7 @@ fn collect(base_copy: &BaseCopy, setup: &Setup, tests: &Tests) -> Result<Vec<OsS
         let mut args: Vec<OsString> =
             ["-p", "no:randomly", "--collect-only", "--continue-on-collection-errors"].map(OsString::from).into();
         args.extend(files.iter().map(|file| setup.argument(file)));
-        let left = base_copy.budget.deadline.saturating_duration_since(Instant::now());
+        let left = base_copy.budget.left();
         // Exit status 1: some file could not be collected, which --continue-on-collection-errors lets the others
         // outlive; 4, a usage error, which a conftest.py that fails to load gives; 5: no test was collected.
         let collected = match pytest::run(setup, COLLECTING, &args, left, &[0, 1, 4, 5], base_copy.env) {

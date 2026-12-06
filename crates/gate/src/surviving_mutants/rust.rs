@@ -10,7 +10,8 @@ use checks::Finding;
 use serde_json::Value;
 
 use crate::clippy::workspaces;
-use crate::copies::{finding, Budget, ScratchCopy, BUDGET_REACHED};
+use crate::budget::{run_in_turn, Budget, Turn, BUDGET_REACHED};
+use crate::copies::{finding, ScratchCopy};
 use crate::process::{run_with, Extras, Finished};
 use crate::sources::{project_dir, RustChange};
 use crate::text;
@@ -97,18 +98,14 @@ pub(super) fn rust_mutants(copy: &ScratchCopy, functions: &[Edited], budget: &Bu
         };
         out.push(finding(Some(path), None, "not-mutated", format!("was not mutation-tested: {why}.")));
     }
-    let roots: Vec<_> = roots.into_iter().collect();
-    for (n, (root, mine)) in roots.iter().enumerate() {
-        let run = Run { tree, scratch: &copy.scratch.join(format!("cargo-mutants-{n}")) };
-        let (found, stopped) = run_workspace(&run, root, mine, budget);
-        out.extend(found);
-        if stopped {
-            out.extend(roots[n + 1..].iter().map(|(later, _)| {
-                not_reached("cargo-mutants", &format!("the workspace at `{}`", dir_name(later)), LANGUAGE)
-            }));
-            break;
-        }
-    }
+    out.extend(run_in_turn(
+        roots.iter().enumerate(),
+        |(n, (root, mine))| {
+            let run = Run { tree, scratch: &copy.scratch.join(format!("cargo-mutants-{n}")) };
+            run_workspace(&run, root, mine, budget)
+        },
+        |(_, (later, _))| not_reached("cargo-mutants", &format!("the workspace at `{}`", dir_name(later)), LANGUAGE),
+    ));
     out
 }
 
@@ -164,21 +161,21 @@ struct Run<'a> {
 }
 
 /// The findings of one run of cargo-mutants in the workspace at `root`, a directory from the tree's top, on the
-/// mutants of `functions` alone ([`mutants_of`]), as `run` says, within `budget`; and whether the deadline stopped it,
-/// or was too near to start it.
-fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget) -> (Vec<Finding>, bool) {
+/// mutants of `functions` alone ([`mutants_of`]), as `run` says, within `budget`: [`Turn::Stopped`] when the deadline
+/// stopped it, or was too near to start it.
+fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget) -> Turn {
     let Some(left) = budget.before_soft_stop(STOP_GRACE) else {
         let message = format!(
             "budget reached before cargo-mutants started on the workspace at `{}`: the {} seconds of \
              `--mutation-budget` left too little to run and stop it, so its mutants were not tried.",
             dir_name(root),
-            budget.seconds
+            budget.seconds()
         );
-        return (vec![finding(None, None, BUDGET_REACHED, message)], true);
+        return Turn::Stopped(vec![finding(None, None, BUDGET_REACHED, message)]);
     };
     if let Err(e) = std::fs::create_dir_all(run.scratch) {
         let problem = format!("could not make the directory for cargo-mutants' output: {e}");
-        return (vec![not_run(&problem, LANGUAGE)], false);
+        return Turn::Finished(vec![not_run(&problem, LANGUAGE)]);
     }
     // --in-place mutates the copy itself, which cargo-mutants would otherwise copy once more; mutants.out and the
     // build go to scratch, outside it, as the tools after it run in the copy.
@@ -200,8 +197,11 @@ fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget
     let env = [("CARGO_TERM_COLOR", OsStr::new("never"))];
     let extras = Extras { env: &env, soft_stop: Some(STOP_GRACE), ..Extras::default() };
     match run_with(&argv, run.tree, left, &extras) {
-        Ok(done) => (run_findings(&done, &run.scratch.join("mutants.out"), root, budget.seconds), done.stopped),
-        Err(e) => (vec![not_run(&format!("could not start cargo-mutants: {e}"), LANGUAGE)], false),
+        Ok(done) => {
+            let found = run_findings(&done, &run.scratch.join("mutants.out"), root, budget.seconds());
+            if done.stopped { Turn::Stopped(found) } else { Turn::Finished(found) }
+        }
+        Err(e) => Turn::Finished(vec![not_run(&format!("could not start cargo-mutants: {e}"), LANGUAGE)]),
     }
 }
 
@@ -408,7 +408,7 @@ impl Mutant {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use serde_json::json;
 
@@ -698,10 +698,10 @@ mod tests {
 
     /// [`run_workspace`] in the copy `tree`, writing under `scratch`, on a function of `path` in the workspace at
     /// `root`, with `seconds` left of a budget of 30.
-    fn workspace_run(tree: &Path, scratch: &Path, root: &str, path: &str, seconds: u64) -> (Vec<Finding>, bool) {
+    fn workspace_run(tree: &Path, scratch: &Path, root: &str, path: &str, seconds: u64) -> Turn {
         let run = Run { tree, scratch };
         let f = edited(path, 1, 3);
-        let budget = Budget { seconds: 30, deadline: Instant::now() + Duration::from_secs(seconds) };
+        let budget = Budget::ending_in(30, Duration::from_secs(seconds));
         run_workspace(&run, OsStr::new(root), &[&f], &budget)
     }
 
@@ -714,7 +714,7 @@ mod tests {
             let message = format!("budget reached before cargo-mutants started on the workspace at `{at}`: the 30 \
                                    seconds of `--mutation-budget` left too little to run and stop it, so its mutants \
                                    were not tried.");
-            (vec![finding(None, None, BUDGET_REACHED, message)], true)
+            Turn::Stopped(vec![finding(None, None, BUDGET_REACHED, message)])
         };
         // 15 seconds are the stop's grace and the wait for what a killed run printed.
         assert_eq!(workspace_run(&tree, &scratch, "engine", "engine/src/a.rs", 15), reached("engine"));
@@ -726,13 +726,12 @@ mod tests {
     fn an_output_directory_that_cannot_be_made_or_a_cargo_mutants_that_cannot_start_is_not_run() {
         let dir = ScratchDir::new();
         std::fs::write(dir.join("a-file"), "").unwrap();
-        let (found, stopped) = workspace_run(&dir, &dir.join("a-file/run"), "engine", "engine/src/a.rs", 600);
-        assert!(!stopped);
-        assert_eq!(found, vec![not_run("could not make the directory for cargo-mutants' output: Not a directory (os \
-                                        error 20)", "Rust")]);
+        let found = workspace_run(&dir, &dir.join("a-file/run"), "engine", "engine/src/a.rs", 600);
+        assert_eq!(found, Turn::Finished(vec![not_run("could not make the directory for cargo-mutants' output: Not a \
+                                                       directory (os error 20)", "Rust")]));
         let found = workspace_run(&dir.join("missing"), &dir.join("run"), "engine", "engine/src/a.rs", 600);
         let problem = "could not start cargo-mutants: No such file or directory (os error 2)";
-        assert_eq!(found, (vec![not_run(problem, "Rust")], false));
+        assert_eq!(found, Turn::Finished(vec![not_run(problem, "Rust")]));
         assert_eq!(not_run("it failed", "Rust"), finding(None, None, "not-run",
                                                  "it failed; the change's Rust was not mutation-tested.".into()));
     }

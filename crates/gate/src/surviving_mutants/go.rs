@@ -12,7 +12,8 @@ use checks::{ChangedFile, Finding, Side};
 use regex::bytes::Regex;
 
 use crate::change::MUTMUT_STATE;
-use crate::copies::{finding, remove_entry, Budget, ScratchCopy, BUDGET_REACHED};
+use crate::budget::{run_in_turn, Budget, Turn, BUDGET_REACHED};
+use crate::copies::{finding, remove_entry, ScratchCopy};
 use crate::git::shell_quote_bytes;
 use crate::sources::{project_dir, GoChange, GO_MANIFEST};
 use crate::paths::rel_path;
@@ -113,16 +114,17 @@ fn unchanged_declarations(go: &GoChange, file: &ChangedFile) -> Vec<bool> {
 /// files in its scratch directory, after removing mutmut's state from the copy. gremlins is told to diff against
 /// `base`, the change's.
 ///
-/// gremlins mutates only the lines it reads as changed from `git diff --merge-base <base>`, whose names it takes as
-/// paths from the module's directory: the git a run finds first on PATH gives it the module's edited functions as a
-/// diff ([`diff_of`]) instead, and passes any other command to git. So it mutates the edited functions whole, though
-/// the copy has no repository to diff. Each function with mutants that survived is a `survived` finding at its `func`
-/// line, with how many of the mutants tried of it they were and the first [`SURVIVOR_EXAMPLES`] of them; one with
-/// mutants on lines no test runs an `untested` one, with how many. A function gremlins makes no mutant of gives
-/// nothing. The budget running out is a `budget-reached` finding; a function whose file lies under no go.mod in the
-/// copy, as where the change deletes it, a `not-mutated` one; a run that cannot be made or fails, and mutmut's state
-/// that cannot be removed, a `not-run` one saying why. A run the deadline stops is a `budget-reached` finding beside
-/// what the mutants it had tried showed, and each module after it a `not-run` one.
+/// gremlins mutates only the lines it reads as changed from `git diff --merge-base <base>`, run in the module's
+/// directory (`git -C <it> diff --relative --merge-base <base>` from 0.7.0), whose names it takes as paths from there:
+/// the git a run finds first on PATH gives it the module's edited functions as a diff ([`diff_of`]) instead, and passes
+/// any other command to git. So it mutates the edited functions whole, though the copy has no repository to diff. Each
+/// function with mutants that survived is a `survived` finding at its `func` line, with how many of the mutants tried
+/// of it they were and the first [`SURVIVOR_EXAMPLES`] of them; one with mutants on lines no test runs an `untested`
+/// one, with how many. A function gremlins makes no mutant of gives nothing. The budget running out is a
+/// `budget-reached` finding; a function whose file lies under no go.mod in the copy, as where the change deletes it, a
+/// `not-mutated` one; a run that cannot be made or fails, and mutmut's state that cannot be removed, a `not-run` one
+/// saying why. A run the deadline stops is a `budget-reached` finding beside what the mutants it had tried showed, and
+/// each module after it a `not-run` one.
 pub(super) fn go_mutants(copy: &ScratchCopy, base: &str, functions: &[Edited], budget: &Budget) -> Vec<Finding> {
     let tree = &copy.tree;
     let mut out = vec![];
@@ -138,24 +140,22 @@ pub(super) fn go_mutants(copy: &ScratchCopy, base: &str, functions: &[Edited], b
             )),
         }
     }
-    let modules: Vec<_> = modules.into_iter().collect();
     // mutmut, run in the copy before gremlins, leaves its state there: copies of its source paths and tests, which
     // gremlins' `./...` would take for more of a module's packages, whose tests may fail there.
     if let Err(e) = remove_entry(&tree.join(MUTMUT_STATE)) {
         out.push(not_run(&format!("could not remove mutmut's state, `{MUTMUT_STATE}/`, from the copy: {e}"), LANGUAGE));
         return out;
     }
-    for (n, (module, mine)) in modules.iter().enumerate() {
-        let run = Run { tree, scratch: &copy.scratch.join(format!("gremlins-{n}")), base };
-        let (found, stopped) = run_module(&run, module, mine, budget);
-        out.extend(found);
-        if stopped {
-            out.extend(modules[n + 1..].iter().map(|(later, _)| {
-                not_reached("gremlins", &format!("the module at `{}`", dir_name(later.as_os_str())), LANGUAGE)
-            }));
-            break;
-        }
-    }
+    out.extend(run_in_turn(
+        modules.iter().enumerate(),
+        |(n, (module, mine))| {
+            let run = Run { tree, scratch: &copy.scratch.join(format!("gremlins-{n}")), base };
+            run_module(&run, module, mine, budget)
+        },
+        |(_, (later, _))| {
+            not_reached("gremlins", &format!("the module at `{}`", dir_name(later.as_os_str())), LANGUAGE)
+        },
+    ));
     out
 }
 
@@ -194,22 +194,22 @@ struct Run<'a> {
 }
 
 /// The findings of one run of gremlins in the module at `module`, a directory from the tree's top, on `functions`, as
-/// `run` says, within `budget`; and whether the deadline stopped it, or was too near to start it.
-fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget) -> (Vec<Finding>, bool) {
+/// `run` says, within `budget`: [`Turn::Stopped`] when the deadline stopped it, or was too near to start it.
+fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget) -> Turn {
     let place = format!("the module at `{}`", dir_name(module.as_os_str()));
     let Some(left) = budget.before_soft_stop(STOP_GRACE) else {
         let message = format!(
             "budget reached before gremlins started on {place}: the {} seconds of `--mutation-budget` left too little \
              to run and stop it, so its mutants were not tried.",
-            budget.seconds
+            budget.seconds()
         );
-        return (vec![finding(None, None, BUDGET_REACHED, message)], true);
+        return Turn::Stopped(vec![finding(None, None, BUDGET_REACHED, message)]);
     };
     let path = match git_for_gremlins(run.scratch, &diff_of(module, functions)) {
         Ok(path) => path,
         Err(e) => {
             let problem = format!("could not write the change's diff for gremlins: {e}");
-            return (vec![not_run(&problem, LANGUAGE)], false);
+            return Turn::Finished(vec![not_run(&problem, LANGUAGE)]);
         }
     };
     // gremlins also takes these from a .gremlins.yaml in the module, which could silence the lines the gate reads, add
@@ -245,12 +245,16 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget) 
     let env = [("PATH", path.as_os_str()), ("NO_COLOR", OsStr::new("1")), ("GOFLAGS", goflags.as_os_str())];
     let extras = Extras { env: &env, soft_stop: Some(STOP_GRACE), ..Extras::default() };
     match run_with(&argv, &run.tree.join(module), left, &extras) {
-        Ok(done) => (run_findings(&done, module, functions, &place, budget.seconds), done.stopped),
-        Err(e) => (vec![not_run(&format!("could not start gremlins: {e}"), LANGUAGE)], false),
+        Ok(done) => {
+            let found = run_findings(&done, module, functions, &place, budget.seconds());
+            if done.stopped { Turn::Stopped(found) } else { Turn::Finished(found) }
+        }
+        Err(e) => Turn::Finished(vec![not_run(&format!("could not start gremlins: {e}"), LANGUAGE)]),
     }
 }
 
-/// Writes `diff` and, beside it, an executable `git` that prints it when asked `git diff --merge-base ...` and runs
+/// Writes `diff` and, beside it, an executable `git` that prints it when asked for a diff, a command with `diff` and
+/// `--merge-base` among its arguments as gremlins 0.6.0 and 0.7.0 give them (internal/diff/parse.go), and runs
 /// the git of the gate's PATH for anything else, into `scratch`, a directory it makes; gives back the PATH that finds
 /// that `git` first. Errs when a file cannot be written.
 fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
@@ -259,9 +263,9 @@ fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
     let diff_file = scratch.join("change.diff");
     std::fs::write(&diff_file, diff)?;
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut script = b"#!/bin/sh\nif [ \"$1\" = diff ] && [ \"$2\" = --merge-base ]; then exec cat ".to_vec();
+    let mut script = b"#!/bin/sh\ncase \" $* \" in *\" diff \"*\"--merge-base \"*) exec cat ".to_vec();
     script.extend(shell_quote_bytes(diff_file.as_os_str().as_bytes()));
-    script.extend(b"; fi\nPATH=");
+    script.extend(b";;\nesac\nPATH=");
     script.extend(shell_quote_bytes(path.as_bytes()));
     script.extend(b" exec git \"$@\"\n");
     let git = bin.join("git");

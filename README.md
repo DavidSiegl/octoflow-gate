@@ -2,6 +2,7 @@
      Python, Rust and Go": a change to one changes all three. The image badge repeats the image name ci/image.sh
      publishes and "The release image" below gives: a change to one changes all three. -->
 <!-- pyml disable-next-line first-line-heading -->
+<p align="center"><img src="docs/logo.svg" alt="An octopus in a gatekeeper's cap, holding a quality report, an approval sign and a magnifying glass" width="200"></p>
 <p align="center">
   <a href="https://github.com/DavidSiegl/octoflow-gate/releases/latest"><img src="https://img.shields.io/github/v/release/DavidSiegl/octoflow-gate" alt="Latest release"></a>
   <a href="https://github.com/DavidSiegl/octoflow-gate/releases"><img src="https://img.shields.io/github/downloads/DavidSiegl/octoflow-gate/total?label=asset%20downloads" alt="Downloads of all release assets"></a>

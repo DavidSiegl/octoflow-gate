@@ -286,10 +286,11 @@ impl Walk<'_> {
         }
     }
 
-    /// Records the call `node` in [`Items::sleeps`] when its path ends in `sleep` and starts with no `self`.
+    /// Records the call `node` in [`Items::sleeps`] when it calls a path that ends in `sleep`, not a method.
     fn sleep(&mut self, node: Node, text: Text) {
-        let path = node.child_by_field_name("function").and_then(|f| call_path(f, text)).unwrap_or_default();
-        if path.last().is_some_and(|name| name == "sleep") && path.first().is_some_and(|name| name != "self") {
+        let function = node.child_by_field_name("function").filter(|f| f.kind() != "field_expression");
+        let path = function.and_then(|f| call_path(f, text)).unwrap_or_default();
+        if path.last().is_some_and(|name| name == "sleep") {
             let last = self.lines.line(text.end(node).saturating_sub(1));
             let lines = model::Lines { first: self.line(text, node), last };
             self.items.sleeps.push(Sleep { lines, call: text.of(node).into() });

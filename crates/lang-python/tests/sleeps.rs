@@ -66,10 +66,17 @@ fn a_test_moved_with_its_sleep_to_another_file_or_re_indented_is_not_found() {
 }
 
 #[test]
+fn a_removed_sleep_excuses_none_added_in_a_test_of_another_name() {
+    let other = TESTS.replace("test_old", "test_unrelated");
+    let files = [changed(Some(("tests/test_calc.py", TESTS)), None), added("tests/test_other.py", &other)];
+    assert_eq!(found(&files), [("tests/test_other.py".into(), 4)]);
+}
+
+#[test]
 fn a_moved_sleep_excuses_only_as_many_of_its_call_as_were_removed() {
-    let twice = format!("{TESTS}\ndef test_again():\n    time.sleep(0.5)\n");
+    let twice = TESTS.replace("    assert True\n", "    time.sleep(0.5)\n    assert True\n");
     let files = [changed(Some(("tests/test_calc.py", TESTS)), None), added("tests/test_other.py", &twice)];
-    assert_eq!(found(&files), [("tests/test_other.py".into(), 8)]);
+    assert_eq!(found(&files), [("tests/test_other.py".into(), 5)]);
 }
 
 #[test]
@@ -86,6 +93,11 @@ async def test_waits(clock):
     gevent.sleep(1)
     await asyncio.sleep(0)
     await trio.sleep(0.0)
+    await asyncio.sleep(delay=0)
+    await asyncio.sleep(0, result)
+    time.sleep(  # yield
+        0
+    )
     clock.sleep(1)
     time.sleeper(1)
 ";

@@ -54,13 +54,14 @@ fn platform_named(go: &GoChange) -> Vec<Finding> {
     out
 }
 
-/// The test-sleeps check's findings on `sources`, by path and line: each language's files with test code told as its
-/// change's `beside_tests` tells a file that goes with the tests (PythonChange::beside_tests, RustChange::beside_tests,
-/// [`GoChange::beside_tests`]).
+/// The test-sleeps check's findings on `sources`, by path and line, the files gate.toml's `test-files.support` names
+/// taken as test code whole.
 pub fn added_sleeps(sources: &Sources) -> Vec<Finding> {
-    let mut out = sleeps::added_sleeps(&sources.python.files, &|p| sources.python.beside_tests(p));
-    out.extend(sleeps::added_sleeps(&sources.rust.files, &|p| sources.rust.beside_tests(p)));
-    out.extend(sleeps::added_sleeps(&sources.go.files, &|p| sources.go.beside_tests(p)));
+    let support = &sources.change.settings.test_support;
+    let test_support = |path: &OsStr| support.matches(path);
+    let mut out = sleeps::added_sleeps(&sources.python.files, &test_support);
+    out.extend(sleeps::added_sleeps(&sources.rust.files, &test_support));
+    out.extend(sleeps::added_sleeps(&sources.go.files, &test_support));
     by_path_and_line(out)
 }
 

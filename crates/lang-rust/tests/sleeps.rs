@@ -37,13 +37,15 @@ fn a_sleep_added_in_a_cfg_test_module_is_found_and_one_outside_it_is_not() {
     let now = CALC.replace(
         "        assert!(true);\n    }\n",
         "        assert!(true);\n    }\n\n    #[tokio::test]\n    async fn new() {\n        sleep(D).await;\n        \
-         tokio::time::sleep(D).await;\n        assert!(wait_for(|| thread::sleep(D)));\n        self.sleep(D);\n    }\n",
+         tokio::time::sleep(D).await;\n        assert!(wait_for(|| thread::sleep(D)));\n        self.sleep(D);\n        \
+         self::sleep(D);\n    }\n",
     );
     let now = now.replace("    std::thread::sleep(std::time::Duration::from_secs(1));\n", "    thread::sleep(D);\n");
     assert_eq!(found(&[edited("src/calc.rs", CALC, &now)]), [
         ("src/calc.rs".into(), 15),
         ("src/calc.rs".into(), 16),
-        ("src/calc.rs".into(), 17)
+        ("src/calc.rs".into(), 17),
+        ("src/calc.rs".into(), 19)
     ]);
 }
 

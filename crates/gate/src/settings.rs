@@ -302,7 +302,7 @@ fn linter_entry(name: String, globs: &[String]) -> Result<(String, Globs), Strin
 }
 
 /// The whole number gate.toml's `key` gives as `given`, `default` when `given` is None as the key is left out. Errs,
-/// with why, when it gives fewer than 1 or more than `T` holds; `unit` follows "a whole number" in that why, as
+/// with why, when it gives fewer than 1, or more than `T` holds; `unit` follows "a whole number" in the first why, as
 /// " of seconds", or is "".
 fn at_least_one<T: TryFrom<i64> + PartialOrd + From<u8>>(
     key: &str,
@@ -311,10 +311,11 @@ fn at_least_one<T: TryFrom<i64> + PartialOrd + From<u8>>(
     unit: &str,
 ) -> Result<T, String> {
     let Some(n) = given else { return Ok(default) };
-    T::try_from(n)
-        .ok()
-        .filter(|n| *n >= T::from(1))
-        .ok_or_else(|| format!("`{key}` must be a whole number{unit}, at least 1, not {n}"))
+    match T::try_from(n) {
+        Ok(held) if held >= T::from(1) => Ok(held),
+        Err(_) if n >= 1 => Err(format!("`{key}` is {n}, more than the gate can hold")),
+        _ => Err(format!("`{key}` must be a whole number{unit}, at least 1, not {n}")),
+    }
 }
 
 /// Whether `path`, an absolute path, names the file `name` at the top level of the work tree at `root`, also through
@@ -506,6 +507,7 @@ mod tests {
             ("[duplicated-blocks]\nmin-tokens = 0\n", "<path>: `duplicated-blocks.min-tokens` must be a whole number"),
             ("[duplicated-blocks]\nmin_tokens = 30\n", "unknown field `min_tokens`"),
             ("[complexity]\ngrowth = 0\n", "<path>: `complexity.growth` must be a whole number, at least 1, not 0"),
+            ("[complexity]\ngrowth = 5000000000\n", "<path>: `complexity.growth` is 5000000000, more than"),
             ("[complexity]\ngrowth = 2.5\n", ""),
             ("[build-config]\n\"uv.lock\" = \"x\"\n", "<path>: `build-config.uv.lock` is build configuration already"),
             ("[build-config]\nx = \" \"\n", "<path>: `build-config.x` must be a sentence"),

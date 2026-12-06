@@ -32,7 +32,7 @@ func TestOld(t *testing.T) {
 
 #[test]
 fn a_sleep_added_in_a_test_is_found_but_a_zero_one_is_not() {
-    let now = format!("{TEST}\nfunc TestNew(t *testing.T) {{\n\ttime.Sleep(time.Second)\n\ttime.Sleep(0)\n}}\n");
+    let now = format!("{TEST}\nfunc TestNew(t *testing.T) {{\n\ttime.Sleep(time.Second)\n\ttime.Sleep(0)\n\ttime.Sleep( /* yield */ 0)\n}}\n");
     assert_eq!(found(&[edited("calc_test.go", TEST, &now)]), [("calc_test.go".into(), 13)]);
 }
 

@@ -45,8 +45,8 @@ use syntax::{children, declaration_digest, decorated, digest, end_line, fields, 
 ///   and parameters of a def marked `@override` fixed by its base class;
 /// - a constant is a name one module-level assignment binds to an expression that calls nothing;
 /// - a sleep is a call of `sleep` by that name alone, as `from time import sleep` binds it, or as an attribute of
-///   `time`, `asyncio`, `trio`, `anyio` or `gevent`, but for one whose only argument is a number literal that is zero,
-///   as `asyncio.sleep(0)`, which yields to other tasks without waiting.
+///   `time`, `asyncio`, `trio`, `anyio` or `gevent` by those names, but for one whose first argument, by position or
+///   by keyword, is a number literal that is zero, as `asyncio.sleep(0)`, which yields to other tasks without waiting.
 ///
 /// Errs when `source` cannot be decoded as its byte order mark, its coding cookie or UTF-8 says, about the whole
 /// file; or when it does not parse as Python, at the line of the first token tree-sitter could not place.
@@ -92,8 +92,12 @@ fn sleeps(root: Node, text: Text) -> Vec<Sleep> {
             }
             _ => false,
         };
+        // The wait is the first argument, by position or by keyword: `delay`, `seconds` or `secs` by the module.
         let args = node.child_by_field_name("arguments").map(named).unwrap_or_default();
-        let no_wait = matches!(&args[..], [arg] if matches!(arg.kind(), "integer" | "float") && zero(text.of(*arg)));
+        let first = args.into_iter().find(|a| a.kind() != "comment");
+        let wait =
+            first.and_then(|a| if a.kind() == "keyword_argument" { a.child_by_field_name("value") } else { Some(a) });
+        let no_wait = wait.is_some_and(|w| matches!(w.kind(), "integer" | "float") && zero(text.of(w)));
         if waits && !no_wait {
             out.push(Sleep { lines: Lines { first: line(node), last: end_line(node) }, call: text.of(node).into() });
         }

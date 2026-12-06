@@ -1155,12 +1155,14 @@ fn the_coverage_of_new_rust_code_leaves_out_the_lines_of_its_test_code() {
 }
 
 #[test]
-fn test_sleeps_reads_the_files_test_support_names_as_test_code_and_the_rest_by_their_test_code() {
+fn test_sleeps_reads_the_files_test_support_names_as_test_code_whole_and_the_rest_by_their_test_code() {
     let repo = package(&[("calc.py", "def f():\n    return 1\n")]);
     let wait = "import time\n\ndef wait():\n    time.sleep(1)\n";
     for path in ["conftest.py", "tests/helpers.py", "helpers.py", "fixtures/wait.py"] {
         repo.put(path, wait.as_bytes());
     }
+    // A .rs file of no Cargo package, which the gate reads but counts as no code under test, is no test code either.
+    repo.put("scripts/tool.rs", b"fn main() {\n    std::thread::sleep(D);\n}\n");
     let sleep_first = "std::thread::sleep(D);\n        assert_eq!(add(1, 2), 3);";
     edit(&repo, "crate/src/lib.rs", "assert_eq!(add(1, 2), 3);", sleep_first);
     edit(&repo, "crate/src/lib.rs", "a + b", "std::thread::sleep(D);\n    a + b");

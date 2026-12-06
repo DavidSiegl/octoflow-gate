@@ -414,14 +414,17 @@ runs them at the base (**Flaky tests** and **Passes at base**, below).
 **Test sleeps** finds the calls that wait a fixed time a change adds to test code, which slow every run and, on a loaded
 host, wait too little, so that a test fails by luck; waiting for the condition itself, with a deadline, does neither.
 Each is a finding to weigh, `test-sleeps`, on the call's first line the change added, naming the call. A call is one of
-`sleep` by that name alone or as an attribute of `time`, `asyncio`, `trio`, `anyio` or `gevent` in Python; one whose
-path ends in `sleep` in Rust, as `thread::sleep` or `tokio::time::sleep`, in a macro's arguments too, but not a method
-of `self`; and `time.Sleep` in Go. A Python or Go call whose one argument is a number literal that is zero, as
+`sleep` by that name alone or as an attribute of `time`, `asyncio`, `trio`, `anyio` or `gevent` in Python; one of a path
+that ends in `sleep` in Rust, as `thread::sleep` or `tokio::time::sleep`, in a macro's arguments too, but not a method;
+and `time.Sleep` in Go. A module imported under another name, as `import time as t`, is not followed. A Python call
+whose first argument, by position or by keyword, or a Go call whose argument, is a number literal that is zero, as
 `asyncio.sleep(0)`, yields rather than waits, and is none. Test code is what test integrity reads as such: a test file,
-by gate.toml's test files or Go's `_test.go`, and a Rust `#[cfg(test)]` item; and a file that goes with the tests by
-`test-files.support`, as a conftest.py. A polling loop's sleep is found too: the reviewer weighs it. A sleep the change
-moves is not found: as many calls of each code, whitespace aside, as the change removes lines of from test code, of a
-file of the same language, go unreported, the first in the order of the change's files.
+by gate.toml's test files or Go's `_test.go`, and a Rust `#[cfg(test)]` item; and the whole of a file
+`test-files.support` names, as a conftest.py. A polling loop's sleep is found too: the reviewer weighs it. A sleep that
+moves with its function is not found: where the change removes a line of sleeps from the test code of a language, as
+many of the same call, whitespace aside, in a function of the same name, the last part of its qualified one, go
+unreported, the first in the order of the change's files; so a test moved to another file, or into a class, keeps its
+sleep unreported, and one renamed does not.
 
 **Cognitive complexity** scores the functions the change edits, so that a change cannot pile branches into the function
 it is editing rather than split it. A function counts when the change adds a line to it, decorators included, in a

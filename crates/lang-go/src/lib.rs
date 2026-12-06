@@ -61,7 +61,7 @@ pub fn among_tests(path: &[u8]) -> bool {
 /// - a binding is one of those binds.rs's `bindings` lists;
 /// - there are no test groups, as Go has no item that holds tests;
 /// - the constants are those testing.rs's `constants` gives;
-/// - a sleep is a call of `time.Sleep`, but for one whose argument is a number literal that is zero.
+/// - a sleep is a call of `time.Sleep` by that name, but for one whose argument is a number literal that is zero.
 ///
 /// Errs when `source` is not UTF-8, or does not parse as Go, at the line of the first token tree-sitter could not
 /// place.
@@ -96,8 +96,10 @@ fn sleeps(root: Node, text: Text) -> Vec<Sleep> {
         let waits =
             callee.kind() == "selector_expression" && part("operand") == Some("time") && part("field") == Some("Sleep");
         let args = node.child_by_field_name("arguments").map(named).unwrap_or_default();
-        let no_wait =
-            matches!(&args[..], [arg] if matches!(arg.kind(), "int_literal" | "float_literal") && zero(text.of(*arg)));
+        let mut args = args.into_iter().filter(|a| a.kind() != "comment");
+        let no_wait = args
+            .next()
+            .is_some_and(|a| matches!(a.kind(), "int_literal" | "float_literal") && zero(text.of(a)));
         if waits && !no_wait {
             out.push(Sleep { lines: Lines { first: line(node), last: end_line(node) }, call: text.of(node).into() });
         }

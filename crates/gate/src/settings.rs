@@ -164,29 +164,23 @@ impl Settings {
             settings.test_support = globs(files.support, settings.test_support);
             settings.golden = globs(files.golden, settings.golden);
         }
-        if let Some(complexity) = file.complexity {
-            if let Some(exempt) = complexity.exempt {
-                settings.complexity_exempt = Globs::new(&exempt);
-            }
-            if let Some(n) = complexity.growth {
-                settings.complexity_growth = u32::try_from(n).ok().filter(|&n| n >= 1).ok_or_else(|| {
-                    invalid(format!("`complexity.growth` must be a whole number, at least 1, not {n}"))
-                })?;
-            }
+        let complexity = file.complexity.unwrap_or_default();
+        if let Some(exempt) = complexity.exempt {
+            settings.complexity_exempt = Globs::new(&exempt);
         }
+        settings.complexity_growth =
+            at_least_one("complexity.growth", complexity.growth, settings.complexity_growth, "").map_err(invalid)?;
         if let Some(exempt) = file.dependency_cycles.and_then(|c| c.exempt) {
             settings.cycles_exempt = Globs::new(&exempt);
         }
-        if let Some(duplicates) = file.duplicated_blocks {
-            if let Some(exempt) = duplicates.exempt {
-                settings.duplicates_exempt = Globs::new(&exempt);
-            }
-            if let Some(n) = duplicates.min_tokens {
-                settings.duplicates_min_tokens = usize::try_from(n).ok().filter(|&n| n >= 1).ok_or_else(|| {
-                    invalid(format!("`duplicated-blocks.min-tokens` must be a whole number, at least 1, not {n}"))
-                })?;
-            }
+        let duplicates = file.duplicated_blocks.unwrap_or_default();
+        if let Some(exempt) = duplicates.exempt {
+            settings.duplicates_exempt = Globs::new(&exempt);
         }
+        let min_tokens = duplicates.min_tokens;
+        settings.duplicates_min_tokens =
+            at_least_one("duplicated-blocks.min-tokens", min_tokens, settings.duplicates_min_tokens, "")
+                .map_err(invalid)?;
         if let Some(exempt) = file.doc_references.and_then(|d| d.exempt) {
             settings.doc_references_exempt = Globs::new(&exempt);
         }
@@ -196,12 +190,12 @@ impl Settings {
         for (name, globs) in file.linters.map(|l| l.0).unwrap_or_default() {
             settings.linters.push(linter_entry(name, &globs).map_err(invalid)?);
         }
-        if let Some(budgets) = file.budgets {
-            settings.mutation_budget = budget("mutation", budgets.mutation, settings.mutation_budget).map_err(invalid)?;
-            settings.base_run_budget = budget("base-run", budgets.base_run, settings.base_run_budget).map_err(invalid)?;
-            settings.changed_test_budget =
-                budget("changed-test", budgets.changed_test, settings.changed_test_budget).map_err(invalid)?;
-        }
+        let budgets = file.budgets.unwrap_or_default();
+        let budget = |key: &str, seconds, default| at_least_one(key, seconds, default, " of seconds").map_err(invalid);
+        settings.mutation_budget = budget("budgets.mutation", budgets.mutation, settings.mutation_budget)?;
+        settings.base_run_budget = budget("budgets.base-run", budgets.base_run, settings.base_run_budget)?;
+        settings.changed_test_budget =
+            budget("budgets.changed-test", budgets.changed_test, settings.changed_test_budget)?;
         settings.advisories = file.advisories.map(|a| a.database);
         for (k, test) in file.test.unwrap_or_default().into_iter().enumerate() {
             settings.test_commands.push(test.command(k).map_err(invalid)?);
@@ -307,16 +301,20 @@ fn linter_entry(name: String, globs: &[String]) -> Result<(String, Globs), Strin
     Ok((name, Globs::new(globs)))
 }
 
-/// The seconds `budgets.{key}` gives, `default` when `seconds` is None as the key is left out; errs, with why, when
-/// it gives fewer than 1.
-fn budget(key: &str, seconds: Option<i64>, default: u64) -> Result<u64, String> {
-    match seconds {
-        None => Ok(default),
-        Some(n) => u64::try_from(n)
-            .ok()
-            .filter(|&n| n >= 1)
-            .ok_or_else(|| format!("`budgets.{key}` must be a whole number of seconds, at least 1, not {n}")),
-    }
+/// The whole number gate.toml's `key` gives as `given`, `default` when `given` is None as the key is left out. Errs,
+/// with why, when it gives fewer than 1 or more than `T` holds; `unit` follows "a whole number" in that why, as
+/// " of seconds", or is "".
+fn at_least_one<T: TryFrom<i64> + PartialOrd + From<u8>>(
+    key: &str,
+    given: Option<i64>,
+    default: T,
+    unit: &str,
+) -> Result<T, String> {
+    let Some(n) = given else { return Ok(default) };
+    T::try_from(n)
+        .ok()
+        .filter(|n| *n >= T::from(1))
+        .ok_or_else(|| format!("`{key}` must be a whole number{unit}, at least 1, not {n}"))
 }
 
 /// Whether `path`, an absolute path, names the file `name` at the top level of the work tree at `root`, also through
@@ -369,14 +367,14 @@ struct Exempt {
     exempt: Option<Vec<String>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Complexity {
     exempt: Option<Vec<String>>,
     growth: Option<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DuplicatedBlocks {
     exempt: Option<Vec<String>>,
@@ -384,7 +382,7 @@ struct DuplicatedBlocks {
     min_tokens: Option<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Budgets {
     mutation: Option<i64>,

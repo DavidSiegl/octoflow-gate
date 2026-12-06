@@ -828,6 +828,7 @@ stays the module's choice. gremlins writes its report only when it finishes, so 
 each mutant, which a run the budget stopped has printed for those it tried. A mutant that LIVED survived; a KILLED one,
 and one TIMED OUT, did not; one NOT COVERED is on a line no test runs; a NOT VIABLE one, which does not build, was not
 tried. The findings are mutmut's kinds:
+
 - `survived`: a function with mutants that lived, at its `func` line, with how many of its tried mutants survived and
   the first three, each by its line, column and gremlins' kind, such as `line 13, column 11: CONDITIONALS_BOUNDARY`;
 - `untested`: a function with mutants on lines no test runs, with how many;

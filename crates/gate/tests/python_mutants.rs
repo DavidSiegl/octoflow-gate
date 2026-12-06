@@ -173,27 +173,30 @@ enum Listing<'a> {
     Runs(&'a str),
 }
 
-/// A `--python` that is a fake mutmut: it answers `mutmut run` with the sh `run`, `results` as `listing` says, and
-/// `show NAME` by printing the diff `shows` has for the name; and anything else, pytest among it, with nothing.
-fn fake_mutmut(repo: &Repo, run: &str, listing: Listing, shows: &[(&str, &str)]) -> PathBuf {
-    fake_python(repo, &mutmut_script(run, listing, shows))
+/// A `--python` that is a fake mutmut: it answers `mutmut run` by writing `mutated`, unless empty, as mutmut's
+/// mutants of calc.py, then running the sh `run`, and `results` as `listing` says; and anything else, pytest and
+/// `show` among it, with nothing.
+fn fake_mutmut(repo: &Repo, run: &str, listing: Listing, mutated: &str) -> PathBuf {
+    fake_python(repo, &mutmut_script(run, listing, mutated))
 }
 
 /// The sh of [`fake_mutmut`].
-fn mutmut_script(run: &str, listing: Listing, shows: &[(&str, &str)]) -> String {
+fn mutmut_script(run: &str, listing: Listing, mutated: &str) -> String {
     let listing = match listing {
         Listing::Prints(results) => format!("printf %s {}", quoted(results)),
         Listing::Runs(script) => script.to_string(),
     };
-    let show = |(name, diff): &(&str, &str)| format!("{}) printf %s {};;\n", quoted(name), quoted(diff));
-    let shows: String = shows.iter().map(show).collect();
-    // The gate starts mutmut as `python -c CODE ARGS`, so the command is the third argument.
-    format!("case \"$3\" in\nrun) {run};;\nresults) {listing};;\nshow) case \"$4\" in\n{shows}esac;;\nesac")
+    let write = match mutated {
+        "" => String::new(),
+        mutated => format!("mkdir -p mutants && printf %s {} > mutants/calc.py; ", quoted(mutated)),
+    };
+    // The gate starts mutmut as `python -c CODE ARGS`, in the copy's top, so the command is the third argument.
+    format!("case \"$3\" in\nrun) {write}{run};;\nresults) {listing};;\nesac")
 }
 
 /// A fake mutmut whose run leaves the file [`ran`] names, and that lists no mutant.
 fn mutmut_that_tells(repo: &Repo) -> PathBuf {
-    fake_mutmut(repo, &format!("touch {}", quoted(ran(repo).to_str().unwrap())), Listing::Prints(""), &[])
+    fake_mutmut(repo, &format!("touch {}", quoted(ran(repo).to_str().unwrap())), Listing::Prints(""), "")
 }
 
 /// The file [`mutmut_that_tells`] leaves when mutmut ran.
@@ -244,6 +247,23 @@ fn a_mutant_the_tests_do_not_notice_is_reported_and_a_killed_one_is_not() {
     let opening = "1 of 1 mutants of `Box.size` survived its tests: line 19, `return 5` became ";
     assert!(found[2].3.starts_with(opening), "{}", found[2].3);
     assert_eq!(repo.git(&["status", "--porcelain", "--ignored"]), "M  calc.py\n");
+}
+
+/// What a survivor changes is read from the mutants mutmut wrote, not from `mutmut show`, whose Python starts too
+/// slowly on a loaded host for the listing's bound to cover one per example (PR-156's builds lost `Box.size`'s).
+#[test]
+fn what_a_survivor_changes_is_read_without_mutmut_show() {
+    let repo = calc();
+    change_the_functions(&repo, &[]);
+    let python = python_after(&repo, "if [ \"$3\" = show ]; then exit 1; fi");
+    let found = findings(&repo, Gate::with_python(python));
+    assert_eq!(places(&found), at(&WEAKLY_TESTED));
+    assert_eq!(
+        found[0].3,
+        "1 of 1 mutants of `unchecked` survived its tests: line 6, `return a * b` became `return a / b`."
+    );
+    let opening = "1 of 1 mutants of `Box.size` survived its tests: line 19, `return 5` became ";
+    assert!(found[2].3.starts_with(opening), "{}", found[2].3);
 }
 
 #[test]
@@ -420,7 +440,7 @@ fn a_function_mutmut_does_not_mutate_is_said_so() {
     let line = |wanted: &str| u32::try_from(text.split('\n').position(|line| line == wanted).unwrap() + 1).unwrap();
     // mutmut is run for Made.make, the one function it mutates, and lists its mutant.
     let run = format!("touch {}", quoted(ran(&repo).to_str().unwrap()));
-    let python = fake_mutmut(&repo, &run, Listing::Prints("    calc.xǁMadeǁmake__mutmut_1: killed\n"), &[]);
+    let python = fake_mutmut(&repo, &run, Listing::Prints("    calc.xǁMadeǁmake__mutmut_1: killed\n"), "");
     let found = findings(&repo, Gate::with_python(python));
     assert!(ran(&repo).exists());
     let (cached, new) = (line("def cached(a):"), line("    def __new__(cls):"));
@@ -445,7 +465,7 @@ fn the_budget_counts_tried_mutants_as_each_function_does() {
     change_the_functions(&repo, &["checked", "orphan", "unchecked"]);
     let results = "    calc.x_checked__mutmut_1: killed\n    calc.x_orphan__mutmut_1: no tests\n\
                    \x20   calc.x_unchecked__mutmut_1: not checked\n";
-    let python = fake_mutmut(&repo, "exec sleep 30", Listing::Prints(results), &[]);
+    let python = fake_mutmut(&repo, "exec sleep 30", Listing::Prints(results), "");
     let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
     assert_eq!(places(&found), [whole("budget-reached"), (Some("calc.py"), Some(13), "untested")]);
     assert_eq!(
@@ -461,7 +481,7 @@ fn a_share_that_readying_the_run_used_up_starts_no_mutmut() {
     let repo = calc();
     change_the_functions(&repo, &["checked"]);
     // Reading the contexts, the one call run as `python -I`, outlasts the 1 second budget, and fails.
-    let mutmut = mutmut_script(&format!("touch {}", quoted(ran(&repo).to_str().unwrap())), Listing::Prints(""), &[]);
+    let mutmut = mutmut_script(&format!("touch {}", quoted(ran(&repo).to_str().unwrap())), Listing::Prints(""), "");
     let python = common::fake_python(&repo, &format!("[ \"$1\" = -I ] && {{ sleep 2; exit 1; }}\n{mutmut}"));
     let data_file = repo.outside.join("contexts");
     std::fs::write(&data_file, b"").unwrap();
@@ -735,7 +755,7 @@ fn a_file_whose_coding_cookie_names_no_text_encoding_is_not_read() {
         // It is unchanged, and copied beside the changed one: left unmarked, it stops nothing.
         repo.put(&path, cookie.as_bytes());
         change_the_functions(&repo, &["checked"]);
-        let python = fake_mutmut(&repo, "exit 0", Listing::Prints("    calc.x_checked__mutmut_1: killed\n"), &[]);
+        let python = fake_mutmut(&repo, "exit 0", Listing::Prints("    calc.x_checked__mutmut_1: killed\n"), "");
         assert_eq!(findings(&repo, Gate::with_python(python)), [], "{codec}");
     }
 }
@@ -759,7 +779,7 @@ fn a_run_whose_output_outlives_it_ends_within_the_stated_bound() {
     change_the_functions(&repo, &[]);
     let helper_pid = repo.outside.join("helper.pid");
     let helper = format!("setsid sh -c 'echo $$ > \"$0\"; exec sleep 60' {} &", quoted(helper_pid.to_str().unwrap()));
-    let python = fake_mutmut(&repo, &format!("trap '' INT; {helper} exec sleep 60"), Listing::Prints(""), &[]);
+    let python = fake_mutmut(&repo, &format!("trap '' INT; {helper} exec sleep 60"), Listing::Prints(""), "");
     let started = std::time::Instant::now();
     let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
     let took = started.elapsed();
@@ -773,7 +793,7 @@ fn a_run_whose_output_outlives_it_ends_within_the_stated_bound() {
 /// [`Gate`] with a budget of a second, rules that mutate calc.py and more.py, and a fake mutmut that runs the sh
 /// `run` and lists checked's one mutant as not checked.
 fn stopped_over_both(repo: &Repo, run: &str) -> Gate {
-    let python = fake_mutmut(repo, run, Listing::Prints("    calc.x_checked__mutmut_1: not checked\n"), &[]);
+    let python = fake_mutmut(repo, run, Listing::Prints("    calc.x_checked__mutmut_1: not checked\n"), "");
     let rules = rules(repo, "source_paths = [\"calc.py\", \"more.py\"]\n");
     Gate { budget: Some(1), rules: Some(rules), ..Gate::with_python(python) }
 }
@@ -830,7 +850,7 @@ fn a_function_in_a_file_mutmut_listed_mutants_of_keeps_its_cause_after_a_budget_
         .replace("def unchecked(a, b):", "def unchecked(a, b):  # pragma: no mutate block");
     repo.put("calc.py", text.as_bytes());
     let run = "mkdir -p mutants; echo {} > mutants/calc.py.meta; exec sleep 30";
-    let python = fake_mutmut(&repo, run, Listing::Prints("    calc.x_checked__mutmut_1: not checked\n"), &[]);
+    let python = fake_mutmut(&repo, run, Listing::Prints("    calc.x_checked__mutmut_1: not checked\n"), "");
     let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
     assert_eq!(places(&found), [whole("budget-reached"), (Some("calc.py"), Some(5), "not-mutated")]);
     assert!(!found[0].3.contains("before the budget ran out"), "{}", found[0].3);
@@ -883,7 +903,7 @@ fn unreached_functions_are_named_with_their_files() {
     for name in ["a.py", "b.py"] {
         repo.put(name, b"def run():\n    return 2\n");
     }
-    let python = fake_mutmut(&repo, "exec sleep 30", Listing::Prints(""), &[]);
+    let python = fake_mutmut(&repo, "exec sleep 30", Listing::Prints(""), "");
     let rules = rules(&repo, "source_paths = [\"a.py\", \"b.py\"]\n");
     let found = findings(&repo, Gate { budget: Some(1), rules: Some(rules), ..Gate::with_python(python) });
     assert_eq!(places(&found), [whole("budget-reached")]);
@@ -912,7 +932,7 @@ fn a_copy_that_cannot_be_removed_is_a_finding_beside_the_others() {
     let repo = calc();
     change_the_functions(&repo, &["orphan"]);
     let run = "mkdir locked; touch locked/kept; chmod 500 locked";
-    let python = fake_mutmut(&repo, run, Listing::Prints("    calc.x_orphan__mutmut_1: no tests\n"), &[]);
+    let python = fake_mutmut(&repo, run, Listing::Prints("    calc.x_orphan__mutmut_1: no tests\n"), "");
     let found = findings(&repo, Gate::with_python(python));
     assert_eq!(places(&found), [whole("not-removed"), (Some("calc.py"), Some(13), "untested")]);
     let why = left_behind(&found[0].3);
@@ -958,7 +978,7 @@ const CUTS_OFF_CALC_META: &str = "mkdir -p mutants; printf '{\"exit' > mutants/c
 fn stopped_with_a_cut_off_save(repo: &Repo, run: &str, listing: &str) -> Vec<Found> {
     change_the_functions(repo, &["checked"]);
     let run = format!("{CUTS_OFF_CALC_META}; {run} exec sleep 30");
-    let python = fake_mutmut(repo, &run, Listing::Runs(listing), &[]);
+    let python = fake_mutmut(repo, &run, Listing::Runs(listing), "");
     findings(repo, Gate { budget: Some(1), ..Gate::with_python(python) })
 }
 
@@ -984,7 +1004,7 @@ fn a_meta_that_cannot_be_opened_after_a_stop_is_left_to_mutmut() {
     // mutmut reads a .meta that is not there as no results; this one is a dangling link, which the listing needs.
     let run = "mkdir -p mutants; ln -s nowhere mutants/calc.py.meta; exec sleep 30";
     let listing = "[ -L mutants/calc.py.meta ] && printf '    calc.x_checked__mutmut_1: killed\\n'";
-    let python = fake_mutmut(&repo, run, Listing::Runs(listing), &[]);
+    let python = fake_mutmut(&repo, run, Listing::Runs(listing), "");
     let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
     assert_eq!(places(&found), [whole("budget-reached")]);
     assert!(found[0].3.starts_with("budget reached after 1 of 1 mutants:"), "{}", found[0].3);
@@ -1009,7 +1029,7 @@ fn a_cut_off_save_after_a_stop_is_dropped_and_the_rest_listed() {
 fn a_cut_off_save_without_a_stop_is_not_dropped() {
     let repo = calc();
     change_the_functions(&repo, &["checked"]);
-    let python = fake_mutmut(&repo, CUTS_OFF_CALC_META, Listing::Runs(LISTS_WITHOUT_CALC_META), &[]);
+    let python = fake_mutmut(&repo, CUTS_OFF_CALC_META, Listing::Runs(LISTS_WITHOUT_CALC_META), "");
     let found = findings(&repo, Gate::with_python(python));
     assert_eq!(places(&found), [whole("not-run")]);
     assert!(found[0].3.starts_with("mutmut could not list its results, exiting with status 1: "), "{}", found[0].3);
@@ -1101,12 +1121,14 @@ fn a_change_to_no_function_runs_nothing() {
     assert!(!ran(&repo).exists());
 }
 
-/// What `mutmut show` prints for a mutant of unchecked, which returns `old`, that returns `new`.
-fn unchecked_mutant(old: &str, new: &str) -> String {
-    format!(
-        "# a mutant: survived\n--- calc.py\n+++ calc.py\n@@ -1,2 +1,2 @@\n def unchecked(a, b):\n-    return {old}\n\
-         +    return {new}\n"
-    )
+/// The mutants of unchecked, which returns `old`, as mutmut 3.8.0 writes them into calc.py: its copy, then for each
+/// of `mutants`, (n, what mutant n returns), a mutant.
+fn unchecked_mutants(old: &str, mutants: &[(u32, &str)]) -> String {
+    let mut out = format!("def x_unchecked__mutmut_orig(a, b):\n    return {old}\n");
+    for (n, new) in mutants {
+        out.push_str(&format!("def x_unchecked__mutmut_{n}(a, b):\n    return {new}\n"));
+    }
+    out
 }
 
 #[test]
@@ -1115,9 +1137,8 @@ fn a_run_stopped_by_the_budget_says_so_with_what_it_found() {
     change_the_functions(&repo, &["checked", "unchecked"]);
     let results = "    calc.x_checked__mutmut_1: killed\n    calc.x_unchecked__mutmut_1: survived\n\
                    \x20   calc.x_unchecked__mutmut_2: not checked\n";
-    let shown = unchecked_mutant("a * b", "a / b");
-    let shows = [("calc.x_unchecked__mutmut_1", shown.as_str())];
-    let python = fake_mutmut(&repo, "exec sleep 600", Listing::Prints(results), &shows);
+    let mutated = unchecked_mutants("a * b", &[(1, "a / b")]);
+    let python = fake_mutmut(&repo, "exec sleep 600", Listing::Prints(results), &mutated);
     let started = Instant::now();
     let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
     // The budget stopped mutmut rather than its 600 seconds running out. The bound is that, not how long the gate
@@ -1133,7 +1154,7 @@ fn a_run_stopped_by_the_budget_says_so_with_what_it_found() {
 fn not_run_by(run: &str) -> String {
     let repo = calc();
     change_the_functions(&repo, &[]);
-    let found = findings(&repo, Gate::with_python(fake_mutmut(&repo, run, Listing::Prints(""), &[])));
+    let found = findings(&repo, Gate::with_python(fake_mutmut(&repo, run, Listing::Prints(""), "")));
     assert_eq!(places(&found), [whole("not-run")]);
     found[0].3.clone()
 }
@@ -1164,9 +1185,8 @@ fn the_survivors_of_a_function_are_one_finding_with_examples() {
     change_the_functions(&repo, &["unchecked"]);
     let results = "    calc.x_unchecked__mutmut_1: survived\n    calc.x_unchecked__mutmut_2: killed\n\
                    \x20   calc.x_unchecked__mutmut_3: survived\n";
-    let (first, third) = (unchecked_mutant("a * b", "a / b"), unchecked_mutant("a * b", "None"));
-    let shows = [("calc.x_unchecked__mutmut_1", first.as_str()), ("calc.x_unchecked__mutmut_3", third.as_str())];
-    let python = fake_mutmut(&repo, "exit 0", Listing::Prints(results), &shows);
+    let mutated = unchecked_mutants("a * b", &[(1, "a / b"), (2, "a + b"), (3, "None")]);
+    let python = fake_mutmut(&repo, "exit 0", Listing::Prints(results), &mutated);
     let found = findings(&repo, Gate::with_python(python));
     assert_eq!(places(&found), at(&[("calc.py", 5, "survived")]));
     assert_eq!(
@@ -1178,12 +1198,11 @@ fn the_survivors_of_a_function_are_one_finding_with_examples() {
 
 #[test]
 fn an_example_keeps_a_line_that_holds_a_line_separator_whole() {
-    // Only "\n" ends a line of mutmut's output, as of git's; U+2028 in a string is part of the line.
+    // Only "\n" ends a line of the mutants mutmut writes, as of the source; U+2028 in a string is part of the line.
     let repo = calc();
     repo.put("calc.py", BASE.replace("return b * a", "return 'a\u{2028}b'").as_bytes());
-    let shown = unchecked_mutant("'a\u{2028}b'", "'XXa\u{2028}bXX'");
-    let shows = [("calc.x_unchecked__mutmut_1", shown.as_str())];
-    let python = fake_mutmut(&repo, "exit 0", Listing::Prints("    calc.x_unchecked__mutmut_1: survived\n"), &shows);
+    let mutated = unchecked_mutants("'a\u{2028}b'", &[(1, "'XXa\u{2028}bXX'")]);
+    let python = fake_mutmut(&repo, "exit 0", Listing::Prints("    calc.x_unchecked__mutmut_1: survived\n"), &mutated);
     let found = findings(&repo, Gate::with_python(python));
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(
@@ -1199,9 +1218,9 @@ fn a_function_s_first_three_survivors_are_its_examples() {
     change_the_functions(&repo, &["unchecked"]);
     let names: Vec<String> = (1..5).map(|n| format!("calc.x_unchecked__mutmut_{n}")).collect();
     let results: String = names.iter().map(|name| format!("    {name}: survived\n")).collect();
-    let shown: Vec<String> = (0..4).map(|n| unchecked_mutant("a * b", &n.to_string())).collect();
-    let shows: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(shown.iter().map(String::as_str)).collect();
-    let python = fake_mutmut(&repo, "exit 0", Listing::Prints(&results), &shows);
+    let returns: Vec<String> = (0..4).map(|n| n.to_string()).collect();
+    let mutants: Vec<(u32, &str)> = (1..5).zip(returns.iter().map(String::as_str)).collect();
+    let python = fake_mutmut(&repo, "exit 0", Listing::Prints(&results), &unchecked_mutants("a * b", &mutants));
     let found = findings(&repo, Gate::with_python(python));
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(
@@ -1256,7 +1275,7 @@ fn it_reports_without_failing_the_gate() {
     let repo = calc();
     change_the_functions(&repo, &["unchecked"]);
     repo.git(&["add", "-A"]);
-    let python = fake_mutmut(&repo, "exit 0", Listing::Prints("    calc.x_unchecked__mutmut_1: survived\n"), &[]);
+    let python = fake_mutmut(&repo, "exit 0", Listing::Prints("    calc.x_unchecked__mutmut_1: survived\n"), "");
     let done = repo.gate_command("HEAD").arg("--python").arg(python).output().unwrap();
     let printed = String::from_utf8(done.stdout).unwrap();
     assert_eq!(done.status.code(), Some(0), "{printed}");
@@ -1287,7 +1306,7 @@ fn contexts(repo: &Repo, name: &str, path: &str, lines_by_test: &[(&str, &[u32])
 fn mutmut_that_keeps_its_table(repo: &Repo) -> (PathBuf, PathBuf) {
     let kept = repo.outside.join("kept.toml");
     let run = format!("cat pyproject.toml > {}; exit 0", quoted(kept.to_str().unwrap()));
-    (python_after(repo, &mutmut_script(&run, Listing::Prints(""), &[])), kept)
+    (python_after(repo, &mutmut_script(&run, Listing::Prints(""), "")), kept)
 }
 
 /// The `[tool.mutmut]` [`mutmut_that_keeps_its_table`] kept in `kept`; None when no mutmut was started.
@@ -1481,7 +1500,7 @@ fn a_reader_output_of_the_wrong_shape_is_a_reason_not_a_crash() {
         let script = format!(
             "[ \"$1\" != -I ] || {{ printf %s {}; exit 0; }}\n{}",
             quoted(&printed),
-            mutmut_script("exit 0", Listing::Prints("    calc.x_checked__mutmut_1: killed\n"), &[])
+            mutmut_script("exit 0", Listing::Prints("    calc.x_checked__mutmut_1: killed\n"), "")
         );
         let how = Gate { test_contexts: Some(repo.outside.join("test.coverage")), ..Gate::default() };
         let found = findings(&repo, Gate { python: Some(fake_python(&repo, &script)), ..how });

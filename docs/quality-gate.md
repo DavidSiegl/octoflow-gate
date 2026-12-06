@@ -756,8 +756,9 @@ Tests that reach a function only in a subprocess count neither in mutmut's own r
 `--mutation-budget SECONDS`, else the settings' `budgets.mutation`, 600 by default, bounds mutmut's run, counted from
 the start of the check: what readies the run, copying the tree, reading `--test-contexts` (at most 35 seconds) and
 collecting the selection (at most 35 more), takes from it. Stopping mutmut takes at most 15 seconds more: SIGINT, 10
-seconds to exit, a kill of its process group, and 5 seconds to read what it printed. Listing its results and showing
-the survivors then take at most 60 seconds, each call's stop included. So the check takes at most the budget and 75
+seconds to exit, a kill of its process group, and 5 seconds to read what it printed. Listing its results then takes at
+most 60 seconds, its stop included; what each survivor changes is read from the mutants mutmut wrote, as `mutmut show`
+reads it, with no process started. So the check takes at most the budget and 75
 seconds; when readying the run outlasts the budget, mutmut does not start, and the check takes as long as readying
 did, with a `budget-reached` finding saying so. The defaults were set for octoflow, whose
 orchestrator gives a quality build 1200 seconds (its `QUALITY_TIMEOUT`): with the flaky-tests check's three minutes,
@@ -818,8 +819,8 @@ gremlins runs as `gremlins unleash --silent=false --output-statuses lctkvsr --th
 directory of the go.mod nearest above the functions' files, once per module, in the gate's copy of the working tree.
 It first runs the module's tests for their coverage of the whole module, then each mutant against all of the module's
 tests, so a mutant only another package's tests catch is caught, at the cost of the budget; and mutates only what it
-reads as changed from `git diff --merge-base <base>`: the gate puts a `git` first on its `PATH` that answers that one
-command with the edited functions' lines, and passes any other to git, so gremlins mutates the edited functions whole,
+reads as changed from `git diff --merge-base <base>` (from gremlins 0.7.0, `git -C <module> diff --relative
+--merge-base <base>`): the gate puts a `git` first on its `PATH` that answers either with the edited functions' lines, and passes any other to git, so gremlins mutates the edited functions whole,
 though the copy has no repository. The flags pin what a module's `.gremlins.yaml` could otherwise change under the gate:
 every mutant's line printed, no threshold's exit status, and a timeout for each mutant's tests of ten times what
 gremlins' first run of the module's tests took, a run the test cache cannot shorten to milliseconds, which would time

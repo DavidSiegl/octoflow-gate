@@ -402,8 +402,10 @@ mod tests {
 
     #[test]
     fn a_soft_stop_interrupts_first_and_kills_after_the_grace() {
+        // `wait` returns to run the trap at once, where a foreground sleep would hold it; the sleep is bounded, as
+        // in the other fixtures, because a child of a killed test binary is left running in its own session.
         let argv: Vec<&OsStr> = ["sh", "-c", "trap 'echo interrupted; exit 7' INT; echo $GATE_TEST_EXTRA; \
-                                  while :; do sleep 0.05; done"]
+                                  sleep 30 & wait"]
             .into_iter()
             .map(OsStr::new)
             .collect();

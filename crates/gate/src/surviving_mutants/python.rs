@@ -463,8 +463,8 @@ impl TreeCopy<'_> {
     /// It is stopped softly, with SIGINT and surviving_mutants::STOP_GRACE: on SIGINT mutmut stops trying mutants and
     /// keeps the results it has. So it returns within `timeout`, surviving_mutants::STOP_GRACE and
     /// process::KILL_WAIT. Its temporary files, and those of the tests it runs, go into the copy's .tmp, so
-    /// that what a test it killed left goes with the copy. Its mutant names and diffs hold paths and source lines, in
-    /// which only `\n` ends a line.
+    /// that what a test it killed left goes with the copy. Its mutant names hold paths and source lines, in which
+    /// only `\n` ends a line.
     fn mutmut(&self, args: &[&str], timeout: Duration) -> std::io::Result<Finished> {
         let tmp = self.tree.join(".tmp");
         std::fs::create_dir_all(&tmp)?;
@@ -1166,17 +1166,22 @@ fn example(unit: &Unit, mutated: &[Unit], mutant: &str) -> Option<String> {
     let copy = format!("{}__mutmut_orig", prefix_of(own));
     let own_name = |u: &Unit| u.name.rsplit_once('.').map_or(u.name.clone(), |(_, n)| n.to_string());
     let named = |name: &str| mutated.iter().find(|u| own_name(u) == name);
-    let (before, after) = (unnamed(named(&copy)?, &copy), unnamed(named(own)?, own));
+    let function = own_name(unit);
+    let (before, after) = (renamed(named(&copy)?, &copy, &function), renamed(named(own)?, own, &function));
     let (at, old, new) = mutation(&before, &after)?;
     let line = unit.lines.first.saturating_add(at).saturating_sub(1);
     Some(format!("line {line}, `{}` became `{}`", text::shortened(&old.join(" ")), text::shortened(&new.join(" "))))
 }
 
-/// The lines of `unit`, one mutmut generated, with its name `name` taken out of the line of its `def`, so that its
-/// copy of a function and a mutant of it read alike but for the mutation.
-fn unnamed(unit: &Unit, name: &str) -> Vec<String> {
+/// The lines of `unit`, one mutmut generated under the name `generated`, with `function`, the name of the function it
+/// copies or mutates, in its place on the line of its `def`, as `mutmut show` prints them (read_original_function and
+/// read_mutant_function in mutmut/mutation/diff_apply.py).
+fn renamed(unit: &Unit, generated: &str, function: &str) -> Vec<String> {
     let def = usize::try_from(unit.line.saturating_sub(unit.lines.first)).unwrap_or(usize::MAX);
-    let line = |(k, line): (usize, &String)| if k == def { line.replacen(name, "", 1) } else { line.clone() };
+    let line = |(k, line): (usize, &String)| match k == def {
+        true => line.replacen(generated, function, 1),
+        false => line.clone(),
+    };
     unit.source.iter().enumerate().map(line).collect()
 }
 
@@ -1324,6 +1329,16 @@ mod tests {
         assert_eq!(found.as_deref(), Some("line 6, `return b * a` became `return b / a`"));
         let found = example(&tree[1], &mutated, "pkg.calc.xǁBoxǁsize__mutmut_1");
         assert_eq!(found.as_deref(), Some("line 12, `return 3` became `return 4`"));
+    }
+
+    #[test]
+    fn a_mutant_of_the_def_line_is_read_with_the_function_s_own_name() {
+        // mutmut 3.8.0 mutates a default that is a name, number or string (file_mutation.py:314-321).
+        let tree = units("def scale(x, factor=2):\n    return x * factor\n");
+        let mutated = units("def x_scale__mutmut_orig(x, factor=2):\n    return x * factor\n\
+                             def x_scale__mutmut_1(x, factor=3):\n    return x * factor\n");
+        let found = example(&tree[0], &mutated, "calc.x_scale__mutmut_1");
+        assert_eq!(found.as_deref(), Some("line 1, `def scale(x, factor=2):` became `def scale(x, factor=3):`"));
     }
 
     #[test]

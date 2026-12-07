@@ -241,8 +241,8 @@ ${env.BUILD_URL}console""",
                 }
             }
         }
-        // Last, whatever the steps above did, so no build leaves the workspace to the next but what a pull request keeps
-        // for its own (below).
+        // Last, whatever the steps above did, so no build leaves the workspace to the next but what a pull request
+        // keeps for its own (below).
         cleanup {
             // The TMPDIR scripts/gate, Package and the octoflow stage use, which cleanWs leaves: scripts/gate empties
             // it before it runs, but a build of main judged at PR skips the gate, and the octoflow stage leaves a whole
@@ -268,11 +268,17 @@ ${env.BUILD_URL}console""",
                 if (env.CHANGE_ID) {
                     sh '''
                         cd "$WORKSPACE"
+                        # A kept name stays only as a real directory: one a build swapped for a symlink would carry
+                        # what it points to, cargo's configuration say, past the clear-out (review 04, S2).
+                        find . -mindepth 1 -maxdepth 1 -type l -exec rm -f {} +
                         find . -mindepth 1 -maxdepth 1 ! -name target ! -name .cargo-home -exec chmod -R u+rwX {} + \\
                             -exec rm -rf {} +
-                        [ ! -d .cargo-home ] || find .cargo-home -mindepth 1 -maxdepth 1 ! -name registry -exec rm -rf {} +
+                        [ ! -d .cargo-home ] ||
+                            find .cargo-home -mindepth 1 -maxdepth 1 \\( -type l -o ! -name registry \\) \\
+                                -exec rm -rf {} +
                         [ ! -d .cargo-home/registry ] ||
-                            find .cargo-home/registry -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} +
+                            find .cargo-home/registry -mindepth 1 -maxdepth 1 \\( -type l -o ! -name cache \\) \\
+                                -exec rm -rf {} +
                         rm -rf target/nextest
                     '''
                 } else {

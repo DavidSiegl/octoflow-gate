@@ -63,6 +63,7 @@ These fail the gate:
 | `cognitive-complexity` | functions the change takes over a cognitive complexity of 15; also functions it edits whose score it raises by 8 or more below that | yes, but those after "also" only to weigh |
 | `dependency-cycles` | imports the change adds that close a cycle between the project's Python or Rust modules | yes |
 | `doc-references` | links and backticked paths in the tree's Markdown that named a file the change renamed or deleted | yes |
+| `doc-names` | backticked names of functions, methods and types in doc comments, docstrings and Markdown that the change removed or renamed | no |
 | `never-ran` | tests the change adds or edits that no JUnit report lists; also ones that ran skipped, and projects whose tests the gate could not judge because it could not read their manifest | yes, but those after "also" only to weigh |
 | `duplicated-blocks` | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside | no |
 | `slow-tests` | tests the change adds or edits that ran longer than `gate.toml` allows, 5 seconds by default | no |

@@ -12,6 +12,7 @@ use crate::changed_cases::changed_cases;
 use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_paths};
 use crate::coverage::new_coverage;
 use crate::diff::ChangedLines;
+use crate::doc_names::doc_names;
 use crate::doc_references::doc_references;
 use crate::flaky_tests::flaky_tests;
 use crate::linters::{Linter, LINTERS};
@@ -185,13 +186,13 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 }
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, test-sleeps, cognitive-complexity,
-/// dependency-cycles, duplicated-blocks, doc-references, never-ran and slow-tests, both judging by `cases`, the cases
-/// of the JUnit reports read, and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the
-/// last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says,
-/// vague-names and untested-edit. Appends to `conditions` a failed condition for each check with findings of severity
-/// "error", in that order, to `issues` those findings, and to `steps` the time of each check that ran; returns the
-/// others, to weigh. Errs as [`dependency_cycles`], [`duplicated_blocks`] and [`doc_references`] do, having appended
-/// nothing to `conditions` and `issues`.
+/// dependency-cycles, duplicated-blocks, doc-references, doc-names, never-ran and slow-tests, both judging by `cases`,
+/// the cases of the JUnit reports read, and run only when they are given, flaky-tests, surviving-mutants and
+/// passes-at-base, the last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as
+/// `mutmut` says, vague-names and untested-edit. Appends to `conditions` a failed condition for each check with
+/// findings of severity "error", in that order, to `issues` those findings, and to `steps` the time of each check that
+/// ran; returns the others, to weigh. Errs as [`dependency_cycles`], [`duplicated_blocks`], [`doc_references`] and
+/// [`doc_names`] do, having appended nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -216,6 +217,7 @@ fn judge_checks(
     ran("dependency-cycles", dependency_cycles(sources)?, None);
     ran("duplicated-blocks", duplicated_blocks(sources)?, None);
     ran("doc-references", doc_references(sources.change)?, None);
+    ran("doc-names", doc_names(sources)?, None);
     if let Some(changed) = &changed {
         ran("never-ran", never_ran(sources, changed), None);
         ran("slow-tests", slow_tests(changed, sources.change.settings.changed_test_budget), None);

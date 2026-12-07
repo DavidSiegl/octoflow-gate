@@ -1,0 +1,206 @@
+//! The doc-names check over real git repositories, through the `gate` binary and its quality.json.
+
+use common::Repo;
+
+mod common;
+
+/// A finding of the check: its path, line and message.
+type Found = (String, u32, String);
+
+/// gate.toml turning off every linter the fixtures could start.
+const NO_LINTERS: &[u8] =
+    b"[linters]\nclippy = []\nrustfmt = []\nruff = []\nmypy = []\npymarkdown = []\ngolangci-lint = []\n";
+
+/// The check's findings on the change from HEAD to the working tree of `repo`, in the order quality.json lists them;
+/// each must be a warning, which does not fail the gate.
+fn findings(repo: &Repo) -> Vec<Found> {
+    let json = repo.outside.join("quality.json");
+    let mut command = repo.gate_command("HEAD");
+    command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
+    let done = command.output().unwrap();
+    assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
+    let quality: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    let mut out = vec![];
+    for f in quality["findings"].as_array().unwrap().iter().filter(|f| f["rule"] == "doc-names") {
+        assert_eq!((&f["severity"], &f["fails"]), (&"warning".into(), &false.into()));
+        let line = u32::try_from(f["line"].as_u64().unwrap()).unwrap();
+        out.push((f["path"].as_str().unwrap().into(), line, f["message"].as_str().unwrap().into()));
+    }
+    out
+}
+
+/// `found`'s places, (path, line).
+fn places(found: &[Found]) -> Vec<(&str, u32)> {
+    found.iter().map(|(path, line, _)| (path.as_str(), *line)).collect()
+}
+
+/// Replaces `from` by `to` in the working tree's file at `path`, which must hold it.
+fn edit(repo: &Repo, path: &str, from: &str, to: &str) {
+    let text = std::fs::read_to_string(repo.repo.join(path)).unwrap();
+    assert!(text.contains(from), "{path} lacks {from:?}");
+    repo.put(path, text.replacen(from, to, 1).as_bytes());
+}
+
+const CALC_RS: &str = "\
+//! Sums: see `Calc::add`, and `Calc::twice`.
+
+/// A calculator.
+pub struct Calc;
+
+impl Calc {
+    /// Adds.
+    pub fn add(&self, a: u32, b: u32) -> u32 {
+        a + b + 0
+    }
+
+    /// Doubles.
+    pub fn twice(&self, a: u32) -> u32 {
+        a * 2
+    }
+}
+
+/// Like `Calc::add`, but `add` alone; a comment's Calc::add is not a doc.
+pub fn sum(a: u32) -> u32 {
+    // `Calc::add` in an ordinary comment.
+    Calc.twice(a)
+}
+";
+
+/// A Rust crate under crates/calc with src/lib.rs `CALC_RS`, and a README.md naming `calc::Calc` and `Calc::add`.
+fn rust_repo() -> Repo {
+    Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("README.md", b"# calc\n\n`calc::Calc` sums with `Calc::add`; Calc::add bare.\n"),
+        ("CHANGELOG.md", b"- `Calc::add` added.\n"),
+        ("crates/calc/Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("crates/calc/src/lib.rs", CALC_RS.as_bytes()),
+    ])
+}
+
+#[test]
+fn a_method_the_change_removed_is_found_where_a_doc_comment_or_markdown_names_it_in_backticks() {
+    let repo = rust_repo();
+    let add = "    /// Adds.\n    pub fn add(&self, a: u32, b: u32) -> u32 {\n        a + b + 0\n    }\n\n";
+    edit(&repo, "crates/calc/src/lib.rs", add, "");
+    let found = findings(&repo);
+    // The module's doc, sum's, README.md's code span; not the ordinary comment, the bare `add`, the words outside
+    // backticks or CHANGELOG.md, which doc-references.exempt leaves alone by default.
+    assert_eq!(places(&found), [("README.md", 3), ("crates/calc/src/lib.rs", 1), ("crates/calc/src/lib.rs", 13)]);
+    let message = "`Calc::add` names code the change removed: nothing in the working tree has that name, so the doc no \
+                   longer tells its reader the truth.";
+    assert_eq!(found[0].2, message);
+}
+
+#[test]
+fn a_method_the_change_renamed_is_found_naming_its_new_name() {
+    let repo = rust_repo();
+    edit(&repo, "crates/calc/src/lib.rs", "pub fn add(", "pub fn plus(");
+    let found = findings(&repo);
+    assert_eq!(places(&found), [("README.md", 3), ("crates/calc/src/lib.rs", 1), ("crates/calc/src/lib.rs", 18)]);
+    assert!(found[0].2.starts_with("`Calc::add` names code the change renamed to `Calc::plus`: "), "{found:?}");
+}
+
+#[test]
+fn a_type_the_change_renamed_is_found_where_markdown_names_it_by_its_module() {
+    let repo = rust_repo();
+    for from in ["pub struct Calc;", "impl Calc {", "Calc.twice(a)"] {
+        edit(&repo, "crates/calc/src/lib.rs", from, &from.replace("Calc", "Sum"));
+    }
+    let found = findings(&repo);
+    let renamed: Vec<&str> = found.iter().map(|(_, _, m)| m.split(": nothing").next().unwrap()).collect();
+    // README.md's `calc::Calc`, then `Calc::add` and `Calc::twice` wherever they are named: their impl is Sum's now.
+    assert!(renamed.contains(&"`calc::Calc` names code the change renamed to `calc::Sum`"), "{found:?}");
+    assert!(renamed.contains(&"`Calc::add` names code the change renamed to `Sum::add`"), "{found:?}");
+}
+
+#[test]
+fn a_name_the_working_tree_still_defines_elsewhere_or_a_doc_names_bare_is_no_finding() {
+    let repo = rust_repo();
+    edit(&repo, "crates/calc/src/lib.rs", "pub fn add(&self, a: u32, b: u32) -> u32 {\n        a + b + 0\n    }\n", "");
+    // A second crate that defines a `Calc` with an `add` of its own keeps the name `Calc::add` alive.
+    repo.put("crates/other/src/lib.rs", b"pub struct Calc;\n\nimpl Calc {\n    pub fn add(&self) {}\n}\n");
+    assert_eq!(findings(&repo), []);
+}
+
+const REPORT_PY: &str = "\
+\"\"\"Reports: see `report.markdown`.\"\"\"
+
+
+class Report:
+    \"\"\"Renders with `Report.render` and `report.markdown()`.
+
+    Indented: `report.markdown` again.
+    \"\"\"
+
+    def render(self):
+        return 1
+
+
+def markdown():
+    # `report.markdown` in an ordinary comment
+    return \"md\"
+";
+
+#[test]
+fn python_and_markdown_names_of_a_removed_function_are_found_but_an_ordinary_comment_s_are_not() {
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("docs/use.md", b"# Use\n\nCall `pkg.report.markdown` or `Report.render`; report.markdown bare.\n"),
+        ("pkg/__init__.py", b""),
+        ("pkg/report.py", REPORT_PY.as_bytes()),
+    ]);
+    let markdown = "def markdown():\n    # `report.markdown` in an ordinary comment\n    return \"md\"\n";
+    edit(&repo, "pkg/report.py", markdown, "");
+    let found = findings(&repo);
+    assert_eq!(places(&found), [("docs/use.md", 3), ("pkg/report.py", 1), ("pkg/report.py", 5), ("pkg/report.py", 7)]);
+    assert!(found[0].2.starts_with("`pkg.report.markdown` names code the change removed: "), "{found:?}");
+}
+
+const CALC_GO: &str = "\
+// Package calc sums. See `calc.Add` and `Stack.Push`.
+package calc
+
+// Add adds; `Stack.Push` pushes.
+func Add(a, b int) int {
+\treturn a + b
+}
+
+// Stack stacks.
+type Stack struct{ items []int }
+
+// Push pushes.
+func (s *Stack) Push(n int) {
+\ts.items = append(s.items, n)
+}
+
+func use() {
+\t// `calc.Add` in an ordinary comment
+}
+";
+
+#[test]
+fn go_doc_comments_naming_a_removed_function_are_found_but_an_ordinary_comment_s_are_not() {
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
+        ("calc.go", CALC_GO.as_bytes()),
+    ]);
+    let add = "// Add adds; `Stack.Push` pushes.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n\n";
+    edit(&repo, "calc.go", add, "");
+    let found = findings(&repo);
+    assert_eq!(places(&found), [("calc.go", 1)]);
+    assert!(found[0].2.starts_with("`calc.Add` names code the change removed: "), "{found:?}");
+}
+
+#[test]
+fn a_go_method_the_change_renamed_is_found_naming_its_new_name() {
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
+        ("calc.go", CALC_GO.as_bytes()),
+    ]);
+    edit(&repo, "calc.go", "Push(n int)", "Put(n int)");
+    let found = findings(&repo);
+    assert_eq!(places(&found), [("calc.go", 1), ("calc.go", 4)]);
+    assert!(found[0].2.starts_with("`Stack.Push` names code the change renamed to `Stack.Put`: "), "{found:?}");
+}

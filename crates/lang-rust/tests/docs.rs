@@ -1,0 +1,64 @@
+//! What lang_rust lists for the doc-names check: a file's definitions by their qualified names, and its doc comments.
+//! What the check decides with them is crates/gate/tests/doc_names.rs's.
+
+use std::path::Path;
+
+use lang_rust::{definitions, doc_comments};
+
+const SOURCE: &str = "\
+//! The crate's doc,
+//! on two lines.
+
+/// A point.
+pub struct Point<T>(T);
+
+impl<T> std::fmt::Display for Point<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn inner() {}
+        Ok(())
+    }
+}
+
+pub trait Shape {
+    /** Its area. */
+    fn area(&self) -> f64;
+}
+
+mod inner {
+    //// Not a doc: four slashes.
+    pub enum Kind {}
+}
+";
+
+#[test]
+fn definitions_are_named_by_crate_module_holders_and_own_name_in_the_order_they_start() {
+    let named = |path: &str, source: &str| -> Vec<String> {
+        definitions(Path::new(path), source.as_bytes()).iter().map(|d| d.name.join("::")).collect()
+    };
+    let names = named("crates/geo-lib/src/shapes/mod.rs", SOURCE);
+    assert_eq!(names, [
+        "geo_lib::shapes::Point",
+        "geo_lib::shapes::Point::fmt",
+        "geo_lib::shapes::Shape",
+        "geo_lib::shapes::Shape::area",
+        "geo_lib::shapes::inner::Kind",
+    ]);
+    assert_eq!(named("tests/cli.rs", "fn run() {}"), ["cli::run"]);
+}
+
+#[test]
+fn a_definition_renamed_unchanged_keeps_its_body_and_an_edited_one_does_not() {
+    let body = |source: &str| definitions(Path::new("src/lib.rs"), source.as_bytes())[0].body.clone();
+    assert_eq!(body("fn add(a: u8) -> u8 { a + 1 }"), body("/// Doc.\nfn plus(a: u8)  ->  u8 {\n    a + 1\n}"));
+    assert_ne!(body("fn add(a: u8) -> u8 { a + 1 }"), body("fn add(a: u8) -> u8 { a + 2 }"));
+}
+
+#[test]
+fn doc_comments_are_runs_of_line_docs_and_block_docs_with_their_markers_removed() {
+    let docs: Vec<(u32, String)> = doc_comments(SOURCE.as_bytes()).into_iter().map(|d| (d.line, d.text)).collect();
+    assert_eq!(docs, [
+        (1, "The crate's doc,\non two lines.".to_string()),
+        (4, "A point.".to_string()),
+        (15, "Its area. ".to_string()),
+    ]);
+}

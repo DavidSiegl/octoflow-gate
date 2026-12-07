@@ -65,6 +65,12 @@ impl<'a> Sources<'a> {
         trees(self.change, &self.at_base, suffix)
     }
 
+    /// The bytes at the base of the change's file at `base_path`, its path there; None where the change has no file
+    /// there that was a regular file at the base.
+    pub(crate) fn at_base(&self, base_path: &OsStr) -> Option<&[u8]> {
+        self.at_base.get(base_path).map(|bytes| &bytes[..])
+    }
+
     /// Whether the working tree's file at `path`, from the tree's top, holds `language`'s source as the language
     /// changes tell it: by its name or first line, in one of the language's projects where it has them.
     pub(crate) fn holds_source(&self, path: &OsStr, language: &Language) -> bool {

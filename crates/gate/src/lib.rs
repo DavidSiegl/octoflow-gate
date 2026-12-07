@@ -16,6 +16,7 @@ mod config_edits;
 mod copies;
 mod coverage;
 mod diff;
+mod doc_names;
 mod doc_references;
 mod flaky_tests;
 mod formatters;

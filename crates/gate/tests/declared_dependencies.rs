@@ -43,18 +43,18 @@ fn cargo_toml(runtime: &[&str], dev: &[&str]) -> String {
 fn site_packages(repo: &Repo, installed: &[(&str, &[&str], &[&str])]) -> PathBuf {
     let site = repo.outside.join("site-packages");
     for (name, modules, requires) in installed {
-        let info = site.join(format!("{name}-1.0.dist-info"));
-        std::fs::create_dir_all(&info).unwrap();
+        let dist_info = site.join(format!("{name}-1.0.dist-info"));
+        std::fs::create_dir_all(&dist_info).unwrap();
         let requires: String = requires
             .iter()
             .map(|r| format!("Requires-Dist: {r}\n"))
             .collect();
         std::fs::write(
-            info.join("METADATA"),
+            dist_info.join("METADATA"),
             format!("Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n{requires}"),
         )
         .unwrap();
-        std::fs::write(info.join("top_level.txt"), modules.join("\n")).unwrap();
+        std::fs::write(dist_info.join("top_level.txt"), modules.join("\n")).unwrap();
         for module in *modules {
             std::fs::create_dir_all(site.join(module)).unwrap();
             std::fs::write(site.join(module).join("__init__.py"), "").unwrap();

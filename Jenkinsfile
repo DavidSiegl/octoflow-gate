@@ -241,7 +241,8 @@ ${env.BUILD_URL}console""",
                 }
             }
         }
-        // Last, whatever the steps above did, so no build leaves the workspace to the next.
+        // Last, whatever the steps above did, so no build leaves the workspace to the next but what a pull request keeps
+        // for its own (below).
         cleanup {
             // The TMPDIR scripts/gate, Package and the octoflow stage use, which cleanWs leaves: scripts/gate empties
             // it before it runs, but a build of main judged at PR skips the gate, and the octoflow stage leaves a whole
@@ -253,7 +254,31 @@ ${env.BUILD_URL}console""",
                 [ ! -e "$tmp" ] || { chmod -R u+rwX "$tmp" && rm -rf "$tmp"; } ||
                     echo "could not empty $tmp; what this build left there stays" >&2
             '''
-            cleanWs()
+            // A pull request's next build reuses target/ and the downloaded crates (.cargo-home/registry/cache), so the
+            // Gate stage's test run compiles its dependencies only when they change; the workspace's own crates, and
+            // Package's and the octoflow stage's builds (in TMPDIR, emptied above), still compile in full every time.
+            // Everything else goes, cargo's configuration under .cargo-home included, and the JUnit report, so a build
+            // that stops before its tests publishes none rather than the previous build's. What stays is the pull
+            // request's alone - in its job's workspace, which Jenkins removes with the job - but it is trusted as it
+            // is: a pull request's pass can rest on artifacts or crates an earlier commit of it left there, which the
+            // head's tree does not show (octoflow-gate review 04, S1). Accepted on 2026-12-07 while any build on the
+            // agent can already write every other job's workspace (Homelab's TODO.md, "A pull request build on
+            // agentbox0 can plant what main's next build runs"). Builds of main keep nothing.
+            script {
+                if (env.CHANGE_ID) {
+                    sh '''
+                        cd "$WORKSPACE"
+                        find . -mindepth 1 -maxdepth 1 ! -name target ! -name .cargo-home -exec chmod -R u+rwX {} + \\
+                            -exec rm -rf {} +
+                        [ ! -d .cargo-home ] || find .cargo-home -mindepth 1 -maxdepth 1 ! -name registry -exec rm -rf {} +
+                        [ ! -d .cargo-home/registry ] ||
+                            find .cargo-home/registry -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} +
+                        rm -rf target/nextest
+                    '''
+                } else {
+                    cleanWs()
+                }
+            }
         }
     }
 }

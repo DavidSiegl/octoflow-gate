@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **mutmut's `skipped` mutants count as tried, in surviving-mutants' counts and in `metrics.mutation`'s killed.**
+  Cross-review 76 R1-5: "`skipped` is a mutant mutmut did not run … counting them killed raises the score. Failure:
+  2 killed, 1 survived, 3 `skipped` → killed 5, score 0.83 where 0.67 is right." Both read a mutant as tried when its
+  status is not in `UNTRIED` (`surviving_mutants/python.rs`), which `skipped` is not, so the check's "N of M mutants"
+  and the metric's killed take it in alike; the lead ruled they must stay in agreement (ticket gate-additions/20,
+  Ruling (L) on F5). `suspicious` and `segfault` are outcomes the tests noticed, as a timeout is, and stay killed.
+  Closes by adding `skipped` to `UNTRIED`, which moves it out of both at once, with a test of each.
 - **A Python change whose `--test-contexts` reach none of its functions has no `metrics.mutation.python` entry.**
   Cross-review 76 R1-6: "a Python change whose recorded contexts reach none of its functions gives no `python` entry
   although every function is untested — the case Q2's ruling meant `untested` to show." mutmut is not started then

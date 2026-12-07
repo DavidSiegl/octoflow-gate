@@ -16,8 +16,8 @@ use crate::text::shown_path;
 use crate::Unjudged;
 
 /// Each name in a doc of the working tree that named a function, a method or a type the change removed or renamed:
-/// a warning of check `doc-names` at the name's line, for the change's author to answer, naming the new name of one
-/// the change renamed.
+/// a warning of check `doc-names` at the name's line, for the change's author to answer, naming what may be its new
+/// name.
 ///
 /// The docs are the doc comments and docstrings of the tree's Python, Rust and Go source (lang_python::doc_comments,
 /// lang_rust::doc_comments, lang_go::doc_comments) and its Markdown files, as doc-references takes them, all but those
@@ -27,18 +27,22 @@ use crate::Unjudged;
 ///
 /// A name names a definition (model::Definition) when its parts are the last parts of the definition's name. It is
 /// reported when it names a definition one of the change's source files held at the base and none of the working
-/// tree's source files, whatever it says now. The change renamed that definition to one of its files' definitions in
-/// the working tree whose name the base held in none of them and whose body is the same; the one under the same
-/// holder when there are several. A file that cannot be read as its language defines nothing and holds no doc.
+/// tree's source files, whatever it says now. Its new name may be that of the one definition of the change's files in
+/// the working tree whose name the base held in none of them and whose body is the same, when that definition is the
+/// only one the change removed with that body: two small definitions, as two empty classes, can share one. A file that
+/// cannot be read as its language defines nothing and holds no doc; a name a file binds otherwise, as by a
+/// re-export, is no definition.
 ///
 /// Errs when a file of the working tree cannot be read.
 pub fn doc_names(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
     let (at_base, now) = changed_definitions(sources)?;
     let base_names: HashSet<&[String]> = at_base.iter().map(|d| d.name.as_slice()).collect();
-    let removed = removed_names(&at_base, &now);
-    if removed.is_empty() {
+    let now_names: HashSet<&[String]> = now.iter().map(|d| d.name.as_slice()).collect();
+    let gone: Vec<&Definition> = at_base.iter().filter(|d| !now_names.contains(d.name.as_slice())).collect();
+    if gone.is_empty() {
         return Ok(vec![]);
     }
+    let removed = names_of(&gone);
     let added: Vec<&Definition> = now.iter().filter(|d| !base_names.contains(d.name.as_slice())).collect();
     let (defined, docs) = tree_names_and_docs(sources)?;
     let mut out = vec![];
@@ -46,10 +50,10 @@ pub fn doc_names(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
     for (path, doc) in &docs {
         for (line, written) in code_spans(doc) {
             let Some((parts, joint)) = code_name(&written) else { continue };
-            let Some(gone) = removed.get(parts.as_slice()).filter(|_| !defined.contains(&parts)) else { continue };
+            let Some(old) = removed.get(parts.as_slice()).filter(|_| !defined.contains(&parts)) else { continue };
             if seen.insert((path, line, parts.clone())) {
                 let last_parts = |d: &Definition| d.name[d.name.len().saturating_sub(parts.len())..].join(joint);
-                let new_name = renamed(gone, &added).map(last_parts);
+                let new_name = renamed(old, &gone, &added).map(last_parts);
                 out.push(finding(path, line, &written, new_name));
             }
         }
@@ -58,15 +62,12 @@ pub fn doc_names(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
     Ok(out)
 }
 
-/// Every name a definition of `at_base` answers to ([`answers_to`]), with the definition, but for the definitions
-/// whose names `now` holds too: the change's files' definitions at the base and in the working tree, the names of what
-/// the change removed from them.
-fn removed_names<'d>(at_base: &'d [Definition], now: &[Definition]) -> HashMap<&'d [String], &'d Definition> {
-    let now_names: HashSet<&[String]> = now.iter().map(|d| d.name.as_slice()).collect();
+/// Every name a definition of `defined` answers to ([`answers_to`]), with the first definition that answers to it.
+fn names_of<'d>(defined: &[&'d Definition]) -> HashMap<&'d [String], &'d Definition> {
     let mut out = HashMap::new();
-    for gone in at_base.iter().filter(|d| !now_names.contains(d.name.as_slice())) {
-        for name in answers_to(&gone.name) {
-            out.entry(name).or_insert(gone);
+    for &definition in defined {
+        for name in answers_to(&definition.name) {
+            out.entry(name).or_insert(definition);
         }
     }
     out
@@ -121,16 +122,16 @@ fn tree_names_and_docs(sources: &Sources) -> Result<(HashSet<Vec<String>>, Docs)
     Ok((defined, docs))
 }
 
-/// The finding on the name `written` at `line` of the file at `path`, of code the change removed, or renamed to
-/// `new_name`, written as the doc writes names.
+/// The finding on the name `written` at `line` of the file at `path`, of code the change removed, with `new_name`,
+/// written as the doc writes names, what may be its new name.
 fn finding(path: &OsString, line: u32, written: &str, new_name: Option<String>) -> Finding {
-    let fate = match new_name {
-        Some(new_name) => format!("renamed to `{new_name}`"),
-        None => "removed".into(),
+    let renamed = match new_name {
+        Some(new_name) => format!("; `{new_name}`, which it added with the same code, may be its new name"),
+        None => String::new(),
     };
     let message = format!(
-        "`{written}` names code the change {fate}: nothing in the working tree has that name, so the doc no longer \
-         tells its reader the truth."
+        "`{written}` names code the change removed{renamed}. No function, method or type of the working tree has that \
+         name now, so the doc may no longer tell its reader the truth."
     );
     let (path, line) = (Some(path.clone()), Some(line));
     Finding { path, line, severity: "warning".into(), rule: "doc-names".into(), message }
@@ -156,11 +157,15 @@ fn answers_to(name: &[String]) -> impl Iterator<Item = &[String]> {
     (0..name.len().saturating_sub(1)).map(move |i| &name[i..])
 }
 
-/// The definition among `added` that `gone` was renamed to, as [`doc_names`] tells it; None for none.
-fn renamed<'d>(gone: &Definition, added: &[&'d Definition]) -> Option<&'d Definition> {
-    let holder = |d: &Definition| d.name.len().checked_sub(1).map(|n| d.name[..n].to_vec());
-    let alike: Vec<&Definition> = added.iter().copied().filter(|d| d.body == gone.body).collect();
-    alike.iter().find(|d| holder(d) == holder(gone)).or_else(|| alike.first()).copied()
+/// The definition among `added` that may be `old`'s new name, as [`doc_names`] tells it, `gone` being every
+/// definition the change removed, `old` among them; None for none.
+fn renamed<'d>(old: &Definition, gone: &[&Definition], added: &[&'d Definition]) -> Option<&'d Definition> {
+    let mut alike = added.iter().copied().filter(|d| d.body == old.body);
+    let only_one_gone = gone.iter().filter(|d| d.body == old.body).count() == 1;
+    match (alike.next(), alike.next()) {
+        (Some(new), None) if only_one_gone => Some(new),
+        _ => None,
+    }
 }
 
 /// Each inline code span of `doc`'s Markdown, with the file's line it opens on, in the order they are written.

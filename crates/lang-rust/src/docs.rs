@@ -60,16 +60,17 @@ fn definition(item: Node, name: Vec<String>, text: Text) -> Definition {
 }
 
 /// The parts of the module path of the Rust file at `path`: the crate's directory, the one holding `src`, with `-`
-/// read as `_`, then the directories below `src` and the file's stem, a `lib`, `main` or `mod` left out. A file
-/// outside any `src` is its stem alone, as `tests/cli.rs` is `cli`.
+/// read as `_`, then the directories below `src` and the file's stem; or, for a file outside any `src`, as an
+/// integration test, every directory of its path and its stem, as `tests/common/mod.rs` is `tests::common`. A `lib`,
+/// `main` or `mod` stem is left out.
 fn module_path(path: &Path) -> Vec<String> {
     let parts: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let Some(src) = parts.iter().rposition(|p| p == "src") else { return vec![stem] };
-    let krate = src.checked_sub(1).map(|i| parts[i].replace('-', "_"));
-    let dirs = parts[src + 1..parts.len().saturating_sub(1)].iter().cloned();
     let file = Some(stem).filter(|s| !matches!(s.as_str(), "lib" | "main" | "mod"));
-    krate.into_iter().chain(dirs).chain(file).collect()
+    let dirs = &parts[..parts.len().saturating_sub(1)];
+    let Some(src) = dirs.iter().rposition(|p| p == "src") else { return dirs.iter().cloned().chain(file).collect() };
+    let krate = src.checked_sub(1).map(|i| parts[i].replace('-', "_"));
+    krate.into_iter().chain(dirs[src + 1..].iter().cloned()).chain(file).collect()
 }
 
 /// The doc comments of the Rust source `source`, in the order they start: each run of `///` or of `//!` comments on

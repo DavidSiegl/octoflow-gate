@@ -86,8 +86,8 @@ fn a_method_the_change_removed_is_found_where_a_doc_comment_or_markdown_names_it
     // The module's doc, sum's, README.md's code span; not the ordinary comment, the bare `add`, the words outside
     // backticks or CHANGELOG.md, which doc-references.exempt leaves alone by default.
     assert_eq!(places(&found), [("README.md", 3), ("crates/calc/src/lib.rs", 1), ("crates/calc/src/lib.rs", 13)]);
-    let message = "`Calc::add` names code the change removed: nothing in the working tree has that name, so the doc no \
-                   longer tells its reader the truth.";
+    let message = "`Calc::add` names code the change removed. No function, method or type of the working tree has \
+                   that name now, so the doc may no longer tell its reader the truth.";
     assert_eq!(found[0].2, message);
 }
 
@@ -97,7 +97,9 @@ fn a_method_the_change_renamed_is_found_naming_its_new_name() {
     edit(&repo, "crates/calc/src/lib.rs", "pub fn add(", "pub fn plus(");
     let found = findings(&repo);
     assert_eq!(places(&found), [("README.md", 3), ("crates/calc/src/lib.rs", 1), ("crates/calc/src/lib.rs", 18)]);
-    assert!(found[0].2.starts_with("`Calc::add` names code the change renamed to `Calc::plus`: "), "{found:?}");
+    let renamed = "`Calc::add` names code the change removed; `Calc::plus`, which it added with the same code, may be \
+                   its new name. ";
+    assert!(found[0].2.starts_with(renamed), "{found:?}");
 }
 
 #[test]
@@ -107,10 +109,10 @@ fn a_type_the_change_renamed_is_found_where_markdown_names_it_by_its_module() {
         edit(&repo, "crates/calc/src/lib.rs", from, &from.replace("Calc", "Sum"));
     }
     let found = findings(&repo);
-    let renamed: Vec<&str> = found.iter().map(|(_, _, m)| m.split(": nothing").next().unwrap()).collect();
+    let new_names: Vec<&str> = found.iter().filter_map(|(_, _, m)| m.split('`').nth(3)).collect();
     // README.md's `calc::Calc`, then `Calc::add` and `Calc::twice` wherever they are named: their impl is Sum's now.
-    assert!(renamed.contains(&"`calc::Calc` names code the change renamed to `calc::Sum`"), "{found:?}");
-    assert!(renamed.contains(&"`Calc::add` names code the change renamed to `Sum::add`"), "{found:?}");
+    assert!(new_names.contains(&"calc::Sum"), "{found:?}");
+    assert!(new_names.contains(&"Sum::add"), "{found:?}");
 }
 
 #[test]
@@ -124,7 +126,7 @@ fn a_name_the_working_tree_still_defines_elsewhere_or_a_doc_names_bare_is_no_fin
 
 const REPORT_PY: &str = "\
 \"\"\"Reports: see `report.markdown`.\"\"\"
-
+# `report.markdown` in an ordinary comment the change keeps
 
 class Report:
     \"\"\"Renders with `Report.render` and `report.markdown()`.
@@ -153,7 +155,7 @@ fn python_and_markdown_names_of_a_removed_function_are_found_but_an_ordinary_com
     edit(&repo, "pkg/report.py", markdown, "");
     let found = findings(&repo);
     assert_eq!(places(&found), [("docs/use.md", 3), ("pkg/report.py", 1), ("pkg/report.py", 5), ("pkg/report.py", 7)]);
-    assert!(found[0].2.starts_with("`pkg.report.markdown` names code the change removed: "), "{found:?}");
+    assert!(found[0].2.starts_with("`pkg.report.markdown` names code the change removed. "), "{found:?}");
 }
 
 const CALC_GO: &str = "\
@@ -189,7 +191,7 @@ fn go_doc_comments_naming_a_removed_function_are_found_but_an_ordinary_comment_s
     edit(&repo, "calc.go", add, "");
     let found = findings(&repo);
     assert_eq!(places(&found), [("calc.go", 1)]);
-    assert!(found[0].2.starts_with("`calc.Add` names code the change removed: "), "{found:?}");
+    assert!(found[0].2.starts_with("`calc.Add` names code the change removed. "), "{found:?}");
 }
 
 #[test]
@@ -202,5 +204,21 @@ fn a_go_method_the_change_renamed_is_found_naming_its_new_name() {
     edit(&repo, "calc.go", "Push(n int)", "Put(n int)");
     let found = findings(&repo);
     assert_eq!(places(&found), [("calc.go", 1), ("calc.go", 4)]);
-    assert!(found[0].2.starts_with("`Stack.Push` names code the change renamed to `Stack.Put`: "), "{found:?}");
+    assert!(found[0].2.starts_with("`Stack.Push` names code the change removed; `Stack.Put`, "), "{found:?}");
 }
+
+#[test]
+fn a_removed_definition_whose_code_another_removed_one_shares_is_named_by_no_new_name() {
+    let errors = "class ParseError(Exception):\n    pass\n\n\nclass ReadError(Exception):\n    pass\n";
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("README.md", b"Raises `errors.ParseError`.\n"),
+        ("errors.py", errors.as_bytes()),
+    ]);
+    // Both classes go, and one of the same code comes: which of them it replaces, if either, its code cannot tell.
+    repo.put("errors.py", b"class ConfigError(Exception):\n    pass\n");
+    let found = findings(&repo);
+    assert_eq!(places(&found), [("README.md", 1)]);
+    assert!(found[0].2.starts_with("`errors.ParseError` names code the change removed. "), "{found:?}");
+}
+

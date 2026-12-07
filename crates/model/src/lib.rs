@@ -292,6 +292,7 @@ pub struct Definition {
 pub struct Doc {
     /// The line, from 1, of the text's first line; its n-th line after that is the file's `line + n`.
     pub line: u32,
+    /// The doc's Markdown, its lines joined by `\n`.
     pub text: String,
 }
 

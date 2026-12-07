@@ -78,9 +78,20 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   only by the module path the front ends derive from a file's path or package clause, so a doc that names code by a
   path the gate does not derive, as another crate's `other::Type`, is never weighed. Closes, the first, by reading
   definitions from every file that holds a language's source; the second, by a module resolver per language, as
-  lang_rust::imports has for Rust.
-- **This repo's release notes are judged by doc-references.** `docs/releases/*.md` name the files of their release,
-  so the first change that renames one fails on a note it should leave alone. gate.toml cannot exempt them while
+  lang_rust::imports has for Rust. A name a file binds other than by a definition, as a re-export (`pub use`, `from
+  .render import markdown`), is not taken to keep a name alive either; it closes with the front ends listing those.
+- **doc-names tells a rename apart less well in Python and Go than in Rust** (cross-review 72 F8). Python's digests
+  keep the docstring (`crates/lang-python/src/docs.rs`), so a rename that also edits the docstring is reported as
+  removed with no new name; Rust's and Go's doc comments stay out of their digests. A Go method's digest includes its
+  receiver (`crates/lang-go/src/docs.rs`), so renaming a type reports its methods as removed, where Rust names their
+  new names. Closes by leaving the docstring and the receiver out of the digests.
+- **doc-names reads more than it needs whenever a change removes a definition** (cross-review 72 F10). Every
+  definition of the whole tree is digested though only its name is used there, and the change's Python and Go files
+  are read from disk again though `Sources` holds their bytes (`crates/gate/src/doc_names.rs`). Cost only. Closes by
+  a front-end call that lists names without digests, and the language changes giving their working-tree bytes.
+- **This repo's release notes are judged by doc-references and doc-names.** `docs/releases/*.md` name the files and the
+  code of their release, so the first change that renames a file one names fails on a note it should leave alone, and
+  one that renames code a note names (v0.24.0.md names `Calc::add`) is weighed on it. gate.toml cannot exempt them while
   `ci/gate.pin` names a release before 0.21.0, which would refuse the `doc-references` key. Closes by adding
   `[doc-references] exempt = ["docs/releases/**"]` to gate.toml with or after the pin's raise to 0.21.0.
 - **This repo's own tests would be weighed as slow once `ci/gate.pin` names 0.21.0.** Its integration tests often run

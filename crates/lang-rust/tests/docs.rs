@@ -43,7 +43,8 @@ fn definitions_are_named_by_crate_module_holders_and_own_name_in_the_order_they_
         "geo_lib::shapes::Shape::area",
         "geo_lib::shapes::inner::Kind",
     ]);
-    assert_eq!(named("tests/cli.rs", "fn run() {}"), ["cli::run"]);
+    assert_eq!(named("tests/cli.rs", "fn run() {}"), ["tests::cli::run"]);
+    assert_eq!(named("tests/common/mod.rs", "fn run() {}"), ["tests::common::run"]);
 }
 
 #[test]

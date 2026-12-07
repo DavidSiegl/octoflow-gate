@@ -592,9 +592,12 @@ the one holding `src`, and the modules below it, Python's by its file's dotted p
 definition when its parts are the last parts of the definition's name, so `report.markdown` names `pkg.report.markdown`.
 A name is a finding to weigh, `doc-names`, at its line, when it names a definition one of the change's files held at the
 base and no source file of the working tree defines by that name, wherever the doc is and whether the change touched it
-or not. When the change's files define, under a name the base held in none of them, a definition of the same code but
-its name, the finding names that, as a rename: `` `Calc::add` names code the change renamed to `Calc::plus` ``. A name
-the gate cannot resolve, as one of another crate's, names nothing and is no finding.
+or not. When the change's files define, under a name the base held in none of them, exactly one definition of the same
+code but its name, and the change removed no other definition of that code, the finding names it as what may be the new
+name: `` `Calc::add` names code the change removed; `Calc::plus`, which it added with the same code, may be its new
+name ``. Two small definitions, as two empty classes, can share their code, so that is no proof of a rename. A name the
+gate cannot resolve, as one of another crate's, names nothing and is no finding; nor does a name a file binds other than
+by defining it, as a re-export (`pub use`, `from .render import markdown`) does, keep a name alive.
 
 **Never ran** reads every case of the JUnit reports the gate read, those of gate.toml's `[[test]]` commands or of
 `--tests`, and judges the tests the change adds or edits by them, picked as flaky-tests and passes-at-base pick them
@@ -1318,11 +1321,14 @@ the lines that hold code, as Rust's are, a docstring's left out with the comment
 `b` prefix, that opens a module's, a class's or a function's body.
 
 **What doc-names reads of each file**, across the whole working tree as well as the change's files, in a pass of its
-own that leaves out no file that does not parse but reads what tree-sitter placed in it: the functions, methods and
-types it defines, with a digest of each but its name, and its doc comments or docstrings. In Rust a definition is a
-`fn`, with a body or not, that no other `fn` holds, and a `struct`, `enum`, `union`, type alias or `trait`, inside
-inline modules, `impl`s (by the impl's type, `Foo` for `impl<T> Display for Foo<T>`) and traits; in Python a `def` or
-`class` that no `def` holds; in Go a top-level function, method (by its receiver's type) or type.
+own: the functions, methods and types it defines, with a digest of each but its name, and its doc comments or
+docstrings. In Rust a definition is a `fn`, with a body or not, that no other `fn` holds, and a `struct`, `enum`,
+`union`, type alias or `trait`, inside inline modules, `impl`s (by the impl's type, `Foo` for `impl<T> Display for
+Foo<T>`) and traits; in Python a `def` or `class` that no `def` holds; in Go a top-level function, method (by its
+receiver's type) or type. A Rust or Go file that does not parse gives what tree-sitter placed in it; a Python file that
+does not parse or cannot be decoded, and a generated Go file, give nothing, so a name only such a file still defines is
+weighed as removed.
+
 
 ### The gate's settings
 

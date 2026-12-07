@@ -222,8 +222,8 @@ Running the image:
 A `gate.toml` at the project's top level, or the file `--config` names, sets:
 
 - which files are tests, test support and golden files (expected output);
-- which files the complexity, dependency-cycles, duplicated-blocks and doc-references checks leave alone, the rise in
-  complexity the complexity check weighs, and the shortest block duplicated-blocks reports;
+- which files the complexity, dependency-cycles, duplicated-blocks, doc-references and doc-names checks leave alone,
+  the rise in complexity the complexity check weighs, and the shortest block duplicated-blocks reports;
 - further files to note as build configuration;
 - the files each linter reads;
 - the time budgets of the mutation and base-run checks, and how long a test may run before slow-tests reports it;

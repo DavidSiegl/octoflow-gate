@@ -9,13 +9,14 @@
 // docs/agents/README.md says how a pull request then merges; the agent-estate README,
 // "Jenkins", says what the job and the agent need.
 
-// Each stage's timeout in minutes, by stage name, and why it is that size. Every stage has one of its own, so that
+// Each stage's timeout in minutes, by stage name, and why it is that size. Every stage has one of its own (Judged at
+// PR's on its script, whose hang must leave the build to judge itself, not abort it), so that
 // what one spends waiting on the node does not run out another's: one timeout of 120 minutes for the whole build cut
 // off PR-172's first build in the octoflow stage, after its gate had passed in 74 minutes beside other builds and the
 // stage had waited 18 for octoflow's lock. buildMinutes() is the whole build's.
 Map stageMinutes() {
     return [
-        // GitHub API calls and a git fetch, which take seconds; the bound catches a hung connection.
+        // GitHub API calls, and a git fetch, which take seconds; the bound catches a hung connection.
         'Judged at PR': 10,
         'Change': 10,
         // The gate has taken 35 to 50 minutes on the node to itself (main's #63) and up to 109 beside other builds
@@ -26,21 +27,22 @@ Map stageMinutes() {
         'Package': 45,
         // Has taken 2 to 41 minutes. Its bound covers the wait for octoflow's lock as well (the stage's comment): two
         // runs that each wait behind one of octoflow's cargo steps, which have held the lock for up to 78 minutes (the
-        // desktop build of octoflow's PR-855, fourth build), and then run their 20 and 30 seconds' grace
-        // (ci/octoflow-check.sh), with 40 minutes left for the clone, octoflow's tool install and a margin. A run
-        // queued behind more than one holder can outlast it, and then the stage's timeout fails the build.
+        // desktop build of octoflow's PR-855, fourth build), and then run for up to 20 minutes and 30
+        // seconds (ci/octoflow-check.sh), with 40 minutes left for the clone, octoflow's tool install and a margin. A run
+        // queued behind more than one holder can outlast it, and then the stage's timeout aborts the build.
         'octoflow': 240,
         // Has taken up to 18 minutes.
         'Release': 45,
     ]
 }
 
-// The whole build's timeout in minutes: every stage's (stageMinutes()), and 15 for the checkout and the post steps,
-// which no stage's covers. So it ends only a build whose checkout or post hangs, never a stage within its own bound.
+// The whole build's timeout in minutes: every stage's (stageMinutes()) and 15 more, so that it never ends a stage
+// within its own bound. It is the only bound on the checkout and the post steps, which get whatever the stages leave of
+// it: nearly all of its 515 minutes when they end fast.
 int buildMinutes() {
     int minutes = 15
-    for (int stage in stageMinutes().values()) {
-        minutes += stage
+    for (int bound in stageMinutes().values()) {
+        minutes += bound
     }
     return minutes
 }
@@ -71,11 +73,11 @@ pipeline {
         // still runs: Release publishes its tarball.
         stage('Judged at PR') {
             when { branch 'main' }
-            options { timeout(time: stageMinutes()['Judged at PR'], unit: 'MINUTES') }
             steps {
                 withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
                     script {
-                        if (sh(returnStatus: true, script: 'ci/judged-at-pr.sh') == 0) {
+                        def limit = stageMinutes()['Judged at PR']
+                        if (sh(returnStatus: true, script: "timeout --kill-after=30s ${limit}m ci/judged-at-pr.sh") == 0) {
                             env.JUDGED_AT_PR = 'true'
                         }
                     }

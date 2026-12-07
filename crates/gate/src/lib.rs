@@ -26,6 +26,7 @@ mod golangci;
 mod gotest;
 mod judge;
 mod junit;
+mod licenses;
 mod linters;
 mod lock_files;
 mod lock_edits;

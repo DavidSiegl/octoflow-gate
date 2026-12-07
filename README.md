@@ -72,6 +72,7 @@ These fail the gate:
 | `vague-names` | names the change binds that fit anything, such as `data` or `raw_info` | no |
 | `untested-edit` | code edits with no test added or edited | no |
 | `advisories` | known vulnerabilities, from OSV's database, in the package versions the change's lock files bring in; off unless `gate.toml` turns it on | no |
+| `licenses` | package versions the change's lock files bring in under a license `gate.toml`'s allow list does not take, from deps.dev; off unless `gate.toml` turns it on | no |
 
 Go gets every check but `dependency-cycles`, since Go's compiler refuses import cycles itself. Rust gets every check
 but `flaky-tests`. `slow-tests` and `never-ran` need JUnit reports.
@@ -165,7 +166,7 @@ project's environment first on `PATH`.
 | go 1.23 or later | a change to a Go module's code, `go.mod` or `go.sum`, for `go mod tidy -diff` |
 | pytest, pytest-randomly, mutmut | a change to Python, in the project's Python: `gate.toml`'s `python`, `--python`, or `python3` |
 | uv | a change to a uv project's `pyproject.toml` or `uv.lock` |
-| osv-scanner | a project whose `gate.toml` turns [advisories](docs/quality-gate.md#advisories) on |
+| osv-scanner | a project whose `gate.toml` turns [advisories](docs/quality-gate.md#advisories) or [licenses](docs/quality-gate.md#licenses) on |
 
 A missing linter is a failed condition naming it. For clippy, a failing `cargo clippy --version` counts as missing,
 as it does where rustup's `clippy` component is not installed. A check that cannot run says so in a finding of its
@@ -228,7 +229,8 @@ A `gate.toml` at the project's top level, or the file `--config` names, sets:
 - the time budgets of the mutation and base-run checks, and how long a test may run before slow-tests reports it;
 - the project's Python;
 - the commands that run the tests;
-- whether advisories are checked, and where their database comes from.
+- whether advisories are checked, and where their database comes from;
+- which licenses the packages a change brings in may have.
 
 Every key has a default, so a project without a `gate.toml` is judged as the gate always judged. For example, golden
 files default to those under a `golden` directory inside `tests`, and Go's `.golden` files under `testdata`. [The

@@ -195,6 +195,7 @@ committed by accident. Deleting such files is no fault.
 | `vague-names` | no | names the change binds that fit anything, such as `data` or `raw_info` |
 | `untested-edit` | no | a change that edits code and adds or edits no test |
 | `advisories` | no, and off unless the settings turn it on | known vulnerabilities the change brings in with the packages of its lock files ([advisories](#advisories)) |
+| `licenses` | no, and off unless the settings turn it on | packages the change adds to its lock files, or moves to another version, under a license the settings do not allow ([licenses](#licenses)) |
 
 **Test integrity** compares each test file the change touches, outside `mutants/` as above, with its base, so a
 change cannot weaken its tests unseen. Each of these is a finding:
@@ -1149,6 +1150,23 @@ or not, so a change that starts calling its code, with no version moved, brings 
 beside a lock file, which would ignore an advisory, is not read (`--config /dev/null`): the reviewer weighs the finding
 instead.
 
+### Licenses
+
+When [the settings](#the-gates-settings) give a `licenses.allow` list, the `licenses` check weighs each package the
+change adds to a `Cargo.lock`, `uv.lock` or `go.mod`, or moves to another version, whose license the list does not
+take (`crates/gate/src/licenses.rs`): the packages the quality file lists as added or moved under build configuration,
+at the versions they move into, so a package the change leaves at its version is not weighed, whatever its license.
+[osv-scanner](https://google.github.io/osv-scanner/) from `PATH` looks each package of the working tree's side of
+those files up at [deps.dev](https://deps.dev) (`--licenses`, with its matching of advisories turned off), so the check
+needs the network on every run, and is off by default. The list holds SPDX license ids, such as `MIT` and
+`Apache-2.0`; a package whose license is an SPDX expression is taken when the list satisfies it, so `Apache-2.0 OR MIT`
+passes a list of `MIT`. A package whose license deps.dev does not know is weighed too.
+
+Each is a finding to weigh, `licenses`, on the lock file, with no line, naming the package, its version as the
+quality file lists it, and each of its licenses the list does not take, or that deps.dev does not know it. osv-scanner
+missing, failing, as it does without the network or for an id on the list that is not SPDX's, or printing a report the
+gate cannot read is a failed condition; it is not run for a change that moves no package into a version.
+
 ### Rust tests and coverage
 
 The Rust tests run with [cargo-nextest](https://nexte.st/), under
@@ -1327,6 +1345,7 @@ trailing `/**` for all below.
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |
 | `budgets.base-run` | 120 | seconds, as `--base-run-budget`, which replaces it |
 | `budgets.changed-test` | 5 | seconds a test the change adds or edits may run before slow-tests weighs it, a whole number, at least 1 |
+| `licenses.allow` | none, the check off | the SPDX ids of the licenses [the licenses check](#licenses) takes, at least one, as `["MIT", "Apache-2.0"]` |
 | `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |
 | `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level). The gate runs them, as [running the tests](#running-the-tests) says |
 

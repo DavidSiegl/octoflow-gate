@@ -21,7 +21,7 @@ use crate::never_ran::never_ran;
 use crate::tool::JudgedFiles;
 use crate::surviving_mutants::surviving_mutants;
 use crate::parser_checks::{
-    added_sleeps, dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests,
+    added_sleeps, dependency_cycles, duplicated_blocks, import_layers, too_complex, vague_names, weakened_tests,
 };
 use crate::passes_at_base::passes_at_base;
 use crate::process::tool_env;
@@ -185,13 +185,14 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 }
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, test-sleeps, cognitive-complexity,
-/// dependency-cycles, duplicated-blocks, doc-references, never-ran and slow-tests, both judging by `cases`, the cases
-/// of the JUnit reports read, and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the
-/// last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says,
-/// vague-names and untested-edit. Appends to `conditions` a failed condition for each check with findings of severity
-/// "error", in that order, to `issues` those findings, and to `steps` the time of each check that ran; returns the
-/// others, to weigh. Errs as [`dependency_cycles`], [`duplicated_blocks`] and [`doc_references`] do, having appended
-/// nothing to `conditions` and `issues`.
+/// dependency-cycles, import-layers, run only when the settings hold `[layers]` rules, duplicated-blocks,
+/// doc-references, never-ran and slow-tests, both judging by `cases`, the cases of the JUnit reports read, and run
+/// only when they are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the seconds
+/// `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, vague-names and untested-edit. Appends to
+/// `conditions` import-layers' failed conditions on rules that can forbid nothing, then a failed condition for each
+/// check with findings of severity "error", in that order, to `issues` those findings, and to `steps` the time of
+/// each check that ran; returns the others, to weigh. Errs as [`dependency_cycles`], [`import_layers`],
+/// [`duplicated_blocks`] and [`doc_references`] do, having appended nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -214,6 +215,12 @@ fn judge_checks(
     ran("test-sleeps", added_sleeps(sources), None);
     ran("cognitive-complexity", too_complex(sources), None);
     ran("dependency-cycles", dependency_cycles(sources)?, None);
+    let mut dead_rules = vec![];
+    if !sources.change.settings.layers.is_empty() {
+        let findings;
+        (findings, dead_rules) = import_layers(sources)?;
+        ran("import-layers", findings, None);
+    }
     ran("duplicated-blocks", duplicated_blocks(sources)?, None);
     ran("doc-references", doc_references(sources.change)?, None);
     if let Some(changed) = &changed {
@@ -227,6 +234,7 @@ fn judge_checks(
     ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
     ran("vague-names", vague_names(sources), None);
     ran("untested-edit", untested_edit(sources), None);
+    conditions.extend(dead_rules);
     let mut to_weigh = vec![];
     for found in found {
         let (errors, weighed): (Vec<Finding>, Vec<Finding>) = found.into_iter().partition(|f| f.severity == "error");

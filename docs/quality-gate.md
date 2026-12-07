@@ -185,6 +185,7 @@ committed by accident. Deleting such files is no fault.
 | `test-sleeps` | no | calls that wait a fixed time the change adds to test code or to files that go with the tests |
 | `cognitive-complexity` | yes, but for a rise below the limit | functions the change edits or adds that it takes over a cognitive complexity of 15, and functions it edits whose score it raises by `complexity.growth`, 8 by default, without taking them over |
 | `dependency-cycles` | yes | imports the change adds that close a cycle of imports between the project's Python or Rust modules |
+| `import-layers` | yes, and off unless the settings hold `[layers]` rules | imports the change adds between the project's Python or Rust modules that a rule of the settings forbids ([import layers](#import-layers)) |
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
 | `doc-references` | yes | links and backticked paths in the tree's Markdown files that named a file of the tree at the base and lead nowhere now |
 | `never-ran` | yes, but for skipped tests and unreadable manifests | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
@@ -1115,6 +1116,35 @@ as one list, issues first, at most 50 in all, then a count:
   is a symlink on either side, is named with why. A rename from one of those names to another, as from `Cargo.lock` to
   `uv.lock`, is listed as the one deleted and the other added.
 
+### Import layers
+
+**Import layers** finds the import a change adds that a project's own rules forbid, as a domain package's import of
+its web layer: a line no cycle shows, which an agent reaching for the nearest function crosses unseen. The rules are
+the settings' `[layers]` table, each a glob of the files that may not import and the globs of the files they may not
+import:
+
+```toml
+[layers]
+"src/domain/**" = ["src/web/**", "src/cli/**"]
+```
+
+The check runs only where the settings hold a rule, on the import graphs dependency cycles reads (above), Python's
+where the change holds Python and Rust's where it holds Rust, no file exempt (`import_layers` in
+`crates/gate/src/parser_checks.rs`, `crates/checks/src/layers.rs`). An `import-layers` finding, which fails the gate,
+lies on an import from a file the rule's key matches of a file one of its globs matches, where the base's file did not
+import that file and the change added a line of the statement that writes it, at the line dependency cycles would give
+it, and quotes the rule. A forbidden import the base held is not one: the check judges what a change adds, as the rest
+of the gate does.
+
+A rule judges the graph as the front ends read it: Python's imports of the tree's own files, from its top or from
+`src/`, and Rust's within one crate, a path that starts at `crate`, `self` or `super`. Neither reads an import of
+another crate, so layering between crates is their Cargo.toml dependencies' to say, and Go is golangci-lint's
+`depguard`'s. So that a rule never sits there forbidding nothing, the gate fails, whatever the change, with a condition
+naming the rule and the glob, for each glob of a rule, its key's or its list's, that matches no `.py` or `.rs` file it
+judges in the working tree; and with one naming the rule and the pair, for each pair of its key's glob and a glob of
+its list that no import it reads can join, as two globs whose only files are Rust files of two crates, or Python files
+on one side and Rust files on the other.
+
 ### Advisories
 
 When [the settings](#the-gates-settings) name an `advisories.database`, the `advisories` check matches the packages of
@@ -1319,6 +1349,7 @@ trailing `/**` for all below.
 | `complexity.exempt` | `tests/**`, `**/tests/**/*.rs`, `**/tests.rs` | files whose functions cognitive complexity does not score |
 | `complexity.growth` | 8 | the rise in a function's score, from its base, at which cognitive complexity weighs a function the change edits without taking it over the limit, a whole number, at least 1; one over 15 weighs none |
 | `dependency-cycles.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py` | files that take part in no dependency cycle, their imports and the imports of them both left out |
+| `layers` | none, the check off | the import-layers rules: a table of glob to a non-empty list of globs, each forbidding the files the glob matches to import those the list's match ([import layers](#import-layers)). A glob that matches no Python or Rust file, or a pair no import can join, fails the gate |
 | `duplicated-blocks.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/*_test.go`, `**/testdata/**`, `**/fixtures/**` | files duplicated-blocks neither judges nor matches a block against |
 | `duplicated-blocks.min-tokens` | 50 | the fewest tokens a block duplicated-blocks reports may hold, a whole number, at least 1 |
 | `doc-references.exempt` | `**/CHANGELOG.md`, `**/CHANGES.md`, `**/HISTORY.md` | Markdown files doc-references does not read |

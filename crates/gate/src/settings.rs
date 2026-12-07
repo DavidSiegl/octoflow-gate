@@ -50,6 +50,9 @@ pub struct Settings {
     pub complexity_growth: u32,
     /// Files the dependency-cycles check leaves out of every cycle, their imports and the imports of them both.
     pub cycles_exempt: Globs,
+    /// The import-layers check's rules, in gate.toml's order: (glob, globs) for each, which forbids a file the glob
+    /// matches to import a file one of the globs matches. Never an empty list of globs.
+    pub layers: Vec<(String, Vec<String>)>,
     /// Files the duplicated-blocks check neither judges nor matches a block against.
     pub duplicates_exempt: Globs,
     /// The fewest tokens a block the duplicated-blocks check reports may hold; at least 1.
@@ -117,6 +120,7 @@ impl Default for Settings {
                 "**/*_test.py",
                 "**/conftest.py",
             ]),
+            layers: vec![],
             duplicates_exempt: Globs::new(&[
                 "**/tests/**",
                 "**/tests.rs",
@@ -173,6 +177,8 @@ impl Settings {
         if let Some(exempt) = file.dependency_cycles.and_then(|c| c.exempt) {
             settings.cycles_exempt = Globs::new(&exempt);
         }
+        let rules = file.layers.map(|l| l.0).unwrap_or_default();
+        settings.layers = rules.into_iter().map(layers_entry).collect::<Result<_, _>>().map_err(invalid)?;
         let duplicates = file.duplicated_blocks.unwrap_or_default();
         if let Some(exempt) = duplicates.exempt {
             settings.duplicates_exempt = Globs::new(&exempt);
@@ -301,6 +307,15 @@ fn linter_entry(name: String, globs: &[String]) -> Result<(String, Globs), Strin
     Ok((name, Globs::new(globs)))
 }
 
+/// The `[layers]` entry `glob = forbidden`, as [`Settings::layers`] holds it; errs, with why, when `forbidden` is
+/// empty, a rule that forbids nothing.
+fn layers_entry((glob, forbidden): (String, Vec<String>)) -> Result<(String, Vec<String>), String> {
+    if forbidden.is_empty() {
+        return Err(format!("`layers.{glob}` must name the globs of the files it may not import"));
+    }
+    Ok((glob, forbidden))
+}
+
 /// The whole number gate.toml's `key` gives as `given`, `default` when `given` is None as the key is left out. Errs,
 /// with why, when it gives fewer than 1, or more than `T` holds; `unit` follows "a whole number" in the first why, as
 /// " of seconds", or is "".
@@ -334,6 +349,7 @@ struct File {
     complexity: Option<Complexity>,
     #[serde(rename = "dependency-cycles")]
     dependency_cycles: Option<Exempt>,
+    layers: Option<InOrder<Vec<String>>>,
     #[serde(rename = "duplicated-blocks")]
     duplicated_blocks: Option<DuplicatedBlocks>,
     #[serde(rename = "doc-references")]
@@ -515,6 +531,8 @@ mod tests {
             ("[linters]\ngolangci-lint = [\"**/*.go\"]\n", "<path>: `linters.golangci-lint` must take in the go.mod"),
             ("[[test]]\nname = \"t\"\n", "missing field `command`"),
             ("[advisories]\n", "missing field `database`"),
+            ("[layers]\n\"a/**\" = []\n", "<path>: `layers.a/**` must name the globs of the files it may not import"),
+            ("[layers]\n\"a/**\" = \"b/**\"\n", ""),
             ("[advisories]\ndatabase = \"online\"\n", "unknown variant `online`, expected `download` or `local`"),
             ("[[test]]\nname = \"\"\ncommand = [\"x\"]\n", "<path>: `test[0].name` must be a non-empty string"),
             ("[[test]]\nname = \"t\"\ncommand = []\n", "<path>: `test[0].command` must be a non-empty list"),
@@ -565,6 +583,15 @@ mod tests {
         assert_eq!(settings.complexity_growth, 5);
         assert_eq!(read("[complexity]\nexempt = []\n").unwrap().complexity_growth, 8);
         assert_eq!(read("").unwrap().complexity_growth, 8);
+    }
+
+    #[test]
+    fn layers_keeps_the_file_s_order_and_none_by_default() {
+        assert_eq!(read("").unwrap().layers, []);
+        let settings = read("[layers]\n\"z/**\" = [\"a/**\"]\n\"a/**\" = [\"b/**\", \"c/**\"]\n").unwrap();
+        let rule =
+            |glob: &str, forbidden: &[&str]| (glob.to_string(), forbidden.iter().map(|g| g.to_string()).collect());
+        assert_eq!(settings.layers, [rule("z/**", &["a/**"]), rule("a/**", &["b/**", "c/**"])]);
     }
 
     #[test]

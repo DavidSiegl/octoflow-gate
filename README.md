@@ -62,6 +62,7 @@ These fail the gate:
 | `test-sleeps` | calls that wait a fixed time, such as `time.sleep(0.5)`, the change adds to tests or test support | no |
 | `cognitive-complexity` | functions the change takes over a cognitive complexity of 15; also functions it edits whose score it raises by 8 or more below that | yes, but those after "also" only to weigh |
 | `dependency-cycles` | imports the change adds that close a cycle between the project's Python or Rust modules | yes |
+| `import-layers` | imports the change adds between the project's Python or Rust modules that `gate.toml`'s `[layers]` rules forbid; off without rules | yes |
 | `doc-references` | links and backticked paths in the tree's Markdown that named a file the change renamed or deleted | yes |
 | `never-ran` | tests the change adds or edits that no JUnit report lists; also ones that ran skipped, and projects whose tests the gate could not judge because it could not read their manifest | yes, but those after "also" only to weigh |
 | `duplicated-blocks` | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside | no |
@@ -73,8 +74,9 @@ These fail the gate:
 | `untested-edit` | code edits with no test added or edited | no |
 | `advisories` | known vulnerabilities, from OSV's database, in the package versions the change's lock files bring in; off unless `gate.toml` turns it on | no |
 
-Go gets every check but `dependency-cycles`, since Go's compiler refuses import cycles itself. Rust gets every check
-but `flaky-tests`. `slow-tests` and `never-ran` need JUnit reports.
+Go gets every check but `dependency-cycles`, since Go's compiler refuses import cycles itself, and `import-layers`,
+which golangci-lint's `depguard` covers. Rust gets every check but `flaky-tests`. `slow-tests` and `never-ran` need
+JUnit reports.
 
 The quality file also lists, without judging them, the suppressions the change adds, the build configuration it edits,
 and the packages it adds, removes or moves to another version in its lock files.
@@ -223,6 +225,7 @@ A `gate.toml` at the project's top level, or the file `--config` names, sets:
 - which files are tests, test support and golden files (expected output);
 - which files the complexity, dependency-cycles, duplicated-blocks and doc-references checks leave alone, the rise in
   complexity the complexity check weighs, and the shortest block duplicated-blocks reports;
+- which of the project's modules may not import which (`[layers]`);
 - further files to note as build configuration;
 - the files each linter reads;
 - the time budgets of the mutation and base-run checks, and how long a test may run before slow-tests reports it;

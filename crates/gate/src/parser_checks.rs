@@ -1,15 +1,16 @@
 //! The parser checks (crates/checks) on a change: its source files as their languages' front ends read them, each side
 //! of each file ([`Sources`]), and the checks run over them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
-use checks::{complexity, cycles, duplicates, integrity, names, sleeps, Finding};
+use checks::{complexity, cycles, duplicates, integrity, layers, names, sleeps, Finding};
 use model::{CodeToken, Import, ImportGraph};
 
 use crate::change::Change;
-use crate::sources::{GoChange, Language, Sources, GO, PYTHON, RUST};
+use crate::glob::Globs;
+use crate::sources::{GoChange, Language, Sources, TreeFiles, GO, PYTHON, RUST};
 use crate::Unjudged;
 
 /// The test-integrity check's findings on `sources`: the golden files the change edits ([`changed_golden_files`]),
@@ -107,8 +108,21 @@ pub fn dependency_cycles(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
 /// `imports` reads, as [`dependency_cycles`] says.
 fn new_cycles_in(sources: &Sources, suffix: &[u8], imports: ReadImports) -> Result<Vec<Finding>, Unjudged> {
     let change = sources.change;
-    let (base, now) = sources.trees(suffix)?;
-    let renamed: HashMap<&OsStr, &OsString> = change
+    let (base, now) = import_graphs(sources, sources.trees(suffix)?, imports);
+    let exempt = |path: &OsStr| change.settings.cycles_exempt.matches(path);
+    Ok(cycles::new_cycles(&base, &now, &change.changed, &exempt))
+}
+
+/// The import graphs `imports` reads of `trees`, the files of one language as [`Sources::trees`] gives them at the
+/// base and in the working tree: (base's, working tree's), the base's files and the files they import under the
+/// names the change gives them, as the checks over both graphs compare them.
+fn import_graphs(
+    sources: &Sources,
+    (base, now): (TreeFiles, TreeFiles),
+    imports: ReadImports,
+) -> (ImportGraph, ImportGraph) {
+    let renamed: HashMap<&OsStr, &OsString> = sources
+        .change
         .files
         .iter()
         .filter_map(|f| Some((f.before.as_deref()?, f.after.as_ref()?)))
@@ -122,8 +136,139 @@ fn new_cycles_in(sources: &Sources, suffix: &[u8], imports: ReadImports) -> Resu
             (named_now(path), found)
         })
         .collect();
-    let exempt = |path: &OsStr| change.settings.cycles_exempt.matches(path);
-    Ok(cycles::new_cycles(&base_graph, &imports(&now), &change.changed, &exempt))
+    (base_graph, imports(&now))
+}
+
+/// The import-layers check on `sources`: (findings, failed conditions) by gate.toml's `[layers]` rules
+/// (Settings::layers), both empty, and nothing read, when it has none.
+///
+/// The findings, each failing the gate, by path and line, are on the imports the change adds that a rule forbids
+/// (checks::layers::forbidden_imports): on Python where the change holds Python, and on Rust where it holds Rust, over
+/// the graphs [`dependency_cycles`] reads, no file exempt.
+///
+/// The failed conditions, in the rules' order, name each rule that can forbid nothing, whatever the change: one for
+/// each of its globs, its key's and then its list's, that matches no judged `.py` or `.rs` file of the working tree
+/// (Sources::trees); then one for each pair of its key's glob and a glob of its list, each matching such a file, that
+/// no import the gate reads can join: neither glob matches a Python file of each, and no crate holds a Rust file of
+/// each, the gate reading no import between two crates (lang_rust::imports).
+///
+/// Errs when one of the working tree's files cannot be read.
+pub fn import_layers(sources: &Sources) -> Result<(Vec<Finding>, Vec<String>), Unjudged> {
+    let rules: Vec<Rule> = sources.change.settings.layers.iter().map(Rule::of).collect();
+    if rules.is_empty() {
+        return Ok((vec![], vec![]));
+    }
+    let python = sources.trees(b".py")?;
+    let rust = sources.trees(b".rs")?;
+    let files = ImportableFiles::of(&python.1, &rust.1);
+    let conditions = rules.iter().flat_map(|rule| rule.conditions(&files)).collect();
+    let broken = |from: &OsStr, to: &OsStr| rules.iter().find_map(|rule| rule.broken_by(from, to));
+    let added = &sources.change.changed;
+    let mut out = vec![];
+    for (held, trees, imports) in [
+        (!sources.python.files.is_empty(), python, lang_python::imports as ReadImports),
+        (!sources.rust.files.is_empty(), rust, lang_rust::imports),
+    ] {
+        if held {
+            let (base, now) = import_graphs(sources, trees, imports);
+            out.extend(layers::forbidden_imports(&base, &now, added, &broken));
+        }
+    }
+    Ok((by_path_and_line(out), conditions))
+}
+
+/// One rule of gate.toml's `[layers]`, its globs read.
+struct Rule<'s> {
+    /// The rule as gate.toml writes it, `"a/**" = ["b/**"]`, for findings and conditions to quote.
+    written: String,
+    /// The key: the files that may not import those of `forbidden`.
+    importers: (&'s str, Globs),
+    /// The list, a glob each.
+    forbidden: Vec<(&'s str, Globs)>,
+}
+
+/// The judged Python and Rust files of the working tree, the files an import the gate reads can join, by which
+/// [`Rule::conditions`] tells a rule that can forbid nothing.
+struct ImportableFiles<'t> {
+    python: Vec<&'t OsStr>,
+    /// Each Rust file, with the crate roots it is a module of (lang_rust::modules): two files with a root in common can
+    /// import each other.
+    rust: Vec<(&'t OsStr, HashSet<OsString>)>,
+}
+
+impl<'t> ImportableFiles<'t> {
+    /// The files of `python` and `rust`, the working tree's sides of [`Sources::trees`] for `.py` and `.rs`.
+    fn of(python: &'t TreeFiles, rust: &'t TreeFiles) -> ImportableFiles<'t> {
+        let mut crates = lang_rust::modules(rust);
+        let mut roots = |path: &OsString| crates.remove(path).into_iter().flatten().map(|(root, _)| root).collect();
+        ImportableFiles {
+            python: python.iter().map(|(path, _)| path.as_os_str()).collect(),
+            rust: rust.iter().map(|(path, _)| (path.as_os_str(), roots(path))).collect(),
+        }
+    }
+}
+
+impl<'s> Rule<'s> {
+    /// The rule `key = list` of [`Settings::layers`](crate::settings::Settings::layers).
+    fn of((key, list): &'s (String, Vec<String>)) -> Rule<'s> {
+        let quoted: Vec<String> = list.iter().map(|g| toml_string(g)).collect();
+        Rule {
+            written: format!("{} = [{}]", toml_string(key), quoted.join(", ")),
+            importers: (key, Globs::new(&[key])),
+            forbidden: list.iter().map(|g| (g.as_str(), Globs::new(&[g]))).collect(),
+        }
+    }
+
+    /// What an import in the file `from` of the file `to` breaks, as checks::layers::forbidden_imports takes it: this
+    /// rule, quoted, where it forbids the import; else None.
+    fn broken_by(&self, from: &OsStr, to: &OsStr) -> Option<String> {
+        let forbids = self.importers.1.matches(from) && self.forbidden.iter().any(|(_, g)| g.matches(to));
+        forbids.then(|| format!("the `[layers]` rule `{}`", self.written))
+    }
+
+    /// The failed conditions on the rule, by `files`, as [`import_layers`] says.
+    fn conditions(&self, files: &ImportableFiles) -> Vec<String> {
+        let matched = |globs: &Globs| {
+            let python: Vec<&OsStr> = files.python.iter().copied().filter(|p| globs.matches(p)).collect();
+            let rust: Vec<&HashSet<OsString>> =
+                files.rust.iter().filter(|(p, _)| globs.matches(p)).map(|(_, roots)| roots).collect();
+            (python, rust)
+        };
+        let mut out = vec![];
+        let globs = std::iter::once(&self.importers).chain(&self.forbidden);
+        for (glob, (python, rust)) in globs.map(|(glob, globs)| (glob, matched(globs))) {
+            if python.is_empty() && rust.is_empty() {
+                out.push(format!(
+                    "The `[layers]` rule `{}` names `{glob}`, which matches no Python or Rust file the gate judges, \
+                     so the rule forbids nothing there. Correct the glob, or remove it.",
+                    self.written
+                ));
+            }
+        }
+        let (from_python, from_rust) = matched(&self.importers.1);
+        for (glob, globs) in &self.forbidden {
+            let (to_python, to_rust) = matched(globs);
+            let some_file = |python: &Vec<&OsStr>, rust: &Vec<_>| !(python.is_empty() && rust.is_empty());
+            let python_pair = !(from_python.is_empty() || to_python.is_empty());
+            let one_crate = from_rust.iter().any(|a| to_rust.iter().any(|b| !a.is_disjoint(b)));
+            if !some_file(&from_python, &from_rust) || !some_file(&to_python, &to_rust) || python_pair || one_crate {
+                continue;
+            }
+            out.push(format!(
+                "The `[layers]` rule `{}` forbids imports of `{glob}` from `{}`, which no import the gate reads can \
+                 join: no Python file matches each, and no crate holds a Rust file of each. The gate reads no import \
+                 between two crates, which their Cargo.toml dependencies allow or forbid. Remove the pair from the \
+                 rule.",
+                self.written, self.importers.0
+            ));
+        }
+        out
+    }
+}
+
+/// `text` as a TOML basic string, in double quotes.
+fn toml_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// A front end's reading of a tree's files into the imports between them, as lang_python::imports.

@@ -9,8 +9,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use gate::{
-    added_sleeps, dependency_cycles, duplicated_blocks, judge_change, too_complex, vague_names, weakened_tests, Change,
-    Given, Settings, Sources,
+    added_sleeps, dependency_cycles, duplicated_blocks, import_layers, judge_change, too_complex, vague_names,
+    weakened_tests, Change, Given, Settings, Sources,
 };
 
 use common::Repo;
@@ -1169,4 +1169,112 @@ fn test_sleeps_reads_the_files_test_support_names_as_test_code_whole_and_the_res
     let sleeps: Vec<Found> = found(&repo).into_iter().filter(|f| f.2 == "test-sleeps").collect();
     let at = |path: &str, line| (Some(path.to_string()), Some(line), "test-sleeps".to_string(), "warning".to_string());
     assert_eq!(sleeps, [at("conftest.py", 4), at("crate/src/lib.rs", 12), at("tests/helpers.py", 4)]);
+}
+
+/// The import-layers check on the change from HEAD to the working tree, every file in it tracked, by `[layers]`
+/// `rules`, (glob, globs) each: (path, line, rule and severity of each finding, the failed conditions).
+fn layers_found(repo: &Repo, rules: &[(&str, &[&str])]) -> (Vec<Found>, Vec<String>) {
+    repo.git(&["add", "-A"]);
+    let layers = rules.iter().map(|(glob, list)| (glob.to_string(), list.iter().map(|g| g.to_string()).collect()));
+    let settings = Settings { layers: layers.collect(), ..Settings::default() };
+    let change = Change::from_tree(&repo.repo, "HEAD", settings, None).unwrap();
+    let (findings, conditions) = import_layers(&Sources::read(&change).unwrap()).unwrap();
+    let place = |f: gate::Finding| (f.path.map(|p| p.to_string_lossy().into_owned()), f.line, f.rule, f.severity);
+    (findings.into_iter().map(place).collect(), conditions)
+}
+
+/// A finding of import-layers at `path`'s line `line`.
+fn layer_broken(path: &str, line: u32) -> Found {
+    (Some(path.into()), Some(line), "import-layers".into(), "error".into())
+}
+
+const A_TO_B: &[(&str, &[&str])] = &[("a/**", &["b/**"])];
+
+/// A1, A3, A5.
+#[test]
+fn an_added_python_import_a_layers_rule_forbids_fails_the_gate_naming_the_rule() {
+    let repo = Repo::with(&[
+        ("a/__init__.py", b""),
+        ("a/x.py", b"LIMIT = 1\n"),
+        ("b/__init__.py", b""),
+        ("b/y.py", b"NAMES = []\n"),
+        ("c/__init__.py", b""),
+        ("c/z.py", b"SIZES = []\n"),
+        ("gate.toml", b"[layers]\n\"a/**\" = [\"b/**\"]\n\n[linters]\nruff = []\nmypy = []\nruff-format = []\n"),
+    ]);
+    repo.put("a/x.py", b"import c.z\nimport b.y\n\nLIMIT = 1\n");
+    assert_eq!(layers_found(&repo, A_TO_B), (vec![layer_broken("a/x.py", 2)], vec![]));
+    let report = judge_change(&repo.repo, "HEAD", &Given::default()).unwrap();
+    assert_eq!(report.conditions, ["1 findings of the `import-layers` check; each is listed below."]);
+    let message = &report.issues[0].message;
+    let expected = "this import of `b/y.py` breaks the `[layers]` rule `\"a/**\" = [\"b/**\"]`: the project's layers";
+    assert!(message.starts_with(expected), "{message}");
+    // A3: the forbidden import kept from the base, beside an added line, is none.
+    repo.git(&["commit", "--quiet", "-am", "forbidden"]);
+    repo.put("a/x.py", b"import c.z\nimport b.y\n\nLIMIT = 2\n");
+    assert_eq!(layers_found(&repo, A_TO_B), (vec![], vec![]));
+    // A5: Go's imports are depguard's.
+    repo.put("go.mod", b"module example.com/m\n\ngo 1.22\n");
+    repo.put("b/b.go", b"package b\n\nconst N = 1\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "go"]);
+    repo.put("a/a.go", b"package a\n\nimport \"example.com/m/b\"\n\nconst M = b.N\n");
+    assert_eq!(layers_found(&repo, A_TO_B), (vec![], vec![]));
+}
+
+/// A2, A3.
+#[test]
+fn an_added_rust_use_a_layers_rule_forbids_is_found_and_one_it_allows_is_not() {
+    let repo = package(&[]);
+    edit(&repo, "crate/src/lib.rs", "pub fn add", "mod a;\nmod b;\nmod c;\n\npub fn add");
+    for module in ["a", "b", "c"] {
+        let source = format!("pub struct {}Thing;\n", module.to_uppercase());
+        repo.put(format!("crate/src/{module}/mod.rs"), source.as_bytes());
+    }
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "three modules"]);
+    let rules: &[(&str, &[&str])] = &[("crate/src/a/**", &["crate/src/b/**"])];
+    repo.put("crate/src/a/mod.rs", b"use crate::c::CThing;\n\npub struct AThing;\n");
+    assert_eq!(layers_found(&repo, rules), (vec![], vec![]));
+    repo.put("crate/src/a/mod.rs", b"use crate::c::CThing;\nuse crate::b::BThing;\n\npub struct AThing;\n");
+    assert_eq!(layers_found(&repo, rules), (vec![layer_broken("crate/src/a/mod.rs", 2)], vec![]));
+}
+
+/// A4.
+#[test]
+fn a_layers_glob_that_matches_no_judged_python_or_rust_file_is_a_failed_condition_naming_rule_and_glob() {
+    let repo = Repo::with(&[("a/x.py", b"LIMIT = 1\n"), ("b/y.py", b"NAMES = []\n"), ("c/notes.md", b"# c\n")]);
+    let (found, conditions) = layers_found(&repo, &[("a/**", &["b/**", "c/**"]), ("d/**", &["a/**"])]);
+    assert_eq!(found, []);
+    assert_eq!(conditions.len(), 2, "{conditions:?}");
+    let opening =
+        |rule: &str, glob: &str| format!("The `[layers]` rule `{rule}` names `{glob}`, which matches no Python");
+    assert!(conditions[0].starts_with(&opening("\"a/**\" = [\"b/**\", \"c/**\"]", "c/**")), "{}", conditions[0]);
+    assert!(conditions[1].starts_with(&opening("\"d/**\" = [\"a/**\"]", "d/**")), "{}", conditions[1]);
+}
+
+/// A7.
+#[test]
+fn a_layers_pair_no_import_can_join_is_a_failed_condition_naming_the_rule() {
+    let crate_of = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    let (a, b) = (crate_of("a"), crate_of("b"));
+    let repo = Repo::with(&[
+        ("a/Cargo.toml", a.as_bytes()),
+        ("a/src/lib.rs", b"pub fn f() {}\n"),
+        ("b/Cargo.toml", b.as_bytes()),
+        ("b/src/lib.rs", b"pub fn g() {}\n"),
+        ("p/x.py", b"LIMIT = 1\n"),
+    ]);
+    let (found, conditions) = layers_found(&repo, &[("a/**", &["b/**", "p/**"]), ("p/**", &["a/**"])]);
+    assert_eq!(found, []);
+    let opening = |rule: &str, from: &str, to: &str| {
+        format!("The `[layers]` rule `{rule}` forbids imports of `{to}` from `{from}`, which no import the gate reads")
+    };
+    let a_rule = "\"a/**\" = [\"b/**\", \"p/**\"]";
+    let p_rule = "\"p/**\" = [\"a/**\"]";
+    let expected = [opening(a_rule, "a/**", "b/**"), opening(a_rule, "a/**", "p/**"), opening(p_rule, "p/**", "a/**")];
+    assert_eq!(conditions.len(), 3, "{conditions:?}");
+    for (condition, opening) in conditions.iter().zip(expected) {
+        assert!(condition.starts_with(&opening), "{condition}");
+    }
 }

@@ -186,16 +186,16 @@ change](docs/quality-gate.md#whose-rules-judge-a-change)).
 From 0.22.0, each release also publishes `ghcr.io/davidsiegl/octoflow-gate:v<version>`, a Linux x86_64 image of
 Debian 13. It holds the release's `gate` and the tools it runs: git, gitleaks, ruff, pymarkdown, shellcheck,
 actionlint, golangci-lint, gotestsum, gremlins, cargo-nextest, cargo-llvm-cov, cargo-mutants, cargo-machete and
-osv-scanner; a Rust through rustup with clippy, rustfmt and llvm-tools; a Go; and uv with Python 3.14 as `python3`. The labels
-`io.github.davidsiegl.octoflow-gate.rust` and `.go` name the Rust and Go versions, and
+osv-scanner; a Rust through rustup with clippy, rustfmt and llvm-tools; a Go; and uv with Python 3.14 as `python3`.
+The labels `io.github.davidsiegl.octoflow-gate.rust` and `.go` name the Rust and Go versions, and
 [ci/image/Containerfile](ci/image/Containerfile) pins the rest. The release notes name the image by digest. Pin that
 digest, as a project pins the tarball by its sha256.
 
 The image does not hold every project's toolchain. mypy, pytest, pytest-randomly and mutmut import the project's code,
 and deptry reads what the project's Python has installed, so they must come from the project's own environment: run the
-gate under `uv run`. A project whose
-`rust-toolchain.toml` names another Rust gets it from rustup on its first run as root, and a `go.mod` that asks for a
-newer Go downloads it on the first run. Anything else the tests need, the project adds.
+gate under `uv run`. A project whose `rust-toolchain.toml` names another Rust gets it from rustup on its first run as
+root, and a `go.mod` that asks for a newer Go downloads it on the first run. Anything else the tests need, the project
+adds.
 
 Mount the project's checkout and use the image's toolchain:
 

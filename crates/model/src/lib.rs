@@ -49,9 +49,9 @@ pub struct Unreadable {
 /// A run of lines, both ends included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lines {
-    /// The first line of the run, from 1.
+    /// The first line of the run.
     pub first: u32,
-    /// The last line of the run, from 1.
+    /// The last line of the run.
     pub last: u32,
 }
 
@@ -146,7 +146,7 @@ pub struct Test {
 /// holding expected values, as lang-go does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assertion {
-    /// The line it starts on, from 1.
+    /// The line it starts on.
     pub line: u32,
     /// The assertion as written, every line of it; a finding quotes its [`first_line`].
     pub text: String,
@@ -191,7 +191,7 @@ pub struct Weakening {
     /// The lines its code spans, as [`Weakening::code`] takes it; a finding on it points at the first of them the
     /// change added.
     pub lines: Lines,
-    /// What it does to the test, which names the test-integrity finding's rule.
+    /// Its kind, as [`WeakeningKind`] describes it.
     pub kind: WeakeningKind,
     /// The code that weakens, whole, in a form that only that code has: the attribute or decorator with its
     /// arguments, the call, the clause or the comment. Two writings of the same code that differ only in whitespace
@@ -246,7 +246,7 @@ pub struct Sleep {
 pub struct Binding {
     /// The name bound, as written.
     pub name: String,
-    /// The line the name is written on where it is bound, from 1.
+    /// The line the name is written on where it is bound.
     pub line: u32,
     /// The column, from 0, in bytes, which orders two bindings of one line.
     pub column: u32,

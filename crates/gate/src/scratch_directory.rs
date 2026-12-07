@@ -53,7 +53,7 @@ impl ScratchDirectory {
                 Err(e) => {
                     #[expect(
                         clippy::let_underscore_must_use,
-                        reason = "an empty directory of the gate's own: nothing to lose when it cannot be removed either"
+                        reason = "an empty directory of the gate's own: nothing lost if it stays"
                     )]
                     let _ = std::fs::remove_dir(&path);
                     return Err(e);

@@ -80,11 +80,9 @@ pub struct QualityReport {
     pub suppressions: Vec<(OsString, u32, String)>,
     /// The build configuration files the change edits, as config_edits::edited_config gives them.
     pub edited_config: Vec<OsString>,
-    /// Where the gate took its rules from, as settings::JudgedBy gives it; None when from the tree's own
-    /// pyproject.toml.
+    /// Where the gate took its rules from, as settings::JudgedBy's `rules_from` gives it.
     pub rules_from: Option<String>,
-    /// Where the gate took its settings from, as settings::JudgedBy gives it; None when from the tree's own
-    /// gate.toml.
+    /// Where the gate took its settings from, as settings::JudgedBy's `settings_from` gives it.
     pub settings_from: Option<String>,
     /// The (path, note) of each file gate.toml adds to the build configuration.
     pub config_notes: Vec<(String, String)>,
@@ -97,7 +95,7 @@ pub struct QualityReport {
 }
 
 impl QualityReport {
-    /// ERROR when a condition failed, else OK.
+    /// The gate's word on the change, by the rule [`QualityReport`]'s doc gives.
     pub fn verdict(&self) -> Verdict {
         if self.conditions.is_empty() {
             Verdict::Ok

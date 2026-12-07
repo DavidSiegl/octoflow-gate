@@ -8,6 +8,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **declared-dependencies does not judge a crate's `[target.*.dependencies]`.** A dependency a change adds under
+  `[target.'cfg(...)'.dependencies]` that no code uses draws no `unused` finding: cargo-machete 0.10.1, the check's
+  source for Rust (gate-additions/25, Decisions, Source), does not report target-table dependencies, so
+  `cargo_dependencies` (`crates/gate/src/declared_dependencies.rs`) reads `[dependencies]` alone (cross-review 74, F3,
+  ruled not required). Closes with a source other than cargo-machete for them, or a cargo-machete release that judges
+  them.
 - **The release image's smoke check cannot fail on the declared-dependencies check.** `ci/image/smoke.sh`'s fixture
   adds no dependency to its crate, so cargo-machete never runs there (only `command -v` checks it), and its Python
   has no deptry, so the Python side is a `not-run` warning, which still passes (cross-review 74, F8). A cargo-machete

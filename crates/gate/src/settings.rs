@@ -53,6 +53,10 @@ pub struct Settings {
     /// The import-layers check's rules, in gate.toml's order: (glob, globs) for each, which forbids a file the glob
     /// matches to import a file one of the globs matches. Never an empty list of globs.
     pub layers: Vec<(String, Vec<String>)>,
+    /// The generated-edit check's generators, gate.toml's `[generated]`: (generated, generators) for each entry, the
+    /// files a tool generates and the files it generates them from, the tool's own included. Never an empty
+    /// generators.
+    pub generators: Vec<(Globs, Globs)>,
     /// Files the duplicated-blocks check neither judges nor matches a block against.
     pub duplicates_exempt: Globs,
     /// The fewest tokens a block the duplicated-blocks check reports may hold; at least 1.
@@ -121,6 +125,7 @@ impl Default for Settings {
                 "**/conftest.py",
             ]),
             layers: vec![],
+            generators: vec![],
             duplicates_exempt: Globs::new(&[
                 "**/tests/**",
                 "**/tests.rs",
@@ -179,6 +184,9 @@ impl Settings {
         }
         let rules = file.layers.map(|l| l.0).unwrap_or_default();
         settings.layers = rules.into_iter().map(layers_entry).collect::<Result<_, _>>().map_err(invalid)?;
+        for (glob, generators) in file.generated.map(|g| g.0).unwrap_or_default() {
+            settings.generators.push(generated_entry(glob, &generators).map_err(invalid)?);
+        }
         let duplicates = file.duplicated_blocks.unwrap_or_default();
         if let Some(exempt) = duplicates.exempt {
             settings.duplicates_exempt = Globs::new(&exempt);
@@ -316,6 +324,15 @@ fn layers_entry((glob, forbidden): (String, Vec<String>)) -> Result<(String, Vec
     Ok((glob, forbidden))
 }
 
+/// The `[generated]` entry `glob = generators`, as [`Settings::generators`] holds it; errs, with why, when
+/// `generators` is empty, which would name no generator.
+fn generated_entry(glob: String, generators: &[String]) -> Result<(Globs, Globs), String> {
+    if generators.is_empty() {
+        return Err(format!("`generated.{glob}` must name the globs of the files that generate it"));
+    }
+    Ok((Globs::new(&[glob]), Globs::new(generators)))
+}
+
 /// The whole number gate.toml's `key` gives as `given`, `default` when `given` is None as the key is left out. Errs,
 /// with why, when it gives fewer than 1, or more than `T` holds; `unit` follows "a whole number" in the first why, as
 /// " of seconds", or is "".
@@ -350,6 +367,7 @@ struct File {
     #[serde(rename = "dependency-cycles")]
     dependency_cycles: Option<Exempt>,
     layers: Option<InOrder<Vec<String>>>,
+    generated: Option<InOrder<Vec<String>>>,
     #[serde(rename = "duplicated-blocks")]
     duplicated_blocks: Option<DuplicatedBlocks>,
     #[serde(rename = "doc-references")]
@@ -533,6 +551,8 @@ mod tests {
             ("[advisories]\n", "missing field `database`"),
             ("[layers]\n\"a/**\" = []\n", "<path>: `layers.a/**` must name the globs of the files it may not import"),
             ("[layers]\n\"a/**\" = \"b/**\"\n", ""),
+            ("[generated]\n\"a.go\" = []\n", "<path>: `generated.a.go` must name the globs"),
+            ("[generated]\n\"a.go\" = \"gen.py\"\n", ""),
             ("[advisories]\ndatabase = \"online\"\n", "unknown variant `online`, expected `download` or `local`"),
             ("[[test]]\nname = \"\"\ncommand = [\"x\"]\n", "<path>: `test[0].name` must be a non-empty string"),
             ("[[test]]\nname = \"t\"\ncommand = []\n", "<path>: `test[0].command` must be a non-empty list"),
@@ -592,6 +612,17 @@ mod tests {
         let rule =
             |glob: &str, forbidden: &[&str]| (glob.to_string(), forbidden.iter().map(|g| g.to_string()).collect());
         assert_eq!(settings.layers, [rule("z/**", &["a/**"]), rule("a/**", &["b/**", "c/**"])]);
+    }
+
+    #[test]
+    fn generated_names_each_glob_s_generators_and_none_by_default() {
+        assert!(read("").unwrap().generators.is_empty());
+        let settings = read("[generated]\n\"api/*.pb.go\" = [\"proto/**\", \"buf.gen.yaml\"]\n").unwrap();
+        let [(generated, generators)] = &settings.generators[..] else { panic!("{:?}", settings.generators) };
+        assert!(generated.matches(OsStr::new("api/a.pb.go")));
+        assert!(!generated.matches(OsStr::new("api/a.go")));
+        assert!(generators.matches(OsStr::new("proto/a/b.proto")));
+        assert!(generators.matches(OsStr::new("buf.gen.yaml")));
     }
 
     #[test]

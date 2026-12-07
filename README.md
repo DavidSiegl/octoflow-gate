@@ -72,6 +72,7 @@ These fail the gate:
 | `surviving-mutants` | mutants of the functions the change edits that no test kills | no |
 | `vague-names` | names the change binds that fit anything, such as `data` or `raw_info` | no |
 | `untested-edit` | code edits with no test added or edited | no |
+| `generated-edit` | hand edits to Python, Rust or Go files a tool generated, by `// Code generated ... DO NOT EDIT.` or `@generated`, unless the change also edits what `gate.toml`'s `[generated]` names as their source; the linters but gitleaks, the other checks and coverage leave such files out | no |
 | `advisories` | known vulnerabilities, from OSV's database, in the package versions the change's lock files bring in; off unless `gate.toml` turns it on | no |
 
 Go gets every check but `dependency-cycles`, since Go's compiler refuses import cycles itself, and `import-layers`,

@@ -62,6 +62,9 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   - At a load average of about 41 (2026-12-06, python_mutants run beside `scripts/gate` on budget-turns),
     `a_save_the_stop_cut_off_loses_that_module_s_results_alone` (`crates/gate/tests/python_mutants.rs`, a 40 s budget)
     failed after 95 s; its output was not kept. It passed alone in 42 s.
+  - At a load average of about 36 (2026-12-07, `scripts/gate` on gate-additions-27), that test,
+    `a_run_whose_output_outlives_it_ends_within_the_stated_bound` beside it and `a_run_stopped_by_the_budget_is_a_finding`
+    as on 2026-12-05 failed the gate; the first two passed alone, the last failed alone at that load too.
 
   Closes with a bound, or a budget, that holds under load, as 0f8291f and python_mutants'
   `a_run_stopped_by_the_budget_says_so_with_what_it_found` got.

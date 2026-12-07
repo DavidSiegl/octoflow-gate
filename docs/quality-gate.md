@@ -45,6 +45,10 @@ cargo-nextest](#rust-tests-and-coverage).
 It runs eleven linters over the working tree's files outside `mutants/` (below), each over the files it reads, and keeps
 only the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are
 counted, never listed and never held against the change, so the gate judges the change rather than the codebase.
+Every linter but gitleaks also drops its findings on a Python, Rust or Go file a tool generated, as
+[reading the source](#reading-the-source) tells one, as golangci-lint does: such a file is fixed in what the tool
+generates it from, and a hand edit to it is [generated edit](#generated-edit)'s to weigh. gitleaks keeps them, since a
+secret is one wherever it is pasted.
 The files in the table are each linter's default, which a project's [settings](#the-gates-settings) can replace.
 
 | Linter | Files | Rules |
@@ -195,6 +199,7 @@ committed by accident. Deleting such files is no fault.
 | `passes-at-base` | no | tests the change adds or edits that pass without the rest of the change |
 | `vague-names` | no | names the change binds that fit anything, such as `data` or `raw_info` |
 | `untested-edit` | no | a change that edits code and adds or edits no test |
+| `generated-edit` | no | files a tool generated that the change edits by hand ([generated edit](#generated-edit)) |
 | `advisories` | no, and off unless the settings turn it on | known vulnerabilities the change brings in with the packages of its lock files ([advisories](#advisories)) |
 
 **Test integrity** compares each test file the change touches, outside `mutants/` as above, with its base, so a
@@ -1028,7 +1033,9 @@ The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
 - with a coverage report, Cobertura, LCOV or a Go coverage profile, from a `[[test]]` command or `--coverage`,
   coverage of new code below 80%, once the change has 20 or more new lines to cover. Coverage
   of new code is (covered branch outcomes + covered lines) / (branch outcomes + coverable lines), over the added
-  lines the report lists; a smaller change is not judged on coverage, since a few lines swing it too far.
+  lines the report lists, but those of a Python, Rust or Go file a tool generated ([reading the
+  source](#reading-the-source)), whose tests are the tool's; a smaller change is not judged on coverage, since a few
+  lines swing it too far.
   With more than one, as a project with Python and Rust has, the reports are merged by path and line: a
   line is coverable when any report lists it and covered when any report covers it, and its branch outcomes are
   the most any report counts and covers. A Cobertura report's paths are taken relative to its `<source>`
@@ -1115,6 +1122,28 @@ as one list, issues first, at most 50 in all, then a count:
   packages keep their versions is not listed, and one whose packages could not be listed, as one that does not parse or
   is a symlink on either side, is named with why. A rename from one of those names to another, as from `Cargo.lock` to
   `uv.lock`, is listed as the one deleted and the other added.
+
+### Generated edit
+
+**Generated edit** is a finding to weigh, `generated-edit`, without a line, at each Python, Rust or Go file whose base
+a tool generated, as [reading the source](#reading-the-source) tells one by its marker, and that the change edits: one
+it leaves in the working tree, under its name or another, with a line added or removed. The next run of the tool
+undoes such an edit, and an agent fixing a finding at the line it points to makes exactly that edit; the fix belongs in
+what the tool generates the file from (`generated_edits` in `crates/gate/src/generated_edit.rs`). A file the change
+adds, deletes or only renames is no edit, and neither is one whose marker the change adds. The gate cannot tell a
+regeneration from a hand edit without running the tool, so the finding is only weighed, and it is left out in two
+cases:
+
+- the change removes every line the base held, as a whole regeneration would. A real regeneration seldom does, since
+  it keeps the marker line, so the next case is the one that excuses it;
+- an entry of the settings' `[generated]` table matches the file, by either of its paths, and the change also adds,
+  deletes or edits another file one of the entry's globs matches. Each entry is a glob of generated files and the
+  globs of the files a tool generates them from, the tool's own included:
+
+```toml
+[generated]
+"api/*.pb.go" = ["proto/**/*.proto", "buf.gen.yaml"]
+```
 
 ### Import layers
 
@@ -1267,7 +1296,12 @@ go tool leaves out of a package (a directory named
 `testdata`, a name or directory that starts with `.` or `_`) and of `./...` (a directory named `vendor`, which holds the
 module's dependencies), and not generated: a Go file with the header [Go's convention](https://go.dev/s/generatedcode)
 fixes, a line `// Code generated ... DO NOT EDIT.` before its `package` clause, is the generator's output, not code
-written to be judged; an added header is listed among the suppressions, so a hand-written file that gains one is seen. A
+written to be judged; an added header is listed among the suppressions, so a hand-written file that gains one is seen.
+A Python or Rust file is generated by the marker Meta's tools, Cargo and prost-build write, `@generated` on one of its
+first 5 lines, as a word, with no letter, digit or `_` on either side, as `# @generated by x` or `// This file is
+@generated by prost-build.` (`marked_generated` in `crates/gate/src/sources.rs`). A generated file is read by none of
+the checks above, nor by the linters but gitleaks, nor counted in coverage of new code; it is
+[generated edit](#generated-edit)'s alone. A
 file not read can still be the code a change edits (`GoChange::is_code`). Each is read on each side of the change where
 it is a regular file: at the base as git stores it, and in the working tree. A side that is a symbolic link, a
 submodule, a directory or a special file is not read: a link's change is the name it points to, a submodule's object is
@@ -1351,6 +1385,7 @@ trailing `/**` for all below.
 | `complexity.growth` | 8 | the rise in a function's score, from its base, at which cognitive complexity weighs a function the change edits without taking it over the limit, a whole number, at least 1; one over 15 weighs none |
 | `dependency-cycles.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py` | files that take part in no dependency cycle, their imports and the imports of them both left out |
 | `layers` | none, the check off | the import-layers rules: a table of glob to a non-empty list of globs, each forbidding the files the glob matches to import those the list's match ([import layers](#import-layers)). A glob that matches no Python or Rust file, or a pair no import can join, fails the gate |
+| `generated` | none | a table of glob to a non-empty list of globs: the files a tool generates and those it generates them from, by which [generated edit](#generated-edit) takes an edit of both for a regeneration |
 | `duplicated-blocks.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/*_test.go`, `**/testdata/**`, `**/fixtures/**` | files duplicated-blocks neither judges nor matches a block against |
 | `duplicated-blocks.min-tokens` | 50 | the fewest tokens a block duplicated-blocks reports may hold, a whole number, at least 1 |
 | `doc-references.exempt` | `**/CHANGELOG.md`, `**/CHANGES.md`, `**/HISTORY.md` | Markdown files doc-references does not read |

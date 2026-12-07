@@ -16,11 +16,12 @@ pipeline {
     options {
         buildDiscarder(logRotator(numToKeepStr: '30'))
         // The Gate stage has taken 40 minutes on its own and 89 beside another build on the node (PR-142's fourth
-        // build, which this timeout cut off with half its tests run); Package takes about 17, and the octoflow stage's
-        // runs 20 each at most (ci/octoflow-check.sh), plus its wait for octoflow's builds on the node. With
-        // ci/nextest.toml's threads-required on the binaries that run tools, the Gate stage ran 560 of 1046 tests in
-        // 112 minutes on a node that agent sessions' own test runs loaded too (PR-171's second build).
-        timeout(time: 180, unit: 'MINUTES')
+        // build, which a timeout of 120 minutes cut off with half its tests run); Package takes about 17, and the
+        // octoflow stage's runs 20 each at most (ci/octoflow-check.sh), plus its wait for octoflow's builds on the
+        // node. With ci/nextest.toml's threads-required on the binaries that run tools, the Gate stage ran 560 of 1046
+        // tests in 112 minutes on a node that agent sessions' own test runs loaded too (PR-171's second build, cut off
+        // at 120): about 210 for the whole stage at that pace.
+        timeout(time: 240, unit: 'MINUTES')
         // One build per branch at a time, so a build's previous one has always finished.
         // The mail on a pass after a failure then compares each build with the one before
         // it (post).

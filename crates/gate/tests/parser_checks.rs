@@ -1209,6 +1209,9 @@ fn an_added_python_import_a_layers_rule_forbids_fails_the_gate_naming_the_rule()
     let message = &report.issues[0].message;
     let expected = "this import of `b/y.py` breaks the `[layers]` rule `\"a/**\" = [\"b/**\"]`: the project's layers";
     assert!(message.starts_with(expected), "{message}");
+    let steps: Vec<&str> = report.timings.steps.iter().map(|step| step.name.as_str()).collect();
+    let at = steps.iter().position(|&name| name == "import-layers").unwrap_or_else(|| panic!("{steps:?}"));
+    assert_eq!(steps[at - 1], "dependency-cycles", "{steps:?}");
     // A3: the forbidden import kept from the base, beside an added line, is none.
     repo.git(&["commit", "--quiet", "-am", "forbidden"]);
     repo.put("a/x.py", b"import c.z\nimport b.y\n\nLIMIT = 2\n");
@@ -1238,6 +1241,34 @@ fn an_added_rust_use_a_layers_rule_forbids_is_found_and_one_it_allows_is_not() {
     assert_eq!(layers_found(&repo, rules), (vec![], vec![]));
     repo.put("crate/src/a/mod.rs", b"use crate::c::CThing;\nuse crate::b::BThing;\n\npub struct AThing;\n");
     assert_eq!(layers_found(&repo, rules), (vec![layer_broken("crate/src/a/mod.rs", 2)], vec![]));
+    let layers = vec![("crate/src/a/**".into(), vec!["crate/src/b/**".into()])];
+    let settings = Settings { layers, ..Settings::default() };
+    let change = Change::from_tree(&repo.repo, "HEAD", settings, None).unwrap();
+    let (found, _) = import_layers(&Sources::read(&change).unwrap()).unwrap();
+    let rule = "the `[layers]` rule `\"crate/src/a/**\" = [\"crate/src/b/**\"]`";
+    assert!(found[0].message.contains(rule), "{}", found[0].message);
+    // A3: the forbidden `use` kept from the base, beside an added line, is none.
+    repo.git(&["commit", "--quiet", "-am", "forbidden"]);
+    let kept = "use crate::c::CThing;\nuse crate::b::BThing;\n\npub struct AThing;\npub struct More;\n";
+    repo.put("crate/src/a/mod.rs", kept.as_bytes());
+    assert_eq!(layers_found(&repo, rules), (vec![], vec![]));
+}
+
+/// R1 of review 71: a Rust pair whose files only a module and one it holds, or test code, could join.
+#[test]
+fn a_layers_pair_of_a_module_and_one_it_holds_or_of_test_code_is_a_failed_condition() {
+    let repo = package(&[]);
+    edit(&repo, "crate/src/lib.rs", "pub fn add", "mod db;\nmod web;\n#[cfg(test)] mod fixtures;\n\npub fn add");
+    repo.put("crate/src/fixtures.rs", b"pub struct Fake;\n");
+    repo.put("crate/src/db/mod.rs", b"pub struct Pool;\n");
+    repo.put("crate/src/web.rs", b"pub struct Page;\n");
+    let (_, conditions) = layers_found(&repo, &[("crate/src/lib.rs", &["crate/src/db/**"])]);
+    assert_eq!(conditions.len(), 1, "{conditions:?}");
+    assert!(conditions[0].contains("which no import the gate reads can join"), "{}", conditions[0]);
+    // Only test code declares fixtures.rs; web.rs could import db.
+    let (_, conditions) = layers_found(&repo, &[("crate/src/fixtures.rs", &["crate/src/db/**"])]);
+    assert_eq!(conditions.len(), 1, "{conditions:?}");
+    assert_eq!(layers_found(&repo, &[("crate/src/web.rs", &["crate/src/db/**"])]), (vec![], vec![]));
 }
 
 /// A4.

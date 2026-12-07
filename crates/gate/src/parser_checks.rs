@@ -1,7 +1,7 @@
 //! The parser checks (crates/checks) on a change: its source files as their languages' front ends read them, each side
 //! of each file ([`Sources`]), and the checks run over them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
@@ -149,8 +149,8 @@ fn import_graphs(
 /// The failed conditions, in the rules' order, name each rule that can forbid nothing, whatever the change: one for
 /// each of its globs, its key's and then its list's, that matches no judged `.py` or `.rs` file of the working tree
 /// (Sources::trees); then one for each pair of its key's glob and a glob of its list, each matching such a file, that
-/// no import the gate reads can join: neither glob matches a Python file of each, and no crate holds a Rust file of
-/// each, the gate reading no import between two crates (lang_rust::imports).
+/// no import the gate reads can join: the two do not each match a Python file, and no Rust file the key's glob matches
+/// could import one the list's glob matches (lang_rust::could_import).
 ///
 /// Errs when one of the working tree's files cannot be read.
 pub fn import_layers(sources: &Sources) -> Result<(Vec<Finding>, Vec<String>), Unjudged> {
@@ -190,20 +190,24 @@ struct Rule<'s> {
 /// The judged Python and Rust files of the working tree, the files an import the gate reads can join, by which
 /// [`Rule::conditions`] tells a rule that can forbid nothing.
 struct ImportableFiles<'t> {
+    /// Each `.py` file's path, from the tree's top level.
     python: Vec<&'t OsStr>,
-    /// Each Rust file, with the crate roots it is a module of (lang_rust::modules): two files with a root in common can
-    /// import each other.
-    rust: Vec<(&'t OsStr, HashSet<OsString>)>,
+    /// Each `.rs` file's path, from the tree's top level.
+    rust: Vec<&'t OsStr>,
+    rust_could_import: CouldImport,
 }
+
+/// Whether code in the first of two Rust files, by their paths from the tree's top level, could ever import the
+/// second (lang_rust::could_import).
+type CouldImport = Box<dyn Fn(&OsStr, &OsStr) -> bool>;
 
 impl<'t> ImportableFiles<'t> {
     /// The files of `python` and `rust`, the working tree's sides of [`Sources::trees`] for `.py` and `.rs`.
     fn of(python: &'t TreeFiles, rust: &'t TreeFiles) -> ImportableFiles<'t> {
-        let mut crates = lang_rust::modules(rust);
-        let mut roots = |path: &OsString| crates.remove(path).into_iter().flatten().map(|(root, _)| root).collect();
         ImportableFiles {
             python: python.iter().map(|(path, _)| path.as_os_str()).collect(),
-            rust: rust.iter().map(|(path, _)| (path.as_os_str(), roots(path))).collect(),
+            rust: rust.iter().map(|(path, _)| path.as_os_str()).collect(),
+            rust_could_import: Box::new(lang_rust::could_import(rust)),
         }
     }
 }
@@ -227,12 +231,12 @@ impl<'s> Rule<'s> {
     }
 
     /// The failed conditions on the rule, by `files`, as [`import_layers`] says.
-    fn conditions(&self, files: &ImportableFiles) -> Vec<String> {
+    fn conditions<'f>(&self, files: &ImportableFiles<'f>) -> Vec<String> {
         let matched = |globs: &Globs| {
-            let python: Vec<&OsStr> = files.python.iter().copied().filter(|p| globs.matches(p)).collect();
-            let rust: Vec<&HashSet<OsString>> =
-                files.rust.iter().filter(|(p, _)| globs.matches(p)).map(|(_, roots)| roots).collect();
-            (python, rust)
+            let of = |paths: &[&'f OsStr]| -> Vec<&'f OsStr> {
+                paths.iter().copied().filter(|p| globs.matches(p)).collect()
+            };
+            (of(&files.python), of(&files.rust))
         };
         let mut out = vec![];
         let globs = std::iter::once(&self.importers).chain(&self.forbidden);
@@ -248,17 +252,17 @@ impl<'s> Rule<'s> {
         let (from_python, from_rust) = matched(&self.importers.1);
         for (glob, globs) in &self.forbidden {
             let (to_python, to_rust) = matched(globs);
-            let some_file = |python: &Vec<&OsStr>, rust: &Vec<_>| !(python.is_empty() && rust.is_empty());
+            let some_file = |python: &Vec<&OsStr>, rust: &Vec<&OsStr>| !(python.is_empty() && rust.is_empty());
             let python_pair = !(from_python.is_empty() || to_python.is_empty());
-            let one_crate = from_rust.iter().any(|a| to_rust.iter().any(|b| !a.is_disjoint(b)));
-            if !some_file(&from_python, &from_rust) || !some_file(&to_python, &to_rust) || python_pair || one_crate {
+            let rust_pair = from_rust.iter().any(|&f| to_rust.iter().any(|&t| (files.rust_could_import)(f, t)));
+            if !some_file(&from_python, &from_rust) || !some_file(&to_python, &to_rust) || python_pair || rust_pair {
                 continue;
             }
             out.push(format!(
                 "The `[layers]` rule `{}` forbids imports of `{glob}` from `{}`, which no import the gate reads can \
-                 join: no Python file matches each, and no crate holds a Rust file of each. The gate reads no import \
-                 between two crates, which their Cargo.toml dependencies allow or forbid. Remove the pair from the \
-                 rule.",
+                 join: the two do not each match a Python file, and no Rust file of the first could import one of the \
+                 second. The gate reads no Rust import between two crates, which their Cargo.toml dependencies allow \
+                 or forbid, between a module and one it holds, or in test code. Remove the pair from the rule.",
                 self.written, self.importers.0
             ));
         }
@@ -266,9 +270,22 @@ impl<'s> Rule<'s> {
     }
 }
 
-/// `text` as a TOML basic string, in double quotes.
+/// `text` as a TOML basic string, in double quotes (<https://toml.io/en/v1.0.0#string>).
 fn toml_string(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// A front end's reading of a tree's files into the imports between them, as lang_python::imports.
@@ -358,6 +375,14 @@ mod tests {
     use super::*;
     use crate::settings::Settings;
 
+    #[test]
+    fn a_glob_is_quoted_as_toml_reads_it_back() {
+        for text in ["a/**", "a \"b\"\\c", "tab\there\nnew\u{7}bell"] {
+            let quoted = toml_string(text);
+            let read: toml::Value = toml::from_str(&format!("k = {quoted}")).unwrap();
+            assert_eq!(read["k"].as_str(), Some(text), "{quoted}");
+        }
+    }
     #[test]
     fn golden_files_edited_or_deleted_are_found_but_not_added_or_renamed_ones() {
         let file = |before: Option<&str>, after: Option<&str>| crate::diff::ChangedFile {

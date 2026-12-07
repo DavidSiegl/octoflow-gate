@@ -8,6 +8,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **With `[layers]` set, every run reads and parses every `.py` and `.rs` file of the tree again.** `import_layers`
+  (`crates/gate/src/parser_checks.rs`) reads both trees through `Sources::trees`, `lang_rust::could_import` and
+  `import_graphs` right after dependency-cycles did the same and kept nothing (`Sources::trees` has no cache), and even
+  a docs-only change pays the whole-tree parse for the rules' conditions (cross-review 71, R4). It costs only time, and
+  only for a repo that opts in. Closes with the trees and import graphs read once per run and shared by both checks,
+  as a lazily filled cache on `Sources`.
 - **The release image's tool versions and the Jenkins agent's are kept in step by hand.** `ci/image/Containerfile`
   pins Rust, Go, shellcheck, actionlint, golangci-lint, gotestsum, gremlins and uv at the versions Homelab's
   `jenkins/Dockerfile.agent` has, so that the gate judges alike in both, and Renovate bumps only the agent's. A bump

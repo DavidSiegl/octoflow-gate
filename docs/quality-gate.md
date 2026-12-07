@@ -1141,9 +1141,10 @@ A rule judges the graph as the front ends read it: Python's imports of the tree'
 another crate, so layering between crates is their Cargo.toml dependencies' to say, and Go is golangci-lint's
 `depguard`'s. So that a rule never sits there forbidding nothing, the gate fails, whatever the change, with a condition
 naming the rule and the glob, for each glob of a rule, its key's or its list's, that matches no `.py` or `.rs` file it
-judges in the working tree; and with one naming the rule and the pair, for each pair of its key's glob and a glob of
-its list that no import it reads can join, as two globs whose only files are Rust files of two crates, or Python files
-on one side and Rust files on the other.
+judges in the working tree; and with one naming the rule and the pair, for each pair of its key's glob and a glob of its
+list that no import it reads can join: the two do not each match a Python file, and no Rust file the key's glob matches
+could import one the list's matches, as where they are in two crates, where one's module holds the other's, or where the
+key's are test code whole.
 
 ### Advisories
 

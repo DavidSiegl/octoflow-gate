@@ -11,7 +11,9 @@ pub(crate) type Edges<'g> = BTreeMap<&'g OsStr, BTreeMap<&'g OsStr, Vec<&'g Impo
 
 /// An import a change added ([`added_imports`]).
 pub(crate) struct AddedImport<'g> {
+    /// The importing file's path in the working tree, from the tree's top level.
     pub from: &'g OsStr,
+    /// The imported file's path in the working tree, from the tree's top level.
     pub to: &'g OsStr,
     /// The first of `from`'s imports of `to` that the change added a line of.
     pub import: &'g Import,

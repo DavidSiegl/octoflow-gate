@@ -308,7 +308,10 @@ fn write_aside<'a>(
 /// Removes what is left of the files written aside; one renamed into place, or never written, is gone already.
 fn remove_aside(aside: &[(&Path, PathBuf, PathBuf)]) {
     for (_, _, tmp) in aside {
-        // Nothing to report: the file is either gone, as expected, or a stray the error already reported explains.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "nothing to report: the file is gone, as expected, or a stray the error already reported explains"
+        )]
         let _ = std::fs::remove_file(tmp);
     }
 }

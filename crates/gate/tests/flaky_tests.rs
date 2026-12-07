@@ -219,6 +219,7 @@ fn a_server_a_test_leaves_holding_the_output_does_not_hold_up_the_reruns() {
     let took = started.elapsed();
     let servers = std::fs::read_to_string(&pids).unwrap_or_default();
     for pid in servers.split_whitespace() {
+        #[expect(clippy::let_underscore_must_use, reason = "cleanup: a server already gone is what the test hopes for")]
         let _ = Command::new("kill").args(["-9", pid]).status();
     }
     assert_eq!(found, vec![]);

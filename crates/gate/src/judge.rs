@@ -43,9 +43,10 @@ use crate::{git, Unjudged};
 pub struct Given {
     /// `--config`: the gate.toml to judge by, as [`JudgedBy::for_tree`] takes it.
     pub settings: Option<PathBuf>,
-    /// JUnit and coverage reports of the tree's tests, which replace gate.toml's `[[test]]` commands when either is
-    /// given (test_commands::test_results).
+    /// `--tests`: JUnit reports of the tree's tests. With [`Given::coverage`], these replace gate.toml's `[[test]]`
+    /// commands when either is given (test_commands::test_results).
     pub tests: Vec<PathBuf>,
+    /// `--coverage`: coverage reports of the tree's tests, as [`Given::tests`] says.
     pub coverage: Vec<PathBuf>,
     /// Seconds the surviving-mutants check's runs may take, in place of gate.toml's `budgets.mutation`.
     pub mutation_budget: Option<u64>,

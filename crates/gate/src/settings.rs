@@ -36,7 +36,9 @@ pub const LINTER_NAMES: [&str; 11] = [
 /// says, a default for each key it leaves out.
 #[derive(Clone, Debug)]
 pub struct Settings {
+    /// Python's test files (`test-files.python`).
     pub python_tests: Globs,
+    /// Rust's test files (`test-files.rust`).
     pub rust_tests: Globs,
     /// Files that are not tests but go with them rather than with the code they test, such as fixtures and their
     /// data: the checks that run tests take them from the working tree, as they do the tests.
@@ -62,12 +64,14 @@ pub struct Settings {
     /// (linter, globs) for each linter whose files gate.toml chooses, among [`LINTER_NAMES`]; the rest read their
     /// own. No globs means the linter does not run.
     pub linters: Vec<(String, Globs)>,
-    /// Seconds; `--mutation-budget` and `--base-run-budget` replace them.
+    /// The seconds the surviving-mutants check's runs may take (`budgets.mutation`); `--mutation-budget` replaces it.
     pub mutation_budget: u64,
+    /// The seconds the passes-at-base check's runs may take (`budgets.base-run`); `--base-run-budget` replaces it.
     pub base_run_budget: u64,
     /// The seconds a test the change adds or edits may run, in its longest case, before the slow-tests check weighs
     /// it; at least 1.
     pub changed_test_budget: u64,
+    /// gate.toml's `[[test]]` entries, in its order; none when it has none.
     pub test_commands: Vec<TestCommand>,
     /// The judged project's Python, which `--python` replaces: a path, absolute or relative to the tree's top level,
     /// or a name without a slash, which PATH finds. None for `python3`. Never blank.

@@ -944,8 +944,9 @@ fn mutmut_findings(
 /// all of them listed, so `untried` is known.
 fn counted(mutants: &[(usize, Listed)]) -> MutantCounts {
     let mut out = MutantCounts { untried: Some(0), ..MutantCounts::default() };
-    for (_, status) in mutants.iter().flat_map(|(_, mine)| mine) {
-        match *status {
+    // Each mutant's fate, mutmut's word for what became of it (Statuses).
+    for (_, fate) in mutants.iter().flat_map(|(_, mine)| mine) {
+        match *fate {
             "survived" => out.survived += 1,
             "no tests" => out.untested += 1,
             untried if UNTRIED.contains(&untried) => *out.untried.get_or_insert(0) += 1,

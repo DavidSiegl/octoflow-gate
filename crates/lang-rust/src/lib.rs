@@ -8,11 +8,13 @@ use model::{first_line, Assertion, Function, Lines, SourceFile, Test, TestGroup,
 use tree_sitter::{Node, Parser};
 
 mod code_tokens;
+mod docs;
 mod imports;
 mod skips;
 mod syntax;
 
 pub use code_tokens::code_tokens;
+pub use docs::{definitions, doc_comments};
 pub use imports::{could_import, imports, modules, test_modules};
 
 use syntax::{Fn, Holder, Items, Text};

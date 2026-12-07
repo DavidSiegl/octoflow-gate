@@ -12,6 +12,7 @@ use tree_sitter::{Node, Parser, Tree};
 mod code_tokens;
 mod binds;
 mod decode;
+mod docs;
 mod flow;
 mod imports;
 mod syntax;
@@ -20,6 +21,7 @@ mod units;
 
 use binds::{binds, type_parameters, How};
 pub use code_tokens::code_tokens;
+pub use docs::{definitions, doc_comments};
 pub use imports::imports;
 pub use units::{header_ends_outside, units, Statement, Unit};
 

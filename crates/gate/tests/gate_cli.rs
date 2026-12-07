@@ -163,6 +163,7 @@ fn quality_json_times_each_step_the_gate_ran() {
         "dependency-cycles",
         "duplicated-blocks",
         "doc-references",
+        "doc-names",
         "never-ran",
         "slow-tests",
         "flaky-tests",

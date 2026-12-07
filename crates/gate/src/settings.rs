@@ -61,7 +61,8 @@ pub struct Settings {
     pub duplicates_exempt: Globs,
     /// The fewest tokens a block the duplicated-blocks check reports may hold; at least 1.
     pub duplicates_min_tokens: usize,
-    /// Markdown files the doc-references check does not read, as a changelog that names files of the past.
+    /// Markdown files the doc-references check does not read, as a changelog that names files of the past, and files
+    /// whose docs the doc-names check does not read.
     pub doc_references_exempt: Globs,
     /// (path, note) for each file beyond BUILD_CONFIG_FILES that alters how the project is built or judged, in
     /// gate.toml's order: the note, a sentence, follows "The change edits `path`." in the quality file.

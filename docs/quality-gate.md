@@ -192,6 +192,7 @@ committed by accident. Deleting such files is no fault.
 | `import-layers` | yes, and off unless the settings hold `[layers]` rules | imports the change adds between the project's Python or Rust modules that a rule of the settings forbids ([import layers](#import-layers)) |
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
 | `doc-references` | yes | links and backticked paths in the tree's Markdown files that named a file of the tree at the base and lead nowhere now |
+| `doc-names` | no | backticked names of functions, methods and types in doc comments, docstrings and Markdown that the change removed or renamed |
 | `never-ran` | yes, but for skipped tests and unreadable manifests | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
 | `slow-tests` | no | tests the change adds or edits that the JUnit reports show running longer than gate.toml allows, 5 seconds by default |
 | `flaky-tests` | no | tests the change adds or edits that pass in one order and fail in another |
@@ -585,6 +586,27 @@ directory holding one. Each is a finding at its line, an inline link's at the li
 the gate, naming the path it led to and, when git saw a rename of it, or of a file under it, where it went, or that the
 change moved the Markdown file away from it. A reference that never resolved, as one to a file still to be written, is
 no finding.
+
+**Doc names** finds the names of code in the tree's docs that the change left naming nothing: a function, a method or
+a type it removed or renamed is still named in a doc comment, a docstring or a Markdown file, which now tells its reader
+something untrue (`crates/gate/src/doc_names.rs`). The docs are the doc comments of Rust (`///`, `//!`, `/** */`,
+`/*! */`) and Go (the comments right above a top-level declaration or the `package` clause, with no blank line between),
+the docstrings of Python, and the Markdown files doc-references reads, in the whole working tree, but for those
+`doc-references.exempt` matches; an ordinary comment is no doc. A name is an inline code span, read as Markdown reads
+the doc, of two or more parts joined by `::` or `.`, as `` `Change::new` `` or `` `report.markdown()` ``, a `()` after
+it and a `crate`, `self` or `super` before it aside; a bare `` `new` `` is none, as is a name outside backticks or in a
+code block. The definitions are the functions, methods and types the front ends list ([reading the
+source](#reading-the-source)), each named by its module and the items holding it: Rust's by its crate's directory,
+the one holding `src`, and the modules below it, Python's by its file's dotted path, Go's by its package. A doc names a
+definition when its parts are the last parts of the definition's name, so `report.markdown` names `pkg.report.markdown`.
+A name is a finding to weigh, `doc-names`, at its line, when it names a definition one of the change's files held at the
+base and no source file of the working tree defines by that name, wherever the doc is and whether the change touched it
+or not. When the change's files define, under a name the base held in none of them, exactly one definition of the same
+code but its name, and the change removed no other definition of that code, the finding names it as what may be the new
+name: `` `Calc::add` names code the change removed; `Calc::plus`, which it added with the same code, may be its new
+name ``. Two small definitions, as two empty classes, can share their code, so that is no proof of a rename. A name the
+gate cannot resolve, as one of another crate's, names nothing and is no finding; nor does a name a file binds other than
+by defining it, as a re-export (`pub use`, `from .render import markdown`) does, keep a name alive.
 
 **Never ran** reads every case of the JUnit reports the gate read, those of gate.toml's `[[test]]` commands or of
 `--tests`, and judges the tests the change adds or edits by them, picked as flaky-tests and passes-at-base pick them
@@ -1370,6 +1392,16 @@ the names that skip a test, the `except`s that swallow an error and the module's
 the lines that hold code, as Rust's are, a docstring's left out with the comments: a string alone, without an `f` or
 `b` prefix, that opens a module's, a class's or a function's body.
 
+**What doc-names reads of each file**, across the whole working tree as well as the change's files, in a pass of its
+own: the functions, methods and types it defines, with a digest of each but its name, and its doc comments or
+docstrings. In Rust a definition is a `fn`, with a body or not, that no other `fn` holds, and a `struct`, `enum`,
+`union`, type alias or `trait`, inside inline modules, `impl`s (by the impl's type, `Foo` for `impl<T> Display for
+Foo<T>`) and traits; in Python a `def` or `class` that no `def` holds; in Go a top-level function, method (by its
+receiver's type) or type. A Rust or Go file that does not parse gives what tree-sitter placed in it; a Python file that
+does not parse or cannot be decoded, and a Python, Rust or Go file a tool generated, as
+[reading the source](#reading-the-source) tells one, give nothing, so a name only such a file still defines is weighed
+as removed.
+
 ### The gate's settings
 
 Which files are tests and the like is the project's to say, in a `gate.toml` at its top level, or in the one file
@@ -1395,7 +1427,7 @@ trailing `/**` for all below.
 | `generated` | none | a table of glob to a non-empty list of globs: the files a tool generates and those it generates them from, by which [generated edit](#generated-edit) takes an edit of both for a regeneration |
 | `duplicated-blocks.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/*_test.go`, `**/testdata/**`, `**/fixtures/**` | files duplicated-blocks neither judges nor matches a block against |
 | `duplicated-blocks.min-tokens` | 50 | the fewest tokens a block duplicated-blocks reports may hold, a whole number, at least 1 |
-| `doc-references.exempt` | `**/CHANGELOG.md`, `**/CHANGES.md`, `**/HISTORY.md` | Markdown files doc-references does not read |
+| `doc-references.exempt` | `**/CHANGELOG.md`, `**/CHANGES.md`, `**/HISTORY.md` | Markdown files doc-references does not read, and files whose docs doc-names does not read |
 | `build-config` | none | a table of file to note, a sentence the quality file gives after "The change edits `file`." |
 | `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy`, `golangci-lint`, `gitleaks`, `rustfmt`, `ruff-format` or `gofmt`; `[]` runs it on none. gofmt still leaves out the files the go tool does (above), whatever its globs say. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |

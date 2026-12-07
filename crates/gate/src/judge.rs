@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::advisories::advisories;
-use crate::declared_dependencies::declared_dependencies;
 use crate::change::{Change, MUTMUT_STATE};
 use crate::changed_cases::changed_cases;
 use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_paths};
 use crate::coverage::new_coverage;
+use crate::declared_dependencies::declared_dependencies;
 use crate::diff::ChangedLines;
 use crate::doc_references::doc_references;
 use crate::flaky_tests::flaky_tests;

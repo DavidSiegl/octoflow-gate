@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::de::IgnoredAny;
 use serde::Deserialize;
@@ -54,12 +54,16 @@ const DEPTRY: &str = "deptry";
 pub fn declared_dependencies(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
     let change = sources.change;
     let mut out = vec![];
-    let (projects, unread) = judged_manifests(sources, PYPROJECT, &pyproject_dependencies)?;
-    out.extend(unread);
-    let projects = python_projects(sources, projects);
-    let (crates, unread) = judged_manifests(sources, CARGO_TOML, &cargo_dependencies)?;
-    out.extend(unread);
-    let crates: Vec<Manifest> = crates.into_iter().filter(|c| !c.added.is_empty()).collect();
+    let pyprojects = judged_manifests(sources, PYPROJECT, &pyproject_dependencies)?;
+    out.extend(pyprojects.not_run);
+    let projects = python_projects(sources, pyprojects.manifests, &pyprojects.unreadable);
+    let cargo_tomls = judged_manifests(sources, CARGO_TOML, &cargo_dependencies)?;
+    out.extend(cargo_tomls.not_run);
+    let crates: Vec<Manifest> = cargo_tomls
+        .manifests
+        .into_iter()
+        .filter(|c| !c.added.is_empty())
+        .collect();
     let mut runs: Vec<OnCopy> = vec![];
     if !projects.is_empty() {
         runs.push(Box::new(|copy: &ScratchCopy| {
@@ -147,15 +151,25 @@ fn line_of(bytes: &[u8], offset: usize) -> u32 {
 /// or a Cargo.toml without `[package]`; Err saying why the bytes do not read as such a manifest.
 type Declared = dyn Fn(&[u8]) -> Result<Option<Vec<(String, usize)>>, String>;
 
-/// Each manifest named `name` in the working tree of `sources`' change, outside settings' `test-files.support`, that
-/// declares a project or a crate by `declared`, with the dependencies the change adds to it, as
-/// [`declared_dependencies`] says, in path order; and the `not-run` finding on each such manifest the change adds or
-/// edits whose working tree's side `declared` cannot read. Errs as sources::Sources::trees does.
+/// The manifests of one name in a change's working tree, as [`judged_manifests`] reads them.
+struct ManifestsRead {
+    /// Each that declares a project or a crate, with the dependencies the change adds to it, in path order.
+    manifests: Vec<Manifest>,
+    /// The path of each whose working tree's side does not read as a manifest, in path order: whatever it declares,
+    /// the files below it are its own, not a project's around it.
+    unreadable: Vec<OsString>,
+    /// The `not-run` finding on each of `unreadable` the change adds or edits.
+    not_run: Vec<Finding>,
+}
+
+/// The manifests named `name` in the working tree of `sources`' change, outside settings' `test-files.support`, each
+/// read by `declared`, with the dependencies the change adds to each as [`declared_dependencies`] says. Errs as
+/// sources::Sources::trees does.
 fn judged_manifests(
     sources: &Sources,
     name: &[u8],
     declared: &Declared,
-) -> Result<(Vec<Manifest>, Vec<Finding>), Unjudged> {
+) -> Result<ManifestsRead, Unjudged> {
     let change = sources.change;
     let (base, now) = sources.trees(name)?;
     let named = |path: &OsStr| {
@@ -174,20 +188,24 @@ fn judged_manifests(
         .iter()
         .filter_map(|f| Some((f.after.as_deref()?, f.before.as_deref())))
         .collect();
-    let (mut manifests, mut unread) = (vec![], vec![]);
+    let mut read = ManifestsRead {
+        manifests: vec![],
+        unreadable: vec![],
+        not_run: vec![],
+    };
     for (path, bytes) in now.iter().filter(|(path, _)| named(path)) {
         let head = match declared(bytes) {
             Ok(Some(head)) => head,
             Ok(None) => continue,
-            // One the change leaves alone is no more the change's to fix than any other file the tree holds.
-            Err(why) if before.contains_key(path.as_os_str()) => {
-                unread.push(not_run(
-                    path,
-                    &format!("it does not read as a manifest: {}", text::one_line(&why)),
-                ));
+            Err(why) => {
+                read.unreadable.push(path.clone());
+                // One the change leaves alone is no more the change's to fix than any other file the tree holds.
+                if before.contains_key(path.as_os_str()) {
+                    let why = format!("it does not read as a manifest: {}", text::one_line(&why));
+                    read.not_run.push(not_run(path, &why));
+                }
                 continue;
             }
-            Err(_) => continue,
         };
         // A manifest the change leaves alone is its own base; one it adds has none.
         let at_base = match before.get(path.as_os_str()) {
@@ -208,12 +226,12 @@ fn judged_manifests(
                 added.entry(key).or_insert((name, line_of(bytes, offset)));
             }
         }
-        manifests.push(Manifest {
+        read.manifests.push(Manifest {
             path: path.clone(),
             added,
         });
     }
-    Ok((manifests, unread))
+    Ok(read)
 }
 
 /// The dependencies a pyproject.toml declares, as [`Declared`] gives them: the names of `[project] dependencies`,
@@ -273,30 +291,55 @@ struct PythonProject {
     /// Each of the project's files of Python code (sources::PythonChange::is_code) the change adds lines to, by its
     /// path from the tree's top, with those lines.
     added_code: BTreeMap<OsString, BTreeSet<u32>>,
+    /// The directory of each other project, or unreadable pyproject.toml, below this one's, from this one's: their
+    /// files are theirs, so deptry leaves them out of this one's.
+    nested: Vec<PathBuf>,
 }
 
-/// The projects of `manifests` the check judges: those the change adds a dependency to or a line of Python code, each
-/// file of code belonging to the nearest of `manifests` above it, so that a `pyproject.toml` with no `[project]`, as
-/// one of tools' settings alone, takes no file from the project around it.
-fn python_projects(sources: &Sources, manifests: Vec<Manifest>) -> Vec<PythonProject> {
+/// The projects of `manifests` the check judges: those the change adds a dependency to or a line of Python code. Each
+/// file of code belongs to the nearest project above it, of `manifests` or of the pyproject.toml files at `unreadable`,
+/// which judge none of theirs, so that a `pyproject.toml` with no `[project]`, as one of tools' settings alone, takes
+/// no file from the project around it, and one that does not read gives none to it.
+fn python_projects(
+    sources: &Sources,
+    manifests: Vec<Manifest>,
+    unreadable: &[OsString],
+) -> Vec<PythonProject> {
+    let dir = |path: &OsStr| {
+        Path::new(path)
+            .parent()
+            .unwrap_or(Path::new(""))
+            .to_path_buf()
+    };
+    // Every project's directory, with its place in `manifests`; None for an unreadable one's.
+    let boundaries: Vec<(PathBuf, Option<usize>)> = (manifests.iter().enumerate())
+        .map(|(k, m)| (m.dir().to_path_buf(), Some(k)))
+        .chain(unreadable.iter().map(|path| (dir(path), None)))
+        .collect();
     let mut projects: Vec<PythonProject> = manifests
         .into_iter()
-        .map(|manifest| PythonProject {
-            manifest,
-            added_code: BTreeMap::new(),
+        .map(|manifest| {
+            let own = manifest.dir().to_path_buf();
+            let nested = (boundaries.iter())
+                .filter_map(|(other, _)| other.strip_prefix(&own).ok())
+                .filter(|below| !below.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .collect();
+            PythonProject {
+                manifest,
+                added_code: BTreeMap::new(),
+                nested,
+            }
         })
         .collect();
-    let code = sources
-        .change
-        .changed
-        .iter()
+    let code = (sources.change.changed.iter())
         .filter(|(path, lines)| !lines.is_empty() && sources.python.is_code(path));
     for (path, lines) in code {
-        let nearest = (projects.iter_mut())
-            .filter(|p| Path::new(path).starts_with(p.manifest.dir()))
-            .max_by_key(|p| p.manifest.dir().as_os_str().len());
-        if let Some(project) = nearest {
-            project.added_code.insert(path.clone(), lines.clone());
+        let nearest = (boundaries.iter())
+            .filter(|(dir, _)| Path::new(path).starts_with(dir))
+            .max_by_key(|(dir, _)| dir.as_os_str().len());
+        if let Some((_, Some(k))) = nearest {
+            projects[*k].added_code.insert(path.clone(), lines.clone());
         }
     }
     projects.retain(|p| !p.manifest.added.is_empty() || !p.added_code.is_empty());
@@ -313,7 +356,7 @@ fn python_findings(
     let mut out = vec![];
     for (k, project) in projects.iter().enumerate() {
         let report = copy.scratch.join(format!("{DEPTRY}-{k}.json"));
-        match deptry(change, &copy.tree.join(project.manifest.dir()), &report) {
+        match deptry(change, &copy.tree, project, &report) {
             Ok(violations) => {
                 out.extend(violations.iter().filter_map(|v| python_finding(project, v)))
             }
@@ -323,24 +366,31 @@ fn python_findings(
     out
 }
 
-/// What deptry, run in `change`'s Python in the project directory `dir`, finds there, its report written to `report`;
-/// Err with a clause or a sentence saying why it gave none.
-fn deptry(change: &Change, dir: &Path, report: &Path) -> Result<Vec<Violation>, String> {
-    let argv = [
+/// What deptry, run in `change`'s Python on `project` in `tree`, a copy of the working tree, finds there, but in its
+/// nested projects' files, its report written to `report`; Err with a clause or a sentence saying why it gave none.
+fn deptry(
+    change: &Change,
+    tree: &Path,
+    project: &PythonProject,
+    report: &Path,
+) -> Result<Vec<Violation>, String> {
+    let mut argv: Vec<OsString> = [
         change.python.as_os_str(),
         OsStr::new("-m"),
         OsStr::new(DEPTRY),
         OsStr::new("."),
-    ];
-    let argv: Vec<&OsStr> = argv
-        .into_iter()
-        .chain([
-            OsStr::new("--no-ansi"),
-            OsStr::new("--json-output"),
-            report.as_os_str(),
-        ])
-        .collect();
-    let done = tool_process(DEPTRY, &argv, dir)?;
+    ]
+    .map(OsStr::to_os_string)
+    .into();
+    argv.extend(["--no-ansi", "--json-output"].map(OsString::from));
+    argv.push(report.as_os_str().to_os_string());
+    // deptry matches each pattern, a Python regular expression, against a file's path from the directory it runs in.
+    for nested in &project.nested {
+        let pattern = format!("^{}/", regex::escape(&nested.to_string_lossy()));
+        argv.extend([OsString::from("--extend-exclude"), OsString::from(pattern)]);
+    }
+    let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
+    let done = tool_process(DEPTRY, &argv, &tree.join(project.manifest.dir()))?;
     // 0 means it found nothing, 1 that it found something or failed, which the report's absence tells apart.
     let read = match done.status {
         0 | 1 => std::fs::read(report),
@@ -423,56 +473,57 @@ fn python_finding(project: &PythonProject, violation: &Violation) -> Option<Find
 /// The findings of cargo-machete, run in `copy` on the directory of each of `crates`, as [`declared_dependencies`]
 /// says.
 fn crate_findings(crates: &[Manifest], copy: &ScratchCopy) -> Vec<Finding> {
-    // Each crate's directory below the copy's top, as cargo-machete then names its manifest.
-    let dirs: Vec<OsString> = crates
-        .iter()
-        .map(|c| Path::new(".").join(c.dir()).into_os_string())
-        .collect();
-    let argv: Vec<&OsStr> = [OsStr::new(CARGO_MACHETE), OsStr::new("--json")]
-        .into_iter()
-        .chain(dirs.iter().map(OsString::as_os_str))
-        .collect();
-    let report =
-        tool_process(CARGO_MACHETE, &argv, &copy.tree).and_then(|done| match done.status {
-            // 0 means it found nothing unused, 1 something (`cargo-machete --help`).
-            0 | 1 => serde_json::from_slice::<MacheteReport>(&done.stdout).map_err(|e| {
-                format!("`{CARGO_MACHETE}` printed no report the gate could read: {e}.")
-            }),
-            _ => Err(format!(
-                "`{CARGO_MACHETE}` failed with exit status {}: {}",
-                done.status,
-                done.said()
-            )),
-        });
-    let report = match report {
-        Ok(report) => report,
-        Err(why) => return crates.iter().map(|c| c.not_run(&why)).collect(),
-    };
+    let never = "no code of the crate uses, as cargo-machete reads it";
     let mut out = vec![];
-    for judged in report.crates {
-        let path = normpath(Path::new(&judged.manifest_path)).into_os_string();
-        if let Some(manifest) = crates.iter().find(|c| c.path == path) {
-            let never = "no code of the crate uses, as cargo-machete reads it";
-            out.extend(
-                judged
-                    .unused
+    for manifest in crates {
+        match machete(&copy.tree.join(manifest.dir())) {
+            Ok(unused) => out.extend(
+                unused
                     .iter()
                     .filter_map(|name| manifest.unused(name, never)),
-            );
+            ),
+            Err(why) => out.push(manifest.not_run(&why)),
         }
     }
     out
 }
 
+/// The dependencies cargo-machete finds unused in the crate whose directory is `dir`, by their keys in its manifest;
+/// Err with a clause or a sentence saying why it gave none. It runs on that crate alone: given several directories it
+/// prints a report for each, and one directory inside another, as a workspace's members below its top, would name the
+/// inner crate in both.
+fn machete(dir: &Path) -> Result<Vec<String>, String> {
+    let argv = [CARGO_MACHETE, "--json", "."].map(OsStr::new);
+    let done = tool_process(CARGO_MACHETE, &argv, dir)?;
+    // 0 means it found nothing unused, 1 something (`cargo-machete --help`).
+    if !matches!(done.status, 0 | 1) {
+        return Err(format!(
+            "`{CARGO_MACHETE}` failed with exit status {}: {}",
+            done.status,
+            done.said()
+        ));
+    }
+    let report: MacheteReport = serde_json::from_slice(&done.stdout)
+        .map_err(|e| format!("`{CARGO_MACHETE}` printed no report the gate could read: {e}."))?;
+    // It walks the directory for every crate below it, so it reports the nested crates too.
+    let own = report
+        .crates
+        .into_iter()
+        .find(|c| normpath(Path::new(&c.manifest_path)) == Path::new("Cargo.toml"));
+    Ok(own.map(|c| c.unused).unwrap_or_default())
+}
+
 /// cargo-machete's `--json` report, the part the check reads.
 #[derive(Deserialize)]
 struct MacheteReport {
+    /// Missing when it found nothing unused.
+    #[serde(default)]
     crates: Vec<MacheteCrate>,
 }
 
 #[derive(Deserialize)]
 struct MacheteCrate {
-    /// As the directory it was given leads to it.
+    /// As the directory it was given, `.`, leads to it.
     manifest_path: String,
     /// The names of the dependencies it found unused, as the manifest's keys write them.
     unused: Vec<String>,

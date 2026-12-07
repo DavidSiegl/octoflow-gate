@@ -1164,8 +1164,10 @@ failed condition reports.
 
 A Python project is the directory of a `pyproject.toml` with a `[project]` table, and its code each Python file
 outside the tests (`test-files.python` and `test-files.support`) of which it is the nearest such project above, so a
-`pyproject.toml` that holds a tool's settings alone takes no file from the project around it; a crate is the directory
-of a `Cargo.toml` with a `[package]`. A manifest that `test-files.support` matches, as a test's fixture
+`pyproject.toml` that holds a tool's settings alone takes no file from the project around it, and one that does not
+read as TOML keeps its files from it, though it judges none of them; deptry leaves a nested project's files out of the
+project around it. A crate is the directory of a `Cargo.toml` with a `[package]`, and cargo-machete judges it alone,
+not the crates below it. A manifest that `test-files.support` matches, as a test's fixture
 project, is neither. Findings, each one to weigh:
 
 - `unused`: a dependency the change adds that the project's code never imports, at the manifest's line naming it. Only

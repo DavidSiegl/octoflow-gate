@@ -8,6 +8,11 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **The release image's smoke check cannot fail on the declared-dependencies check.** `ci/image/smoke.sh`'s fixture
+  adds no dependency to its crate, so cargo-machete never runs there (only `command -v` checks it), and its Python
+  has no deptry, so the Python side is a `not-run` warning, which still passes (cross-review 74, F8). A cargo-machete
+  whose report the gate cannot read passes smoke. Closes with the fixture adding a path dependency its crate uses, which
+  cargo-machete judges offline, and checking quality.json for no `declared-dependencies` finding.
 - **The release image's tool versions and the Jenkins agent's are kept in step by hand.** `ci/image/Containerfile`
   pins Rust, Go, shellcheck, actionlint, golangci-lint, gotestsum, gremlins and uv at the versions Homelab's
   `jenkins/Dockerfile.agent` has, so that the gate judges alike in both, and Renovate bumps only the agent's. A bump

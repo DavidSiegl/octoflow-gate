@@ -416,3 +416,114 @@ fn a_file_s_imports_are_judged_by_the_nearest_project_above_it() {
         found[1].3
     );
 }
+
+#[test]
+fn a_crate_change_whose_added_dependencies_are_all_used_is_none() {
+    // cargo-machete prints `{}`, with no list of crates, when it finds nothing unused (cross-review 74, F1).
+    let repo = Repo::with(&[
+        ("Cargo.toml", cargo_toml(&[], &[]).as_bytes()),
+        ("src/lib.rs", b"pub fn f() {}\n"),
+    ]);
+    repo.put("Cargo.toml", cargo_toml(&["regex"], &[]).as_bytes());
+    repo.put(
+        "src/lib.rs",
+        b"pub fn f() {\n    let _ = regex::Regex::new(\"a\");\n}\n",
+    );
+    assert_eq!(found(&repo, &fake_python(&repo, "exit 3")), []);
+}
+
+#[test]
+fn each_crate_a_change_adds_dependencies_to_is_judged_alone() {
+    // The top crate holds another below it, which cargo-machete would also report from the top (cross-review 74, F2).
+    let inner =
+        "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n";
+    let repo = Repo::with(&[
+        ("Cargo.toml", cargo_toml(&[], &[]).as_bytes()),
+        ("src/lib.rs", b"pub fn f() {}\n"),
+        ("crates/inner/Cargo.toml", inner.as_bytes()),
+        ("crates/inner/src/lib.rs", b"pub fn g() {}\n"),
+        (
+            "crates/other/Cargo.toml",
+            inner.replace("inner", "other").as_bytes(),
+        ),
+        ("crates/other/src/lib.rs", b"pub fn h() {}\n"),
+    ]);
+    repo.put("Cargo.toml", cargo_toml(&["serde"], &[]).as_bytes());
+    repo.put(
+        "crates/inner/Cargo.toml",
+        format!("{inner}libc = \"0.2\"\n").as_bytes(),
+    );
+    let other = inner.replace("inner", "other");
+    repo.put(
+        "crates/other/Cargo.toml",
+        format!("{other}itoa = \"1\"\n").as_bytes(),
+    );
+    let found = found(&repo, &fake_python(&repo, "exit 3"));
+    assert_eq!(
+        places(&found),
+        [
+            ("Cargo.toml", Some(7), "unused"),
+            ("crates/inner/Cargo.toml", Some(7), "unused"),
+            ("crates/other/Cargo.toml", Some(7), "unused")
+        ]
+    );
+}
+
+#[test]
+fn a_nested_project_s_imports_do_not_use_the_dependencies_of_the_project_around_it() {
+    // cross-review 74, F4.
+    let repo = Repo::with(&[
+        ("pyproject.toml", pyproject(&[], "").as_bytes()),
+        ("app.py", b"X = 1\n"),
+        (
+            "sub/pyproject.toml",
+            pyproject(&["requests"], "").as_bytes(),
+        ),
+        ("sub/inner.py", b"import requests\n"),
+    ]);
+    let site = site_packages(&repo, &[("requests", &["requests"], &[])]);
+    repo.put("pyproject.toml", pyproject(&["requests"], "").as_bytes());
+    let found = found(&repo, &python_with(&repo, &site));
+    assert_eq!(places(&found), [("pyproject.toml", Some(5), "unused")]);
+}
+
+#[test]
+fn a_nested_pyproject_that_does_not_read_keeps_its_files_from_the_project_around_it() {
+    // cross-review 74, F5.
+    let repo = Repo::with(&[
+        ("pyproject.toml", pyproject(&[], "").as_bytes()),
+        ("app.py", b"X = 1\n"),
+        ("sub/pyproject.toml", b"[project\n"),
+        ("sub/inner.py", b"X = 1\n"),
+    ]);
+    repo.put("sub/inner.py", b"import only_sub_declares_it\n");
+    assert_eq!(found(&repo, &fake_python(&repo, "exit 3")), []);
+}
+
+#[test]
+fn a_project_s_own_configuration_of_the_tools_applies() {
+    // The interface's N4 reading: the project's `[tool.deptry]` and `[package.metadata.cargo-machete]` (cross-review
+    // 74, F9).
+    let repo = Repo::with(&[
+        ("pyproject.toml", pyproject(&[], "").as_bytes()),
+        ("app.py", b"X = 1\n"),
+        (
+            "c/Cargo.toml",
+            cargo_toml(&[], &[]).replace("\"app\"", "\"c\"").as_bytes(),
+        ),
+        ("c/src/lib.rs", b"pub fn f() {}\n"),
+    ]);
+    let site = site_packages(&repo, &[]);
+    let ignore = "\n[tool.deptry.per_rule_ignores]\nDEP002 = [\"never-imported\"]\n";
+    repo.put(
+        "pyproject.toml",
+        pyproject(&["never-imported"], ignore).as_bytes(),
+    );
+    let crate_toml = cargo_toml(&["serde"], &[]).replace("\"app\"", "\"c\"");
+    repo.put(
+        "c/Cargo.toml",
+        format!("{crate_toml}\n[package.metadata.cargo-machete]\nignored = [\"serde\"]\n")
+            .as_bytes(),
+    );
+    assert_eq!(found(&repo, &python_with(&repo, &site)), []);
+}

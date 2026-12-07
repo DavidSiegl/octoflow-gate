@@ -239,18 +239,20 @@ fn a_cargo_error_other_than_a_compile_error_is_not_run() {
 fn a_run_stopped_by_the_budget_is_a_finding() {
     let repo = calc(&[]);
     two_targets(&repo);
-    let bin = nextest_stub(&repo, "exec sleep 30");
-    let how = Gate { budget: 1, env: vec![("PATH", path_after(&bin))] };
+    // The real cargo metadata runs inside the budget before the stub does, and took all of a 1 second one on a loaded
+    // host (TODO.md, "Budget tests fail on a loaded host"); the stub outlasts any budget the test gives.
+    let bin = nextest_stub(&repo, "exec sleep 600");
+    let how = Gate { budget: 20, env: vec![("PATH", path_after(&bin))] };
     assert_eq!(findings(&repo, how), vec![
         (
             None,
             None,
             "budget-reached".into(),
-            "cargo nextest was stopped at 1 seconds (`--base-run-budget`) while it built or ran `--test calc` of the \
+            "cargo nextest was stopped at 20 seconds (`--base-run-budget`) while it built or ran `--test calc` of the \
              package at the top level, so none of them was judged."
                 .into(),
         ),
-        not_reached(1, "more"),
+        not_reached(20, "more"),
     ]);
 }
 

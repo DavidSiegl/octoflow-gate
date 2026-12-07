@@ -98,7 +98,9 @@ type Found = (Option<String>, Option<u32>, String, String);
 /// How the gate is run beside the defaults.
 #[derive(Default)]
 struct Gate {
-    /// The seconds mutmut may run; None for 60.
+    /// The seconds mutmut may run; None for 600. A test that is not about the budget must not meet it, and mutmut alone
+    /// takes over 60 seconds on a loaded host (TODO.md, "Budget tests fail on a loaded host"); a run that finishes
+    /// sooner ends sooner, so the bound costs nothing where the host is idle.
     budget: Option<u64>,
     /// The project's Python; None for the workspace's.
     python: Option<PathBuf>,
@@ -124,7 +126,7 @@ fn findings(repo: &Repo, how: Gate) -> Vec<Found> {
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
     command.arg("--python").arg(how.python.unwrap_or_else(common::python)).arg("--json").arg(&json);
-    command.args(["--base-run-budget", "1", "--mutation-budget", &how.budget.unwrap_or(60).to_string()]);
+    command.args(["--base-run-budget", "1", "--mutation-budget", &how.budget.unwrap_or(600).to_string()]);
     if let Some(rules) = how.rules {
         let settings = rules.with_file_name("gate.toml");
         std::fs::copy(repo.repo.join("gate.toml"), &settings).unwrap();
@@ -280,10 +282,8 @@ fn gremlins_finds_none_of_mutmut_s_state_in_the_copy() {
     let seen = repo.outside.join("seen");
     let bin = repo.stub("gremlins", &format!("ls -A > '{}'\nexit 1", seen.display()));
     let path: OsString = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()).into();
-    // mutmut and gremlins share the budget, and gremlins does not start once mutmut has left it too little: mutmut
-    // alone takes over the default 60 seconds on a loaded host. The stub ends gremlins at once, so the bound costs
-    // nothing where the host is idle.
-    let found = findings(&repo, Gate { budget: Some(600), env: vec![("PATH", path)], ..Gate::default() });
+    // mutmut and gremlins share the budget, and gremlins does not start once mutmut has left it too little.
+    let found = findings(&repo, Gate { env: vec![("PATH", path)], ..Gate::default() });
     let mutated = |(path, _, rule, _): &Found| path.as_deref() == Some("calc.py") && rule == "survived";
     assert!(found.iter().any(mutated), "{found:?}");
     let listed = std::fs::read_to_string(&seen).unwrap_or_else(|e| panic!("gremlins never ran ({e}): {found:?}"));

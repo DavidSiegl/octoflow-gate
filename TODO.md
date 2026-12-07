@@ -153,6 +153,18 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   lock_edits, so the fork's license is never looked up (`crates/gate/src/licenses.rs`; cross-review 75 F1 judges a
   replaced module only where its require moves). Closes by listing a replace's target as the module's source in
   lock_edits, as a git source is for a crate, which also shows the swap in quality.json's packages.
+- **The licenses check does not weigh a module replaced by one the change also adds.** `off_the_list`
+  (`crates/gate/src/licenses.rs:153-162`) looks a reported module up as replacing another only when it is not itself
+  among the modules the change adds (`else if`), so for `replace a => a v1.5.0`, or a replacement the go.mod also
+  requires at another version, the reported name is found in `added`, its version is not the one listed there, and
+  nothing is weighed. docs/quality-gate.md's "judged by the license of the module that replaces it" ("Licenses") is
+  then false for it (`.scratch/reviews/75-gate-additions-24.md`, round 2, "Raised and not recorded", a should-fix).
+  Closes by trying the replace lookup also when the `added` one finds no matching version.
+- **Of two go.mod modules replaced by the same one, the licenses check weighs only the last.** `go_replaced`
+  (`crates/gate/src/lock_edits.rs:244-255`) maps each replacing module to the one it replaces, so a second `replace`
+  naming the same replacement overwrites the first, and the first module is never weighed
+  (`.scratch/reviews/75-gate-additions-24.md`, round 2, "Raised and not recorded", a should-fix). Closes by keeping
+  every module a replacement stands for.
 - **The advisories check never weighs a module only a go.sum names.** For a go.mod whose `go` directive is below 1.17,
   osv-scanner also reads the go.sum beside it and reports those modules under go.sum's path, which `scan`
   (`crates/gate/src/advisories.rs`) matches against no side of the lock files, so an advisory on an indirect

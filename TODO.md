@@ -53,10 +53,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   - At a load average of about 41 (2026-12-06, python_mutants run beside `scripts/gate` on budget-turns),
     `a_save_the_stop_cut_off_loses_that_module_s_results_alone` (`crates/gate/tests/python_mutants.rs`, a 40 s budget)
     failed after 95 s; its output was not kept. It passed alone in 42 s.
+  - In PR-171's build 1 (2026-12-07, agentbox0), flaky_tests' `the_project_s_verbosity_does_not_hide_the_tests` and
+    `the_reruns_leave_the_build_s_reports_alone` met the check's own 30 s per run (`RUN_TIMEOUT`,
+    `crates/gate/src/flaky_tests/mod.rs`), which no test can raise, and found `not-rerun`.
 
   Closes with a bound, or a budget, that holds under load, as 0f8291f, python_mutants'
   `a_run_stopped_by_the_budget_says_so_with_what_it_found`, passes_at_base's `a_run_stopped_by_the_budget_is_a_finding`
-  and python_mutants' default budget of 600 s got.
+  and python_mutants' default budget of 600 s got; or with less load, as ci/nextest.toml's `threads-required` for the
+  binaries that run tools gives CI, once builds show these no longer fail there.
 - **Under `cargo test`, a unit test removes the scratch directories of the tests beside it.**
   `a_scratch_directory_is_removed_when_the_gate_stops` (`crates/gate/src/scratch_directory.rs`) calls
   `remove_scratch_directories`, which removes every `ScratchDirectory` the process holds, the `git::tests` ones in the

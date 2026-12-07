@@ -37,9 +37,9 @@ fn uv_lock(packages: &[(&str, &str)]) -> String {
 type Reported<'a> = (&'a str, &'a str, &'a str, &'a [&'a str]);
 
 /// Puts in `repo`'s outside directory an osv-scanner that writes its argv, a line each, to `osv.argv` there, and
-/// prints a report of `reported`, each file's path under the directory it runs in, then exits with `status`; gives
+/// prints a report of `reported`, each file's path under the directory it runs in, then exits with `exit_status`; gives
 /// back the directory it is in, to put ahead of PATH.
-fn osv_scanner(repo: &Repo, reported: &[Reported], status: u8) -> PathBuf {
+fn osv_scanner(repo: &Repo, reported: &[Reported], exit_status: u8) -> PathBuf {
     let mut by_file: Vec<(&str, Vec<serde_json::Value>)> = vec![];
     for (path, name, version, violations) in reported {
         let package = serde_json::json!({
@@ -62,7 +62,8 @@ fn osv_scanner(repo: &Repo, reported: &[Reported], status: u8) -> PathBuf {
     std::fs::write(&report, serde_json::json!({"results": results}).to_string()).unwrap();
     let argv = repo.outside.join("osv.argv");
     let script = format!(
-        "printf '%s\\n' \"$@\" > '{}'\nsed \"s|@DIR@|$(pwd -P)|g\" '{}'\necho 'osv-scanner says why' >&2\nexit {status}",
+        "printf '%s\\n' \"$@\" > '{}'\nsed \"s|@DIR@|$(pwd -P)|g\" '{}'\n\
+         echo 'osv-scanner says why' >&2\nexit {exit_status}",
         argv.display(),
         report.display()
     );

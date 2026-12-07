@@ -367,13 +367,15 @@ fn python_findings(
 }
 
 /// What deptry, run in `change`'s Python on `project` in `tree`, a copy of the working tree, finds there, but in its
-/// nested projects' files, its report written to `report`; Err with a clause or a sentence saying why it gave none.
+/// nested projects' files ([`exclude_nested`]), its report written to `report`; Err with a clause or a sentence saying
+/// why it gave none.
 fn deptry(
     change: &Change,
     tree: &Path,
     project: &PythonProject,
     report: &Path,
 ) -> Result<Vec<Violation>, String> {
+    exclude_nested(tree, &project.manifest.path, &project.nested)?;
     let mut argv: Vec<OsString> = [
         change.python.as_os_str(),
         OsStr::new("-m"),
@@ -384,11 +386,6 @@ fn deptry(
     .into();
     argv.extend(["--no-ansi", "--json-output"].map(OsString::from));
     argv.push(report.as_os_str().to_os_string());
-    // deptry matches each pattern, a Python regular expression, against a file's path from the directory it runs in.
-    for nested in &project.nested {
-        let pattern = format!("^{}/", regex::escape(&nested.to_string_lossy()));
-        argv.extend([OsString::from("--extend-exclude"), OsString::from(pattern)]);
-    }
     let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
     let done = tool_process(DEPTRY, &argv, &tree.join(project.manifest.dir()))?;
     // 0 means it found nothing, 1 that it found something or failed, which the report's absence tells apart.
@@ -411,6 +408,55 @@ fn deptry(
     })?;
     serde_json::from_slice(&bytes)
         .map_err(|e| format!("`{DEPTRY}` wrote a report the gate could not read: {e}."))
+}
+
+/// Adds to `[tool.deptry] extend_exclude` of the pyproject.toml at `manifest`, from the top of `tree`, a copy of the
+/// working tree, a pattern for each directory of `nested`, from the manifest's, so that deptry leaves their files out besides those the
+/// project's own patterns do; leaves the file alone when `nested` is empty. Only the copy is written: deptry would
+/// take a pattern given on its command line in place of the project's own, not beside them, and would split it at each
+/// comma. Err with a clause saying what could not be read or written.
+fn exclude_nested(tree: &Path, manifest: &OsStr, nested: &[PathBuf]) -> Result<(), String> {
+    if nested.is_empty() {
+        return Ok(());
+    }
+    // Named by its path in the tree, not the copy's, which is a new one each run.
+    let shown = format!("`{}`", text::shown_path(manifest));
+    let manifest = tree.join(manifest);
+    let unread = |e: &dyn std::fmt::Display| {
+        format!("could not read {shown} to leave its nested projects out: {e}")
+    };
+    let text = std::fs::read_to_string(&manifest).map_err(|e| unread(&e))?;
+    let mut table: toml::Table = toml::from_str(&text).map_err(|e| unread(&e))?;
+    // Each table on the way, made where the project has none; a value of another kind is the project's error.
+    let mut level = &mut table;
+    for key in ["tool", "deptry"] {
+        let entry = level
+            .entry(key)
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        level = entry
+            .as_table_mut()
+            .ok_or_else(|| unread(&format!("`{key}` is not a table")))?;
+    }
+    let patterns = level
+        .entry("extend_exclude")
+        .or_insert_with(|| toml::Value::Array(vec![]));
+    let patterns = patterns
+        .as_array_mut()
+        .ok_or_else(|| unread(&"`extend_exclude` is not an array"))?;
+    // deptry matches each pattern, a Python regular expression, against a file's path from the directory it runs in.
+    for dir in nested {
+        patterns.push(toml::Value::String(format!(
+            "^{}/",
+            regex::escape(&dir.to_string_lossy())
+        )));
+    }
+    let written = toml::to_string(&table).map_err(|e| unread(&e))?;
+    // Removed first: the copy keeps the file's mode, which may not let it be written over.
+    let unwritten = |e: std::io::Error| {
+        format!("could not write {shown} to leave its nested projects out: {e}")
+    };
+    std::fs::remove_file(&manifest).map_err(unwritten)?;
+    std::fs::write(&manifest, written).map_err(unwritten)
 }
 
 /// One thing deptry found, as its JSON report gives it (<https://deptry.com/usage/#json-output>), the part the check

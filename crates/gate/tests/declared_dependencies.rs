@@ -527,3 +527,26 @@ fn a_project_s_own_configuration_of_the_tools_applies() {
     );
     assert_eq!(found(&repo, &python_with(&repo, &site)), []);
 }
+
+#[test]
+fn a_project_s_own_excludes_still_apply_beside_its_nested_projects() {
+    // deptry takes a pattern given on its command line in place of the project's own (cross-review 74, F10).
+    let tool = "\n[tool.deptry]\nextend_exclude = [\"scripts\"]\n";
+    let repo = Repo::with(&[
+        ("pyproject.toml", pyproject(&[], tool).as_bytes()),
+        ("app.py", b"X = 1\n"),
+        ("scripts/a.py", b"X = 1\n"),
+        ("sub/pyproject.toml", pyproject(&[], "").as_bytes()),
+        ("sub/b.py", b"X = 1\n"),
+    ]);
+    std::fs::set_permissions(
+        repo.repo.join("pyproject.toml"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o444),
+    )
+    .unwrap();
+    let site = site_packages(&repo, &[]);
+    repo.put("scripts/a.py", b"import zzz_undeclared\n");
+    repo.put("app.py", b"import yyy_undeclared\n");
+    let found = found(&repo, &python_with(&repo, &site));
+    assert_eq!(places(&found), [("app.py", Some(1), "undeclared")]);
+}

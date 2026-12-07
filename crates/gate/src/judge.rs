@@ -20,7 +20,9 @@ use crate::lock_files::stale_lock_files;
 use crate::never_ran::never_ran;
 use crate::tool::JudgedFiles;
 use crate::surviving_mutants::surviving_mutants;
-use crate::parser_checks::{dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests};
+use crate::parser_checks::{
+    added_sleeps, dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests,
+};
 use crate::passes_at_base::passes_at_base;
 use crate::process::tool_env;
 use crate::surviving_mutants::Mutmut;
@@ -182,7 +184,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     })
 }
 
-/// Runs the checks beside the linters on `change`, in this order: test-integrity, cognitive-complexity,
+/// Runs the checks beside the linters on `change`, in this order: test-integrity, test-sleeps, cognitive-complexity,
 /// dependency-cycles, duplicated-blocks, doc-references, never-ran and slow-tests, both judging by `cases`, the cases
 /// of the JUnit reports read, and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the
 /// last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says,
@@ -209,6 +211,7 @@ fn judge_checks(
         found.push(findings);
     };
     ran("test-integrity", weakened_tests(sources), None);
+    ran("test-sleeps", added_sleeps(sources), None);
     ran("cognitive-complexity", too_complex(sources), None);
     ran("dependency-cycles", dependency_cycles(sources)?, None);
     ran("duplicated-blocks", duplicated_blocks(sources)?, None);

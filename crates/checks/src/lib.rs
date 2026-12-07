@@ -9,6 +9,7 @@
 //!   working tree (model::CodeToken).
 //! - [`integrity`]: tests the change removed or weakened.
 //! - [`names`]: vague names the change bound.
+//! - [`sleeps`]: calls that wait a fixed time the change added to test code.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -21,6 +22,7 @@ pub mod cycles;
 pub mod duplicates;
 pub mod integrity;
 pub mod names;
+pub mod sleeps;
 
 /// One thing the gate found, as a linter or a check reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

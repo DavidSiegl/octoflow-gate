@@ -13,6 +13,9 @@ use checks::complexity::{scores, too_complex, LIMIT};
 use checks::ChangedFile;
 use common::{added, among_tests, changed, deleted, edited, replaced};
 
+/// The rise gate.toml's `complexity.growth` weighs by default.
+const GROWTH: u32 = 8;
+
 /// Each function of `source`, Python, that the check judges as one, by its qualified name, with its score.
 fn scores_of(source: &str) -> BTreeMap<String, u32> {
     let file = lang_python::read(source.as_bytes(), Path::new("calc.py"), false).expect("the test's Python parses");
@@ -585,11 +588,11 @@ fn the_seven_functions_sonarqube_flagged_score_over_the_limit() {
 /// A finding as these tests compare it: its path, line and rule.
 type Found = (String, Option<u32>, String);
 
-/// The findings of the check on `files`, by gate.toml's default `complexity.exempt`: the files under a `tests`
-/// directory.
+/// The findings of the check on `files`, by gate.toml's default `complexity.exempt`, the files under a `tests`
+/// directory, and its default `complexity.growth`.
 fn found(files: &[ChangedFile]) -> (Vec<Found>, Vec<String>) {
     let exempt = |path: &OsStr| path.to_str().is_some_and(|p| p.split('/').any(|part| part == "tests"));
-    let found = too_complex(files, &exempt);
+    let found = too_complex(files, &exempt, GROWTH);
     let place = |f: &checks::Finding| {
         (f.path.as_ref().unwrap().to_string_lossy().into_owned(), f.line, f.rule.clone())
     };
@@ -598,6 +601,10 @@ fn found(files: &[ChangedFile]) -> (Vec<Found>, Vec<String>) {
 
 fn over_limit(path: &str, line: u32) -> Found {
     (path.into(), Some(line), "cognitive-complexity over-limit".into())
+}
+
+fn grew(path: &str, line: u32) -> Found {
+    (path.into(), Some(line), "cognitive-complexity grew".into())
 }
 
 const CALC: &str = "calc.py";
@@ -641,6 +648,48 @@ fn found_beside_fresh(mut files: Vec<ChangedFile>) -> Vec<(String, String)> {
 /// What [`found_beside_fresh`] gives for the function `name` of the file at `path` that scores `score` with no base.
 fn new_function(path: &str, name: &str, score: u32) -> (String, String) {
     (path.into(), format!("`{name}`: cognitive complexity {score}, a new function; the limit is 15."))
+}
+
+#[test]
+fn an_edited_function_raised_by_the_growth_up_to_the_limit_is_weighed_and_one_raised_by_less_is_not() {
+    let base = format!("{}\n\n{}\n\n{}", flat("up", 3, ""), flat("to_limit", 7, ""), flat("bit", 3, ""));
+    let now = format!("{}\n\n{}\n\n{}", flat("up", 11, ""), flat("to_limit", 15, ""), flat("bit", 10, ""));
+    let files = [edited(CALC, &base, &now)];
+    let (place, messages) = found(&files);
+    assert_eq!(place, [grew(CALC, 1), grew(CALC, 27)]);
+    assert_eq!(
+        messages,
+        [
+            "`up`: cognitive complexity 11, 3 at the base, a rise of 8; the change may raise a function's by less \
+             than 8, and the limit is 15.",
+            "`to_limit`: cognitive complexity 15, 7 at the base, a rise of 8; the change may raise a function's by \
+             less than 8, and the limit is 15.",
+        ]
+    );
+    let all = |growth: u32| too_complex(&files, &|_: &OsStr| false, growth);
+    let severities: Vec<String> = all(GROWTH).into_iter().map(|f| f.severity).collect();
+    assert_eq!(severities, ["warning", "warning"]);
+    // A larger step weighs neither.
+    assert_eq!(all(GROWTH + 1), []);
+}
+
+#[test]
+fn a_rise_that_takes_a_function_over_the_limit_is_left_to_the_failing_finding() {
+    let (place, _) = found(&[edited(CALC, &flat("grow", 3, ""), &flat("grow", 22, ""))]);
+    assert_eq!(place, [over_limit(CALC, 1)]);
+}
+
+#[test]
+fn added_moved_and_exempt_functions_are_not_weighed_for_their_rise() {
+    let moved = flat("moved", 12, "");
+    let kept = flat("kept", 1, "");
+    let files = vec![
+        added("fresh_low.py", &flat("fresh_low", 12, "")),
+        edited(CALC, &format!("{kept}\n\n{moved}"), &kept),
+        added("other.py", &moved),
+        edited("tests/helpers.py", &flat("helper", 1, ""), &flat("helper", 12, "")),
+    ];
+    assert_eq!(found_beside_fresh(files), []);
 }
 
 #[test]

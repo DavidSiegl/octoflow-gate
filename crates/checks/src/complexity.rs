@@ -1,6 +1,6 @@
 //! The cognitive-complexity check: functions a change edits whose score, by G. Ann Campbell's "Cognitive Complexity"
-//! as [`model::Flow`] reads it, is over [`LIMIT`] and worse than at the base. The rules each language's constructs
-//! map onto are in docs/quality-gate.md, "Cognitive complexity".
+//! as [`model::Flow`] reads it, is over [`LIMIT`] and worse than at the base, or which it raised by a given step below
+//! the limit. The rules each language's constructs map onto are in docs/quality-gate.md, "Cognitive complexity".
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -14,16 +14,20 @@ pub const LIMIT: u32 = 15;
 
 const CHECK: &str = "cognitive-complexity";
 
-/// The check's findings on `files`, one language's files of a change, in path and line order: each function the
-/// change adds a line to, attributes or decorators included, in a file `exempt` does not exempt, that is not test code
-/// ([`Function::exempt`]), and whose score is over [`LIMIT`] and higher than its base's, as [`base_scores`] pairs
-/// them, or which has no base; at its line, with both scores. A function over the limit that the change leaves no
-/// worse is not a finding: the gate judges the change, not the codebase.
+/// The check's findings on `files`, one language's files of a change, in path and line order. It judges each function
+/// the change adds a line to, attributes or decorators included, in a file `exempt` does not exempt, that is not test
+/// code ([`Function::exempt`]), pairing it with its base as [`base_scores`] says:
+///
+/// - `over-limit`, which fails the gate: one whose score is over [`LIMIT`] and higher than its base's, or which has no
+///   base; at its line, with both scores. A function over the limit that the change leaves no worse is not a finding:
+///   the gate judges the change, not the codebase.
+/// - `grew`, to weigh: one with a base, at most at [`LIMIT`], whose score is at least `growth` above its base's
+///   (gate.toml's `complexity.growth`); at its line, with both scores. A function with no base is left to the limit.
 ///
 /// `exempt` says whether the project exempts the file at a path from the check (gate.toml's `complexity.exempt`). A
 /// file the change adds lines to that its front end could not read is a not-scored finding, which fails the gate as
 /// any other does.
-pub fn too_complex(files: &[ChangedFile], exempt: &dyn Fn(&OsStr) -> bool) -> Vec<Finding> {
+pub fn too_complex(files: &[ChangedFile], exempt: &dyn Fn(&OsStr) -> bool, growth: u32) -> Vec<Finding> {
     let mut out = vec![];
     let mut judged = vec![];
     for (k, file) in files.iter().enumerate() {
@@ -43,39 +47,59 @@ pub fn too_complex(files: &[ChangedFile], exempt: &dyn Fn(&OsStr) -> bool) -> Ve
         }
     }
     let scored: Vec<Vec<Scored>> = files.iter().map(|f| f.now().map(scored_functions).unwrap_or_default()).collect();
-    let over_limit = |k: usize| edited_over_limit(&files[k], &scored[k]);
-    if judged.iter().all(|&k| over_limit(k).is_empty()) {
+    let over_limit = |k: usize| edited_scoring(&files[k], &scored[k], |n| n > LIMIT);
+    // A function that scores less than `growth` cannot have risen by it.
+    let may_have_grown = |k: usize| edited_scoring(&files[k], &scored[k], |n| (growth..=LIMIT).contains(&n));
+    if judged.iter().all(|&k| over_limit(k).is_empty() && may_have_grown(k).is_empty()) {
         return out;
     }
-    let bases = base_scores(files, &scored, &judged, &over_limit, exempt);
+    // The over-limit functions take a base by name before the others, so that a rise below the limit never costs a
+    // failing function the namesake it would have been paired with.
+    let by_name = |k: usize| [over_limit(k), may_have_grown(k)].concat();
+    let bases = base_scores(files, &scored, &judged, &by_name, exempt);
     for &k in &judged {
         let path = files[k].after.as_ref().map(|a| &a.path);
-        let finding = |i: usize| over_limit_finding(path, &scored[k][i], bases.get(&(k, i)));
-        out.extend(over_limit(k).into_iter().filter_map(finding));
+        let base = |i: usize| bases.get(&(k, i)).copied();
+        let over = over_limit(k).into_iter().filter_map(|i| over_limit_finding(path, &scored[k][i], base(i)));
+        out.extend(over);
+        let grew = may_have_grown(k).into_iter().filter_map(|i| growth_finding(path, &scored[k][i], base(i)?, growth));
+        out.extend(grew);
     }
     out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     out
 }
 
-/// The indexes in `scored`, the working-tree functions of `file`, of those over [`LIMIT`] that are not test code and
-/// that the change adds a line to.
-fn edited_over_limit(file: &ChangedFile, scored: &[Scored]) -> Vec<usize> {
+/// The indexes in `scored`, the working-tree functions of `file`, of those that are not test code, that the change
+/// adds a line to, and whose score `wanted` takes.
+fn edited_scoring(file: &ChangedFile, scored: &[Scored], wanted: impl Fn(u32) -> bool) -> Vec<usize> {
     let edited = |f: &Function| file.added.range(f.lines.first..=f.lines.last).next().is_some();
-    let over = scored.iter().enumerate().filter(|(_, s)| !s.function.exempt && s.score > LIMIT && edited(s.function));
-    over.map(|(i, _)| i).collect()
+    let picked = scored.iter().enumerate().filter(|(_, s)| !s.function.exempt && wanted(s.score) && edited(s.function));
+    picked.map(|(i, _)| i).collect()
 }
 
 /// The over-limit finding on `scored`, a function over [`LIMIT`] of the file at `path`, whose base scored `was`, None
 /// for a new function; None when it is no worse than its base.
-fn over_limit_finding(path: Option<&OsString>, scored: &Scored, was: Option<&u32>) -> Option<Finding> {
+fn over_limit_finding(path: Option<&OsString>, scored: &Scored, was: Option<u32>) -> Option<Finding> {
     let base = match was {
-        Some(&was) if scored.score <= was => return None,
+        Some(was) if scored.score <= was => return None,
         Some(was) => format!("{was} at the base"),
         None => "a new function".to_string(),
     };
     let (name, score) = (&scored.function.name, scored.score);
     let message = format!("`{name}`: cognitive complexity {score}, {base}; the limit is {LIMIT}.");
     Some(Finding::of(CHECK, "over-limit", true, path, Some(scored.function.line), message))
+}
+
+/// The grew finding on `scored`, a function of the file at `path` at most at [`LIMIT`], whose base scored `was`;
+/// None when its score is less than `growth` above that.
+fn growth_finding(path: Option<&OsString>, scored: &Scored, was: u32, growth: u32) -> Option<Finding> {
+    let (name, score) = (&scored.function.name, scored.score);
+    let rise = score.checked_sub(was).filter(|&rise| rise >= growth)?;
+    let message = format!(
+        "`{name}`: cognitive complexity {score}, {was} at the base, a rise of {rise}; the change may raise a \
+         function's by less than {growth}, and the limit is {LIMIT}."
+    );
+    Some(Finding::of(CHECK, "grew", false, path, Some(scored.function.line), message))
 }
 
 /// A function of a [`SourceFile`] with its score.
@@ -214,7 +238,8 @@ const BODY_STEPS: [(bool, bool); 4] = [(true, true), (true, false), (false, true
 
 /// The base score of each function the check judges that has a base, by (index in `files`, index in its file's
 /// functions); a function with no key is new. `scored` is each file's working-tree functions, `judged` the files whose
-/// functions the check judges, and `over_limit` the functions of a judged file over the limit that the change edits.
+/// functions the check judges, and `by_name` the functions of a judged file that, failing a body, take a base by name,
+/// in the order they take it.
 ///
 /// A function's base is a function of the base, each the base of one function at most, so that a copy never takes the
 /// score of what it copies. First a base function with its body, since an unchanged function is that function whatever
@@ -222,7 +247,7 @@ const BODY_STEPS: [(bool, bool); 4] = [(true, true), (true, false), (false, true
 /// elsewhere, as for a function moved; then of any name in its file's base, then elsewhere, as for one renamed. A base
 /// function lends to a function of another file only when its body is gone from its file, which now holds it fewer
 /// times than the base did: one still there, under any name, is the base of itself, and the other a copy. Failing a
-/// body, a function over the limit takes the highest-scoring base function of its name left in its file's base.
+/// body, a function `by_name` gives takes the highest-scoring base function of its name left in its file's base.
 ///
 /// A judged function takes no base from test code: a function exempt itself ([`Function::exempt`]), or one of a file
 /// `exempt` exempts, since the tests were never held to the limit. Every other function of the change, exempt and in
@@ -236,7 +261,7 @@ fn base_scores(
     files: &[ChangedFile],
     scored: &[Vec<Scored>],
     judged: &[usize],
-    over_limit: &dyn Fn(usize) -> Vec<usize>,
+    by_name: &dyn Fn(usize) -> Vec<usize>,
     exempt: &dyn Fn(&OsStr) -> bool,
 ) -> HashMap<(usize, usize), u32> {
     let mut pool = BasePool::new(files, scored, exempt);
@@ -251,7 +276,7 @@ fn base_scores(
         }
     }
     for &k in judged {
-        for i in over_limit(k) {
+        for i in by_name(k) {
             pool.lend_by_name((k, i), &scored[k][i]);
         }
     }

@@ -83,16 +83,7 @@ pub fn doc_comments(source: &[u8]) -> Vec<Doc> {
     while let Some(node) = todo.pop() {
         todo.extend(crate::syntax::children(node).into_iter().rev());
         let written = text.of(node);
-        let marker = match node.kind() {
-            "line_comment" => {
-                ["///", "//!"].into_iter().find(|m| written.starts_with(m) && !written.starts_with("////"))
-            }
-            "block_comment" if written.len() > 4 => {
-                ["/**", "/*!"].into_iter().find(|m| written.starts_with(m) && !written.starts_with("/***"))
-            }
-            _ => None,
-        };
-        if let Some(marker) = marker {
+        if let Some(marker) = doc_marker(node.kind(), written) {
             let inner = &written[marker.len()..];
             let inner = if marker.starts_with("/*") { inner.strip_suffix("*/").unwrap_or(inner) } else { inner };
             found.push((parse_tree::line(node), marker, inner.trim_end_matches(['\r', '\n'])));
@@ -114,6 +105,17 @@ pub fn doc_comments(source: &[u8]) -> Vec<Doc> {
         }
     }
     out
+}
+
+/// The marker that opens `written`, a node of kind `kind`, as a doc comment: `///` or `//!` for a line comment but one
+/// of four slashes, `/**` or `/*!` for a block comment but `/***` and the empty `/**/`; None for any other.
+fn doc_marker(kind: &str, written: &str) -> Option<&'static str> {
+    let (markers, not) = match kind {
+        "line_comment" => (["///", "//!"], "////"),
+        "block_comment" if written.len() > 4 => (["/**", "/*!"], "/***"),
+        _ => return None,
+    };
+    markers.into_iter().find(|m| written.starts_with(m) && !written.starts_with(not))
 }
 
 /// `source` parsed as Rust; None where it is not UTF-8.

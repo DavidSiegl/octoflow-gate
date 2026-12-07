@@ -35,14 +35,7 @@ use crate::Unjudged;
 pub fn doc_names(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
     let (at_base, now) = changed_definitions(sources)?;
     let base_names: HashSet<&[String]> = at_base.iter().map(|d| d.name.as_slice()).collect();
-    let now_names: HashSet<&[String]> = now.iter().map(|d| d.name.as_slice()).collect();
-    // Every name a definition the change removed from its files answers to, with the definition.
-    let mut removed: HashMap<&[String], &Definition> = HashMap::new();
-    for gone in at_base.iter().filter(|d| !now_names.contains(d.name.as_slice())) {
-        for name in answers_to(&gone.name) {
-            removed.entry(name).or_insert(gone);
-        }
-    }
+    let removed = removed_names(&at_base, &now);
     if removed.is_empty() {
         return Ok(vec![]);
     }
@@ -63,6 +56,20 @@ pub fn doc_names(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
     }
     out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     Ok(out)
+}
+
+/// Every name a definition of `at_base` answers to ([`answers_to`]), with the definition, but for the definitions
+/// whose names `now` holds too: the change's files' definitions at the base and in the working tree, the names of what
+/// the change removed from them.
+fn removed_names<'d>(at_base: &'d [Definition], now: &[Definition]) -> HashMap<&'d [String], &'d Definition> {
+    let now_names: HashSet<&[String]> = now.iter().map(|d| d.name.as_slice()).collect();
+    let mut out = HashMap::new();
+    for gone in at_base.iter().filter(|d| !now_names.contains(d.name.as_slice())) {
+        for name in answers_to(&gone.name) {
+            out.entry(name).or_insert(gone);
+        }
+    }
+    out
 }
 
 /// Each language's files of `sources`' change, with its front end's readers of definitions and of docs.

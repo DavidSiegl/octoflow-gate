@@ -10,13 +10,14 @@
 // "Jenkins", says what the job and the agent need.
 
 // Each stage's timeout in minutes, by stage name, and why it is that size. Every stage has one of its own (Judged at
-// PR's on its script, whose hang must leave the build to judge itself, not abort it), so that
+// PR's on its script: see the stage), so that
 // what one spends waiting on the node does not run out another's: one timeout of 120 minutes for the whole build cut
 // off PR-172's first build in the octoflow stage, after its gate had passed in 74 minutes beside other builds and the
 // stage had waited 18 for octoflow's lock. buildMinutes() is the whole build's.
 Map stageMinutes() {
     return [
-        // GitHub API calls, and a git fetch, which take seconds; the bound catches a hung connection.
+        // GitHub API calls (Judged at PR) and a git fetch (Change), which take seconds; the bound catches a hung
+        // connection.
         'Judged at PR': 10,
         'Change': 10,
         // The gate has taken 35 to 50 minutes on the node to itself (main's #63) and up to 109 beside other builds
@@ -38,7 +39,7 @@ Map stageMinutes() {
 
 // The whole build's timeout in minutes: every stage's (stageMinutes()) and 15 more, so that it never ends a stage
 // within its own bound. It is the only bound on the checkout and the post steps, which get whatever the stages leave of
-// it: nearly all of its 515 minutes when they end fast.
+// it: nearly all of it when they end fast.
 int buildMinutes() {
     int minutes = 15
     for (int bound in stageMinutes().values()) {
@@ -70,7 +71,8 @@ pipeline {
     stages {
         // A build of main skips Change and Gate when a pull request build already judged its tree
         // (ci/judged-at-pr.sh). Whatever stops the script from saying so, the build judges the tree itself. Package
-        // still runs: Release publishes its tarball.
+        // still runs: Release publishes its tarball. Its bound is a timeout on the script, not the stage's option:
+        // a stage timeout would abort the build where a hung script must leave it to judge itself.
         stage('Judged at PR') {
             when { branch 'main' }
             steps {

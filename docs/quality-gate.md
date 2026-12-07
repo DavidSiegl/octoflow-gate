@@ -1160,12 +1160,17 @@ at the versions they move into, so a package the change leaves at its version is
 those files up at [deps.dev](https://deps.dev) (`--licenses`, with its matching of advisories turned off), so the check
 needs the network on every run, and is off by default. The list holds SPDX license ids, such as `MIT` and
 `Apache-2.0`; a package whose license is an SPDX expression is taken when the list satisfies it, so `Apache-2.0 OR MIT`
-passes a list of `MIT`. A package whose license deps.dev does not know is weighed too.
+passes a list of `MIT`. A package whose license deps.dev does not know, or knows by no SPDX id (`non-standard`), is
+weighed too. A module a go.mod replaces with another, by a `replace` directive, is judged by the license of the module
+that replaces it, which is what the build fetches; a `replace` the change adds for a module whose required version it
+leaves alone moves no version, and is not weighed.
 
-Each is a finding to weigh, `licenses`, on the lock file, with no line, naming the package, its version as the
-quality file lists it, and each of its licenses the list does not take, or that deps.dev does not know it. osv-scanner
-missing, failing, as it does without the network or for an id on the list that is not SPDX's, or printing a report the
-gate cannot read is a failed condition; it is not run for a change that moves no package into a version.
+Each is a finding to weigh, `licenses`, on the lock file, with no line, naming the package, its version as the quality
+file lists it, the module that replaces it, if any, and each of its licenses the list does not take, or that deps.dev
+does not know it. A lock file whose packages could not be listed, as one that does not parse, is a finding to weigh
+too, `licenses not-run`, saying why, as its licenses were not weighed. osv-scanner missing, failing, as it does without
+the network or for an id on the list that is not SPDX's, or printing a report the gate cannot read is a failed
+condition; it is not run for a change that moves no package into a version.
 
 ### Rust tests and coverage
 

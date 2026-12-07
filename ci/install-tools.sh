@@ -10,8 +10,9 @@
 #   cargo-llvm-cov also needs rustup's llvm-tools component, which the agent image provides.
 # - cargo-mutants, with which the gate's surviving-mutants check mutation-tests the Rust a change edits. The tests of
 #   those two checks fail, rather than skip, without them.
-# - osv-scanner, with which the gate's advisories check matches a change's packages against OSV's database. This
-#   repository's gate.toml leaves that check off, but its tests fail, rather than skip, without it.
+# - osv-scanner, with which the gate's advisories check matches a change's packages against OSV's database, and its
+#   licenses check looks their licenses up at deps.dev. This repository's gate.toml leaves both off, but the advisories
+#   check's tests fail, rather than skip, without it.
 # - gitleaks, a linter the gate runs over every file, which it fails without, as do its tests.
 #
 # Go's tools are not among them: the agent image provides go, gotestsum, golangci-lint and gremlins on PATH, as it

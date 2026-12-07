@@ -3,23 +3,17 @@
 //! "Licenses").
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::copies::failed;
-use crate::lock_edits::{LockEdit, LockFile};
+use crate::lock_edits::{go_replaced, LockEdit, LockFile};
+use crate::osv_scanner::{not_run, osv_scanner_argv, osv_scanner_report, OSV_SCANNER};
 use crate::report::Finding;
 use crate::scratch_directory::in_scratch_directory;
 use crate::text::series;
-use crate::tool::tool_process;
-
-/// The program the check runs, which it finds on PATH.
-const OSV_SCANNER: &str = "osv-scanner";
-
-/// What osv-scanner calls the license of a package deps.dev does not know.
-const UNKNOWN: &str = "UNKNOWN";
 
 /// The packages of `locks`, the lock files of the change as they were read, at a version `edits` (lock_edits::
 /// lock_edits of `locks`) says the working tree locks and the base does not, whose license is not one `allowed`
@@ -30,9 +24,12 @@ const UNKNOWN: &str = "UNKNOWN";
 /// `allowed` holds SPDX license ids, none blank or holding a comma (settings::Settings::licenses). osv-scanner reads
 /// the working tree's side of each lock file with such a version and looks each package it locks up at deps.dev, over
 /// the network; a license that is an SPDX expression is taken when the list satisfies it, so `Apache-2.0 OR MIT` is
-/// taken by `MIT`. A package deps.dev knows no license of is a finding too. Each finding, of severity "warning", is on
-/// the lock file, with no line; its message names the package, its version as the quality file lists it, and each of
-/// its licenses the list does not take. They come in the order of `locks`, then by package and version.
+/// taken by `MIT`. A package deps.dev knows no license of, or none by an SPDX id, is a finding too. A module a go.mod
+/// replaces with another is judged by the license of the one that replaces it. Each finding, of severity "warning",
+/// is on the lock file, with no line; its message names the package, its version as the quality file lists it, the
+/// module that replaces it, and each of its licenses the list does not take. A lock file whose packages could not be
+/// listed (lock_edits::LockEdit::packages) is a finding too, `not-run`, saying why. They come in the order of
+/// `edits`, the files' findings by package and version.
 ///
 /// osv-scanner missing, failing, as it does without the network or for an id that is not SPDX's, not finishing within
 /// process::TOOL_TIMEOUT seconds or printing no report the gate can read is a failed condition, as is a lock file that
@@ -45,26 +42,46 @@ pub fn licenses(
     let Some(allowed) = allowed else {
         return (vec![], vec![]);
     };
-    let scanned: Vec<Scanned> = locks
-        .iter()
-        .filter_map(|lock| {
-            let bytes = lock.head.as_ref().ok()?.as_deref()?;
-            let edit = edits.iter().find(|e| e.path == lock.path)?;
-            let mut added: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-            for package in edit.packages.as_ref().ok()? {
-                if !package.head.is_empty() {
-                    added.insert(&package.name, package.head.iter().map(String::as_str).collect());
-                }
+    let mut not_weighed = vec![];
+    let mut scanned = vec![];
+    for edit in edits {
+        let packages = match &edit.packages {
+            Ok(packages) => packages,
+            Err(why) => {
+                not_weighed.push(Finding {
+                    path: Some(edit.path.clone()),
+                    line: None,
+                    severity: "warning".into(),
+                    rule: "not-run".into(),
+                    message: format!("The file {why}, so the licenses of its packages were not weighed."),
+                });
+                continue;
             }
-            (!added.is_empty()).then_some(Scanned { path: &lock.path, bytes, added })
-        })
-        .collect();
+        };
+        // A side that is no regular file has packages that could not be listed, above; a deleted one adds none.
+        let lock = locks.iter().find(|lock| lock.path == edit.path);
+        let Some(Ok(Some(bytes))) = lock.map(|lock| &lock.head) else {
+            continue;
+        };
+        let added: BTreeMap<&str, Vec<&str>> = (packages.iter())
+            .filter(|p| !p.head.is_empty())
+            .map(|p| (p.name.as_str(), p.head.iter().map(String::as_str).collect()))
+            .collect();
+        if added.is_empty() {
+            continue;
+        }
+        let replaced = match Path::new(&edit.path).file_name() {
+            Some(name) if name == "go.mod" => go_replaced(bytes),
+            _ => BTreeMap::new(),
+        };
+        scanned.push(Scanned { path: &edit.path, bytes, added, replaced });
+    }
     if scanned.is_empty() {
-        return (vec![], vec![]);
+        return (not_weighed, vec![]);
     }
     in_scratch_directory(OSV_SCANNER, |dir| match scan(dir, &scanned, allowed) {
-        Ok(found) => (found, vec![]),
-        Err(problem) => (vec![], vec![problem]),
+        Ok(found) => (not_weighed.into_iter().chain(found).collect(), vec![]),
+        Err(problem) => (not_weighed, vec![problem]),
     })
 }
 
@@ -76,12 +93,16 @@ struct Scanned<'a> {
     bytes: &'a [u8],
     /// The versions of each package it locks that the base does not, by name, as lock_edits::PackageEdit lists them.
     added: BTreeMap<&'a str, Vec<&'a str>>,
+    /// For a go.mod, the modules it replaces by the module that replaces each, which osv-scanner reports in their
+    /// place (lock_edits::go_replaced); else none.
+    replaced: BTreeMap<String, String>,
 }
 
 /// The findings, in the order of `scanned`, then by package and version, that osv-scanner, run in `dir` over each of
 /// `scanned` written there, reports for a package at an added version, as [`licenses`] says. Err with the failed
 /// condition when a file could not be written or osv-scanner could not say.
 fn scan(dir: &Path, scanned: &[Scanned], allowed: &[String]) -> Result<Vec<Finding>, String> {
+    let copied = |e: String| not_run(&format!("could not copy the lock files to scan: {e}"));
     for lock in scanned {
         let copy = dir.join(lock.path);
         let written = match copy.parent() {
@@ -90,25 +111,14 @@ fn scan(dir: &Path, scanned: &[Scanned], allowed: &[String]) -> Result<Vec<Findi
         };
         written
             .and_then(|()| std::fs::write(&copy, lock.bytes).map_err(|e| failed("write", &copy, &e)))
-            .map_err(|e| format!("`{OSV_SCANNER}` did not run: could not copy the lock files to scan: {e}"))?;
+            .map_err(copied)?;
     }
     // osv-scanner names each file it scanned by its path with the symbolic links followed.
-    let tree = dir.canonicalize().map_err(|e| {
-        format!("`{OSV_SCANNER}` did not run: could not copy the lock files to scan: {}", failed("resolve", dir, &e))
-    })?;
-    let argv = osv_scanner_argv(scanned, allowed);
-    let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
-    let done = tool_process(OSV_SCANNER, &argv, &tree)?;
-    // 1 means a package is under a license off the list, 0 none, and 128 that the files lock no package between them
-    // (<https://google.github.io/osv-scanner/output/#return-codes>).
-    if done.status == 128 {
+    let tree = dir.canonicalize().map_err(|e| copied(failed("resolve", dir, &e)))?;
+    let argv = osv_scanner_argv(&options(allowed), scanned.iter().map(|lock| Path::new(lock.path)));
+    let Some(report) = osv_scanner_report::<Report>(&argv, &tree)? else {
         return Ok(vec![]);
-    }
-    if !matches!(done.status, 0 | 1) {
-        return Err(format!("`{OSV_SCANNER}` failed with exit status {}: {}", done.status, done.said()));
-    }
-    let report: Report = serde_json::from_slice(&done.stdout)
-        .map_err(|e| format!("`{OSV_SCANNER}` printed no report the gate could read: {e}."))?;
+    };
     let mut found = vec![];
     for lock in scanned {
         let path = tree.join(lock.path);
@@ -120,66 +130,66 @@ fn scan(dir: &Path, scanned: &[Scanned], allowed: &[String]) -> Result<Vec<Findi
     Ok(found)
 }
 
-/// osv-scanner's argv to look up the licenses of the packages of `scanned`, by their paths below the directory it runs
-/// in, against the allow list `allowed`.
-fn osv_scanner_argv(scanned: &[Scanned], allowed: &[String]) -> Vec<OsString> {
-    let mut argv: Vec<OsString> = [
-        OSV_SCANNER,
-        "scan",
-        "source",
-        "--format",
-        "json",
-        &format!("--licenses={}", allowed.join(",")),
-        // Licenses alone: no package goes to osv.dev for its advisories, and none is analysed for calls.
-        "--x-disable-plugins=vulnmatch/osvdev",
-        "--no-call-analysis=all",
+/// osv-scanner's options to look up licenses against the allow list `allowed`, and nothing else: no package goes to
+/// osv.dev for its advisories, and none is analysed for calls.
+fn options(allowed: &[String]) -> [String; 3] {
+    [
+        format!("--licenses={}", allowed.join(",")),
+        "--x-disable-plugins=vulnmatch/osvdev".into(),
+        "--no-call-analysis=all".into(),
     ]
-    .map(OsString::from)
-    .into();
-    for lock in scanned {
-        // `<parser>:<path>`, the parser named as the file is, so that a colon in the path is not read as one's end.
-        let mut lockfile = Path::new(lock.path).file_name().unwrap_or_default().to_os_string();
-        lockfile.push(":");
-        lockfile.push(lock.path);
-        argv.extend([OsString::from("--lockfile"), lockfile]);
-    }
-    argv
 }
+
+/// A package at a version the change added, under a license off the list: (name, version as listed, the module that
+/// replaces it and that module's version as osv-scanner reports it, the licenses off the list).
+type OffTheList<'a> = (&'a str, &'a str, Option<(&'a str, &'a str)>, &'a [String]);
 
 /// The findings on `lock` of `packages`, what osv-scanner reported on it, for each at a version the change added
 /// under a license off the list, by package and version.
-fn off_the_list<'a>(lock: &Scanned, packages: impl Iterator<Item = &'a Licensed>) -> Vec<Finding> {
-    let mut found: Vec<(&str, &str, &[String])> = packages
-        .filter(|p| !p.license_violations.is_empty())
-        .filter_map(|p| {
-            let listed = lock.added.get(p.package.name.as_str())?;
-            let version = listed.iter().find(|v| same_version(v, &p.package.version))?;
-            Some((p.package.name.as_str(), *version, p.license_violations.as_slice()))
-        })
-        .collect();
+fn off_the_list<'a>(lock: &'a Scanned, packages: impl Iterator<Item = &'a Licensed>) -> Vec<Finding> {
+    let mut found: Vec<OffTheList> = vec![];
+    for p in packages.filter(|p| !p.license_violations.is_empty()) {
+        let (reported, violations) = (p.package.name.as_str(), p.license_violations.as_slice());
+        if let Some((name, listed)) = lock.added.get_key_value(reported) {
+            let same = listed.iter().find(|v| same_version(v, &p.package.version));
+            found.extend(same.map(|version| (*name, *version, None, violations)));
+        } else if let Some((name, listed)) = (lock.replaced.get(reported))
+            .and_then(|old| lock.added.get_key_value(old.as_str()))
+        {
+            // osv-scanner reports the module that replaces it at that module's version, not at one the go.mod requires.
+            let replacement = Some((reported, p.package.version.as_str()));
+            found.extend(listed.iter().map(|version| (*name, *version, replacement, violations)));
+        }
+    }
     found.sort();
     found.dedup();
     found
         .into_iter()
-        .map(|(name, version, licenses)| {
-            let named: Vec<String> = (licenses.iter())
-                .map(|l| match l.as_str() {
-                    UNKNOWN => "a license deps.dev does not know".to_string(),
-                    l => format!("`{l}`"),
-                })
-                .collect();
+        .map(|(name, version, replacement, licenses)| {
+            let named: Vec<String> = licenses.iter().map(|l| license_named(l)).collect();
+            let replaced = replacement.map_or(String::new(), |(by, at)| format!(", replaced by `{by}` {at},"));
             Finding {
                 path: Some(lock.path.clone()),
                 line: None,
                 severity: "warning".into(),
                 rule: String::new(),
                 message: format!(
-                    "`{name}` {version} is under {}, which `licenses.allow` does not take",
+                    "`{name}` {version}{replaced} is under {}, which `licenses.allow` does not take",
                     series(&named, None)
                 ),
             }
         })
         .collect()
+}
+
+/// `license`, as osv-scanner reports one off the list, as a finding's message names it: an SPDX id or expression in
+/// backticks, or what deps.dev's words for a license it cannot name by one mean.
+fn license_named(license: &str) -> String {
+    match license {
+        "UNKNOWN" => "a license deps.dev does not know".into(),
+        "non-standard" => "a license deps.dev knows no SPDX id for".into(),
+        id => format!("`{id}`"),
+    }
 }
 
 /// Whether `listed`, a version as lock_edits::PackageEdit lists it, is the version osv-scanner reports as `reported`:
@@ -215,7 +225,8 @@ struct Source {
 #[derive(Deserialize)]
 struct Licensed {
     package: Package,
-    /// Each license, an SPDX id or expression, or [`UNKNOWN`]; none when the list takes them all.
+    /// Each license, an SPDX id or expression, `UNKNOWN` or `non-standard` ([`license_named`]); none when the list
+    /// takes them all.
     #[serde(default)]
     license_violations: Vec<String>,
 }
@@ -234,11 +245,21 @@ mod tests {
     /// The messages of the findings on `Cargo.lock`, whose added versions are `added`, (name, versions as listed),
     /// for osv-scanner's report `packages`, each (name, version, license violations).
     fn messages(added: &[(&str, &[&str])], packages: &[(&str, &str, &[&str])]) -> Vec<String> {
+        messages_replaced(added, &[], packages)
+    }
+
+    /// As [`messages`], for a lock file that replaces each module `replaced` names, (module, the one that replaces it).
+    fn messages_replaced(
+        added: &[(&str, &[&str])],
+        replaced: &[(&str, &str)],
+        packages: &[(&str, &str, &[&str])],
+    ) -> Vec<String> {
         let path = OsString::from("Cargo.lock");
         let lock = Scanned {
             path: &path,
             bytes: b"",
             added: added.iter().map(|(n, v)| (*n, v.to_vec())).collect(),
+            replaced: replaced.iter().map(|(old, new)| (new.to_string(), old.to_string())).collect(),
         };
         let packages: Vec<Licensed> = packages
             .iter()
@@ -261,10 +282,11 @@ mod tests {
 
     #[test]
     fn a_package_at_an_added_version_off_the_list_is_a_finding_naming_its_licenses() {
-        let added: &[(&str, &[&str])] = &[("b", &["2.0.0"]), ("a", &["1.0.0"])];
+        let added: &[(&str, &[&str])] = &[("b", &["2.0.0"]), ("a", &["1.0.0"]), ("c", &["0.16.20"])];
         let reported: &[(&str, &str, &[&str])] = &[
             ("b", "2.0.0", &["GPL-3.0", "UNKNOWN"]),
             ("a", "1.0.0", &["UNKNOWN"]),
+            ("c", "0.16.20", &["non-standard"]),
         ];
         assert_eq!(
             messages(added, reported),
@@ -272,6 +294,7 @@ mod tests {
                 "`a` 1.0.0 is under a license deps.dev does not know, which `licenses.allow` does not take",
                 "`b` 2.0.0 is under `GPL-3.0` and a license deps.dev does not know, which `licenses.allow` does not \
                  take",
+                "`c` 0.16.20 is under a license deps.dev knows no SPDX id for, which `licenses.allow` does not take",
             ]
         );
     }
@@ -309,6 +332,49 @@ mod tests {
     }
 
     #[test]
+    fn a_module_go_mod_replaces_is_judged_by_the_one_that_replaces_it() {
+        let added: &[(&str, &[&str])] = &[("example.com/lib", &["v1.0.0"]), ("example.com/kept", &["v2.0.0"])];
+        // `example.com/kept` is required at v2.0.0 and replaced; the change only adds the replace of `example.com/old`.
+        let replaced = [("example.com/lib", "example.com/gpl-fork"), ("example.com/old", "example.com/other-fork")];
+        let reported: &[(&str, &str, &[&str])] = &[
+            ("example.com/gpl-fork", "1.3.0", &["GPL-3.0"]),
+            ("example.com/other-fork", "1.0.0", &["GPL-3.0"]),
+        ];
+        assert_eq!(
+            messages_replaced(added, &replaced, reported),
+            ["`example.com/lib` v1.0.0, replaced by `example.com/gpl-fork` 1.3.0, is under `GPL-3.0`, which \
+              `licenses.allow` does not take"]
+        );
+    }
+
+    #[test]
+    fn a_lock_file_whose_packages_could_not_be_listed_is_a_finding_that_says_so_without_osv_scanner() {
+        let lock = LockFile {
+            path: "Cargo.lock".into(),
+            base_path: "Cargo.lock".into(),
+            base: Ok(None),
+            head: Err("is not a regular file in the working tree".into()),
+        };
+        let edit = LockEdit {
+            path: "Cargo.lock".into(),
+            packages: Err("is not a regular file in the working tree".into()),
+        };
+        let (found, problems) = licenses(&[lock], &[edit], Some(&["MIT".to_string()]));
+        assert_eq!(problems, Vec::<String>::new());
+        let found: Vec<(Option<OsString>, String, String)> =
+            found.into_iter().map(|f| (f.path, f.rule, f.message)).collect();
+        assert_eq!(
+            found,
+            [(
+                Some("Cargo.lock".into()),
+                "not-run".to_string(),
+                "The file is not a regular file in the working tree, so the licenses of its packages were not weighed."
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
     fn the_check_is_off_without_an_allow_list() {
         let lock = LockFile {
             path: "Cargo.lock".into(),
@@ -330,8 +396,7 @@ mod tests {
     #[test]
     fn the_argv_looks_up_licenses_alone_against_the_whole_list() {
         let path = OsString::from("py/uv.lock");
-        let lock = Scanned { path: &path, bytes: b"", added: BTreeMap::new() };
-        let argv = osv_scanner_argv(&[lock], &["MIT".into(), "Apache-2.0".into()]);
+        let argv = osv_scanner_argv(&options(&["MIT".into(), "Apache-2.0".into()]), [Path::new(&path)]);
         let argv: Vec<&str> = argv.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
             argv,

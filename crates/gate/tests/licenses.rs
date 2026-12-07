@@ -191,6 +191,21 @@ fn a_package_the_change_adds_or_moves_under_a_license_off_the_list_is_a_finding_
 }
 
 #[test]
+fn a_module_the_change_adds_to_go_mod_is_judged_by_the_module_that_replaces_it() {
+    let go_mod = |require: &str| format!("module example.com/svc\n\ngo 1.22\n{require}");
+    let repo = Repo::with(&[LICENSES_ON, ("svc/go.mod", go_mod("").as_bytes())]);
+    let added = "\nrequire example.com/lib v1.0.0\n\nreplace example.com/lib => example.com/gpl-fork v1.3.0\n";
+    repo.put("svc/go.mod", go_mod(added).as_bytes());
+    // osv-scanner reports the module that replaces it, at its own version.
+    let bin = osv_scanner(&repo, &[("svc/go.mod", "example.com/gpl-fork", "1.3.0", &["GPL-3.0"])], 1);
+
+    let report = report(&repo, &bin);
+    let message = "`example.com/lib` v1.0.0, replaced by `example.com/gpl-fork` 1.3.0, is under `GPL-3.0`, which \
+                   `licenses.allow` does not take";
+    assert_eq!(licenses(&report), [("svc/go.mod".to_string(), "licenses".to_string(), message.to_string(), false)]);
+}
+
+#[test]
 fn osv_scanner_is_not_run_for_a_change_that_adds_no_version() {
     let repo = Repo::with(&[LICENSES_ON, ("Cargo.lock", cargo_lock(&[("gone", "1.0.0")]).as_bytes())]);
     repo.put("Cargo.lock", cargo_lock(&[]).as_bytes());

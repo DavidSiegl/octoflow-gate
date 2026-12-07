@@ -231,13 +231,40 @@ fn version_from(version: String, source: &toml::Value) -> Option<String> {
 /// The modules a go.mod requires, each at the version it names, from its `require` lines and blocks.
 fn go_requires(go_mod: &[u8]) -> Locked {
     let mut out = Locked::new();
+    for entry in go_directives(&String::from_utf8_lossy(go_mod), "require") {
+        if let [module, version] = entry[..] {
+            out.entry(module.into()).or_default().insert(version.into());
+        }
+    }
+    out
+}
+
+/// The modules `go_mod`, a go.mod, replaces with another, by the module that replaces each, from its `replace` lines
+/// and blocks: `old [version] => new [version]`. A module replaced by a directory, as `=> ../fork`, is among them.
+pub fn go_replaced(go_mod: &[u8]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for entry in go_directives(&String::from_utf8_lossy(go_mod), "replace") {
+        let Some(arrow) = entry.iter().position(|&field| field == "=>") else {
+            continue;
+        };
+        if let (Some(old), Some(new)) = (entry.first(), entry.get(arrow + 1)) {
+            out.insert(new.to_string(), old.to_string());
+        }
+    }
+    out
+}
+
+/// The fields of each entry of the `keyword` directives of `go_mod`, a go.mod's text, lines and blocks alike, in
+/// order, with comments cut and quotes taken off.
+fn go_directives<'a>(go_mod: &'a str, keyword: &str) -> Vec<Vec<&'a str>> {
+    let mut out = vec![];
     let mut in_block = false;
-    for line in String::from_utf8_lossy(go_mod).lines() {
+    for line in go_mod.lines() {
         let line = line.split("//").next().unwrap_or_default().trim();
         let rest = if in_block {
             line
         } else {
-            let Some(body) = require_body(line) else {
+            let Some(body) = directive_body(line, keyword) else {
                 continue;
             };
             in_block = body.starts_with('(');
@@ -251,20 +278,19 @@ fn go_requires(go_mod: &[u8]) -> Locked {
             }
             _ => rest,
         };
-        if let [module, version] = entry.split_whitespace().collect::<Vec<_>>()[..] {
-            out.entry(module.trim_matches('"').into())
-                .or_default()
-                .insert(version.into());
+        let fields: Vec<&str> = entry.split_whitespace().map(|f| f.trim_matches('"')).collect();
+        if !fields.is_empty() {
+            out.push(fields);
         }
     }
     out
 }
 
-/// What follows the keyword of `line`, a go.mod line with its comment cut, when it is a `require` directive: one
-/// entry, or a block's `(` and what follows it. go's lexer ends the keyword at `(` as at a space, so `require(`
-/// opens a block too. None for any other line.
-fn require_body(line: &str) -> Option<&str> {
-    let body = line.strip_prefix("require")?;
+/// What follows `keyword` in `line`, a go.mod line with its comment cut, when it is that directive: one entry, or a
+/// block's `(` and what follows it. go's lexer ends the keyword at `(` as at a space, so `require(` opens a block
+/// too. None for any other line.
+fn directive_body<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
+    let body = line.strip_prefix(keyword)?;
     body.starts_with([' ', '\t', '('])
         .then(|| body.trim_start())
 }
@@ -460,6 +486,26 @@ mod tests {
             [
                 edit("example.com/a", &["v1.0.0"], &["v1.1.0"]),
                 edit("example.com/b", &["v0.1.0"], &["v0.2.0"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn go_mod_s_replaces_are_read_by_the_module_that_replaces_each() {
+        let go_mod = concat!(
+            "module m\n\n",
+            "replace example.com/a => example.com/a-fork v1.2.0 // pinned\n",
+            "replace (\n\texample.com/b v1.0.0 => \"example.com/b-fork\" v1.0.1\n\texample.com/c => ../c\n)\n",
+            "require example.com/d v1.0.0\n",
+        );
+        let replaced: Vec<(String, String)> = go_replaced(go_mod.as_bytes()).into_iter().collect();
+        let pair = |new: &str, old: &str| (new.to_string(), old.to_string());
+        assert_eq!(
+            replaced,
+            [
+                pair("../c", "example.com/c"),
+                pair("example.com/a-fork", "example.com/a"),
+                pair("example.com/b-fork", "example.com/b"),
             ]
         );
     }

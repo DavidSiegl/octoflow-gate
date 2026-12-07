@@ -31,6 +31,7 @@ mod linters;
 mod lock_files;
 mod lock_edits;
 mod never_ran;
+mod osv_scanner;
 mod parser_checks;
 mod passes_at_base;
 mod paths;

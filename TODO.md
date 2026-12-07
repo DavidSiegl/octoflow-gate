@@ -69,9 +69,16 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   directories under the parent it was given.
 - **doc-references sees only Markdown links and code spans that hold one path.** Left out by gate-additions/09
   as noisier (`crates/gate/src/doc_references.rs`): `path:line` references, whose line can move without the file going;
-  backticked function names; paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`
+  paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`
   to headings the change renamed. Closes, each, by a rule that tells a reference from a word without flooding a tree
   like this one's, where TODO.md alone cites hundreds of `path:line`s.
+- **doc-names reads some files as defining nothing.** A generated Go file (`Sources::tree_sources` leaves those out),
+  a Python file that does not parse and one whose encoding the gate cannot decode hold definitions all the same, so a
+  name only such a file still defines is weighed as removed (`crates/gate/src/doc_names.rs`). And a name is resolved
+  only by the module path the front ends derive from a file's path or package clause, so a doc that names code by a
+  path the gate does not derive, as another crate's `other::Type`, is never weighed. Closes, the first, by reading
+  definitions from every file that holds a language's source; the second, by a module resolver per language, as
+  lang_rust::imports has for Rust.
 - **This repo's release notes are judged by doc-references.** `docs/releases/*.md` name the files of their release,
   so the first change that renames one fails on a note it should leave alone. gate.toml cannot exempt them while
   `ci/gate.pin` names a release before 0.21.0, which would refuse the `doc-references` key. Closes by adding

@@ -271,9 +271,9 @@ ${env.BUILD_URL}console""",
             // Everything else goes (sweepKeptCargoState says what of target/ and .cargo-home). What stays is the pull
             // request's alone - in its job's workspace, which Jenkins removes with the job - but it is trusted as it
             // is: a pull request's pass can rest on artifacts or crates an earlier commit of it left there, which the
-            // head's tree does not show (octoflow-gate review 04, S1). Accepted on 2026-12-07 while any build on the
-            // agent can already write every other job's workspace (Homelab's TODO.md, "A pull request build on
-            // agentbox0 can plant what main's next build runs"). Builds of main keep nothing.
+            // head's tree does not show (octoflow-gate review 04, S1). Accepted by the owner on 2026-12-07, with pull
+            // request and main builds sharing the agent and what they leave on it (Homelab's TODO.md, "A pull request
+            // build on agentbox0 can plant what main's next build runs"). Builds of main keep nothing.
             script {
                 if (env.CHANGE_ID) {
                     sh '''

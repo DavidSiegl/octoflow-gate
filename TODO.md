@@ -12,9 +12,10 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   show.** The Jenkinsfile's cleanup keeps `target/` and `.cargo-home/registry/cache` between a pull request's builds
   (cross-review 04, S1): "a commit A of the pull request can, in a build.rs or a test, ... forge fingerprints and
   artifacts under `target/`. A later push replaces A, by force-push or a revert, with a head H whose tree is clean",
-  and H's build is judged on that state; auto-merge and `ci/judged-at-pr.sh` then trust H's status. Accepted on
-  2026-12-07 while any build on the agent can write every other job's workspace anyway (Homelab's TODO.md, "A pull
-  request build on agentbox0 can plant what main's next build runs"). Closes with that fixed and either no reuse of
+  and H's build is judged on that state; auto-merge and `ci/judged-at-pr.sh` then trust H's status. Accepted by
+  the owner on 2026-12-07, with pull request and main builds sharing the agent and what they leave on it (Homelab's
+  TODO.md, "A pull request build on agentbox0 can plant what main's next build runs"). Closes, should that change,
+  with that fixed and either no reuse of
   `target/` or `registry/cache` (cargo extracts a cached .crate without checking it against Cargo.lock, review 04
   S3), or a main build that judges a tree itself unless its pull request's pass came from a cold build. A pull request
   whose own Jenkinsfile Jenkins builds can also drop the cleanup and leave anything (review 04, round 2).

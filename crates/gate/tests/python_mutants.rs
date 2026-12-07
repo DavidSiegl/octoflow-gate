@@ -98,9 +98,10 @@ type Found = (Option<String>, Option<u32>, String, String);
 /// How the gate is run beside the defaults.
 #[derive(Default)]
 struct Gate {
-    /// The seconds mutmut may run; None for 600. A test that is not about the budget must not meet it, and mutmut alone
-    /// takes over 60 seconds on a loaded host (TODO.md, "Budget tests fail on a loaded host"); a run that finishes
-    /// sooner ends sooner, so the bound costs nothing where the host is idle.
+    /// The seconds mutmut may run; None for 600. A test that is not about the budget must not meet it, and mutmut met
+    /// 60 seconds in three such tests of Jenkins' PR-167 build 2 (2026-12-07), on a host running the whole suite,
+    /// where each passes in under 10 alone. A run that finishes sooner ends sooner, so the bound costs nothing where
+    /// the host is idle.
     budget: Option<u64>,
     /// The project's Python; None for the workspace's.
     python: Option<PathBuf>,

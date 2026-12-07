@@ -32,6 +32,17 @@ pipeline {
     }
 
     stages {
+        // A pull request's build sweeps what its previous build kept (sweepKeptCargoState) once more before anything
+        // runs cargo, since that build's cleanup can have failed partway and left the rest (review 04, S4).
+        stage('Kept state') {
+            when { changeRequest() }
+            steps {
+                script {
+                    sweepKeptCargoState()
+                }
+            }
+        }
+
         // A build of main skips Change and Gate when a pull request build already judged its tree
         // (ci/judged-at-pr.sh). Whatever stops the script from saying so, the build judges the tree itself. Package
         // still runs: Release publishes its tarball.
@@ -257,8 +268,7 @@ ${env.BUILD_URL}console""",
             // A pull request's next build reuses target/ and the downloaded crates (.cargo-home/registry/cache), so the
             // Gate stage's test run compiles its dependencies only when they change; the workspace's own crates, and
             // Package's and the octoflow stage's builds (in TMPDIR, emptied above), still compile in full every time.
-            // Everything else goes, cargo's configuration under .cargo-home included, and the JUnit report, so a build
-            // that stops before its tests publishes none rather than the previous build's. What stays is the pull
+            // Everything else goes (sweepKeptCargoState says what of target/ and .cargo-home). What stays is the pull
             // request's alone - in its job's workspace, which Jenkins removes with the job - but it is trusted as it
             // is: a pull request's pass can rest on artifacts or crates an earlier commit of it left there, which the
             // head's tree does not show (octoflow-gate review 04, S1). Accepted on 2026-12-07 while any build on the
@@ -268,23 +278,43 @@ ${env.BUILD_URL}console""",
                 if (env.CHANGE_ID) {
                     sh '''
                         cd "$WORKSPACE"
-                        # A kept name stays only as a real directory: one a build swapped for a symlink would carry
-                        # what it points to, cargo's configuration say, past the clear-out (review 04, S2).
                         find . -mindepth 1 -maxdepth 1 -type l -exec rm -f {} +
                         find . -mindepth 1 -maxdepth 1 ! -name target ! -name .cargo-home -exec chmod -R u+rwX {} + \\
                             -exec rm -rf {} +
-                        [ ! -d .cargo-home ] ||
-                            find .cargo-home -mindepth 1 -maxdepth 1 \\( -type l -o ! -name registry \\) \\
-                                -exec rm -rf {} +
-                        [ ! -d .cargo-home/registry ] ||
-                            find .cargo-home/registry -mindepth 1 -maxdepth 1 \\( -type l -o ! -name cache \\) \\
-                                -exec rm -rf {} +
-                        rm -rf target/nextest
                     '''
+                    sweepKeptCargoState()
                 } else {
                     cleanWs()
                 }
             }
         }
     }
+}
+
+// Leaves of target/ and .cargo-home/ in the workspace only what a pull request's next build reuses: target/ without
+// the JUnit report (target/nextest), so a build that stops before its tests publishes none rather than the previous
+// build's, and .cargo-home/registry/cache, the downloaded crates. Everything else under them goes, cargo's
+// configuration included. A kept name stays only as a real directory: one a build swapped for a symlink would carry
+// what it points to past the sweep (review 04, S2), so the symlink goes and its name with it. Write permission a build
+// took away is given back before anything is removed, so a directory made read-only cannot hold its contents
+// (review 04, S4). Fails the build when anything it should remove stays.
+void sweepKeptCargoState() {
+    sh '''
+        cd "$WORKSPACE"
+        for d in target .cargo-home .cargo-home/registry .cargo-home/registry/cache target/nextest; do
+            if [ -L "$d" ]; then
+                rm -f "$d"
+            elif [ -d "$d" ]; then
+                chmod u+rwx "$d"
+            fi
+        done
+        for d in .cargo-home:registry .cargo-home/registry:cache; do
+            dir=${d%:*} keep=${d#*:}
+            [ ! -d "$dir" ] || {
+                find "$dir" -mindepth 1 -maxdepth 1 -type l -exec rm -f {} +
+                find "$dir" -mindepth 1 -maxdepth 1 ! -name "$keep" -exec chmod -R u+rwX {} + -exec rm -rf {} +
+            }
+        done
+        [ ! -d target/nextest ] || { chmod -R u+rwX target/nextest && rm -rf target/nextest; }
+    '''
 }

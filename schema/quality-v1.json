@@ -146,7 +146,7 @@
           }
         },
         "mutation": {
-          "description": "For each language whose mutation tool the surviving-mutants check ran and could read (python: mutmut, rust: cargo-mutants, go: gremlins), what it made of the mutants of the changed functions, over all its runs; empty when none ran.",
+          "description": "For each language whose mutation tool the surviving-mutants check ran (python: mutmut, rust: cargo-mutants, go: gremlins), what it made of the mutants of the changed functions, over all its runs. A run the budget kept from starting, or whose results its stop lost, gives an entry with budget_reached true and nothing counted; a language with nothing to mutate, whose tool made no mutant, or whose run failed has none, so the object is empty when no tool ran.",
           "type": "object",
           "propertyNames": {"enum": ["python", "rust", "go"]},
           "additionalProperties": {

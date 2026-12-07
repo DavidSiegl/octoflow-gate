@@ -1444,7 +1444,9 @@ draw the attention of whoever answers it from what does. Each group, as
   null rather than 0 when none was tried; the mutants on code no test runs, `untested`, out of the score;
   `budget_reached` when the budget stopped a run, so that the counts are of the mutants it got to; and `untried`, the
   mutants it made that the budget kept it from trying, where the tool says: mutmut and cargo-mutants do, gremlins does
-  not, so Go's is null. A language whose tool did not run, failed, or whose results could not be read has no entry.
+  not, so Go's is null. A run the budget kept from starting, or whose results its stop lost, still gives its language
+  an entry, with `budget_reached` and nothing counted; a language with nothing to mutate, whose tool made no mutant,
+  or whose run failed has none.
 - `size`: the lines added and removed, as `git diff --numstat` counts them from the base over the files the gate sees,
   an untracked file's lines as added; the files touched, and of them the test files; and the tests added and edited,
   as the checks that run changed tests pick them, a test being added when its file's base has none of its name.

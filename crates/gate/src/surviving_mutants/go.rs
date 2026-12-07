@@ -303,8 +303,9 @@ fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
 /// gremlins writes its JSON report only when it finishes, so the gate reads the line it prints for each mutant, which a
 /// stopped run has printed for those it tried.
 ///
-/// With the findings, what the run made of its mutants ([`counted`]), None when it failed. How many a stopped run left
-/// untried is never known: gremlins prints a mutant once it has tried it.
+/// With the findings, what the run made of its mutants ([`counted`]), None when it failed, or finished without
+/// printing a mutant. How many a stopped run left untried is never known: gremlins prints a mutant once it has tried
+/// it.
 fn run_findings(
     done: &Finished,
     module: &Path,
@@ -321,7 +322,10 @@ fn run_findings(
     }
     let mutants = printed_mutants(&done.stdout, module);
     let mut out = function_findings(functions, &mutants);
-    let counts = MutantCounts { budget_reached: done.stopped, ..counted(&mutants) };
+    // A run that printed no mutant and was not stopped found nothing to mutate, as cargo-mutants writing no outcomes
+    // does, and has no counts.
+    let counts = (done.stopped || !mutants.is_empty())
+        .then(|| MutantCounts { budget_reached: done.stopped, ..counted(&mutants) });
     if done.stopped {
         let tried = mutants.iter().filter(|m| TRIED.contains(&m.status.as_str())).count();
         let when = match mutants.is_empty() {
@@ -334,7 +338,7 @@ fn run_findings(
         );
         out.push(finding(None, None, BUDGET_REACHED, message));
     }
-    (out, Some(counts))
+    (out, counts)
 }
 
 /// What gremlins made of `mutants`, those it printed: killed and survived as [`TRIED`] and [`SURVIVED`] count them,
@@ -538,5 +542,7 @@ mod tests {
         assert_eq!(counts(&done(0, false, lines, b"")), Some(printed));
         assert_eq!(counts(&done(0, true, lines, b"")), Some(MutantCounts { budget_reached: true, ..printed }));
         assert_eq!(counts(&done(1, false, b"", b"ERROR: no\n")), None);
+        assert_eq!(counts(&done(0, false, b"Starting...\n", b"")), None);
+        assert_eq!(counts(&done(0, true, b"Starting...\n", b"")), Some(MutantCounts::cut_short()));
     }
 }

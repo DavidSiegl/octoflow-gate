@@ -223,7 +223,7 @@ fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget
 /// its unmutated baseline failed.
 ///
 /// With the findings, what the run made of its mutants ([`counted`]); None where it made none to count: it had
-/// nothing to mutate, failed, or its baseline did.
+/// nothing to mutate, finished without a mutant's outcome, failed, or its baseline did.
 fn run_findings(done: &Finished, output: &Path, root: &OsStr, budget: u64) -> (Vec<Finding>, Option<MutantCounts>) {
     // cargo-mutants writes no outcomes when no mutant matches the `--re` filters, and exits 0.
     if done.status == 0 && !done.stopped && output.join("outcomes.json").symlink_metadata().is_err() {
@@ -277,7 +277,9 @@ fn run_findings(done: &Finished, output: &Path, root: &OsStr, budget: u64) -> (V
         );
         out.push(finding(None, None, BUDGET_REACHED, message));
     }
-    (out, Some(counts))
+    // A run that wrote no mutant's outcome and was not stopped made none, and has no counts.
+    let made = outcomes.iter().any(|o| o.scenario != "Baseline");
+    (out, (done.stopped || made).then_some(counts))
 }
 
 /// What cargo-mutants made of the mutants of `outcomes`, its run's, of which it made `total` in all, None when it does
@@ -685,6 +687,8 @@ mod tests {
         let dir = ScratchDir::new();
         assert_eq!(run_findings(&done(-2, true), &dir, OsStr::new("engine"), 30).1, Some(MutantCounts::cut_short()));
         assert_eq!(run_findings(&done(0, false), &dir, OsStr::new("engine"), 30).1, None);
+        write_outcomes(&dir, &[baseline("Success")]);
+        assert_eq!(run_findings(&done(0, false), &dir, OsStr::new("engine"), 30).1, None, "no mutant made");
     }
 
     /// [`run_findings`] of a run in the workspace at engine whose unmutated baseline failed, having written `log`,

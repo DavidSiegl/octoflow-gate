@@ -1038,3 +1038,26 @@ fn an_edited_function_counts_once_and_a_new_file_s_have_no_base() {
     ];
     assert_eq!(sums_of(&files), Sums { base: 2 + 6, now: 4 + 3, functions: 3 });
 }
+
+#[test]
+fn a_file_one_side_of_which_cannot_be_read_counts_on_neither() {
+    let readable = format!("{}\n\n{}", flat("f", 10, ""), flat("g", 8, ""));
+    let broken = format!("{readable}\ndef (:\n");
+    let files = [edited(CALC, &readable, &broken), edited("other.py", &broken, &readable)];
+    assert!(files.iter().all(|f| [&f.before, &f.after].into_iter().flatten().any(|s| s.source.is_err())));
+    assert_eq!(sums_of(&files), Sums::default());
+}
+
+#[test]
+fn a_function_moved_unchanged_among_exempt_files_lends_its_base_to_no_copy() {
+    let helper = flat("helper", 4, "");
+    let kept = flat("kept", 1, "");
+    // b.py, before a.py among the files, adds a copy of helper, which a.py moves to exempt.py unchanged.
+    let files = [
+        added("b.py", &helper),
+        edited("a.py", &format!("{kept}\n\n{helper}"), &kept),
+        added("exempt.py", &helper),
+    ];
+    assert_eq!(sums_of(&files), Sums { base: 0, now: 4, functions: 1 });
+}
+

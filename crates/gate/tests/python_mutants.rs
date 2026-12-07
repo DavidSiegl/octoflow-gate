@@ -120,7 +120,11 @@ impl Gate {
 /// The check's findings, each a warning, on the change from HEAD to the working tree of `repo`, every file in it
 /// tracked, with the gate run as `how` says.
 fn findings(repo: &Repo, how: Gate) -> Vec<Found> {
-    let report = quality_json(repo, how);
+    findings_in(&quality_json(repo, how))
+}
+
+/// The check's findings in `report`, a quality.json, each a warning.
+fn findings_in(report: &serde_json::Value) -> Vec<Found> {
     let mut out = vec![];
     for f in report["findings"].as_array().unwrap() {
         let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("surviving-mutants ") else { continue };
@@ -499,8 +503,15 @@ fn the_budget_counts_tried_mutants_as_each_function_does() {
     let results = "    calc.x_checked__mutmut_1: killed\n    calc.x_orphan__mutmut_1: no tests\n\
                    \x20   calc.x_unchecked__mutmut_1: not checked\n";
     let python = fake_mutmut(&repo, "exec sleep 30", Listing::Prints(results), "");
-    let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
+    let report = quality_json(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
+    let found = findings_in(&report);
     assert_eq!(places(&found), [whole("budget-reached"), (Some("calc.py"), Some(13), "untested")]);
+    // Every function's mutants listed, so how many the stop left untried is known.
+    assert_eq!(
+        report["metrics"]["mutation"]["python"],
+        serde_json::json!({"killed": 1, "survived": 0, "untested": 1, "budget_reached": true, "untried": 1,
+                           "score": 1.0})
+    );
     assert_eq!(
         found[0].3,
         "budget reached after 1 of 3 mutants: mutmut was stopped at 1 seconds (`--mutation-budget`), so the mutants \
@@ -519,8 +530,14 @@ fn a_share_that_readying_the_run_used_up_starts_no_mutmut() {
     let data_file = repo.outside.join("contexts");
     std::fs::write(&data_file, b"").unwrap();
     let how = Gate { budget: Some(1), test_contexts: Some(data_file), ..Gate::with_python(python) };
-    let found = findings(&repo, how);
+    let report = quality_json(&repo, how);
+    let found = findings_in(&report);
     assert_eq!(places(&found), [whole("not-narrowed"), whole("budget-reached")]);
+    assert_eq!(
+        report["metrics"]["mutation"]["python"],
+        serde_json::json!({"killed": 0, "survived": 0, "untested": 0, "budget_reached": true, "untried": null,
+                           "score": null})
+    );
     assert_eq!(
         found[1].3,
         "budget reached before mutmut started: readying its run took all 1 seconds of `--mutation-budget`, so its \
@@ -835,8 +852,12 @@ fn stopped_over_both(repo: &Repo, run: &str) -> Gate {
 fn a_function_whose_file_the_budget_kept_mutmut_from_is_part_of_the_budget() {
     // mutmut makes and saves mutants file by file, so a run stopped while making them lists only some files'.
     let repo = calc_and_more("");
-    let found = findings(&repo, stopped_over_both(&repo, "exec sleep 30"));
+    let report = quality_json(&repo, stopped_over_both(&repo, "exec sleep 30"));
+    let found = findings_in(&report);
     assert_eq!(places(&found), [whole("budget-reached")]);
+    // g's mutants were never made, so how many the stop left untried is not known.
+    let python = &report["metrics"]["mutation"]["python"];
+    assert_eq!((&python["budget_reached"], &python["untried"]), (&serde_json::json!(true), &serde_json::Value::Null));
     let unreached = "; mutmut made no mutant of `g` in more.py before the budget ran out.";
     assert!(found[0].3.ends_with(unreached), "{}", found[0].3);
 }

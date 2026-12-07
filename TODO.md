@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **A Python change whose `--test-contexts` reach none of its functions has no `metrics.mutation.python` entry.**
+  Cross-review 76 R1-6: "a Python change whose recorded contexts reach none of its functions gives no `python` entry
+  although every function is untested — the case Q2's ruling meant `untested` to show." mutmut is not started then
+  (`surviving_mutants/python.rs`, `Narrowed::ToNothing` and `untested_by_contexts`), so no mutant is made and none can
+  be counted; the functions are reported `untested` as findings. Closes by having mutmut make the mutants without
+  running them, as it does before its first test run, and counting them `untested`.
+
 - **The release image's tool versions and the Jenkins agent's are kept in step by hand.** `ci/image/Containerfile`
   pins Rust, Go, shellcheck, actionlint, golangci-lint, gotestsum, gremlins and uv at the versions Homelab's
   `jenkins/Dockerfile.agent` has, so that the gate judges alike in both, and Renovate bumps only the agent's. A bump

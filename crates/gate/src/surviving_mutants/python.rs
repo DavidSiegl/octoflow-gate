@@ -873,7 +873,8 @@ fn with_table(own: &str, table: &Table) -> Result<String, String> {
 
 /// What the run of mutmut in `copy` found of `functions`, as `mutmut results` and the mutants it wrote tell it:
 /// `run` is how it ended, stopped by the budget of `seconds` or not, and `table` the `[tool.mutmut]` it ran by. Counts
-/// the mutants of `functions` ([`counted`]) unless the run failed or its results could not be listed.
+/// the mutants of `functions` ([`counted`]) unless the run failed, its results could not be listed, or it finished
+/// without listing a mutant of them.
 fn mutmut_findings(
     copy: &TreeCopy,
     functions: &[&Function],
@@ -928,22 +929,20 @@ fn mutmut_findings(
     for (owner, mine) in &mutants {
         out.extend(listed_findings(copy, functions[*owner], mine));
     }
-    let mut counts = counted(&mutants);
+    let counts = counted(&mutants, run.stopped, unreached.is_empty());
     if run.stopped {
         out.push(budget_reached(&statuses, seconds, &unreached, &cut_off));
-        counts.budget_reached = true;
-        if !unreached.is_empty() {
-            counts.untried = None;
-        }
     }
-    Ran { findings: out, counts: Some(counts) }
+    // A run that listed no mutant of the functions and was not stopped made none, and has no counts.
+    Ran { findings: out, counts: (run.stopped || !mutants.is_empty()).then_some(counts) }
 }
 
-/// What mutmut made of `mutants`, each function's as [`mutants_by_function`] gives them: what it tried, killed or
-/// survived; those no test calls; and those it did not try for any other reason, as the budget's stop leaves them,
-/// all of them listed, so `untried` is known.
-fn counted(mutants: &[(usize, Listed)]) -> MutantCounts {
-    let mut out = MutantCounts { untried: Some(0), ..MutantCounts::default() };
+/// What mutmut made of `mutants`, each function's as [`mutants_by_function`] gives them, in a run the budget `stopped`
+/// or not: what it tried, killed or survived; those no test calls; and those it did not try for any other reason, as
+/// the budget's stop leaves them, which is how many it left untried when `all_listed`, every function it was given
+/// having mutants listed or none to make, and not known otherwise.
+fn counted(mutants: &[(usize, Listed)], stopped: bool, all_listed: bool) -> MutantCounts {
+    let mut out = MutantCounts { budget_reached: stopped, untried: Some(0), ..MutantCounts::default() };
     // Each mutant's fate, mutmut's word for what became of it (Statuses).
     for (_, fate) in mutants.iter().flat_map(|(_, mine)| mine) {
         match *fate {
@@ -952,6 +951,9 @@ fn counted(mutants: &[(usize, Listed)]) -> MutantCounts {
             untried if UNTRIED.contains(&untried) => *out.untried.get_or_insert(0) += 1,
             _ => out.killed += 1,
         }
+    }
+    if !all_listed {
+        out.untried = None;
     }
     out
 }
@@ -1518,6 +1520,23 @@ mod tests {
         let new = "class C:\n    def __new__(cls):\n        pass\n";
         assert_eq!(why(new).unwrap(), "mutmut never mutates `__new__`");
         assert_eq!(why("def __setattr__():\n    pass\n").unwrap(), "mutmut never mutates `__setattr__`");
+    }
+
+    #[test]
+    fn the_counts_sort_each_status_and_know_the_untried_only_when_every_function_was_listed() {
+        let mine: Listed = vec![
+            ("m.x_f__mutmut_1", "killed"),
+            ("m.x_f__mutmut_2", "survived"),
+            ("m.x_f__mutmut_3", "timeout"),
+            ("m.x_f__mutmut_4", "no tests"),
+            ("m.x_f__mutmut_5", "not checked"),
+            ("m.x_f__mutmut_6", "check was interrupted by user"),
+        ];
+        let mutants = [(0, mine)];
+        let tried = MutantCounts { killed: 2, survived: 1, untested: 1, ..MutantCounts::default() };
+        assert_eq!(counted(&mutants, false, true), MutantCounts { untried: Some(2), ..tried });
+        assert_eq!(counted(&mutants, true, true), MutantCounts { budget_reached: true, untried: Some(2), ..tried });
+        assert_eq!(counted(&mutants, true, false), MutantCounts { budget_reached: true, untried: None, ..tried });
     }
 
     #[test]

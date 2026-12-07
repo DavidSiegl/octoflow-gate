@@ -82,7 +82,8 @@ pub struct Sums {
 }
 
 /// [`Sums`] over `files`, one language's files of a change, scored as [`scores`] says, test code and the files
-/// `exempt` exempts left out on both sides (gate.toml's `complexity.exempt`).
+/// `exempt` exempts left out on both sides (gate.toml's `complexity.exempt`), and so is a file whose front end could not
+/// read one of its sides: its functions there are unknown, so neither side's would compare with the other.
 ///
 /// A function counts unless its body, comments and layout aside, is still in the working tree: a working-tree function
 /// with a base function of its body is unchanged, moved or renamed, and so is that base function, pairing as
@@ -91,12 +92,17 @@ pub struct Sums {
 /// file's base are one function edited, and each one left unpaired is one function added or deleted.
 pub fn sums(files: &[ChangedFile], exempt: &dyn Fn(&OsStr) -> bool) -> Sums {
     let scored: Vec<Vec<Scored>> = files.iter().map(|f| f.now().map(scored_functions).unwrap_or_default()).collect();
+    let unread: Vec<bool> =
+        files.iter().map(|f| [&f.before, &f.after].into_iter().flatten().any(|side| side.source.is_err())).collect();
     let counted = |k: usize, i: usize| {
-        !scored[k][i].function.exempt && files[k].after.as_ref().is_some_and(|a| !exempt(&a.path))
+        !unread[k] && !scored[k][i].function.exempt && files[k].after.as_ref().is_some_and(|a| !exempt(&a.path))
     };
     let mut pool = BasePool::new(files, &scored, exempt);
-    let everyone: Vec<(usize, usize)> =
+    let mut everyone: Vec<(usize, usize)> =
         scored.iter().enumerate().flat_map(|(k, functions)| (0..functions.len()).map(move |i| (k, i))).collect();
+    // As base_scores does, the functions left out pair in each step before the counted ones, so that one moved
+    // unchanged among the tests lends its base to no copy.
+    everyone.sort_by_key(|&(k, i)| counted(k, i));
     for (same_name, same_file) in BODY_STEPS {
         for &(k, i) in &everyone {
             pool.lend_by_body((k, i), &scored[k][i], same_name, same_file, counted(k, i));
@@ -111,7 +117,9 @@ pub fn sums(files: &[ChangedFile], exempt: &dyn Fn(&OsStr) -> bool) -> Sums {
         out.base += pool.lent.get(&(k, i)).copied().unwrap_or(0);
     }
     let left = pool.left.iter().flat_map(|(&k, left)| left.iter().map(move |s| (k, s)));
-    let unpaired: Vec<u32> = left.filter(|(k, s)| !s.function.exempt && !pool.exempt_file[*k]).map(|(_, s)| s.score).collect();
+    let unpaired: Vec<u32> = (left.filter(|(k, s)| !unread[*k] && !s.function.exempt && !pool.exempt_file[*k]))
+        .map(|(_, s)| s.score)
+        .collect();
     out.base += unpaired.iter().sum::<u32>();
     out.functions = changed.len() + unpaired.len();
     out

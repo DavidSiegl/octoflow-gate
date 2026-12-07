@@ -1490,9 +1490,38 @@ file. Beyond the quality file, `timings` gives how long the judgement and each s
 linter and check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with
 how many findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per
 language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them
-as a report that was not timed writes them. A reader checks itself against the
+as a report that was not timed writes them. `metrics` gives numbers that say how much better or worse the change
+left the code ([below](#the-changes-metrics)). A reader checks itself against the
 `tests/golden/*.json` files, which the gate's tests hold its report to (`crates/gate/tests/golden_reports.rs`) and a
 release ships as `golden/`, each beside the quality file of the same report.
+
+### The change's metrics
+
+quality.json's `metrics` hold numbers about the change that judge nothing: the verdict is the same without them. An
+agent that answers the quality file round after round can see whether a rewrite helped before it crosses a limit, and a
+series of reports shows how changes trend. The quality file leaves them out, so that numbers which fail nothing do not
+draw the attention of whoever answers it from what does. Each group, as
+[schema/quality-v1.json](../schema/quality-v1.json) words it:
+
+- `complexity`: the cognitive complexity, as the cognitive-complexity check scores it, of the Python, Rust and Go
+  functions the change adds, edits or deletes, summed at the base (`base`) and in the working tree (`working_tree`),
+  with how many functions the sums cover. A function whose body is still in the working tree, its comments and layout
+  aside, is unchanged, moved or renamed and counts on neither side; of the rest, a function and the base function of
+  its name in its file's base are one function edited. A deleted function counts in `base`, so deleting code lowers
+  it. Test code and the files `complexity.exempt` names are left out, as the check leaves them out.
+- `mutation`: for each language whose mutation tool surviving-mutants ran, the mutants of the changed functions its
+  tests `killed`, a timed-out one's included, and those that `survived`, with `score`, killed / (killed + survived),
+  null rather than 0 when none was tried; the mutants on code no test runs, `untested`, out of the score;
+  `budget_reached` when the budget stopped a run, so that the counts are of the mutants it got to; and `untried`, the
+  mutants it made that the budget kept it from trying, where the tool says: mutmut and cargo-mutants do, gremlins does
+  not, so Go's is null. A run the budget kept from starting, or whose results its stop lost, still gives its language
+  an entry, with `budget_reached` and nothing counted; a language with nothing to mutate, whose tool made no mutant,
+  or whose run failed has none.
+- `size`: the lines added and removed, as `git diff --numstat` counts them from the base over the files the gate sees,
+  an untracked file's lines as added; the files touched, and of them the test files; and the tests added and edited,
+  as the checks that run changed tests pick them, a test being added when its file's base has none of its name.
+- `duplication`: the lines the change adds that hold a block the duplicated-blocks check reports, a block
+  the change adds twice counted at its later copy.
 
 The quality file is prose for the people and agents who answer it and review the answer, and its wording and layout may
 change in any release; a program reads `quality.json`. The parts below are the exception: a reader that has no

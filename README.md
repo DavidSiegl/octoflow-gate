@@ -113,8 +113,9 @@ JUnit and coverage reports they write. A CI that already ran the tests passes th
 Read `quality.json`, not the quality file, whose wording may change in any release. The JSON Schema
 [schema/quality-v1.json](schema/quality-v1.json) describes it. It holds the verdict, the failed conditions, every
 finding with whether it fails the gate and a fingerprint that survives the finding moving, the failing tests, the
-coverage of new code, the suppressions added, the build configuration edited, and how long each test command, linter
-and check took.
+coverage of new code, the suppressions added, the build configuration edited, how long each test command, linter
+and check took, and the change's metrics: its size, the cognitive complexity of the functions it changes before and
+after, what the mutation tools made of their mutants, and the lines it duplicates. The metrics judge nothing.
 
 A change a reader could notice raises `schema_version`. A new optional field does not, and neither does new wording in
 a finding's message or a failing test's detail. [The report as a

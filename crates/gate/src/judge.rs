@@ -21,8 +21,9 @@ use crate::lock_files::stale_lock_files;
 use crate::never_ran::never_ran;
 use crate::tool::JudgedFiles;
 use crate::surviving_mutants::surviving_mutants;
+use crate::metrics::{Duplication, Metrics, Size};
 use crate::parser_checks::{
-    added_sleeps, dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests,
+    added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests,
 };
 use crate::passes_at_base::passes_at_base;
 use crate::process::tool_env;
@@ -146,7 +147,8 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let sources = Sources::read(&change)?;
     // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
     let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
-    let mut to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
+    let (mut to_weigh, metrics) =
+        judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
     let ran = Instant::now();
     let (found, problems) = advisories(&change, &locks, change.settings.advisories);
     if change.settings.advisories.is_some() {
@@ -192,6 +194,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         settings_from,
         config_notes: change.settings.build_config.clone(),
         timings: Timings { seconds: start.elapsed(), steps },
+        metrics,
     })
 }
 
@@ -201,7 +204,8 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 /// last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says,
 /// vague-names, untested-edit and declared-dependencies. Appends to `conditions` a failed condition for each check with
 /// findings of severity "error", in that order, to `issues` those findings, and to `steps` the time of each check that
-/// ran; returns the others, to weigh. Errs as [`dependency_cycles`], [`duplicated_blocks`], [`doc_references`] and
+/// ran; returns the others, to weigh, and the change's metrics, from what surviving-mutants and duplicated-blocks found
+/// and from `sources` (metrics::Metrics). Errs as [`dependency_cycles`], [`duplicated_blocks`], [`doc_references`] and
 /// [`declared_dependencies`] do, having appended nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
@@ -211,7 +215,7 @@ fn judge_checks(
     conditions: &mut Vec<String>,
     issues: &mut Vec<Finding>,
     steps: &mut Vec<Step>,
-) -> Result<Vec<Finding>, Unjudged> {
+) -> Result<(Vec<Finding>, Metrics), Unjudged> {
     let changed = cases.map(|cases| changed_cases(sources, cases));
     let mut found = vec![];
     let mut laps = Laps::start();
@@ -225,14 +229,16 @@ fn judge_checks(
     ran("test-sleeps", added_sleeps(sources), None);
     ran("cognitive-complexity", too_complex(sources), None);
     ran("dependency-cycles", dependency_cycles(sources)?, None);
-    ran("duplicated-blocks", duplicated_blocks(sources)?, None);
+    let copied = duplicated_blocks(sources)?;
+    let duplication = Duplication { lines: copied.lines };
+    ran("duplicated-blocks", copied.findings, None);
     ran("doc-references", doc_references(sources.change)?, None);
     if let Some(changed) = &changed {
         ran("never-ran", never_ran(sources, changed), None);
         ran("slow-tests", slow_tests(changed, sources.change.settings.changed_test_budget), None);
     }
     ran("flaky-tests", named("flaky-tests", flaky_tests(sources)), None);
-    let (mutants, spent) = surviving_mutants(sources, mutmut, mutation_budget);
+    let (mutants, spent, mutation) = surviving_mutants(sources, mutmut, mutation_budget);
     ran("surviving-mutants", named("surviving-mutants", mutants), Some(spent));
     let (at_base, spent) = passes_at_base(sources, base_run_budget);
     ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
@@ -248,7 +254,8 @@ fn judge_checks(
         issues.extend(errors);
         to_weigh.extend(weighed);
     }
-    Ok(to_weigh)
+    let metrics = Metrics { complexity: complexity_sums(sources), mutation, size: Size::of(sources), duplication };
+    Ok((to_weigh, metrics))
 }
 
 /// The lines the change added that its coverage is judged on: all but those of Rust test code in the working tree, as

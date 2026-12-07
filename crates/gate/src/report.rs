@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::config_edits::ToolConfig;
 use crate::coverage::NewCoverage;
 use crate::lock_edits::{LockEdit, PackageEdit};
+use crate::metrics::Metrics;
 use crate::settings::{RULES_FILE, SETTINGS_FILE};
 use crate::text::{self, fingerprint, one_line, series};
 use crate::timings::Timings;
@@ -88,6 +89,9 @@ pub struct QualityReport {
     pub timings: Timings,
     /// The lock files the change edits whose packages it alters, as lock_edits::lock_edits gives them.
     pub lock_edits: Vec<LockEdit>,
+    /// How much better or worse the change left the code, in numbers that judge nothing; quality.json alone gives
+    /// them.
+    pub metrics: Metrics,
 }
 
 impl QualityReport {
@@ -166,6 +170,7 @@ impl QualityReport {
                 .map(|(path, line, text)| JsonSuppression { path: text::shown_path(path), line: *line, text })
                 .collect(),
             build_config: self.config_items(),
+            metrics: &self.metrics,
             timings: &self.timings,
         };
         // Serializing structs of strings and numbers cannot fail.
@@ -295,6 +300,8 @@ struct JsonReport<'a> {
     coverage: Option<JsonCoverage>,
     suppressions: Vec<JsonSuppression<'a>>,
     build_config: Vec<ConfigItem>,
+    metrics: &'a Metrics,
+    /// Last, as a reader that sets the run's timings apart finds them (crates/gate/tests/gate_cli.rs).
     timings: &'a Timings,
 }
 

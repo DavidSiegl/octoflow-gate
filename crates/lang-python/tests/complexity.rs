@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use checks::complexity::{scores, too_complex, LIMIT};
+use checks::complexity::{scores, sums, too_complex, Sums, LIMIT};
 use checks::ChangedFile;
 use common::{added, among_tests, changed, deleted, edited, replaced};
 
@@ -1001,4 +1001,40 @@ fn a_rise_of_a_function_whose_name_others_share_is_found() {
 fn a_file_renamed_and_edited_is_compared_with_its_base_under_its_old_name() {
     let renamed = changed(Some((CALC, &base())), Some(("lib.py", &big_edited())));
     assert_eq!(found_beside_fresh(vec![renamed]), []);
+}
+
+/// [`sums`] over `files`, gate.toml exempting `exempt.py`.
+fn sums_of(files: &[ChangedFile]) -> Sums {
+    sums(files, &|path: &OsStr| path == "exempt.py")
+}
+
+#[test]
+fn the_sums_hold_the_functions_the_change_raised_lowered_added_and_deleted() {
+    let base = [flat("f", 3, ""), flat("g", 6, ""), flat("h", 4, ""), flat("k", 2, "")].join("\n\n");
+    // f raised by lines added, g lowered by lines removed alone, h deleted, n added and k left as it was.
+    let now = [flat("f", 5, ""), flat("g", 2, ""), flat("k", 2, ""), flat("n", 1, "")].join("\n\n");
+    let files = [edited(CALC, &base, &now)];
+    assert_eq!(sums_of(&files), Sums { base: 3 + 6 + 4, now: 5 + 2 + 1, functions: 4 });
+}
+
+#[test]
+fn the_sums_leave_out_unchanged_moved_and_renamed_functions_and_exempt_files() {
+    let kept = flat("kept", 1, "");
+    let files = [
+        edited(CALC, &format!("{kept}\n\n{}", flat("moved", 7, "")), &kept),
+        added("other.py", &replaced(&flat("moved", 7, ""), "def moved(", "def renamed(")),
+        edited(CALC.replace("calc", "comments").as_str(), &flat("c", 2, ""), &format!("# a note\n{}", flat("c", 2, ""))),
+        edited("exempt.py", &format!("{}\n\n{}", flat("e", 1, ""), flat("gone", 5, "")), &flat("e", 9, "")),
+    ];
+    assert_eq!(sums_of(&files), Sums::default());
+}
+
+#[test]
+fn an_edited_function_counts_once_and_a_new_file_s_have_no_base() {
+    let files = [
+        edited(CALC, &flat("f", 2, ""), &flat("f", 4, "")),
+        added("fresh.py", &flat("fresh", 3, "")),
+        deleted("old.py", &flat("old", 6, "")),
+    ];
+    assert_eq!(sums_of(&files), Sums { base: 2 + 6, now: 4 + 3, functions: 3 });
 }

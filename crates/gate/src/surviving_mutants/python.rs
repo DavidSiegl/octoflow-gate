@@ -24,6 +24,7 @@ use toml::Table;
 use crate::budget::{Budget, BUDGET_REACHED};
 use crate::copies::{finding, remove_entry, OnCopy, ScratchCopy};
 use crate::glob::fnmatch;
+use crate::metrics::MutantCounts;
 use crate::change::{Change, MUTMUT_STATE};
 use crate::sources::{python_test, PythonChange};
 use crate::paths::{normpath, real_path};
@@ -32,7 +33,7 @@ use crate::pytest::{self, truthy, Setup};
 use crate::report::Finding;
 use crate::text;
 
-use super::{not_run, unread_not_run, STOP_GRACE, SURVIVOR_EXAMPLES};
+use super::{not_run, unread_not_run, Tally, STOP_GRACE, SURVIVOR_EXAMPLES};
 
 /// This half's language, as its `not-run` findings name it.
 const LANGUAGE: &str = "Python";
@@ -119,10 +120,14 @@ pub struct Mutmut<'a> {
 /// one: tests under more than one are a `not-run` finding naming them. A mutmut that cannot start, fails, or whose
 /// results cannot be listed, rules that name no source_paths or no rules at all, and a changed file that cannot be
 /// read or parsed are `not-run` findings too, saying so.
+///
+/// The run adds to `tally` what mutmut made of the mutants of the functions it was given ([`mutmut_findings`]), or
+/// that the budget left it no time to start.
 pub(super) fn python_mutants<'a>(
     python: &'a PythonChange,
     mutmut: &Mutmut,
     budget: &'a Budget,
+    tally: &'a Tally,
 ) -> (Vec<Finding>, Option<OnCopy<'a>>) {
     let in_scope = |path: &OsStr| !python_test(&python.change.settings, path);
     let (units, unreadable) = python.changed_units(in_scope, |unit, added, removal_points| {
@@ -134,7 +139,7 @@ pub(super) fn python_mutants<'a>(
     if functions.is_empty() {
         return (out, None);
     }
-    let (found, run) = mutation_test(python, functions, mutmut, budget);
+    let (found, run) = mutation_test(python, functions, mutmut, budget, tally);
     out.extend(found);
     (out, run)
 }
@@ -195,12 +200,14 @@ impl Function {
 }
 
 /// [`python_mutants`]'s findings on `functions`, the change's changed functions: those mutmut does not mutate, and
-/// the run of mutmut within `budget` on the others, None when it would have none to mutate or no test to run.
+/// the run of mutmut within `budget` on the others, None when it would have none to mutate or no test to run, which
+/// adds its counts to `tally`.
 fn mutation_test<'a>(
     python: &'a PythonChange,
     functions: Vec<Function>,
     mutmut: &Mutmut,
     budget: &'a Budget,
+    tally: &'a Tally,
 ) -> (Vec<Finding>, Option<OnCopy<'a>>) {
     let table = match mutmut.rules.map(mutmut_table) {
         Some(Ok(table)) => table,
@@ -240,7 +247,11 @@ fn mutation_test<'a>(
     let run: OnCopy = Box::new(move |scratch: &ScratchCopy| {
         let copy = TreeCopy { python: &change.python, tree: &scratch.tree };
         let refs: Vec<&Function> = mutated.iter().collect();
-        on_copy(&copy, change, &scratch.scratch, &refs, &table, budget, recorded.as_ref())
+        let ran = on_copy(&copy, change, &scratch.scratch, &refs, &table, budget, recorded.as_ref());
+        if let Some(counts) = ran.counts {
+            tally.add("python", counts);
+        }
+        ran.findings
     });
     (out, Some(run))
 }
@@ -503,10 +514,10 @@ fn on_copy(
     table: &Table,
     budget: &Budget,
     recorded: Option<&BTreeSet<String>>,
-) -> Vec<Finding> {
+) -> Ran {
     let config = match prepare_copy(copy, change, tmp, functions, table, recorded) {
         Ok(config) => config,
-        Err(problem) => return vec![not_run(&problem, LANGUAGE)],
+        Err(problem) => return Ran::uncounted(vec![not_run(&problem, LANGUAGE)]),
     };
     // Rooted at the top, not the configuration's directory, as mutmut's --rootdir=. roots its runs.
     let setup = || Setup {
@@ -518,7 +529,7 @@ fn on_copy(
     let (table, mut out) = match recorded.map(|recorded| narrowed_table(&setup(), table, recorded)) {
         None => (table.clone(), vec![]),
         Some(Narrowed::To(narrowed)) => (narrowed, vec![]),
-        Some(Narrowed::ToNothing) => return untested_by_contexts(functions),
+        Some(Narrowed::ToNothing) => return Ran::uncounted(untested_by_contexts(functions)),
         Some(Narrowed::Not(why)) => (table.clone(), vec![not_narrowed(&why)]),
     };
     // The whole share, not Budget::before_soft_stop's: the stop's overrun past it goes into the check's bound
@@ -531,17 +542,37 @@ fn on_copy(
             budget.seconds()
         );
         out.push(finding(None, None, BUDGET_REACHED, message));
-        return out;
+        return Ran { findings: out, counts: Some(MutantCounts::cut_short()) };
     }
     let ran = give_mutmut(copy, &table, &config).and_then(|()| {
         copy.mutmut(&["run"], left)
             .map_err(|e| format!("could not start mutmut with the Python `{}`: {e}", copy.python_named()))
     });
-    match ran {
-        Ok(run) => out.extend(mutmut_findings(copy, functions, &run, budget.seconds(), &table)),
-        Err(problem) => out.push(not_run(&problem, LANGUAGE)),
+    let counts = match ran {
+        Ok(run) => {
+            let ran = mutmut_findings(copy, functions, &run, budget.seconds(), &table);
+            out.extend(ran.findings);
+            ran.counts
+        }
+        Err(problem) => {
+            out.push(not_run(&problem, LANGUAGE));
+            None
+        }
+    };
+    Ran { findings: out, counts }
+}
+
+/// What a run of mutmut came to: its findings, and what it made of the mutants of the functions it was given; None
+/// when it made none it could list, as when it failed, or was not started for a reason other than the budget.
+struct Ran {
+    findings: Vec<Finding>,
+    counts: Option<MutantCounts>,
+}
+
+impl Ran {
+    fn uncounted(findings: Vec<Finding>) -> Ran {
+        Ran { findings, counts: None }
     }
-    out
 }
 
 /// Readies `copy`, a copy of `change`'s working tree with `tmp`, a private directory, beside it: removes what it holds
@@ -841,14 +872,15 @@ fn with_table(own: &str, table: &Table) -> Result<String, String> {
 }
 
 /// What the run of mutmut in `copy` found of `functions`, as `mutmut results` and the mutants it wrote tell it:
-/// `run` is how it ended, stopped by the budget of `seconds` or not, and `table` the `[tool.mutmut]` it ran by.
+/// `run` is how it ended, stopped by the budget of `seconds` or not, and `table` the `[tool.mutmut]` it ran by. Counts
+/// the mutants of `functions` ([`counted`]) unless the run failed or its results could not be listed.
 fn mutmut_findings(
     copy: &TreeCopy,
     functions: &[&Function],
     run: &Finished,
     seconds: u64,
     table: &Table,
-) -> Vec<Finding> {
+) -> Ran {
     /// The line mutmut 3.8.0 prints, exiting with status 1 before it tries any mutant, when no test calls any
     /// function it mutated, or it made no mutant at all; the mutants it made are then left not checked. Only the
     /// whole line counts: the output of a failing test, which mutmut prints before its own, may hold its words.
@@ -859,12 +891,16 @@ fn mutmut_findings(
     });
     let no_tests = run.status != 0 && NO_TESTS.is_match(&run.stdout);
     if run.status != 0 && !run.stopped && !no_tests {
-        return vec![not_run(&format!("mutmut exited with status {}: {}", run.status, said_by_mutmut(run)), LANGUAGE)];
+        let problem = format!("mutmut exited with status {}: {}", run.status, said_by_mutmut(run));
+        return Ran::uncounted(vec![not_run(&problem, LANGUAGE)]);
     }
     let listing = Budget::starting_now(LISTING_TIMEOUT);
     let (mut statuses, cut_off) = match statuses_after_run(copy, run.stopped, &listing) {
         Ok(listed) => listed,
-        Err(problem) => return vec![not_run(&problem, LANGUAGE)],
+        Err(problem) => {
+            let counts = run.stopped.then(MutantCounts::cut_short);
+            return Ran { findings: vec![not_run(&problem, LANGUAGE)], counts };
+        }
     };
     if no_tests {
         statuses.iter_mut().for_each(|(_, status)| *status = "no tests".into());
@@ -892,8 +928,29 @@ fn mutmut_findings(
     for (owner, mine) in &mutants {
         out.extend(listed_findings(copy, functions[*owner], mine));
     }
+    let mut counts = counted(&mutants);
     if run.stopped {
         out.push(budget_reached(&statuses, seconds, &unreached, &cut_off));
+        counts.budget_reached = true;
+        if !unreached.is_empty() {
+            counts.untried = None;
+        }
+    }
+    Ran { findings: out, counts: Some(counts) }
+}
+
+/// What mutmut made of `mutants`, each function's as [`mutants_by_function`] gives them: what it tried, killed or
+/// survived; those no test calls; and those it did not try for any other reason, as the budget's stop leaves them,
+/// all of them listed, so `untried` is known.
+fn counted(mutants: &[(usize, Listed)]) -> MutantCounts {
+    let mut out = MutantCounts { untried: Some(0), ..MutantCounts::default() };
+    for (_, status) in mutants.iter().flat_map(|(_, mine)| mine) {
+        match *status {
+            "survived" => out.survived += 1,
+            "no tests" => out.untested += 1,
+            untried if UNTRIED.contains(&untried) => *out.untried.get_or_insert(0) += 1,
+            _ => out.killed += 1,
+        }
     }
     out
 }

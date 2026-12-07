@@ -12,11 +12,12 @@ use serde_json::Value;
 use crate::clippy::workspaces;
 use crate::budget::{run_in_turn, Budget, Turn, BUDGET_REACHED};
 use crate::copies::{finding, ScratchCopy};
+use crate::metrics::MutantCounts;
 use crate::process::{run_with, Extras, Finished};
 use crate::sources::{project_dir, RustChange};
 use crate::text;
 
-use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, STOP_GRACE, SURVIVOR_EXAMPLES};
+use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, Tally, STOP_GRACE, SURVIVOR_EXAMPLES};
 
 /// This half's language, as its `not-run` findings name it.
 const LANGUAGE: &str = "Rust";
@@ -78,7 +79,10 @@ pub(super) fn edited_rust(rust: &RustChange) -> (Vec<Edited>, Vec<Finding>) {
 /// run the deadline stops is a `budget-reached` finding beside what the mutants it had tried showed, and each workspace
 /// after it a `not-run` one. A cargo-mutants killed past its grace may leave one of the copy's `.rs` files mutated,
 /// which gremlins, the one tool to run in the copy after it, never builds.
-pub(super) fn rust_mutants(copy: &ScratchCopy, functions: &[Edited], budget: &Budget) -> Vec<Finding> {
+///
+/// Each run adds to `tally` what cargo-mutants made of its mutants ([`run_findings`]), and a run the budget kept from
+/// starting, or a workspace it left unreached, the counts of one cut short.
+pub(super) fn rust_mutants(copy: &ScratchCopy, functions: &[Edited], budget: &Budget, tally: &Tally) -> Vec<Finding> {
     let tree = &copy.tree;
     let mut out = vec![];
     let mut by_path: BTreeMap<&OsStr, Vec<&Edited>> = BTreeMap::new();
@@ -102,9 +106,12 @@ pub(super) fn rust_mutants(copy: &ScratchCopy, functions: &[Edited], budget: &Bu
         roots.iter().enumerate(),
         |(n, (root, mine))| {
             let run = Run { tree, scratch: &copy.scratch.join(format!("cargo-mutants-{n}")) };
-            run_workspace(&run, root, mine, budget)
+            run_workspace(&run, root, mine, budget, tally)
         },
-        |(_, (later, _))| not_reached("cargo-mutants", &format!("the workspace at `{}`", dir_name(later)), LANGUAGE),
+        |(_, (later, _))| {
+            tally.add("rust", MutantCounts::cut_short());
+            not_reached("cargo-mutants", &format!("the workspace at `{}`", dir_name(later)), LANGUAGE)
+        },
     ));
     out
 }
@@ -162,9 +169,10 @@ struct Run<'a> {
 
 /// The findings of one run of cargo-mutants in the workspace at `root`, a directory from the tree's top, on the
 /// mutants of `functions` alone ([`mutants_of`]), as `run` says, within `budget`: [`Turn::Stopped`] when the deadline
-/// stopped it, or was too near to start it.
-fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget) -> Turn {
+/// stopped it, or was too near to start it; adds its counts to `tally`, as [`rust_mutants`] says.
+fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget, tally: &Tally) -> Turn {
     let Some(left) = budget.before_soft_stop(STOP_GRACE) else {
+        tally.add("rust", MutantCounts::cut_short());
         let message = format!(
             "budget reached before cargo-mutants started on the workspace at `{}`: the {} seconds of \
              `--mutation-budget` left too little to run and stop it, so its mutants were not tried.",
@@ -198,7 +206,10 @@ fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget
     let extras = Extras { env: &env, soft_stop: Some(STOP_GRACE), ..Extras::default() };
     match run_with(&argv, run.tree, left, &extras) {
         Ok(done) => {
-            let found = run_findings(&done, &run.scratch.join("mutants.out"), root, budget.seconds());
+            let (found, counts) = run_findings(&done, &run.scratch.join("mutants.out"), root, budget.seconds());
+            if let Some(counts) = counts {
+                tally.add("rust", counts);
+            }
             if done.stopped { Turn::Stopped(found) } else { Turn::Finished(found) }
         }
         Err(e) => Turn::Finished(vec![not_run(&format!("could not start cargo-mutants: {e}"), LANGUAGE)]),
@@ -210,20 +221,23 @@ fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget
 /// missed mutants ([`survivors`]), and a `budget-reached` one when the deadline stopped it; none when it found nothing
 /// to mutate. A `not-run` finding alone when its outcomes cannot be read, as they may not be when it was stopped, or
 /// its unmutated baseline failed.
-fn run_findings(done: &Finished, output: &Path, root: &OsStr, budget: u64) -> Vec<Finding> {
+///
+/// With the findings, what the run made of its mutants ([`counted`]); None where it made none to count: it had
+/// nothing to mutate, failed, or its baseline did.
+fn run_findings(done: &Finished, output: &Path, root: &OsStr, budget: u64) -> (Vec<Finding>, Option<MutantCounts>) {
     // cargo-mutants writes no outcomes when no mutant matches the `--re` filters, and exits 0.
     if done.status == 0 && !done.stopped && output.join("outcomes.json").symlink_metadata().is_err() {
-        return vec![];
+        return (vec![], None);
     }
     let outcomes = match (outcomes(output), done.stopped) {
         (Ok(outcomes), _) => outcomes,
         (Err(_), true) => vec![],
         (Err(problem), false) => {
-            return vec![not_run(&format!(
+            return (vec![not_run(&format!(
                 "cargo-mutants, exiting with status {}, wrote no outcomes the gate can read ({problem}): {}",
                 done.status,
                 done.said()
-            ), LANGUAGE)]
+            ), LANGUAGE)], None)
         }
     };
     let place = format!("the workspace at `{}`", dir_name(root));
@@ -235,19 +249,21 @@ fn run_findings(done: &Finished, output: &Path, root: &OsStr, budget: u64) -> Ve
             Ok(bytes) => format!("its log said: {}", baseline_cause(&text::lossless(&bytes))),
             Err(e) => format!("its log could not be read: {}: {e}", text::shown_path(log.as_os_str())),
         };
-        return vec![not_run(&format!(
+        return (vec![not_run(&format!(
             "the unmutated baseline of {place} did not pass ({summary}, as cargo-mutants words it), so it tried no \
              mutant; {said}"
-        ), LANGUAGE)];
+        ), LANGUAGE)], None);
     }
     let prefix = if root.is_empty() { vec![] } else { [root.as_bytes(), b"/"].concat() };
     let mut out = match survivors(&prefix, &outcomes) {
         Ok(out) => out,
         Err(e) => {
             let problem = format!("cargo-mutants wrote a mutant's outcome the gate cannot read ({e})");
-            return vec![not_run(&problem, LANGUAGE)];
+            return (vec![not_run(&problem, LANGUAGE)], None);
         }
     };
+    let mut counts = counted(&outcomes, total_mutants(output));
+    counts.budget_reached = done.stopped;
     if done.stopped {
         let tried = outcomes.iter().filter(|o| o.summary.as_str().is_some_and(|s| TRIED.contains(&s))).count();
         let when = if outcomes.is_empty() {
@@ -261,7 +277,30 @@ fn run_findings(done: &Finished, output: &Path, root: &OsStr, budget: u64) -> Ve
         );
         out.push(finding(None, None, BUDGET_REACHED, message));
     }
-    out
+    (out, Some(counts))
+}
+
+/// What cargo-mutants made of the mutants of `outcomes`, its run's, of which it made `total` in all, None when it does
+/// not say: killed and survived as [`TRIED`] and [`SURVIVED`] count them, and untried those of the total it wrote no
+/// outcome of. cargo-mutants tells no mutant untested.
+fn counted(outcomes: &[Outcome], total: Option<usize>) -> MutantCounts {
+    let mutants: Vec<&str> =
+        outcomes.iter().filter(|o| o.scenario != "Baseline").filter_map(|o| o.summary.as_str()).collect();
+    let survived = mutants.iter().filter(|&&s| s == SURVIVED).count();
+    let tried = mutants.iter().filter(|s| TRIED.contains(s)).count();
+    MutantCounts {
+        killed: tried - survived,
+        survived,
+        untried: total.map(|total| total.saturating_sub(mutants.len())),
+        ..MutantCounts::default()
+    }
+}
+
+/// How many mutants cargo-mutants made, as it writes `total_mutants` to outcomes.json in `output`, its mutants.out,
+/// once it has listed them; None when the file or the number cannot be read.
+fn total_mutants(output: &Path) -> Option<usize> {
+    let read: Value = serde_json::from_slice(&std::fs::read(output.join("outcomes.json")).ok()?).ok()?;
+    usize::try_from(read.get("total_mutants")?.as_u64()?).ok()
 }
 
 /// One outcome cargo-mutants wrote, as it writes it: its scenario, "Baseline" or `{"Mutant": {...}}`, and its
@@ -569,8 +608,7 @@ mod tests {
         if let Some(outcomes) = outcomes {
             write_outcomes(&dir, outcomes);
         }
-        let found = run_findings(done, &dir, OsStr::new("engine"), 30);
-        found
+        run_findings(done, &dir, OsStr::new("engine"), 30).0
     }
 
     #[test]
@@ -619,6 +657,36 @@ mod tests {
             too.");
     }
 
+    #[test]
+    fn a_run_counts_its_mutants_and_those_of_the_total_it_wrote_no_outcome_of() {
+        let outcomes = [
+            baseline("Success"),
+            unchecked("replace > with < in unchecked", "CaughtMutant"),
+            unchecked("replace > with == in unchecked", "MissedMutant"),
+            unchecked("replace unchecked -> bool with true", "Timeout"),
+            unchecked("replace unchecked -> bool with false", "Unviable"),
+        ];
+        let counts = |done: &Finished, total: Option<u64>| {
+            let dir = ScratchDir::new();
+            let mut written = json!({"outcomes": outcomes});
+            if let Some(total) = total {
+                written["total_mutants"] = json!(total);
+            }
+            std::fs::write(dir.join("outcomes.json"), written.to_string()).unwrap();
+            run_findings(done, &dir, OsStr::new("engine"), 30).1
+        };
+        let tried = MutantCounts { killed: 2, survived: 1, ..MutantCounts::default() };
+        assert_eq!(counts(&done(0, false), Some(4)), Some(MutantCounts { untried: Some(0), ..tried }));
+        assert_eq!(
+            counts(&done(-2, true), Some(7)),
+            Some(MutantCounts { untried: Some(3), budget_reached: true, ..tried })
+        );
+        assert_eq!(counts(&done(-2, true), None), Some(MutantCounts { budget_reached: true, ..tried }));
+        let dir = ScratchDir::new();
+        assert_eq!(run_findings(&done(-2, true), &dir, OsStr::new("engine"), 30).1, Some(MutantCounts::cut_short()));
+        assert_eq!(run_findings(&done(0, false), &dir, OsStr::new("engine"), 30).1, None);
+    }
+
     /// [`run_findings`] of a run in the workspace at engine whose unmutated baseline failed, having written `log`,
     /// when given, as its baseline.log.
     fn failed_baseline(log: Option<&str>) -> Vec<Finding> {
@@ -628,7 +696,8 @@ mod tests {
             std::fs::create_dir_all(dir.join("log")).unwrap();
             std::fs::write(dir.join("log/baseline.log"), log).unwrap();
         }
-        let found = run_findings(&done(4, false), &dir, OsStr::new("engine"), 30);
+        let (found, counts) = run_findings(&done(4, false), &dir, OsStr::new("engine"), 30);
+        assert_eq!(counts, None, "a failed baseline tried no mutant");
         found
     }
 
@@ -702,7 +771,7 @@ mod tests {
         let run = Run { tree, scratch };
         let f = edited(path, 1, 3);
         let budget = Budget::ending_in(30, Duration::from_secs(seconds));
-        run_workspace(&run, OsStr::new(root), &[&f], &budget)
+        run_workspace(&run, OsStr::new(root), &[&f], &budget, &Tally::default())
     }
 
     #[test]

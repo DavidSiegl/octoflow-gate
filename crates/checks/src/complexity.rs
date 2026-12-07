@@ -69,6 +69,54 @@ pub fn too_complex(files: &[ChangedFile], exempt: &dyn Fn(&OsStr) -> bool, growt
     out
 }
 
+/// The cognitive complexity of the functions a change adds, edits or deletes, summed on each side of it, for
+/// quality.json's `metrics`; it judges nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sums {
+    /// The base's functions among them, a deleted one's included, so that deleting code lowers the sum.
+    pub base: u32,
+    /// The working tree's functions among them, an added one's included.
+    pub now: u32,
+    /// How many functions the two sums cover, a function the change edits counted once though it is in both.
+    pub functions: usize,
+}
+
+/// [`Sums`] over `files`, one language's files of a change, scored as [`scores`] says, test code and the files
+/// `exempt` exempts left out on both sides (gate.toml's `complexity.exempt`).
+///
+/// A function counts unless its body, comments and layout aside, is still in the working tree: a working-tree function
+/// with a base function of its body is unchanged, moved or renamed, and so is that base function, pairing as
+/// [`base_scores`] pairs them. Every other working-tree function is added or edited, and every other base function
+/// edited or deleted; of these, a working-tree function and the highest-scoring base function of its name left in its
+/// file's base are one function edited, and each one left unpaired is one function added or deleted.
+pub fn sums(files: &[ChangedFile], exempt: &dyn Fn(&OsStr) -> bool) -> Sums {
+    let scored: Vec<Vec<Scored>> = files.iter().map(|f| f.now().map(scored_functions).unwrap_or_default()).collect();
+    let counted = |k: usize, i: usize| {
+        !scored[k][i].function.exempt && files[k].after.as_ref().is_some_and(|a| !exempt(&a.path))
+    };
+    let mut pool = BasePool::new(files, &scored, exempt);
+    let everyone: Vec<(usize, usize)> =
+        scored.iter().enumerate().flat_map(|(k, functions)| (0..functions.len()).map(move |i| (k, i))).collect();
+    for (same_name, same_file) in BODY_STEPS {
+        for &(k, i) in &everyone {
+            pool.lend_by_body((k, i), &scored[k][i], same_name, same_file, counted(k, i));
+        }
+    }
+    let changed: Vec<(usize, usize)> =
+        everyone.into_iter().filter(|&(k, i)| counted(k, i) && !pool.lent.contains_key(&(k, i))).collect();
+    let mut out = Sums::default();
+    for &(k, i) in &changed {
+        out.now += scored[k][i].score;
+        pool.lend_by_name((k, i), &scored[k][i]);
+        out.base += pool.lent.get(&(k, i)).copied().unwrap_or(0);
+    }
+    let left = pool.left.iter().flat_map(|(&k, left)| left.iter().map(move |s| (k, s)));
+    let unpaired: Vec<u32> = left.filter(|(k, s)| !s.function.exempt && !pool.exempt_file[*k]).map(|(_, s)| s.score).collect();
+    out.base += unpaired.iter().sum::<u32>();
+    out.functions = changed.len() + unpaired.len();
+    out
+}
+
 /// The indexes in `scored`, the working-tree functions of `file`, of those that are not test code, that the change
 /// adds a line to, and whose score `wanted` takes.
 fn edited_scoring(file: &ChangedFile, scored: &[Scored], wanted: impl Fn(u32) -> bool) -> Vec<usize> {

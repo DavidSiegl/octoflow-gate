@@ -5,9 +5,10 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
+use checks::complexity::Sums;
 use gate::{
-    tool_config, touched_paths, Finding, LockEdit, NewCoverage, PackageEdit, QualityReport, ToolConfig, GATE_VERSION,
-    QUALITY_FINDINGS_LIMIT,
+    tool_config, touched_paths, Duplication, Finding, LockEdit, Metrics, MutantCounts, NewCoverage, PackageEdit,
+    QualityReport, Size, ToolConfig, GATE_VERSION, QUALITY_FINDINGS_LIMIT,
 };
 
 /// Passes when `report`'s quality file and quality.json are tests/golden/<name>.txt and .json, the JSON's
@@ -124,6 +125,16 @@ fn an_error_report_with_every_section() {
             LockEdit { path: "uv.lock".into(), packages: Ok(packages(12)) },
             LockEdit { path: "Cargo.lock".into(), packages: Err("does not parse: expected `]`".into()) },
         ],
+        metrics: Metrics {
+            complexity: Sums { base: 13, now: 8, functions: 4 },
+            mutation: [
+                ("python", MutantCounts { killed: 3, survived: 1, untried: Some(0), ..Default::default() }),
+                ("go", MutantCounts { untested: 2, ..MutantCounts::cut_short() }),
+            ]
+            .into(),
+            size: Size { lines_added: 25, lines_removed: 4, files: 3, test_files: 1, tests_added: 1, tests_edited: 2 },
+            duplication: Duplication { lines: 6 },
+        },
         ..report()
     };
     assert_golden("quality_report_error", &r);
@@ -194,6 +205,12 @@ fn the_report_of_a_failing_change_is_gate_error_s() {
         coverage: Some(NewCoverage { lines: 20, covered_lines: 10, ..Default::default() }),
         suppressions: vec![("f.py".into(), 23, "import os  # noqa: F401".into())],
         edited_config: vec!["uv.lock".into()],
+        // The size of gate_cli.rs's failing change, the JUnit and coverage reports it leaves untracked in the tree
+        // included.
+        metrics: Metrics {
+            size: Size { lines_added: 28, lines_removed: 5, files: 6, test_files: 1, tests_added: 0, tests_edited: 1 },
+            ..Default::default()
+        },
         ..report()
     };
     assert_golden("gate_error", &r);

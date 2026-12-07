@@ -120,6 +120,21 @@ impl Gate {
 /// The check's findings, each a warning, on the change from HEAD to the working tree of `repo`, every file in it
 /// tracked, with the gate run as `how` says.
 fn findings(repo: &Repo, how: Gate) -> Vec<Found> {
+    let report = quality_json(repo, how);
+    let mut out = vec![];
+    for f in report["findings"].as_array().unwrap() {
+        let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("surviving-mutants ") else { continue };
+        assert_eq!(f["severity"], "warning", "{f}");
+        let path = f["path"].as_str().map(String::from);
+        let line = f["line"].as_u64().map(|n| u32::try_from(n).unwrap());
+        out.push((path, line, rule.to_string(), f["message"].as_str().unwrap().to_string()));
+    }
+    out
+}
+
+/// The quality.json of the gate on the change from HEAD to the working tree of `repo`, every file in it tracked, run
+/// as `how` says.
+fn quality_json(repo: &Repo, how: Gate) -> serde_json::Value {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
@@ -135,16 +150,7 @@ fn findings(repo: &Repo, how: Gate) -> Vec<Found> {
     }
     let done = command.envs(how.env).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
-    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
-    let mut out = vec![];
-    for f in report["findings"].as_array().unwrap() {
-        let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("surviving-mutants ") else { continue };
-        assert_eq!(f["severity"], "warning", "{f}");
-        let path = f["path"].as_str().map(String::from);
-        let line = f["line"].as_u64().map(|n| u32::try_from(n).unwrap());
-        out.push((path, line, rule.to_string(), f["message"].as_str().unwrap().to_string()));
-    }
-    out
+    serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap()
 }
 
 /// The path, line and rule of each of `found`.
@@ -247,6 +253,33 @@ fn a_mutant_the_tests_do_not_notice_is_reported_and_a_killed_one_is_not() {
     let opening = "1 of 1 mutants of `Box.size` survived its tests: line 19, `return 5` became ";
     assert!(found[2].3.starts_with(opening), "{}", found[2].3);
     assert_eq!(repo.git(&["status", "--porcelain", "--ignored"]), "M  calc.py\n");
+}
+
+#[test]
+fn the_metrics_count_the_mutants_killed_surviving_and_untested_and_score_those_tried() {
+    let repo = calc();
+    change_the_functions(&repo, &[]);
+    let report = quality_json(&repo, Gate::default());
+    let python = &report["metrics"]["mutation"]["python"];
+    // checked's mutant is killed; unchecked's and Box.size's survive; no test calls orphan.
+    assert_eq!(
+        *python,
+        serde_json::json!({"killed": 1, "survived": 2, "untested": 1, "budget_reached": false, "untried": 0,
+                           "score": 1.0 / 3.0}),
+        "{python}"
+    );
+    assert_eq!(report["metrics"]["mutation"].as_object().unwrap().len(), 1, "{report}");
+}
+
+#[test]
+fn the_metrics_give_no_score_when_no_mutant_was_tried() {
+    let repo = calc();
+    change_the_functions(&repo, &["orphan"]);
+    let report = quality_json(&repo, Gate::default());
+    let python = &report["metrics"]["mutation"]["python"];
+    assert_eq!((&python["killed"], &python["survived"]), (&serde_json::json!(0), &serde_json::json!(0)), "{python}");
+    assert!(python["untested"].as_u64().unwrap() > 0, "{python}");
+    assert_eq!(python["score"], serde_json::Value::Null, "{python}");
 }
 
 /// What a survivor changes is read from the mutants mutmut wrote, not from `mutmut show`, whose Python starts too

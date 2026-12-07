@@ -14,13 +14,14 @@ use regex::bytes::Regex;
 use crate::change::MUTMUT_STATE;
 use crate::budget::{run_in_turn, Budget, Turn, BUDGET_REACHED};
 use crate::copies::{finding, remove_entry, ScratchCopy};
+use crate::metrics::MutantCounts;
 use crate::git::shell_quote_bytes;
 use crate::sources::{project_dir, GoChange, GO_MANIFEST};
 use crate::paths::rel_path;
 use crate::process::{run_with, Extras, Finished};
 use crate::text;
 
-use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, STOP_GRACE, SURVIVOR_EXAMPLES};
+use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, Tally, STOP_GRACE, SURVIVOR_EXAMPLES};
 
 /// This half's language, as its `not-run` findings name it.
 const LANGUAGE: &str = "Go";
@@ -125,7 +126,16 @@ fn unchanged_declarations(go: &GoChange, file: &ChangedFile) -> Vec<bool> {
 /// `not-mutated` one; a run that cannot be made or fails, and mutmut's state that cannot be removed, a `not-run` one
 /// saying why. A run the deadline stops is a `budget-reached` finding beside what the mutants it had tried showed, and
 /// each module after it a `not-run` one.
-pub(super) fn go_mutants(copy: &ScratchCopy, base: &str, functions: &[Edited], budget: &Budget) -> Vec<Finding> {
+///
+/// Each run adds to `tally` what gremlins made of its mutants ([`run_findings`]), and a run the budget kept from
+/// starting, or a module it left unreached, the counts of one cut short.
+pub(super) fn go_mutants(
+    copy: &ScratchCopy,
+    base: &str,
+    functions: &[Edited],
+    budget: &Budget,
+    tally: &Tally,
+) -> Vec<Finding> {
     let tree = &copy.tree;
     let mut out = vec![];
     let mut modules: BTreeMap<PathBuf, Vec<&Edited>> = BTreeMap::new();
@@ -150,9 +160,10 @@ pub(super) fn go_mutants(copy: &ScratchCopy, base: &str, functions: &[Edited], b
         modules.iter().enumerate(),
         |(n, (module, mine))| {
             let run = Run { tree, scratch: &copy.scratch.join(format!("gremlins-{n}")), base };
-            run_module(&run, module, mine, budget)
+            run_module(&run, module, mine, budget, tally)
         },
         |(_, (later, _))| {
+            tally.add("go", MutantCounts::cut_short());
             not_reached("gremlins", &format!("the module at `{}`", dir_name(later.as_os_str())), LANGUAGE)
         },
     ));
@@ -194,10 +205,12 @@ struct Run<'a> {
 }
 
 /// The findings of one run of gremlins in the module at `module`, a directory from the tree's top, on `functions`, as
-/// `run` says, within `budget`: [`Turn::Stopped`] when the deadline stopped it, or was too near to start it.
-fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget) -> Turn {
+/// `run` says, within `budget`: [`Turn::Stopped`] when the deadline stopped it, or was too near to start it; adds its
+/// counts to `tally`, as [`go_mutants`] says.
+fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, tally: &Tally) -> Turn {
     let place = format!("the module at `{}`", dir_name(module.as_os_str()));
     let Some(left) = budget.before_soft_stop(STOP_GRACE) else {
+        tally.add("go", MutantCounts::cut_short());
         let message = format!(
             "budget reached before gremlins started on {place}: the {} seconds of `--mutation-budget` left too little \
              to run and stop it, so its mutants were not tried.",
@@ -246,7 +259,10 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget) 
     let extras = Extras { env: &env, soft_stop: Some(STOP_GRACE), ..Extras::default() };
     match run_with(&argv, &run.tree.join(module), left, &extras) {
         Ok(done) => {
-            let found = run_findings(&done, module, functions, &place, budget.seconds());
+            let (found, counts) = run_findings(&done, module, functions, &place, budget.seconds());
+            if let Some(counts) = counts {
+                tally.add("go", counts);
+            }
             if done.stopped { Turn::Stopped(found) } else { Turn::Finished(found) }
         }
         Err(e) => Turn::Finished(vec![not_run(&format!("could not start gremlins: {e}"), LANGUAGE)]),
@@ -286,16 +302,26 @@ fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
 ///
 /// gremlins writes its JSON report only when it finishes, so the gate reads the line it prints for each mutant, which a
 /// stopped run has printed for those it tried.
-fn run_findings(done: &Finished, module: &Path, functions: &[&Edited], place: &str, budget: u64) -> Vec<Finding> {
+///
+/// With the findings, what the run made of its mutants ([`counted`]), None when it failed. How many a stopped run left
+/// untried is never known: gremlins prints a mutant once it has tried it.
+fn run_findings(
+    done: &Finished,
+    module: &Path,
+    functions: &[&Edited],
+    place: &str,
+    budget: u64,
+) -> (Vec<Finding>, Option<MutantCounts>) {
     if done.status != 0 && !done.stopped {
         let stderr = text::lossless(&done.stderr);
         let error = stderr.split('\n').find_map(|line| line.strip_prefix("ERROR: ")).map(text::shortened);
         let said = error.unwrap_or_else(|| done.said());
         let problem = format!("gremlins failed in {place}, exiting with status {}: {said}", done.status);
-        return vec![not_run(&problem, LANGUAGE)];
+        return (vec![not_run(&problem, LANGUAGE)], None);
     }
     let mutants = printed_mutants(&done.stdout, module);
     let mut out = function_findings(functions, &mutants);
+    let counts = MutantCounts { budget_reached: done.stopped, ..counted(&mutants) };
     if done.stopped {
         let tried = mutants.iter().filter(|m| TRIED.contains(&m.status.as_str())).count();
         let when = match mutants.is_empty() {
@@ -308,7 +334,16 @@ fn run_findings(done: &Finished, module: &Path, functions: &[&Edited], place: &s
         );
         out.push(finding(None, None, BUDGET_REACHED, message));
     }
-    out
+    (out, Some(counts))
+}
+
+/// What gremlins made of `mutants`, those it printed: killed and survived as [`TRIED`] and [`SURVIVED`] count them,
+/// and untested those [`NOT_COVERED`]; how many it left untried is not known.
+fn counted(mutants: &[Mutant]) -> MutantCounts {
+    let survived = mutants.iter().filter(|m| m.status == SURVIVED).count();
+    let tried = mutants.iter().filter(|m| TRIED.contains(&m.status.as_str())).count();
+    let untested = mutants.iter().filter(|m| m.status == NOT_COVERED).count();
+    MutantCounts { killed: tried - survived, survived, untested, ..MutantCounts::default() }
 }
 
 /// A mutant gremlins printed.
@@ -471,7 +506,7 @@ mod tests {
     fn a_run_that_fails_is_not_run_and_one_stopped_counts_what_it_tried() {
         let big = edited("m/calc.go", "Big", 11, 15);
         let place = "the module at `m`";
-        let found = |done: &Finished| run_findings(done, Path::new("m"), &[&big], place, 30);
+        let found = |done: &Finished| run_findings(done, Path::new("m"), &[&big], place, 30).0;
         let failed = done(1, false, b"--- FAIL: TestNo\n", b"go: no module dependencies to download\n\
                                                           ERROR: failed to gather coverage: exit status 1\n");
         assert_eq!(found(&failed), [not_run(
@@ -491,5 +526,17 @@ mod tests {
         assert_eq!(early[0].message, "budget reached before gremlins had tried a mutant of the module at `m`: it was \
             stopped at 30 seconds (`--mutation-budget`), so the mutants it did not try may survive too.");
         assert_eq!(found(&done(0, false, b"Starting...\n", b"")), []);
+    }
+
+    #[test]
+    fn a_run_counts_the_mutants_it_printed_and_never_knows_those_it_left_untried() {
+        let big = edited("m/calc.go", "Big", 11, 15);
+        let counts = |done: &Finished| run_findings(done, Path::new("m"), &[&big], "the module at `m`", 30).1;
+        let lines = b"   LIVED CONDITIONALS_BOUNDARY at calc.go:13:11\n  KILLED X at calc.go:12:1\n\
+                        TIMED OUT X at calc.go:12:3\nNOT COVERED X at calc.go:14:1\nNOT VIABLE X at calc.go:14:2\n";
+        let printed = MutantCounts { killed: 2, survived: 1, untested: 1, ..MutantCounts::default() };
+        assert_eq!(counts(&done(0, false, lines, b"")), Some(printed));
+        assert_eq!(counts(&done(0, true, lines, b"")), Some(MutantCounts { budget_reached: true, ..printed }));
+        assert_eq!(counts(&done(1, false, b"", b"ERROR: no\n")), None);
     }
 }

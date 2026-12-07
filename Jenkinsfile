@@ -20,8 +20,10 @@ pipeline {
         // octoflow stage's runs 20 each at most (ci/octoflow-check.sh), plus its wait for octoflow's builds on the
         // node. With ci/nextest.toml's threads-required on the binaries that run tools, the Gate stage ran 560 of 1046
         // tests in 112 minutes on a node that agent sessions' own test runs loaded too (PR-171's second build, cut off
-        // at 120): about 210 for the whole stage at that pace.
-        timeout(time: 240, unit: 'MINUTES')
+        // at 120). In PR-171's third build it ran all of them in 190, Package took 19, and the octoflow stage, after
+        // waiting 22 on octoflow's lock (ci/octoflow-check.sh) while another build held it, was still waiting when a
+        // timeout of 240 cut the build off.
+        timeout(time: 360, unit: 'MINUTES')
         // One build per branch at a time, so a build's previous one has always finished.
         // The mail on a pass after a failure then compares each build with the one before
         // it (post).

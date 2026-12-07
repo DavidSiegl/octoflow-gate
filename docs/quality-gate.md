@@ -1329,7 +1329,6 @@ receiver's type) or type. A Rust or Go file that does not parse gives what tree-
 does not parse or cannot be decoded, and a generated Go file, give nothing, so a name only such a file still defines is
 weighed as removed.
 
-
 ### The gate's settings
 
 Which files are tests and the like is the project's to say, in a `gate.toml` at its top level, or in the one file

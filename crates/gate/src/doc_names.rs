@@ -28,8 +28,8 @@ use crate::Unjudged;
 /// A name names a definition (model::Definition) when its parts are the last parts of the definition's name. It is
 /// reported when it names a definition one of the change's source files held at the base and none of the working
 /// tree's source files, whatever it says now. Its new name may be that of the one definition of the change's files in
-/// the working tree whose name the base held in none of them and whose body is the same, when that definition is the
-/// only one the change removed with that body: two small definitions, as two empty classes, can share one. A file that
+/// the working tree whose name the base held in none of them and whose body is the same, when the change removed no
+/// other definition with that body: two small definitions, as two empty classes, can share one. A file that
 /// cannot be read as its language defines nothing and holds no doc; a name a file binds otherwise, as by a
 /// re-export, is no definition.
 ///
@@ -130,8 +130,8 @@ fn finding(path: &OsString, line: u32, written: &str, new_name: Option<String>) 
         None => String::new(),
     };
     let message = format!(
-        "`{written}` names code the change removed{renamed}. No function, method or type of the working tree has that \
-         name now, so the doc may no longer tell its reader the truth."
+        "`{written}` names code the change removed{renamed}. No function, method or type of the working tree is named \
+         `{written}` now, so the doc may no longer tell its reader the truth."
     );
     let (path, line) = (Some(path.clone()), Some(line));
     Finding { path, line, severity: "warning".into(), rule: "doc-names".into(), message }

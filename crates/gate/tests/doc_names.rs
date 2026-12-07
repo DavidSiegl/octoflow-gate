@@ -86,8 +86,8 @@ fn a_method_the_change_removed_is_found_where_a_doc_comment_or_markdown_names_it
     // The module's doc, sum's, README.md's code span; not the ordinary comment, the bare `add`, the words outside
     // backticks or CHANGELOG.md, which doc-references.exempt leaves alone by default.
     assert_eq!(places(&found), [("README.md", 3), ("crates/calc/src/lib.rs", 1), ("crates/calc/src/lib.rs", 13)]);
-    let message = "`Calc::add` names code the change removed. No function, method or type of the working tree has \
-                   that name now, so the doc may no longer tell its reader the truth.";
+    let message = "`Calc::add` names code the change removed. No function, method or type of the working tree is \
+                   named `Calc::add` now, so the doc may no longer tell its reader the truth.";
     assert_eq!(found[0].2, message);
 }
 
@@ -109,10 +109,13 @@ fn a_type_the_change_renamed_is_found_where_markdown_names_it_by_its_module() {
         edit(&repo, "crates/calc/src/lib.rs", from, &from.replace("Calc", "Sum"));
     }
     let found = findings(&repo);
-    let new_names: Vec<&str> = found.iter().filter_map(|(_, _, m)| m.split('`').nth(3)).collect();
+    // Each (old name, new name) a finding gives, by the message's first and second code spans.
+    let pairs: Vec<(&str, &str)> =
+        found.iter().filter_map(|(_, _, m)| Some((m.split('`').nth(1)?, m.split('`').nth(3)?))).collect();
     // README.md's `calc::Calc`, then `Calc::add` and `Calc::twice` wherever they are named: their impl is Sum's now.
-    assert!(new_names.contains(&"calc::Sum"), "{found:?}");
-    assert!(new_names.contains(&"Sum::add"), "{found:?}");
+    assert!(pairs.contains(&("calc::Calc", "calc::Sum")), "{found:?}");
+    assert!(pairs.contains(&("Calc::add", "Sum::add")), "{found:?}");
+    assert!(pairs.contains(&("Calc::twice", "Sum::twice")), "{found:?}");
 }
 
 #[test]
@@ -221,4 +224,3 @@ fn a_removed_definition_whose_code_another_removed_one_shares_is_named_by_no_new
     assert_eq!(places(&found), [("README.md", 1)]);
     assert!(found[0].2.starts_with("`errors.ParseError` names code the change removed. "), "{found:?}");
 }
-

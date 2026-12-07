@@ -135,6 +135,11 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   ignored there comes back as a finding on every change to that lock file, since the check passes `--config /dev/null`
   (`crates/gate/src/advisories.rs`), so that a change cannot ignore its own advisories unseen. Closes by reading the
   base's file beside each lock file, or by a gate.toml key of ignored ids.
+- **The licenses check does not weigh a `replace` alone.** A change that adds `replace example.com/lib =>
+  example.com/gpl-fork v1.0.0` to a go.mod and leaves `example.com/lib`'s required version alone moves no version in
+  lock_edits, so the fork's license is never looked up (`crates/gate/src/licenses.rs`; cross-review 75 F1 judges a
+  replaced module only where its require moves). Closes by listing a replace's target as the module's source in
+  lock_edits, as a git source is for a crate, which also shows the swap in quality.json's packages.
 - **The advisories check never weighs a module only a go.sum names.** For a go.mod whose `go` directive is below 1.17,
   osv-scanner also reads the go.sum beside it and reports those modules under go.sum's path, which `scan`
   (`crates/gate/src/advisories.rs`) matches against no side of the lock files, so an advisory on an indirect

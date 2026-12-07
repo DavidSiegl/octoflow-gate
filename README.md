@@ -73,6 +73,7 @@ These fail the gate:
 | `untested-edit` | code edits with no test added or edited | no |
 | `declared-dependencies` | runtime dependencies the change adds to a `pyproject.toml` or a `Cargo.toml` that no code imports, and imports it adds to Python code of packages the project does not declare | no |
 | `advisories` | known vulnerabilities, from OSV's database, in the package versions the change's lock files bring in; off unless `gate.toml` turns it on | no |
+| `licenses` | package versions the change's lock files bring in under a license `gate.toml`'s allow list does not take, from deps.dev; off unless `gate.toml` turns it on | no |
 
 Go gets every check but `dependency-cycles` and `declared-dependencies`, since Go's compiler refuses import cycles
 itself and `go mod tidy -diff` judges a module's requirements. Rust gets every check but `flaky-tests`. `slow-tests`
@@ -169,7 +170,7 @@ project's environment first on `PATH`.
 | deptry | a change that adds a dependency or a line of code to a Python project, in the project's Python |
 | cargo-machete | a change that adds a dependency to a crate's `Cargo.toml` |
 | uv | a change to a uv project's `pyproject.toml` or `uv.lock` |
-| osv-scanner | a project whose `gate.toml` turns [advisories](docs/quality-gate.md#advisories) on |
+| osv-scanner | a project whose `gate.toml` turns [advisories](docs/quality-gate.md#advisories) or [licenses](docs/quality-gate.md#licenses) on |
 
 A missing linter is a failed condition naming it. For clippy, a failing `cargo clippy --version` counts as missing,
 as it does where rustup's `clippy` component is not installed. A check that cannot run says so in a finding of its
@@ -233,7 +234,8 @@ A `gate.toml` at the project's top level, or the file `--config` names, sets:
 - the time budgets of the mutation and base-run checks, and how long a test may run before slow-tests reports it;
 - the project's Python;
 - the commands that run the tests;
-- whether advisories are checked, and where their database comes from.
+- whether advisories are checked, and where their database comes from;
+- which licenses the packages a change brings in may have.
 
 Every key has a default, so a project without a `gate.toml` is judged as the gate always judged. For example, golden
 files default to those under a `golden` directory inside `tests`, and Go's `.golden` files under `testdata`. [The

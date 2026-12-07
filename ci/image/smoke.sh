@@ -8,9 +8,9 @@
 # project's mypy on PATH: a change of Python, a shell script, Markdown, a GitHub workflow, a Rust crate and a Go module,
 # each clean, must come out GATE: OK. A linter the image lacks is a failed condition naming it, and so fails the check;
 # a missing test or mutation tool would only be a warning, and the fixture's one test command runs none of them, nor
-# does the fixture turn on the advisories check, which runs osv-scanner, hence the PATH check. Then it writes PASSED, an
-# empty file; otherwise it exits non-zero, saying what does not hold on standard error, with the quality file when the
-# gate wrote one.
+# does the fixture turn on the advisories or licenses check, which run osv-scanner, hence the PATH check. Then it writes
+# PASSED, an empty file; otherwise it exits non-zero, saying what does not hold on standard error, with the quality file
+# when the gate wrote one.
 set -euo pipefail
 
 [ $# -eq 2 ] || { echo "usage: smoke.sh VERSION PASSED" >&2; exit 2; }

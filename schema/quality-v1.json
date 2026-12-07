@@ -137,7 +137,7 @@
       "properties": {
         "seconds": {"description": "The whole judgement, the steps and the work between them included.", "type": "number", "minimum": 0},
         "steps": {
-          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read, nor never-ran and slow-tests when no JUnit report was read or a command's tests could not be judged, nor advisories unless gate.toml turns it on. The check of lock files left out of step is no step: what it finds are failed conditions, and its time counts in seconds alone.",
+          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read, nor never-ran and slow-tests when no JUnit report was read or a command's tests could not be judged, nor advisories or licenses unless gate.toml turns them on. The check of lock files left out of step is no step: what it finds are failed conditions, and its time counts in seconds alone.",
           "type": "array",
           "items": {
             "type": "object",

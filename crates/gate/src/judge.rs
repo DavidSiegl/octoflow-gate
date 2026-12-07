@@ -33,6 +33,7 @@ use crate::settings::JudgedBy;
 use crate::slow_tests::slow_tests;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
 use crate::junit::Case;
+use crate::licenses::licenses;
 use crate::test_commands::test_results;
 use crate::text::{self, series};
 use crate::timings::{Laps, Step, Timings};
@@ -75,7 +76,8 @@ pub struct Given {
 /// ([`judge_checks`]) has a finding of severity "error", each of which is listed beside the linters' while the others
 /// are listed to weigh; when a test fails, or a test command's tests could not be judged; when the settings turn the
 /// advisories check on and it could not run (advisories::advisories), the advisories it finds being listed to weigh
-/// after the other checks'; or when the coverage reports put new code below the minimum
+/// after the other checks', or the licenses check on and it could not run (licenses::licenses), the packages it finds
+/// being listed to weigh after the advisories; or when the coverage reports put new code below the minimum
 /// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's
 /// ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the linters. Suppressions
 /// the change added are listed, not counted against it. The report times the judgement and each test command, linter
@@ -152,6 +154,14 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     }
     to_weigh.extend(named("advisories", found));
     conditions.extend(problems);
+    let edits = lock_edits(&locks);
+    let ran = Instant::now();
+    let (found, problems) = licenses(&locks, &edits, change.settings.licenses.as_deref());
+    if change.settings.licenses.is_some() {
+        steps.push(Step::check("licenses", ran.elapsed(), found.len(), None));
+    }
+    to_weigh.extend(named("licenses", found));
+    conditions.extend(problems);
 
     let failing = tests.failing();
     conditions.extend(tests.problems);
@@ -177,7 +187,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         suppressions: added_suppressions(&root, changed)?,
         edited_config: edited_config(&touched, &change.settings),
         tool_config: tool_config(&root, &touched, cargo_home_in(&root, &tool_env()).as_deref()),
-        lock_edits: lock_edits(&locks),
+        lock_edits: edits,
         rules_from,
         settings_from,
         config_notes: change.settings.build_config.clone(),

@@ -21,6 +21,24 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   a docs-only change pays the whole-tree parse for the rules' conditions (cross-review 71, R4). It costs only time, and
   only for a repo that opts in. Closes with the trees and import graphs read once per run and shared by both checks,
   as a lazily filled cache on `Sources`.
+- **mypy given rules with no `files` checks nothing and fails.** A `pyproject.toml` at the root is mypy's rules
+  (`settings::RULES_FILE`) whether or not it has a `[tool.mypy]` table; when it names no `[tool.mypy] files`, mypy's
+  entry in `LINTERS` (`crates/gate/src/linters.rs`) passes it the rules and no files, and mypy prints its usage text and
+  exits 2, which the gate reports as a failed condition (seen in gate-additions/27's acceptance on a gate with and
+  without 27, and again in gate-findings-1's, on a pyproject.toml with only `[project]`). Closes with the files the gate
+  would give it without rules passed when the rules name none, or a failed condition that says the rules name no
+  files.
+- **doc-names takes a name only a generated file still defines for removed.** `tree_names_and_docs`
+  (`crates/gate/src/doc_names.rs`) reads the tree through `Sources::tree_sources`, which leaves out generated files,
+  for the docs it weighs and also for the names the tree still defines, so a change that moves a definition into
+  generated code, or removes one a generated file also has, gets a finding on every doc naming it. Since 0.24.0 that
+  covers `@generated` Python and Rust, not only Go (gate-findings-1's merge of gate-additions/22 with 27). Documented
+  (docs/quality-gate.md, "What doc-names reads of each file"); only weighed. Closes with the definitions read from
+  generated files too, their docs still left out.
+- **gremlins' version is not pinned for a local run.** `ci/install-tools.sh` leaves Go's tools to the agent image
+  (its header), and `ci/image/Containerfile` pins gremlins at v0.6.0, but a host that runs the tests or `scripts/gate`
+  takes whatever gremlins is on `PATH`, so the Go mutants tests can judge differently there than in CI. Closes with
+  gremlins pinned in `ci/install-tools.sh` beside cargo-mutants, or `scripts/gate` checking its version.
 - **The release image's tool versions and the Jenkins agent's are kept in step by hand.** `ci/image/Containerfile`
   pins Rust, Go, shellcheck, actionlint, golangci-lint, gotestsum, gremlins and uv at the versions Homelab's
   `jenkins/Dockerfile.agent` has, so that the gate judges alike in both, and Renovate bumps only the agent's. A bump
@@ -72,6 +90,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   - At a load average of about 36 (2026-12-07, `scripts/gate` on gate-additions-27), that test,
     `a_run_whose_output_outlives_it_ends_within_the_stated_bound` beside it and `a_run_stopped_by_the_budget_is_a_finding`
     as on 2026-12-05 failed the gate; the first two passed alone, the last failed alone at that load too.
+  - At a load average of 45 to 77 (2026-12-07, several gates at once over the gate-findings-1 batch's tickets),
+    gate_cli's `the_file_of_a_failing_change_is_golden` (`crates/gate/tests/gate_cli.rs`) and python_mutants'
+    `a_linked_pyproject_configures_the_tests_the_test_contexts_narrow_to` and
+    `a_save_the_stop_cut_off_loses_that_module_s_results_alone` failed; each passed alone. At about 45 (the same day,
+    `scripts/gate main` on the batch's merge), python_mutants'
+    `a_copy_that_cannot_be_removed_is_a_finding_beside_the_others` failed with the last of those and passes_at_base's
+    budget test; all three passed alone at about 35.
 
   Closes with a bound, or a budget, that holds under load, as 0f8291f and python_mutants'
   `a_run_stopped_by_the_budget_says_so_with_what_it_found` got.

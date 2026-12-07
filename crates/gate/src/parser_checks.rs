@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
-use checks::{complexity, cycles, duplicates, integrity, names, Finding};
+use checks::{complexity, cycles, duplicates, integrity, names, sleeps, Finding};
 use model::{CodeToken, Import, ImportGraph};
 
 use crate::change::Change;
@@ -54,13 +54,27 @@ fn platform_named(go: &GoChange) -> Vec<Finding> {
     out
 }
 
-/// The cognitive-complexity check's findings on `sources`, but on the files gate.toml's `complexity-exempt` names,
-/// by path and line. A function takes its base score only from a function of its own language.
+/// The test-sleeps check's findings on `sources`, by path and line, the files gate.toml's `test-files.support` names
+/// taken as test code whole.
+pub fn added_sleeps(sources: &Sources) -> Vec<Finding> {
+    let support = &sources.change.settings.test_support;
+    let test_support = |path: &OsStr| support.matches(path);
+    let mut out = sleeps::added_sleeps(&sources.python.files, &test_support);
+    out.extend(sleeps::added_sleeps(&sources.rust.files, &test_support));
+    out.extend(sleeps::added_sleeps(&sources.go.files, &test_support));
+    by_path_and_line(out)
+}
+
+/// The cognitive-complexity check's findings on `sources`, but on the files gate.toml's `complexity.exempt` names,
+/// by path and line, with the rise its `complexity.growth` weighs. A function takes its base score only from a
+/// function of its own language.
 pub fn too_complex(sources: &Sources) -> Vec<Finding> {
-    let exempt = |path: &OsStr| sources.change.settings.complexity_exempt.matches(path);
-    let mut out = complexity::too_complex(&sources.python.files, &exempt);
-    out.extend(complexity::too_complex(&sources.rust.files, &exempt));
-    out.extend(complexity::too_complex(&sources.go.files, &exempt));
+    let settings = &sources.change.settings;
+    let exempt = |path: &OsStr| settings.complexity_exempt.matches(path);
+    let growth = settings.complexity_growth;
+    let mut out = complexity::too_complex(&sources.python.files, &exempt, growth);
+    out.extend(complexity::too_complex(&sources.rust.files, &exempt, growth));
+    out.extend(complexity::too_complex(&sources.go.files, &exempt, growth));
     by_path_and_line(out)
 }
 

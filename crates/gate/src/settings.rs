@@ -45,6 +45,9 @@ pub struct Settings {
     pub golden: Globs,
     /// Files whose functions the cognitive-complexity check does not score.
     pub complexity_exempt: Globs,
+    /// The rise in a function's cognitive complexity from its base at which the check weighs a function the change
+    /// edits that stays at most at the limit; at least 1.
+    pub complexity_growth: u32,
     /// Files the dependency-cycles check leaves out of every cycle, their imports and the imports of them both.
     pub cycles_exempt: Globs,
     /// Files the duplicated-blocks check neither judges nor matches a block against.
@@ -106,6 +109,7 @@ impl Default for Settings {
             test_support: Globs::new(&["**/conftest.py", "**/tests/**"]),
             golden: Globs::new(&["**/tests/**/golden/**", "**/testdata/**/*.golden"]),
             complexity_exempt: Globs::new(&["tests/**", "**/tests/**/*.rs", "**/tests.rs"]),
+            complexity_growth: 8,
             cycles_exempt: Globs::new(&[
                 "**/tests/**",
                 "**/tests.rs",
@@ -160,22 +164,23 @@ impl Settings {
             settings.test_support = globs(files.support, settings.test_support);
             settings.golden = globs(files.golden, settings.golden);
         }
-        if let Some(exempt) = file.complexity.and_then(|c| c.exempt) {
+        let complexity = file.complexity.unwrap_or_default();
+        if let Some(exempt) = complexity.exempt {
             settings.complexity_exempt = Globs::new(&exempt);
         }
+        settings.complexity_growth =
+            at_least_one("complexity.growth", complexity.growth, settings.complexity_growth, "").map_err(invalid)?;
         if let Some(exempt) = file.dependency_cycles.and_then(|c| c.exempt) {
             settings.cycles_exempt = Globs::new(&exempt);
         }
-        if let Some(duplicates) = file.duplicated_blocks {
-            if let Some(exempt) = duplicates.exempt {
-                settings.duplicates_exempt = Globs::new(&exempt);
-            }
-            if let Some(n) = duplicates.min_tokens {
-                settings.duplicates_min_tokens = usize::try_from(n).ok().filter(|&n| n >= 1).ok_or_else(|| {
-                    invalid(format!("`duplicated-blocks.min-tokens` must be a whole number, at least 1, not {n}"))
-                })?;
-            }
+        let duplicates = file.duplicated_blocks.unwrap_or_default();
+        if let Some(exempt) = duplicates.exempt {
+            settings.duplicates_exempt = Globs::new(&exempt);
         }
+        let min_tokens = duplicates.min_tokens;
+        settings.duplicates_min_tokens =
+            at_least_one("duplicated-blocks.min-tokens", min_tokens, settings.duplicates_min_tokens, "")
+                .map_err(invalid)?;
         if let Some(exempt) = file.doc_references.and_then(|d| d.exempt) {
             settings.doc_references_exempt = Globs::new(&exempt);
         }
@@ -185,12 +190,12 @@ impl Settings {
         for (name, globs) in file.linters.map(|l| l.0).unwrap_or_default() {
             settings.linters.push(linter_entry(name, &globs).map_err(invalid)?);
         }
-        if let Some(budgets) = file.budgets {
-            settings.mutation_budget = budget("mutation", budgets.mutation, settings.mutation_budget).map_err(invalid)?;
-            settings.base_run_budget = budget("base-run", budgets.base_run, settings.base_run_budget).map_err(invalid)?;
-            settings.changed_test_budget =
-                budget("changed-test", budgets.changed_test, settings.changed_test_budget).map_err(invalid)?;
-        }
+        let budgets = file.budgets.unwrap_or_default();
+        let budget = |key: &str, seconds, default| at_least_one(key, seconds, default, " of seconds").map_err(invalid);
+        settings.mutation_budget = budget("budgets.mutation", budgets.mutation, settings.mutation_budget)?;
+        settings.base_run_budget = budget("budgets.base-run", budgets.base_run, settings.base_run_budget)?;
+        settings.changed_test_budget =
+            budget("budgets.changed-test", budgets.changed_test, settings.changed_test_budget)?;
         settings.advisories = file.advisories.map(|a| a.database);
         for (k, test) in file.test.unwrap_or_default().into_iter().enumerate() {
             settings.test_commands.push(test.command(k).map_err(invalid)?);
@@ -296,15 +301,20 @@ fn linter_entry(name: String, globs: &[String]) -> Result<(String, Globs), Strin
     Ok((name, Globs::new(globs)))
 }
 
-/// The seconds `budgets.{key}` gives, `default` when `seconds` is None as the key is left out; errs, with why, when
-/// it gives fewer than 1.
-fn budget(key: &str, seconds: Option<i64>, default: u64) -> Result<u64, String> {
-    match seconds {
-        None => Ok(default),
-        Some(n) => u64::try_from(n)
-            .ok()
-            .filter(|&n| n >= 1)
-            .ok_or_else(|| format!("`budgets.{key}` must be a whole number of seconds, at least 1, not {n}")),
+/// The whole number gate.toml's `key` gives as `given`, `default` when `given` is None as the key is left out. Errs,
+/// with why, when it gives fewer than 1, or more than `T` holds; `unit` follows "a whole number" in the first why, as
+/// " of seconds", or is "".
+fn at_least_one<T: TryFrom<i64> + PartialOrd + From<u8>>(
+    key: &str,
+    given: Option<i64>,
+    default: T,
+    unit: &str,
+) -> Result<T, String> {
+    let Some(n) = given else { return Ok(default) };
+    match T::try_from(n) {
+        Ok(held) if held >= T::from(1) => Ok(held),
+        Err(_) if n >= 1 => Err(format!("`{key}` is {n}, more than the gate can hold")),
+        _ => Err(format!("`{key}` must be a whole number{unit}, at least 1, not {n}")),
     }
 }
 
@@ -321,7 +331,7 @@ struct File {
     python: Option<String>,
     #[serde(rename = "test-files")]
     test_files: Option<TestFiles>,
-    complexity: Option<Exempt>,
+    complexity: Option<Complexity>,
     #[serde(rename = "dependency-cycles")]
     dependency_cycles: Option<Exempt>,
     #[serde(rename = "duplicated-blocks")]
@@ -351,14 +361,21 @@ struct TestFiles {
     golden: Option<Vec<String>>,
 }
 
-/// A check's table that holds only the globs of the files the check leaves alone, as `[complexity]`.
+/// A check's table that holds only the globs of the files the check leaves alone, as `[dependency-cycles]`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Exempt {
     exempt: Option<Vec<String>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Complexity {
+    exempt: Option<Vec<String>>,
+    growth: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DuplicatedBlocks {
     exempt: Option<Vec<String>>,
@@ -366,7 +383,7 @@ struct DuplicatedBlocks {
     min_tokens: Option<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Budgets {
     mutation: Option<i64>,
@@ -489,6 +506,9 @@ mod tests {
             ("[budgets]\nchanged-test = 0\n", "<path>: `budgets.changed-test` must be a whole number of seconds"),
             ("[duplicated-blocks]\nmin-tokens = 0\n", "<path>: `duplicated-blocks.min-tokens` must be a whole number"),
             ("[duplicated-blocks]\nmin_tokens = 30\n", "unknown field `min_tokens`"),
+            ("[complexity]\ngrowth = 0\n", "<path>: `complexity.growth` must be a whole number, at least 1, not 0"),
+            ("[complexity]\ngrowth = 5000000000\n", "<path>: `complexity.growth` is 5000000000, more than"),
+            ("[complexity]\ngrowth = 2.5\n", ""),
             ("[build-config]\n\"uv.lock\" = \"x\"\n", "<path>: `build-config.uv.lock` is build configuration already"),
             ("[build-config]\nx = \" \"\n", "<path>: `build-config.x` must be a sentence"),
             ("[linters]\nclippy = [\"**/*.rs\"]\n", "<path>: `linters.clippy` must take in the Cargo.toml"),
@@ -536,6 +556,15 @@ mod tests {
         let settings = read("[doc-references]\nexempt = [\"docs/releases/**\"]\n").unwrap();
         assert!(settings.doc_references_exempt.matches(OsStr::new("docs/releases/v1.0.0.md")));
         assert!(!settings.doc_references_exempt.matches(OsStr::new("CHANGELOG.md")));
+    }
+
+    #[test]
+    fn complexity_takes_its_globs_and_its_growth() {
+        let settings = read("[complexity]\nexempt = [\"gen/**\"]\ngrowth = 5\n").unwrap();
+        assert!(settings.complexity_exempt.matches(OsStr::new("gen/a.py")));
+        assert_eq!(settings.complexity_growth, 5);
+        assert_eq!(read("[complexity]\nexempt = []\n").unwrap().complexity_growth, 8);
+        assert_eq!(read("").unwrap().complexity_growth, 8);
     }
 
     #[test]

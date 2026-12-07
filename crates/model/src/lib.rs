@@ -27,6 +27,9 @@ pub struct SourceFile {
     /// What weakens a test wherever it stands in the file: skips, platform-only cfgs, swallowed errors and assertions
     /// that cannot fail. The test-integrity check reports those on lines a change added.
     pub weakenings: Vec<Weakening>,
+    /// Every call that waits a fixed time, in test code or not, in the order they start: what a front end takes for
+    /// one, its `read` says. The test-sleeps check reports those a change added in test code.
+    pub sleeps: Vec<Sleep>,
     /// Every name the file binds, in the order they are written.
     pub bindings: Vec<Binding>,
     /// The constants whose values the file spells out, which a test's assertions can name ([`Assertion::reads`]), in
@@ -223,6 +226,15 @@ impl WeakeningKind {
     }
 }
 
+/// A call that waits a fixed time ([`SourceFile::sleeps`]), such as Python's `time.sleep(0.5)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sleep {
+    /// The lines the call spans, its arguments included.
+    pub lines: Lines,
+    /// The call as written, from its callee to its closing parenthesis.
+    pub call: String,
+}
+
 /// A name the file binds: a variable, a parameter, a function, a type and the like.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
@@ -262,6 +274,17 @@ pub type ImportGraph = std::collections::BTreeMap<std::ffi::OsString, Vec<Import
 /// `text` with every whitespace character left out: the same for two layouts of code, as for [`Weakening::code`].
 pub fn without_whitespace(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Whether `literal`, a number literal as Python, Rust and Go write it, is zero: `0`, `0.0`, `0e5`, `0x0`, `0_0`; not a
+/// suffixed or imaginary one, as `0u8` or `0j`.
+pub fn zero(literal: &str) -> bool {
+    let digits = literal.replace('_', "");
+    let radix = ["0x", "0X", "0o", "0O", "0b", "0B"].iter().find_map(|p| digits.strip_prefix(p));
+    match radix {
+        Some(rest) => !rest.is_empty() && rest.bytes().all(|b| b == b'0'),
+        None => digits.parse::<f64>() == Ok(0.0),
+    }
 }
 
 /// `text`'s first line, clipped to 160 characters with an ellipsis, as a finding's message quotes code.

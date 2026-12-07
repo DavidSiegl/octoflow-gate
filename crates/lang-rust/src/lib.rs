@@ -35,7 +35,8 @@ use syntax::{Fn, Holder, Items, Text};
 ///   thrown away by `let _ =`, `_ =` or `.ok()` in a `fn` among the test code that holds an assertion it calls or a
 ///   `catch_unwind`, or an assertion macro there that cannot fail, as `assert_eq!(x, x)`;
 /// - a binding is a name a `fn`, a parameter, a pattern, an item or a `use ... as` binds; the name and parameters of a
-///   `fn`, and the name of a `type` or a `const`, that an `impl Trait for T` holds are fixed by the trait.
+///   `fn`, and the name of a `type` or a `const`, that an `impl Trait for T` holds are fixed by the trait;
+/// - a sleep is a call whose path ends in `sleep`, as [`syntax::Items::sleeps`] says.
 ///
 /// Errs when `source` is not UTF-8, or does not parse as Rust, at the line of the first token tree-sitter could not
 /// place.
@@ -118,6 +119,7 @@ fn model(items: &Items, among_tests: bool, n: u32, code_lines: BTreeSet<u32>) ->
         test_lines,
         code_lines,
         weakenings,
+        sleeps: items.sleeps.clone(),
         bindings: items.bindings.clone(),
         constants: items.constants.clone(),
     }

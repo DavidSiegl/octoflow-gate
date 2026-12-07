@@ -9,8 +9,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use gate::{
-    dependency_cycles, duplicated_blocks, judge_change, too_complex, vague_names, weakened_tests, Change, Given,
-    Settings, Sources,
+    added_sleeps, dependency_cycles, duplicated_blocks, judge_change, too_complex, vague_names, weakened_tests, Change,
+    Given, Settings, Sources,
 };
 
 use common::Repo;
@@ -71,12 +71,13 @@ fn edit(repo: &Repo, path: &str, old: &str, new: &str) {
     repo.put(path, text.replacen(old, new, 1).as_bytes());
 }
 
-/// The findings of test-integrity, cognitive-complexity, dependency-cycles, duplicated-blocks and vague-names on
-/// `change`, in that order.
+/// The findings of test-integrity, test-sleeps, cognitive-complexity, dependency-cycles, duplicated-blocks and
+/// vague-names on `change`, in that order.
 fn run_checks(change: &Change) -> Vec<Vec<gate::Finding>> {
     let sources = Sources::read(change).unwrap();
     vec![
         weakened_tests(&sources),
+        added_sleeps(&sources),
         too_complex(&sources),
         dependency_cycles(&sources).unwrap(),
         duplicated_blocks(&sources).unwrap(),
@@ -331,7 +332,7 @@ fn a_dependency_cycle_the_base_has_under_a_name_the_change_gives_a_file_is_not_f
 fn the_checks_run_in_the_gate_s_order_one_list_each() {
     let repo = package(&[]);
     let change = Change::from_tree(&repo.repo, "HEAD", Settings::default(), None).unwrap();
-    assert_eq!(run_checks(&change), vec![vec![], vec![], vec![], vec![], vec![]]);
+    assert_eq!(run_checks(&change), vec![vec![], vec![], vec![], vec![], vec![], vec![]]);
     // A new fn over the limit, whose 16 ifs of one shape repeat each other, and a vague name, beside a skip.
     let ifs: String = (0..16).map(|k| format!("    if x == {k} {{\n        x += {k};\n    }}\n")).collect();
     repo.put("crate/src/big.rs", format!("pub fn big(mut x: u32) -> u32 {{\n{ifs}    let info = x;\n    info\n}}\n").as_bytes());
@@ -1151,4 +1152,21 @@ fn the_coverage_of_new_rust_code_leaves_out_the_lines_of_its_test_code() {
         let coverage = report.coverage.unwrap();
         assert_eq!((coverage.lines, coverage.covered_lines), (15, 0), "{case}");
     }
+}
+
+#[test]
+fn test_sleeps_reads_the_files_test_support_names_as_test_code_whole_and_the_rest_by_their_test_code() {
+    let repo = package(&[("calc.py", "def f():\n    return 1\n")]);
+    let wait = "import time\n\ndef wait():\n    time.sleep(1)\n";
+    for path in ["conftest.py", "tests/helpers.py", "helpers.py", "fixtures/wait.py"] {
+        repo.put(path, wait.as_bytes());
+    }
+    // A .rs file of no Cargo package, which the gate reads but counts as no code under test, is no test code either.
+    repo.put("scripts/tool.rs", b"fn main() {\n    std::thread::sleep(D);\n}\n");
+    let sleep_first = "std::thread::sleep(D);\n        assert_eq!(add(1, 2), 3);";
+    edit(&repo, "crate/src/lib.rs", "assert_eq!(add(1, 2), 3);", sleep_first);
+    edit(&repo, "crate/src/lib.rs", "a + b", "std::thread::sleep(D);\n    a + b");
+    let sleeps: Vec<Found> = found(&repo).into_iter().filter(|f| f.2 == "test-sleeps").collect();
+    let at = |path: &str, line| (Some(path.to_string()), Some(line), "test-sleeps".to_string(), "warning".to_string());
+    assert_eq!(sleeps, [at("conftest.py", 4), at("crate/src/lib.rs", 12), at("tests/helpers.py", 4)]);
 }

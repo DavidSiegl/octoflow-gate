@@ -170,6 +170,7 @@ fn quality_json_times_each_step_the_gate_ran() {
         "passes-at-base",
         "vague-names",
         "untested-edit",
+        "declared-dependencies",
     ];
     let tools = ["test unit", "linter ruff", "linter mypy", "linter gitleaks", "linter ruff-format"].map(String::from);
     let expected: Vec<String> = tools.into_iter().chain(checks.map(|c| format!("check {c}"))).collect();

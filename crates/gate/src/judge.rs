@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::advisories::advisories;
+use crate::declared_dependencies::declared_dependencies;
 use crate::change::{Change, MUTMUT_STATE};
 use crate::changed_cases::changed_cases;
 use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_paths};
@@ -188,10 +189,10 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 /// dependency-cycles, duplicated-blocks, doc-references, never-ran and slow-tests, both judging by `cases`, the cases
 /// of the JUnit reports read, and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the
 /// last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says,
-/// vague-names and untested-edit. Appends to `conditions` a failed condition for each check with findings of severity
-/// "error", in that order, to `issues` those findings, and to `steps` the time of each check that ran; returns the
-/// others, to weigh. Errs as [`dependency_cycles`], [`duplicated_blocks`] and [`doc_references`] do, having appended
-/// nothing to `conditions` and `issues`.
+/// vague-names, untested-edit and declared-dependencies. Appends to `conditions` a failed condition for each check with
+/// findings of severity "error", in that order, to `issues` those findings, and to `steps` the time of each check that
+/// ran; returns the others, to weigh. Errs as [`dependency_cycles`], [`duplicated_blocks`], [`doc_references`] and
+/// [`declared_dependencies`] do, having appended nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -227,6 +228,7 @@ fn judge_checks(
     ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
     ran("vague-names", vague_names(sources), None);
     ran("untested-edit", untested_edit(sources), None);
+    ran("declared-dependencies", named("declared-dependencies", declared_dependencies(sources)?), None);
     let mut to_weigh = vec![];
     for found in found {
         let (errors, weighed): (Vec<Finding>, Vec<Finding>) = found.into_iter().partition(|f| f.severity == "error");

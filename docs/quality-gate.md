@@ -194,6 +194,7 @@ committed by accident. Deleting such files is no fault.
 | `passes-at-base` | no | tests the change adds or edits that pass without the rest of the change |
 | `vague-names` | no | names the change binds that fit anything, such as `data` or `raw_info` |
 | `untested-edit` | no | a change that edits code and adds or edits no test |
+| `declared-dependencies` | no | runtime dependencies the change adds that no code imports, and imports it adds of Python packages the project does not declare ([declared dependencies](#declared-dependencies)) |
 | `advisories` | no, and off unless the settings turn it on | known vulnerabilities the change brings in with the packages of its lock files ([advisories](#advisories)) |
 
 **Test integrity** compares each test file the change touches, outside `mutants/` as above, with its base, so a
@@ -1148,6 +1149,49 @@ stays. The base's side is read from its bytes alone, without the analysis: an ad
 or not, so a change that starts calling its code, with no version moved, brings nothing in. An `osv-scanner.toml`
 beside a lock file, which would ignore an advisory, is not read (`--config /dev/null`): the reviewer weighs the finding
 instead.
+
+### Declared dependencies
+
+The `declared-dependencies` check weighs two things a change does to what a project depends on: a runtime dependency
+it adds to a manifest that no code of the project imports, weight every build and every advisory scan then carries,
+and an import it adds of a Python package the project does not declare, which breaks once whatever brought the
+package in stops doing so (`crates/gate/src/declared_dependencies.rs`). [deptry](https://deptry.com/) judges a Python
+project and [cargo-machete](https://github.com/bnjbvr/cargo-machete) a Rust crate, each over the whole project, and
+the check keeps what they find of what the change added. A Go module has neither: `go mod tidy -diff` already fails a
+change that leaves its `go.mod` declaring a module it does not import or lacking one it does ([the
+gate](#the-gate)'s lock files), and a Rust crate that uses one it does not declare does not compile, which clippy's
+failed condition reports.
+
+A Python project is the directory of a `pyproject.toml` with a `[project]` table, and its code each Python file
+outside the tests (`test-files.python` and `test-files.support`) of which it is the nearest such project above, so a
+`pyproject.toml` that holds a tool's settings alone takes no file from the project around it; a crate is the directory
+of a `Cargo.toml` with a `[package]`. A manifest that `test-files.support` matches, as a test's fixture
+project, is neither. Findings, each one to weigh:
+
+- `unused`: a dependency the change adds that the project's code never imports, at the manifest's line naming it. Only
+  runtime dependencies count: `[project] dependencies` of a `pyproject.toml` and `[dependencies]` of a `Cargo.toml`,
+  not dev dependencies, optional ones (`[project.optional-dependencies]`), build dependencies, target-specific ones
+  (`[target.'cfg(...)'.dependencies]`) or plugins loaded by entry point. A dependency is added when the working
+  tree's manifest names it and the base's did not, names compared as [PEP 503](https://peps.python.org/pep-0503/)
+  normalises them, so `PyYAML` and `pyyaml` are one; every one a manifest the change adds names is added. One already
+  at the base, used or not, is not the change's.
+- `undeclared`: on a line the change adds to a project's Python code, an import of a package its `pyproject.toml` does
+  not declare among its dependencies, optional ones included: one not installed in the project's Python, or installed
+  only as another package's dependency. An import of a dev dependency is none, nor is an import in the tests.
+- `not-run`: deptry or cargo-machete missing, failing or printing no report the gate can read, or a manifest the change
+  adds or edits that does not read as one, on that manifest; a copy of the working tree that cannot be made, on none.
+
+deptry runs as `python -m deptry` in the project's Python (`--python`, [the settings](#the-gates-settings)' `python`),
+which must have it installed, as it has pytest and mutmut: a distribution's import names, `yaml` for `PyYAML`, come
+from the metadata of what is installed there, and so does whether a package is installed at all. A dependency that is
+not installed is taken to be imported by its own name. cargo-machete comes from `PATH`. Both run, once a project or a
+crate is judged, in a copy of the working tree, and read the project's own configuration of them, `[tool.deptry]` in
+its `pyproject.toml` and `[package.metadata.cargo-machete]` in its `Cargo.toml`, as clippy reads the workspace's
+lints: a reviewer sees an ignore the change adds there in its diff. Neither compiles anything: deptry reads the imports
+and cargo-machete searches the crate's source for each dependency's name, so a name used only in a macro's
+expansion can be found unused, which the project's configuration then ignores. In this repository deptry is in uv's
+`dev` group, and cargo-machete comes from the machine where it is on `PATH`, else `ci/install-tools.sh` downloads it,
+pinned.
 
 ### Rust tests and coverage
 

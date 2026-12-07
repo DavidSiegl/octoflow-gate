@@ -71,10 +71,12 @@ These fail the gate:
 | `surviving-mutants` | mutants of the functions the change edits that no test kills | no |
 | `vague-names` | names the change binds that fit anything, such as `data` or `raw_info` | no |
 | `untested-edit` | code edits with no test added or edited | no |
+| `declared-dependencies` | runtime dependencies the change adds to a `pyproject.toml` or a `Cargo.toml` that no code imports, and imports it adds to Python code of packages the project does not declare | no |
 | `advisories` | known vulnerabilities, from OSV's database, in the package versions the change's lock files bring in; off unless `gate.toml` turns it on | no |
 
-Go gets every check but `dependency-cycles`, since Go's compiler refuses import cycles itself. Rust gets every check
-but `flaky-tests`. `slow-tests` and `never-ran` need JUnit reports.
+Go gets every check but `dependency-cycles` and `declared-dependencies`, since Go's compiler refuses import cycles
+itself and `go mod tidy -diff` judges a module's requirements. Rust gets every check but `flaky-tests`. `slow-tests`
+and `never-ran` need JUnit reports.
 
 The quality file also lists, without judging them, the suppressions the change adds, the build configuration it edits,
 and the packages it adds, removes or moves to another version in its lock files.
@@ -164,6 +166,8 @@ project's environment first on `PATH`.
 | go, gofmt, golangci-lint, gremlins | Go files; a Go project runs its tests with gotestsum ([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)) |
 | go 1.23 or later | a change to a Go module's code, `go.mod` or `go.sum`, for `go mod tidy -diff` |
 | pytest, pytest-randomly, mutmut | a change to Python, in the project's Python: `gate.toml`'s `python`, `--python`, or `python3` |
+| deptry | a change that adds a dependency or a line of code to a Python project, in the project's Python |
+| cargo-machete | a change that adds a dependency to a crate's `Cargo.toml` |
 | uv | a change to a uv project's `pyproject.toml` or `uv.lock` |
 | osv-scanner | a project whose `gate.toml` turns [advisories](docs/quality-gate.md#advisories) on |
 
@@ -179,14 +183,15 @@ change](docs/quality-gate.md#whose-rules-judge-a-change)).
 
 From 0.22.0, each release also publishes `ghcr.io/davidsiegl/octoflow-gate:v<version>`, a Linux x86_64 image of
 Debian 13. It holds the release's `gate` and the tools it runs: git, gitleaks, ruff, pymarkdown, shellcheck,
-actionlint, golangci-lint, gotestsum, gremlins, cargo-nextest, cargo-llvm-cov, cargo-mutants and osv-scanner; a Rust
-through rustup with clippy, rustfmt and llvm-tools; a Go; and uv with Python 3.14 as `python3`. The labels
+actionlint, golangci-lint, gotestsum, gremlins, cargo-nextest, cargo-llvm-cov, cargo-mutants, cargo-machete and
+osv-scanner; a Rust through rustup with clippy, rustfmt and llvm-tools; a Go; and uv with Python 3.14 as `python3`. The labels
 `io.github.davidsiegl.octoflow-gate.rust` and `.go` name the Rust and Go versions, and
 [ci/image/Containerfile](ci/image/Containerfile) pins the rest. The release notes name the image by digest. Pin that
 digest, as a project pins the tarball by its sha256.
 
 The image does not hold every project's toolchain. mypy, pytest, pytest-randomly and mutmut import the project's code,
-so they must come from the project's own environment: run the gate under `uv run`. A project whose
+and deptry reads what the project's Python has installed, so they must come from the project's own environment: run the
+gate under `uv run`. A project whose
 `rust-toolchain.toml` names another Rust gets it from rustup on its first run as root, and a `go.mod` that asks for a
 newer Go downloads it on the first run. Anything else the tests need, the project adds.
 

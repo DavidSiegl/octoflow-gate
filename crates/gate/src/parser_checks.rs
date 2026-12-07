@@ -91,8 +91,10 @@ pub fn vague_names(sources: &Sources) -> Vec<Finding> {
 /// The dependency-cycles check's findings on `sources`, by path and line: on Python where the change holds Python,
 /// and on Rust where it holds Rust, each language's imports read (lang_python::imports, lang_rust::imports) over all
 /// the tree's judged files of its name (Change::judged), `.py` or `.rs`, outside mutmut's state, at the base and in
-/// the working tree. The files gate.toml's `dependency-cycles.exempt` names take part in no cycle. Errs when one of the
-/// working tree's files cannot be read.
+/// the working tree, generated ones included, as their imports are real. A cycle is found only where a line the
+/// change added outside a generated file closes it (Sources::changed_by_hand), so that a generated file is judged
+/// alike whatever else the change touches. The files gate.toml's `dependency-cycles.exempt` names take part in no
+/// cycle. Errs when one of the working tree's files cannot be read.
 pub fn dependency_cycles(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
     let mut out = vec![];
     if !sources.python.files.is_empty() {
@@ -110,7 +112,7 @@ fn new_cycles_in(sources: &Sources, suffix: &[u8], imports: ReadImports) -> Resu
     let change = sources.change;
     let (base, now) = import_graphs(sources, sources.trees(suffix)?, imports);
     let exempt = |path: &OsStr| change.settings.cycles_exempt.matches(path);
-    Ok(cycles::new_cycles(&base, &now, &change.changed, &exempt))
+    Ok(cycles::new_cycles(&base, &now, &sources.changed_by_hand, &exempt))
 }
 
 /// The import graphs `imports` reads of `trees`, the files of one language as [`Sources::trees`] gives them at the
@@ -144,7 +146,7 @@ fn import_graphs(
 ///
 /// The findings, each failing the gate, by path and line, are on the imports the change adds that a rule forbids
 /// (checks::layers::forbidden_imports): on Python where the change holds Python, and on Rust where it holds Rust, over
-/// the graphs [`dependency_cycles`] reads, no file exempt.
+/// the graphs [`dependency_cycles`] reads, no file exempt, on its lines added outside a generated file as it says.
 ///
 /// The failed conditions, in the rules' order, name each rule that can forbid nothing, whatever the change: one for
 /// each of its globs, its key's and then its list's, that matches no judged `.py` or `.rs` file of the working tree
@@ -163,7 +165,7 @@ pub fn import_layers(sources: &Sources) -> Result<(Vec<Finding>, Vec<String>), U
     let files = ImportableFiles::of(&python.1, &rust.1);
     let conditions = rules.iter().flat_map(|rule| rule.conditions(&files)).collect();
     let broken = |from: &OsStr, to: &OsStr| rules.iter().find_map(|rule| rule.broken_by(from, to));
-    let added = &sources.change.changed;
+    let added = &sources.changed_by_hand;
     let mut out = vec![];
     for (held, trees, imports) in [
         (!sources.python.files.is_empty(), python, lang_python::imports as ReadImports),

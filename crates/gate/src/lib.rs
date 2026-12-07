@@ -56,6 +56,7 @@ pub use change::Change;
 pub use config_edits::{tool_config, touched_paths, ToolConfig};
 pub use coverage::NewCoverage;
 pub use diff::{changed_lines, unquote};
+pub use generated_edit::generated_edits;
 pub use glob::Globs;
 pub use judge::{judge_change, Given};
 pub use lock_edits::{LockEdit, PackageEdit};
@@ -68,7 +69,6 @@ pub use report::{Finding, QualityReport, Verdict, GATE_VERSION, QUALITY_FINDINGS
 pub use settings::{Settings, RULES_FILE};
 pub use sources::Sources;
 pub use text::{one_line, py_strip, series, shown_path};
-pub use generated_edit::generated_edits;
 pub use untested_edit::untested_edit;
 
 /// A failure that stops the gate judging a change, so that it writes neither report and exits 2; the message, a

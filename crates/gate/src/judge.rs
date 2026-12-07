@@ -253,15 +253,14 @@ fn judge_checks(
 }
 
 /// The lines the change added that its coverage is judged on: all but those of a file a tool generated in the working
-/// tree (Sources::generated), which are the tool's to answer for and not its author's, and those of Rust test code
-/// in the working tree, as its front end reads it (model::SourceFile::test_lines), a `#[cfg(test)]` item or a file
+/// tree (Sources::changed_by_hand), which are the tool's to answer for and not its author's, and those of Rust test
+/// code in the working tree, as its front end reads it (model::SourceFile::test_lines), a `#[cfg(test)]` item or a file
 /// among the tests whole. A passing test runs its own lines, so they would cover the code it lacks tests of. A Rust
 /// file the front end could not read keeps every line, unless the project's settings place it among the tests
 /// (checks::Side::among_tests).
 fn lines_to_cover(sources: &Sources) -> ChangedLines {
     let rust = &sources.rust;
-    let mut out = rust.change.changed.clone();
-    out.retain(|path, _| !sources.generated(path, false));
+    let mut out = sources.changed_by_hand.clone();
     for side in rust.files.iter().filter_map(|f| f.after.as_ref()) {
         let Some(added) = out.get_mut(&side.path) else { continue };
         match &side.source {

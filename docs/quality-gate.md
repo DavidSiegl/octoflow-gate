@@ -162,6 +162,23 @@ for, so the print lints suit a library, with the files that print by design left
 `#[allow(clippy::print_stdout, reason = "...")]` on a module). This repository takes `dbg_macro`, `todo` and `unimplemented`, and `T10`, `T20` and `FIX`,
 with `T201` left out for the gate's own Python, scripts that answer it on stdout.
 
+Nor has the gate a check of its own for a function's size, unsafe code, an error thrown away or a public item without
+docs: these too are lints, which a project switches on where it does the leftovers' lints, with rustc's own, as
+`missing_docs`, in `[workspace.lints.rust]` rather than `[workspace.lints.clippy]`:
+
+| Measure | clippy | ruff | golangci-lint |
+|---|---|---|---|
+| A function's size | `too_many_lines` (over 100), `too_many_arguments` (over 7, on by default) | `PLR0915` (over 50 statements), `PLR0913` (over 5 arguments) | `funlen`, `revive`'s `argument-limit` |
+| Unsafe code | rustc's `unsafe_code`, `undocumented_unsafe_blocks` for one without a `// SAFETY:` comment | `S`, as for `eval`, `pickle` and a shell | `gosec` |
+| An error thrown away | `let_underscore_must_use` for `let _ =` | `S110` for an `except` that does nothing, `BLE001` for a blind `except Exception` | `errcheck` |
+| A public item without docs | rustc's `missing_docs`, on what a crate exports | `D100`-`D107` | `revive`'s `exported` |
+
+This repository takes `too_many_lines`, `too_many_arguments`, `let_underscore_must_use`, `unsafe_code` and
+`missing_docs`, and ruff's `PLR0915`, `PLR0913`, `S`, `BLE001` and `D100`-`D104` and `D106`, without `D105` and `D107`
+as said above, each at its default limit. A must-use value it throws away on purpose says why, as
+`#[expect(clippy::let_underscore_must_use, reason = "...")]`, and an `unsafe` block as
+`#[allow(unsafe_code, reason = "...")]`. It has no Go, so no golangci-lint configuration.
+
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
 `dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there, ruff's formatter with ruff;
 shellcheck, actionlint, cargo, clippy and rustfmt come from the machine, in Jenkins the agent image, and so do go, gofmt
@@ -1507,7 +1524,9 @@ gate](#the-gate) says.
 This repository's rule sets are ruff's defaults plus bugbear, simplifications, pyupgrade, bandit, cyclomatic complexity
 (`C90`, `max-complexity = 15`; nesting is the `cognitive-complexity` check's) and pylint's errors and warnings, with the
 docstring rules [the gate](#the-gate) names and `T10`, `T20` and `FIX`, which catch what a change leaves unfinished, as
-its leftovers table says; mypy at its default strictness on the Python the gate embeds, in `crates/gate/src`; pymarkdown
+its leftovers table says, and `PLR0915` and `PLR0913`, a function's size, as the table beside it says; mypy at its
+default strictness on the Python the gate embeds, in `crates/gate/src`, with the bodies of unannotated functions
+checked too (`check_untyped_defs`); pymarkdown
 without the line-length and inline-HTML rules. Only lines a change adds count, so what `main` already has does not
 block.
 

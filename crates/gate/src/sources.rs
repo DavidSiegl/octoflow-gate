@@ -28,9 +28,13 @@ use crate::{git, text, Unjudged};
 /// symlink's change is the name it points to, a submodule's object is a commit, and reading a FIFO or a device could
 /// block or never end.
 pub struct Sources<'a> {
+    /// The change whose files these are.
     pub change: &'a Change,
+    /// The change's Python files, as lang-python reads them.
     pub python: PythonChange<'a>,
+    /// The change's Rust files, as lang-rust reads them.
     pub rust: RustChange<'a>,
+    /// The change's Go files, as lang-go reads them.
     pub go: GoChange<'a>,
     /// The contents at the base of each of the change's files that is a regular file there, by its base path.
     at_base: Blobs,

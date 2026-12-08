@@ -19,13 +19,19 @@ resolver = "2"
 edition = "2021"
 publish = false
 
-# clippy's rules for the workspace: its defaults, and the lints below at warn.
+# The workspace's lints: rustc's and clippy's defaults, and the lints below at warn (docs/quality-gate.md's tables of
+# leftovers and of measures, under "The gate", say what each finds).
 [workspace.lints.rust]
+missing_docs = "warn"
 unsafe_code = "warn"
 
 [workspace.lints.clippy]
 # A suppression says why it stands: `#[allow(lint, reason = "...")]`.
 allow_attributes_without_reason = "warn"
 dbg_macro = "warn"
+let_underscore_must_use = "warn"
 todo = "warn"
+# On by default; named beside too_many_lines, the other limit on a function's size.
+too_many_arguments = "warn"
+too_many_lines = "warn"
 unimplemented = "warn"

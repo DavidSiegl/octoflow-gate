@@ -49,7 +49,9 @@ pub struct Unreadable {
 /// A run of lines, both ends included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lines {
+    /// The first line of the run.
     pub first: u32,
+    /// The last line of the run.
     pub last: u32,
 }
 
@@ -107,6 +109,7 @@ pub enum Flow {
     Nesting {
         /// Whether it calls itself, which scores a point.
         recursive: bool,
+        /// What its body holds, one level deeper than the closure, lambda or function itself.
         body: Vec<Flow>,
     },
     /// A run of `and` and `or` operators read as written, which scores one point for its first operator and one for
@@ -143,6 +146,7 @@ pub struct Test {
 /// holding expected values, as lang-go does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assertion {
+    /// The line it starts on.
     pub line: u32,
     /// The assertion as written, every line of it; a finding quotes its [`first_line`].
     pub text: String,
@@ -161,6 +165,7 @@ pub struct Assertion {
 /// nothing, so that the file itself says what it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Constant {
+    /// The name the file's top level binds, as written.
     pub name: String,
     /// The line its assignment starts on.
     pub line: u32,
@@ -186,6 +191,7 @@ pub struct Weakening {
     /// The lines its code spans, as [`Weakening::code`] takes it; a finding on it points at the first of them the
     /// change added.
     pub lines: Lines,
+    /// Its kind, as [`WeakeningKind`] describes it.
     pub kind: WeakeningKind,
     /// The code that weakens, whole, in a form that only that code has: the attribute or decorator with its
     /// arguments, the call, the clause or the comment. Two writings of the same code that differ only in whitespace
@@ -238,7 +244,9 @@ pub struct Sleep {
 /// A name the file binds: a variable, a parameter, a function, a type and the like.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
+    /// The name bound, as written.
     pub name: String,
+    /// The line the name is written on where it is bound.
     pub line: u32,
     /// The column, from 0, in bytes, which orders two bindings of one line.
     pub column: u32,

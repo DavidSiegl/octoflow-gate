@@ -39,6 +39,17 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   (its header), and `ci/image/Containerfile` pins gremlins at v0.6.0, but a host that runs the tests or `scripts/gate`
   takes whatever gremlins is on `PATH`, so the Go mutants tests can judge differently there than in CI. Closes with
   gremlins pinned in `ci/install-tools.sh` beside cargo-mutants, or `scripts/gate` checking its version.
+- **A pull request's pass can rest on build state an earlier commit of it left, which the head's tree does not
+  show.** The Jenkinsfile's cleanup keeps `target/` and `.cargo-home/registry/cache` between a pull request's builds
+  (cross-review 04, S1): "a commit A of the pull request can, in a build.rs or a test, ... forge fingerprints and
+  artifacts under `target/`. A later push replaces A, by force-push or a revert, with a head H whose tree is clean",
+  and H's build is judged on that state; auto-merge and `ci/judged-at-pr.sh` then trust H's status. Accepted by
+  the owner on 2026-12-07, with pull request and main builds sharing the agent and what they leave on it (Homelab's
+  TODO.md, "A pull request build on agentbox0 can plant what main's next build runs"). Closes, should that change,
+  with that fixed and either no reuse of
+  `target/` or `registry/cache` (cargo extracts a cached .crate without checking it against Cargo.lock, review 04
+  S3), or a main build that judges a tree itself unless its pull request's pass came from a cold build. A pull request
+  whose own Jenkinsfile Jenkins builds can also drop the cleanup and leave anything (review 04, round 2).
 - **The release image's tool versions and the Jenkins agent's are kept in step by hand.** `ci/image/Containerfile`
   pins Rust, Go, shellcheck, actionlint, golangci-lint, gotestsum, gremlins and uv at the versions Homelab's
   `jenkins/Dockerfile.agent` has, so that the gate judges alike in both, and Renovate bumps only the agent's. A bump
@@ -81,9 +92,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   - At a load average of 25 to 28 (2026-12-04, the gate-additions batch's full run),
     `a_go_test_run_the_budget_stops_is_a_finding_and_judges_nothing` (`crates/gate/tests/go_passes_at_base.rs`) saw
     Go's run timed at 0.55 s of a 2 s budget against its bound of 1 s.
-  - At a load average of about 25 (2026-12-05, `scripts/gate` on readme-badges), `a_run_stopped_by_the_budget_is_a_finding`
-    (`crates/gate/tests/passes_at_base.rs`) spent its whole 1 s budget in `cargo metadata`. The finding named that
-    instead of the stubbed nextest, and the `not-run` for `--test more` never came.
   - At a load average of about 41 (2026-12-06, python_mutants run beside `scripts/gate` on budget-turns),
     `a_save_the_stop_cut_off_loses_that_module_s_results_alone` (`crates/gate/tests/python_mutants.rs`, a 40 s budget)
     failed after 95 s; its output was not kept. It passed alone in 42 s.
@@ -97,9 +105,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
     `scripts/gate main` on the batch's merge), python_mutants'
     `a_copy_that_cannot_be_removed_is_a_finding_beside_the_others` failed with the last of those and passes_at_base's
     budget test; all three passed alone at about 35.
+  - In PR-171's build 1 (2026-12-07, agentbox0), flaky_tests' `the_project_s_verbosity_does_not_hide_the_tests` and
+    `the_reruns_leave_the_build_s_reports_alone` met the check's own 30 s per run (`RUN_TIMEOUT`,
+    `crates/gate/src/flaky_tests/mod.rs`), which no test can raise, and found `not-rerun`.
 
-  Closes with a bound, or a budget, that holds under load, as 0f8291f and python_mutants'
-  `a_run_stopped_by_the_budget_says_so_with_what_it_found` got.
+  Closes with a bound, or a budget, that holds under load, as 0f8291f, python_mutants'
+  `a_run_stopped_by_the_budget_says_so_with_what_it_found`, passes_at_base's `a_run_stopped_by_the_budget_is_a_finding`
+  and python_mutants' default budget of 600 s got; or with less load, as ci/nextest.toml's `threads-required` for the
+  binaries that run tools gives CI, once builds show these no longer fail there.
 - **Under `cargo test`, a unit test removes the scratch directories of the tests beside it.**
   `a_scratch_directory_is_removed_when_the_gate_stops` (`crates/gate/src/scratch_directory.rs`) calls
   `remove_scratch_directories`, which removes every `ScratchDirectory` the process holds, the `git::tests` ones in the

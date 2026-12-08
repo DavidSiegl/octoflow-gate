@@ -23,6 +23,10 @@ impl Repo {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir()
             .join(format!("gate-diff-properties-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a former run's directory, usually missing; create_dir_all reports what stays"
+        )]
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let repo = Repo(dir);
@@ -95,6 +99,10 @@ impl Repo {
 
 impl Drop for Repo {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a test's cleanup: what stays is litter in the temporary directory"
+        )]
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }

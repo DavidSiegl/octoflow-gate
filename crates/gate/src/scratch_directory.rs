@@ -51,7 +51,10 @@ impl ScratchDirectory {
                 }
                 Ok(None) => continue,
                 Err(e) => {
-                    // An empty directory of the gate's own: nothing to lose when it cannot be removed either.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "an empty directory of the gate's own: nothing lost if it stays"
+                    )]
                     let _ = std::fs::remove_dir(&path);
                     return Err(e);
                 }
@@ -96,6 +99,7 @@ impl Drop for ScratchDirectory {
     /// After [`ScratchDirectory::remove`], finds nothing to remove; otherwise removes what it can, as a panicking check
     /// has no one to tell that it could not.
     fn drop(&mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "a drop has no one to tell, as the doc comment says")]
         let _ = std::fs::remove_dir_all(&self.path);
         HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|held| *held != self.path);
     }
@@ -105,6 +109,7 @@ impl Drop for ScratchDirectory {
 /// one that cannot be removed stays, since the gate has no report left to say so in.
 pub(crate) fn remove_scratch_directories() {
     for path in HELD.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        #[expect(clippy::let_underscore_must_use, reason = "one that stays has no report to say so in, as above")]
         let _ = std::fs::remove_dir_all(path);
     }
 }
@@ -121,6 +126,7 @@ fn remove_abandoned(parent: &Path) {
         let path = entry.path();
         let Ok(dir) = std::fs::File::open(&path) else { continue };
         if dir.try_lock().is_ok() && !runs(pid) {
+            #[expect(clippy::let_underscore_must_use, reason = "another gate's litter: the next run tries again")]
             let _ = std::fs::remove_dir_all(&path);
         }
     }

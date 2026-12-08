@@ -110,6 +110,10 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
     `the_reruns_leave_the_build_s_reports_alone`, and in main's build 65 (2026-12-08, 782da46)
     `a_test_that_needs_git_s_metadata_fails_every_run_in_the_copy`, met the check's own 30 s per run (`RUN_TIMEOUT`,
     `crates/gate/src/flaky_tests/mod.rs`), which no test can raise, and found `not-rerun`.
+  - At a load average of about 45 (2026-12-08, the workspace's tests on the gate-findings-1 batch's merge of main),
+    python_at_base's `a_run_past_the_budget_says_how_many_test_cases_ran` (`crates/gate/tests/python_at_base.rs`)
+    spent its 1 s budget while pytest collected, so the finding said so instead of "after 1 of the 2 test cases". It
+    passed alone in 10 s at about 38.
 
   Closes with a bound, or a budget, that holds under load, as 0f8291f, python_mutants'
   `a_run_stopped_by_the_budget_says_so_with_what_it_found`, passes_at_base's `a_run_stopped_by_the_budget_is_a_finding`

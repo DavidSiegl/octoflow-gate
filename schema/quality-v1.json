@@ -131,7 +131,7 @@
       }
     },
     "metrics": {
-      "description": "Numbers that say how much better or worse the change left the code, for a program that follows them between rounds or across changes: they judge nothing, the verdict being the same without them, and the quality file does not show them (docs/quality-gate.md, \"The change's metrics\"). Absent from a report of a gate before 0.24.0.",
+      "description": "Numbers that say how much better or worse the change left the code, for a program that follows them between rounds or across changes: they judge nothing, the verdict being the same without them, and the quality file does not show them (docs/quality-gate.md, \"The change's metrics\"). Absent from a report of a gate before 0.25.0.",
       "type": "object",
       "required": ["complexity", "mutation", "size", "duplication"],
       "properties": {

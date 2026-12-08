@@ -337,7 +337,7 @@ impl Release {
         let outside = &self.repo.outside;
         let (pin, out, log) = (outside.join("gate.pin"), outside.join("out"), outside.join("curl.log"));
         for left in [&pin, &log] {
-            // Missing on the first fetch.
+            #[expect(clippy::let_underscore_must_use, reason = "missing on the first fetch")]
             let _ = std::fs::remove_file(left);
         }
         if let Some(pin_text) = pin_text {

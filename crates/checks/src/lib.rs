@@ -37,6 +37,7 @@ pub struct Finding {
     pub severity: String,
     /// The tool or check that found it, then its own rule, space-separated: `ruff F401`, `test-integrity skip`.
     pub rule: String,
+    /// What it found, as one or more sentences the report gives after the rule.
     pub message: String,
 }
 

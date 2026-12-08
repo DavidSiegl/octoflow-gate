@@ -96,8 +96,9 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
     `a_save_the_stop_cut_off_loses_that_module_s_results_alone` (`crates/gate/tests/python_mutants.rs`, a 40 s budget)
     failed after 95 s; its output was not kept. It passed alone in 42 s.
   - At a load average of about 36 (2026-12-07, `scripts/gate` on gate-additions-27), that test,
-    `a_run_whose_output_outlives_it_ends_within_the_stated_bound` beside it and `a_run_stopped_by_the_budget_is_a_finding`
-    as on 2026-12-05 failed the gate; the first two passed alone, the last failed alone at that load too.
+    `a_run_whose_output_outlives_it_ends_within_the_stated_bound` beside it and passes_at_base's
+    `a_run_stopped_by_the_budget_is_a_finding` failed the gate; the first two passed alone, the last, its budget then
+    1 s, failed alone at that load too.
   - At a load average of 45 to 77 (2026-12-07, several gates at once over the gate-findings-1 batch's tickets),
     gate_cli's `the_file_of_a_failing_change_is_golden` (`crates/gate/tests/gate_cli.rs`) and python_mutants'
     `a_linked_pyproject_configures_the_tests_the_test_contexts_narrow_to` and
@@ -106,7 +107,8 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
     `a_copy_that_cannot_be_removed_is_a_finding_beside_the_others` failed with the last of those and passes_at_base's
     budget test; all three passed alone at about 35.
   - In PR-171's build 1 (2026-12-07, agentbox0), flaky_tests' `the_project_s_verbosity_does_not_hide_the_tests` and
-    `the_reruns_leave_the_build_s_reports_alone` met the check's own 30 s per run (`RUN_TIMEOUT`,
+    `the_reruns_leave_the_build_s_reports_alone`, and in main's build 65 (2026-12-08, 782da46)
+    `a_test_that_needs_git_s_metadata_fails_every_run_in_the_copy`, met the check's own 30 s per run (`RUN_TIMEOUT`,
     `crates/gate/src/flaky_tests/mod.rs`), which no test can raise, and found `not-rerun`.
 
   Closes with a bound, or a budget, that holds under load, as 0f8291f, python_mutants'

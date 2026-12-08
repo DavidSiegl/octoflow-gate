@@ -82,8 +82,9 @@ pub fn too_complex(sources: &Sources) -> Vec<Finding> {
 }
 
 /// The cognitive complexity of the functions `sources` adds, edits or deletes, summed on each side over Python, Rust
-/// and Go, as complexity::sums says, the files gate.toml's `complexity.exempt` names left out: for quality.json's
-/// `metrics`, which judge nothing.
+/// and Go, as complexity::sums says, over the files the cognitive-complexity check reads: generated files
+/// (Sources::generated) and those gate.toml's `complexity.exempt` names left out. For quality.json's `metrics`, which
+/// judge nothing.
 pub fn complexity_sums(sources: &Sources) -> Sums {
     let settings = &sources.change.settings;
     let exempt = |path: &OsStr| settings.complexity_exempt.matches(path);

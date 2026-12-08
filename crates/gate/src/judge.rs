@@ -19,7 +19,7 @@ use crate::doc_references::doc_references;
 use crate::flaky_tests::flaky_tests;
 use crate::generated_edit::generated_edits;
 use crate::linters::{Linter, LINTERS};
-use crate::lock_edits::{lock_edits, lock_files};
+use crate::lock_edits::{lock_edits, lock_files, LockEdit, LockFile};
 use crate::lock_files::stale_lock_files;
 use crate::never_ran::never_ran;
 use crate::tool::JudgedFiles;
@@ -155,21 +155,8 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
     let (mut to_weigh, metrics) =
         judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
-    let ran = Instant::now();
-    let (found, problems) = advisories(&change, &locks, change.settings.advisories);
-    if change.settings.advisories.is_some() {
-        steps.push(Step::check("advisories", ran.elapsed(), found.len(), None));
-    }
-    to_weigh.extend(named("advisories", found));
-    conditions.extend(problems);
     let edits = lock_edits(&locks);
-    let ran = Instant::now();
-    let (found, problems) = licenses(&locks, &edits, change.settings.licenses.as_deref());
-    if change.settings.licenses.is_some() {
-        steps.push(Step::check("licenses", ran.elapsed(), found.len(), None));
-    }
-    to_weigh.extend(named("licenses", found));
-    conditions.extend(problems);
+    to_weigh.extend(judge_lock_files(&change, &locks, &edits, &mut conditions, &mut steps));
 
     let failing = tests.failing();
     conditions.extend(tests.problems);
@@ -273,6 +260,35 @@ fn judge_checks(
     }
     let metrics = Metrics { complexity: complexity_sums(sources), mutation, size: Size::of(sources), duplication };
     Ok((to_weigh, metrics))
+}
+
+/// Runs the checks of the packages in `change`'s lock files, `locks`, whose edits are `edits`, each only when the
+/// settings turn it on: advisories (advisories::advisories), then licenses (licenses::licenses). Appends to
+/// `conditions` the failed conditions of a check that could not run, and to `steps` the time of each check that ran;
+/// returns their findings, to weigh, in that order.
+fn judge_lock_files(
+    change: &Change,
+    locks: &[LockFile],
+    edits: &[LockEdit],
+    conditions: &mut Vec<String>,
+    steps: &mut Vec<Step>,
+) -> Vec<Finding> {
+    let settings = &change.settings;
+    let ran = Instant::now();
+    let (advised, problems) = advisories(change, locks, settings.advisories);
+    if settings.advisories.is_some() {
+        steps.push(Step::check("advisories", ran.elapsed(), advised.len(), None));
+    }
+    conditions.extend(problems);
+    let ran = Instant::now();
+    let (off_the_list, problems) = licenses(locks, edits, settings.licenses.as_deref());
+    if settings.licenses.is_some() {
+        steps.push(Step::check("licenses", ran.elapsed(), off_the_list.len(), None));
+    }
+    conditions.extend(problems);
+    let mut out = named("advisories", advised);
+    out.extend(named("licenses", off_the_list));
+    out
 }
 
 /// The lines the change added that its coverage is judged on: all but those of a file a tool generated in the working

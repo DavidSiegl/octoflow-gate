@@ -35,8 +35,9 @@ pub struct Metrics {
 /// What a mutation tool made of the mutants of a change's functions in one language, over each of its runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MutantCounts {
-    /// The mutants its tests caught, a timed-out one's included, and those they did not.
+    /// The mutants its tests caught, a timed-out one's included.
     pub killed: usize,
+    /// The mutants its tests tried and did not catch.
     pub survived: usize,
     /// The mutants on code no test runs, which the tool does not try: mutmut's `no tests`, gremlins' `NOT COVERED`.
     pub untested: usize,
@@ -91,17 +92,20 @@ impl Serialize for MutantCounts {
 /// How large the change is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Size {
-    /// The lines the change adds and removes, as `git diff --numstat` from the base counts them over the files the gate
-    /// sees, a file it neither tracks nor ignores counted as added: binary files count none.
+    /// The lines the change adds, as `git diff --numstat` from the base counts them over the files the gate sees, a
+    /// file it neither tracks nor ignores counted as added: binary files count none.
     pub lines_added: usize,
+    /// The lines the change removes, counted as [`Size::lines_added`] counts those it adds.
     pub lines_removed: usize,
-    /// The files the change adds, edits, renames or deletes, and of them those whose front end places either side
-    /// among the tests, or that gate.toml's `test-files.support` names.
+    /// The files the change adds, edits, renames or deletes.
     pub files: usize,
+    /// Those of [`Size::files`] whose front end places either side among the tests, or that gate.toml's
+    /// `test-files.support` names.
     pub test_files: usize,
-    /// The tests, as their front ends tell them, that the change adds or edits, as changed_tests::changed_tests finds
-    /// them: added when its file's base holds no test of its name.
+    /// The tests, as their front ends tell them, that the change adds, as changed_tests::changed_tests finds them: a
+    /// test is added when its file's base holds no test of its name.
     pub tests_added: usize,
+    /// The tests the change edits, found as [`Size::tests_added`] says, that its file's base already holds.
     pub tests_edited: usize,
 }
 

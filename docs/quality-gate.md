@@ -1627,8 +1627,10 @@ agent that answers the quality file round after round can see whether a rewrite 
 series of reports shows how changes trend. The quality file leaves them out, so that numbers which fail nothing do not
 draw the attention of whoever answers it from what does. `complexity`, `mutation` and `duplication` read what the
 checks they come from read, so a file a tool generated ([generated edit](#generated-edit)) is in none of them, as it
-draws none of those checks' findings; `size` describes the diff, and counts every file the change touches, generated
-or not. Each group, as [schema/quality-v1.json](../schema/quality-v1.json) words it:
+draws none of those checks' findings. `size`'s lines and files describe the diff, and count every file the change
+touches, generated or not; its test counts come from the files the tests' front ends read, so `tests_added` and
+`tests_edited` leave a generated test file out, and `test_files` does too unless `test-files.support` names it. Each
+group, as [schema/quality-v1.json](../schema/quality-v1.json) words it:
 
 - `complexity`: the cognitive complexity, as the cognitive-complexity check scores it, of the Python, Rust and Go
   functions the change adds, edits or deletes, summed at the base (`base`) and in the working tree (`working_tree`),

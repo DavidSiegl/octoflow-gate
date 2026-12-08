@@ -1267,7 +1267,7 @@ fn the_metrics_of_a_change_are_its_complexity_size_and_duplication() {
 }
 
 /// Round 2 of the gate-findings-2 integration: the metrics of the parser checks leave a generated file out as those
-/// checks do, and `size`, which describes the diff, counts it.
+/// checks do, and `size`'s lines and files, which describe the diff, count it.
 #[test]
 fn a_generated_file_is_in_the_size_metric_alone() {
     let repo = metrics_base();

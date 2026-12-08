@@ -218,7 +218,9 @@ committed by accident. Deleting such files is no fault.
 | `vague-names` | no | names the change binds that fit anything, such as `data` or `raw_info` |
 | `untested-edit` | no | a change that edits code and adds or edits no test |
 | `generated-edit` | no | files a tool generated that the change edits by hand ([generated edit](#generated-edit)) |
+| `declared-dependencies` | no | runtime dependencies the change adds that no code imports, and imports it adds of Python packages the project does not declare ([declared dependencies](#declared-dependencies)) |
 | `advisories` | no, and off unless the settings turn it on | known vulnerabilities the change brings in with the packages of its lock files ([advisories](#advisories)) |
+| `licenses` | no, and off unless the settings turn it on | packages the change adds to its lock files, or moves to another version, under a license the settings do not allow ([licenses](#licenses)) |
 
 **Test integrity** compares each test file the change touches, outside `mutants/` as above, with its base, so a
 change cannot weaken its tests unseen. Each of these is a finding:
@@ -1254,6 +1256,73 @@ or not, so a change that starts calling its code, with no version moved, brings 
 beside a lock file, which would ignore an advisory, is not read (`--config /dev/null`): the reviewer weighs the finding
 instead.
 
+### Licenses
+
+When [the settings](#the-gates-settings) give a `licenses.allow` list, the `licenses` check weighs each package the
+change adds to a `Cargo.lock`, `uv.lock` or `go.mod`, or moves to another version, whose license the list does not
+take (`crates/gate/src/licenses.rs`): the packages the quality file lists as added or moved under build configuration,
+at the versions they move into, so a package the change leaves at its version is not weighed, whatever its license.
+[osv-scanner](https://google.github.io/osv-scanner/) from `PATH` looks each package of the working tree's side of
+those files up at [deps.dev](https://deps.dev) (`--licenses`, with its matching of advisories turned off), so the check
+needs the network on every run, and is off by default. The list holds SPDX license ids, such as `MIT` and
+`Apache-2.0`; a package whose license is an SPDX expression is taken when the list satisfies it, so `Apache-2.0 OR MIT`
+passes a list of `MIT`. A package whose license deps.dev does not know, or knows by no SPDX id (`non-standard`), is
+weighed too. A module a go.mod replaces with another, by a `replace` directive, is judged by the license of the module
+that replaces it, which is what the build fetches; a `replace` the change adds for a module whose required version it
+leaves alone moves no version, and is not weighed.
+
+Each is a finding to weigh, `licenses`, on the lock file, with no line, naming the package, its version as the quality
+file lists it, the module that replaces it, if any, and each of its licenses the list does not take, or that deps.dev
+does not know it. A lock file whose packages could not be listed, as one that does not parse, is a finding to weigh
+too, `licenses not-run`, saying why, as its licenses were not weighed. osv-scanner missing, failing, as it does without
+the network or for an id on the list that is not SPDX's, or printing a report the gate cannot read is a failed
+condition; it is not run for a change that moves no package into a version.
+
+### Declared dependencies
+
+The `declared-dependencies` check weighs two things a change does to what a project depends on: a runtime dependency
+it adds to a manifest that no code of the project imports, weight every build and every advisory scan then carries,
+and an import it adds of a Python package the project does not declare, which breaks once whatever brought the
+package in stops doing so (`crates/gate/src/declared_dependencies.rs`). [deptry](https://deptry.com/) judges a Python
+project and [cargo-machete](https://github.com/bnjbvr/cargo-machete) a Rust crate, each over the whole project, and
+the check keeps what they find of what the change added. A Go module has neither: `go mod tidy -diff` already fails a
+change that leaves its `go.mod` declaring a module it does not import or lacking one it does ([the
+gate](#the-gate)'s lock files), and a Rust crate that uses one it does not declare does not compile, which clippy's
+failed condition reports.
+
+A Python project is the directory of a `pyproject.toml` with a `[project]` table, and its code each Python file
+outside the tests (`test-files.python` and `test-files.support`) of which it is the nearest such project above, so a
+`pyproject.toml` that holds a tool's settings alone takes no file from the project around it, and one that does not
+read as TOML keeps its files from it, though it judges none of them; deptry leaves a nested project's files out of the
+project around it. A crate is the directory of a `Cargo.toml` with a `[package]`, and cargo-machete judges it alone,
+not the crates below it. A manifest that `test-files.support` matches, as a test's fixture
+project, is neither. Findings, each one to weigh:
+
+- `unused`: a dependency the change adds that the project's code never imports, at the manifest's line naming it. Only
+  runtime dependencies count: `[project] dependencies` of a `pyproject.toml` and `[dependencies]` of a `Cargo.toml`,
+  not dev dependencies, optional ones (`[project.optional-dependencies]`), build dependencies, target-specific ones
+  (`[target.'cfg(...)'.dependencies]`) or plugins loaded by entry point. A dependency is added when the working
+  tree's manifest names it and the base's did not, names compared as [PEP 503](https://peps.python.org/pep-0503/)
+  normalises them, so `PyYAML` and `pyyaml` are one; every one a manifest the change adds names is added. One already
+  at the base, used or not, is not the change's.
+- `undeclared`: on a line the change adds to a project's Python code, an import of a package its `pyproject.toml` does
+  not declare among its dependencies, optional ones included: one not installed in the project's Python, or installed
+  only as another package's dependency. An import of a dev dependency is none, nor is an import in the tests.
+- `not-run`: deptry or cargo-machete missing, failing or printing no report the gate can read, or a manifest the change
+  adds or edits that does not read as one, on that manifest; a copy of the working tree that cannot be made, on none.
+
+deptry runs as `python -m deptry` in the project's Python (`--python`, [the settings](#the-gates-settings)' `python`),
+which must have it installed, as it has pytest and mutmut: a distribution's import names, `yaml` for `PyYAML`, come
+from the metadata of what is installed there, and so does whether a package is installed at all. A dependency that is
+not installed is taken to be imported by its own name. cargo-machete comes from `PATH`. Both run, once a project or a
+crate is judged, in a copy of the working tree, and read the project's own configuration of them, `[tool.deptry]` in
+its `pyproject.toml` and `[package.metadata.cargo-machete]` in its `Cargo.toml`, as clippy reads the workspace's
+lints: a reviewer sees an ignore the change adds there in its diff. Neither compiles anything: deptry reads the imports
+and cargo-machete searches the crate's source for each dependency's name, so a name used only in a macro's
+expansion can be found unused, which the project's configuration then ignores. In this repository deptry is in uv's
+`dev` group, and cargo-machete comes from the machine where it is on `PATH`, else `ci/install-tools.sh` downloads it,
+pinned.
+
 ### Rust tests and coverage
 
 The Rust tests run with [cargo-nextest](https://nexte.st/), under
@@ -1450,6 +1519,7 @@ trailing `/**` for all below.
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |
 | `budgets.base-run` | 120 | seconds, as `--base-run-budget`, which replaces it |
 | `budgets.changed-test` | 5 | seconds a test the change adds or edits may run before slow-tests weighs it, a whole number, at least 1 |
+| `licenses.allow` | none, the check off | the SPDX ids of the licenses [the licenses check](#licenses) takes, at least one, as `["MIT", "Apache-2.0"]` |
 | `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |
 | `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level). The gate runs them, as [running the tests](#running-the-tests) says |
 
@@ -1545,9 +1615,42 @@ file. Beyond the quality file, `timings` gives how long the judgement and each s
 linter and check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with
 how many findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per
 language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them
-as a report that was not timed writes them. A reader checks itself against the
+as a report that was not timed writes them. `metrics` gives numbers that say how much better or worse the change
+left the code ([below](#the-changes-metrics)). A reader checks itself against the
 `tests/golden/*.json` files, which the gate's tests hold its report to (`crates/gate/tests/golden_reports.rs`) and a
 release ships as `golden/`, each beside the quality file of the same report.
+
+### The change's metrics
+
+quality.json's `metrics` hold numbers about the change that judge nothing: the verdict is the same without them. An
+agent that answers the quality file round after round can see whether a rewrite helped before it crosses a limit, and a
+series of reports shows how changes trend. The quality file leaves them out, so that numbers which fail nothing do not
+draw the attention of whoever answers it from what does. `complexity`, `mutation` and `duplication` read what the
+checks they come from read, so a file a tool generated ([generated edit](#generated-edit)) is in none of them, as it
+draws none of those checks' findings. `size`'s lines and files describe the diff, and count every file the change
+touches, generated or not; its test counts come from the files the tests' front ends read, so `tests_added` and
+`tests_edited` leave a generated test file out, and `test_files` does too unless `test-files.support` names it. Each
+group, as [schema/quality-v1.json](../schema/quality-v1.json) words it:
+
+- `complexity`: the cognitive complexity, as the cognitive-complexity check scores it, of the Python, Rust and Go
+  functions the change adds, edits or deletes, summed at the base (`base`) and in the working tree (`working_tree`),
+  with how many functions the sums cover. A function whose body is still in the working tree, its comments and layout
+  aside, is unchanged, moved or renamed and counts on neither side; of the rest, a function and the base function of
+  its name in its file's base are one function edited. A deleted function counts in `base`, so deleting code lowers
+  it. Test code and the files `complexity.exempt` names are left out, as the check leaves them out.
+- `mutation`: for each language whose mutation tool surviving-mutants ran, the mutants of the changed functions its
+  tests `killed`, a timed-out one's included, and those that `survived`, with `score`, killed / (killed + survived),
+  null rather than 0 when none was tried; the mutants on code no test runs, `untested`, out of the score;
+  `budget_reached` when the budget stopped a run, so that the counts are of the mutants it got to; and `untried`, the
+  mutants it made that the budget kept it from trying, where the tool says: mutmut and cargo-mutants do, gremlins does
+  not, so Go's is null. A run the budget kept from starting, or whose results its stop lost, still gives its language
+  an entry, with `budget_reached` and nothing counted; a language with nothing to mutate, whose tool made no mutant,
+  or whose run failed has none.
+- `size`: the lines added and removed, as `git diff --numstat` counts them from the base over the files the gate sees,
+  an untracked file's lines as added; the files touched, and of them the test files; and the tests added and edited,
+  as the checks that run changed tests pick them, a test being added when its file's base has none of its name.
+- `duplication`: the lines the change adds that hold a block the duplicated-blocks check reports, a block
+  the change adds twice counted at its later copy.
 
 The quality file is prose for the people and agents who answer it and review the answer, and its wording and layout may
 change in any release; a program reads `quality.json`. The parts below are the exception: a reader that has no

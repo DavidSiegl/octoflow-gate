@@ -14,7 +14,7 @@ fn found(files: &[(&str, &str)], added: &[(&str, std::ops::RangeInclusive<u32>)]
         added.iter().map(|(path, lines)| (path.into(), lines.clone().collect())).collect();
     let other = |message: &str| message.split('`').nth(1).unwrap().to_string();
     let at = |f: checks::Finding| (f.path.unwrap().to_string_lossy().into_owned(), f.line.unwrap(), other(&f.message));
-    copied_blocks(&files, &added, 20).into_iter().map(at).collect()
+    copied_blocks(&files, &added, 20).findings.into_iter().map(at).collect()
 }
 
 const TOTAL: &str = "\

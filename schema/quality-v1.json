@@ -130,6 +130,61 @@
         }
       }
     },
+    "metrics": {
+      "description": "Numbers that say how much better or worse the change left the code, for a program that follows them between rounds or across changes: they judge nothing, the verdict being the same without them, and the quality file does not show them (docs/quality-gate.md, \"The change's metrics\"). Absent from a report of a gate before 0.25.0.",
+      "type": "object",
+      "required": ["complexity", "mutation", "size", "duplication"],
+      "properties": {
+        "complexity": {
+          "description": "The cognitive complexity of the Python, Rust and Go functions the change adds, edits or deletes, as the cognitive-complexity check scores them, test code and complexity.exempt's files left out: a function whose body, comments and layout aside, is unchanged, moved or renamed is none of them.",
+          "type": "object",
+          "required": ["base", "working_tree", "functions"],
+          "properties": {
+            "base": {"description": "The sum over those functions at the base, an edited or deleted one's.", "type": "integer", "minimum": 0},
+            "working_tree": {"description": "The sum over those functions in the working tree, an added or edited one's.", "type": "integer", "minimum": 0},
+            "functions": {"description": "How many functions the two sums cover, an edited one counted once.", "type": "integer", "minimum": 0}
+          }
+        },
+        "mutation": {
+          "description": "For each language whose mutation tool the surviving-mutants check ran (python: mutmut, rust: cargo-mutants, go: gremlins), what it made of the mutants of the changed functions, over all its runs. A run the budget kept from starting, or whose results its stop lost, gives an entry with budget_reached true and nothing counted; a language with nothing to mutate, whose tool made no mutant, or whose run failed has none, so the object is empty when no tool ran.",
+          "type": "object",
+          "propertyNames": {"enum": ["python", "rust", "go"]},
+          "additionalProperties": {
+            "type": "object",
+            "required": ["killed", "survived", "untested", "budget_reached", "untried", "score"],
+            "properties": {
+              "killed": {"description": "The mutants the tests caught, a timed-out one's included.", "type": "integer", "minimum": 0},
+              "survived": {"description": "The mutants the tests did not catch.", "type": "integer", "minimum": 0},
+              "untested": {"description": "The mutants on code no test runs, which the tool does not try (mutmut's no tests, gremlins' NOT COVERED); cargo-mutants tells none.", "type": "integer", "minimum": 0},
+              "budget_reached": {"description": "Whether the budget stopped a run of the tool, or left too little time to start one, so that the counts are of the mutants it got to.", "type": "boolean"},
+              "untried": {"description": "The mutants the tool made that the budget kept it from trying; null where that is not known: gremlins never says, nor does a tool the budget kept from starting.", "type": ["integer", "null"], "minimum": 0},
+              "score": {"description": "killed / (killed + survived); null when neither is more than 0, which is not a score of 0.", "type": ["number", "null"], "minimum": 0, "maximum": 1}
+            }
+          }
+        },
+        "size": {
+          "description": "How large the change is.",
+          "type": "object",
+          "required": ["lines_added", "lines_removed", "files", "test_files", "tests_added", "tests_edited"],
+          "properties": {
+            "lines_added": {"description": "The lines the change adds, as git diff --numstat from the base counts them over the files the gate sees, a file git neither tracks nor ignores counted as added, a binary file as none.", "type": "integer", "minimum": 0},
+            "lines_removed": {"description": "The lines the change removes, counted as lines_added.", "type": "integer", "minimum": 0},
+            "files": {"description": "The files the change adds, edits, renames or deletes.", "type": "integer", "minimum": 0},
+            "test_files": {"description": "Those of files that their language's settings place among the tests on either side, or that test-files.support names.", "type": "integer", "minimum": 0},
+            "tests_added": {"description": "The Python, Rust and Go tests the change adds: touched, as the checks that run changed tests pick them, with no test of their name in their file's base.", "type": "integer", "minimum": 0},
+            "tests_edited": {"description": "The tests the change touches that their file's base holds a test of their name of.", "type": "integer", "minimum": 0}
+          }
+        },
+        "duplication": {
+          "description": "What the duplicated-blocks check finds of the change.",
+          "type": "object",
+          "required": ["lines"],
+          "properties": {
+            "lines": {"description": "The lines the change adds that hold a block the check reports: one the tree already held, or one the change adds twice, counted at its later copy.", "type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
     "timings": {
       "description": "How long the gate took to judge the change, and each step of it, in seconds to the millisecond: numbers for a program that measures the gate, which differ on every run and which the quality file does not show. Absent from a report of a gate before 0.21.0.",
       "type": "object",
@@ -137,7 +192,7 @@
       "properties": {
         "seconds": {"description": "The whole judgement, the steps and the work between them included.", "type": "number", "minimum": 0},
         "steps": {
-          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read, nor never-ran and slow-tests when no JUnit report was read or a command's tests could not be judged, nor advisories unless gate.toml turns it on. The check of lock files left out of step is no step: what it finds are failed conditions, and its time counts in seconds alone.",
+          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read, nor never-ran and slow-tests when no JUnit report was read or a command's tests could not be judged, nor advisories or licenses unless gate.toml turns them on. The check of lock files left out of step is no step: what it finds are failed conditions, and its time counts in seconds alone.",
           "type": "array",
           "items": {
             "type": "object",

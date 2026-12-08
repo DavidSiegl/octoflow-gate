@@ -9,8 +9,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use gate::{
-    added_sleeps, dependency_cycles, duplicated_blocks, import_layers, judge_change, too_complex, vague_names,
-    weakened_tests, Change, Given, Settings, Sources,
+    added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, import_layers, judge_change, too_complex,
+    vague_names, weakened_tests, Change, Given, Settings, Size, Sources,
 };
 
 use common::Repo;
@@ -80,7 +80,7 @@ fn run_checks(change: &Change) -> Vec<Vec<gate::Finding>> {
         added_sleeps(&sources),
         too_complex(&sources),
         dependency_cycles(&sources).unwrap(),
-        duplicated_blocks(&sources).unwrap(),
+        duplicated_blocks(&sources).unwrap().findings,
         vague_names(&sources),
     ]
 }
@@ -1065,7 +1065,7 @@ fn copies(repo: &Repo, settings: Settings) -> Vec<(String, u32, String)> {
     repo.git(&["add", "-A"]);
     let change = Change::from_tree(&repo.repo, "HEAD", settings, None).unwrap();
     let other = |message: &str| message.split('`').nth(1).unwrap().to_string();
-    let found = duplicated_blocks(&Sources::read(&change).unwrap()).unwrap();
+    let found = duplicated_blocks(&Sources::read(&change).unwrap()).unwrap().findings;
     found.iter().map(|f| (f.path.clone().unwrap().into_string().unwrap(), f.line.unwrap(), other(&f.message))).collect()
 }
 
@@ -1209,6 +1209,82 @@ fn test_sleeps_reads_the_files_test_support_names_as_test_code_whole_and_the_res
     let sleeps: Vec<Found> = found(&repo).into_iter().filter(|f| f.2 == "test-sleeps").collect();
     let at = |path: &str, line| (Some(path.to_string()), Some(line), "test-sleeps".to_string(), "warning".to_string());
     assert_eq!(sleeps, [at("conftest.py", 4), at("crate/src/lib.rs", 12), at("tests/helpers.py", 4)]);
+}
+
+/// A Python function `name` whose cognitive complexity is `n`: `n` ifs one after another, each comparing with a
+/// string that names the function, so that no two functions of different names have the same body.
+fn scoring(name: &str, n: u32) -> String {
+    let ifs: String = (0..n).map(|k| format!("    if x == '{name} {k}':\n        x += {k}\n")).collect();
+    format!("def {name}(x):\n{ifs}    return x\n")
+}
+
+/// The base of [`the_metrics_of_a_change_are_its_complexity_size_and_duplication`]: calc.py with f scoring 1, g 5,
+/// h 2 and k 3, and a test file.
+fn metrics_base() -> Repo {
+    let calc = [scoring("f", 1), scoring("g", 5), scoring("h", 2), scoring("k", 3)].join("\n\n");
+    let tests = "def test_a():\n    assert 1\n";
+    Repo::with(&[("calc.py", calc.as_bytes()), ("tests/test_calc.py", tests.as_bytes())])
+}
+
+#[test]
+fn the_metrics_of_a_change_are_its_complexity_size_and_duplication() {
+    let repo = metrics_base();
+    // f raised to 4, g lowered to 2 by lines removed alone, h deleted, k left as it was.
+    let calc = [scoring("f", 4), scoring("g", 2), scoring("k", 3)].join("\n\n");
+    repo.put("calc.py", calc.as_bytes());
+    repo.put("tests/test_calc.py", b"def test_a():\n    assert 2\n\n\ndef test_b():\n    assert 3\n");
+    // An untracked file that adds one block twice, its names aside.
+    let twice = format!("{TOTAL}\n\n{}", TOTAL.replace("total", "weight").replace("prices", "masses"));
+    repo.put("shop/twice.py", twice.as_bytes());
+    let change = Change::from_tree(&repo.repo, "HEAD", Settings::default(), None).unwrap();
+    let sources = Sources::read(&change).unwrap();
+
+    // total and weight, each 5: the for, the if nested in it, its `and` and its else.
+    let sums = complexity_sums(&sources);
+    assert_eq!((sums.base, sums.now, sums.functions), (1 + 5 + 2, 4 + 2 + 2 * 5, 5));
+
+    // The lines git counts, `git diff --numstat` of the tracked files and the untracked file's lines as added.
+    let numstat = repo.git(&["diff", "--numstat", "HEAD"]);
+    let (mut added, mut removed) = (twice.lines().count(), 0);
+    for line in numstat.lines() {
+        let mut fields = line.split('\t');
+        added += fields.next().unwrap().parse::<usize>().unwrap();
+        removed += fields.next().unwrap().parse::<usize>().unwrap();
+    }
+    let size = Size::of(&sources);
+    assert_eq!(
+        size,
+        Size { lines_added: added, lines_removed: removed, files: 3, test_files: 1, tests_added: 1, tests_edited: 1 }
+    );
+
+    let lines = TOTAL.lines().count();
+    assert_eq!(duplicated_blocks(&sources).unwrap().lines, lines);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "twice"]);
+    repo.put("calc.py", b"x = 1\n");
+    let change = Change::from_tree(&repo.repo, "HEAD", Settings::default(), None).unwrap();
+    assert_eq!(duplicated_blocks(&Sources::read(&change).unwrap()).unwrap().lines, 0);
+}
+
+/// Round 2 of the gate-findings-2 integration: the metrics of the parser checks leave a generated file out as those
+/// checks do, and `size`'s lines and files, which describe the diff, count it.
+#[test]
+fn a_generated_file_is_in_the_size_metric_alone() {
+    let repo = metrics_base();
+    // calc.py's f raised from 1 to 4 by hand; gen.py, marked generated, adds a function scoring 3 and one block twice.
+    let calc = [scoring("f", 4), scoring("g", 5), scoring("h", 2), scoring("k", 3)].join("\n\n");
+    repo.put("calc.py", calc.as_bytes());
+    let twice = format!("{TOTAL}\n\n{}", TOTAL.replace("total", "weight").replace("prices", "masses"));
+    let generated = format!("# @generated by a tool\n{}\n\n{twice}", scoring("m", 3));
+    repo.put("gen.py", generated.as_bytes());
+    let change = Change::from_tree(&repo.repo, "HEAD", Settings::default(), None).unwrap();
+    let sources = Sources::read(&change).unwrap();
+
+    let sums = complexity_sums(&sources);
+    assert_eq!((sums.base, sums.now, sums.functions), (1, 4, 1));
+    assert_eq!(duplicated_blocks(&sources).unwrap().lines, 0);
+    let size = Size::of(&sources);
+    assert_eq!((size.files, size.lines_added), (2, 6 + generated.lines().count()));
 }
 
 /// The import-layers check on the change from HEAD to the working tree, every file in it tracked, by `[layers]`

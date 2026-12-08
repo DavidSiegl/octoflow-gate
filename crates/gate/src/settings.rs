@@ -86,6 +86,9 @@ pub struct Settings {
     pub python: Option<String>,
     /// Where the advisories check takes its database of known vulnerabilities from; None leaves the check off.
     pub advisories: Option<AdvisoryDatabase>,
+    /// The SPDX ids of the licenses the licenses check takes, as gate.toml's `licenses.allow` lists them: at least
+    /// one, none blank or holding a comma, as osv-scanner reads the list joined by commas. None leaves the check off.
+    pub licenses: Option<Vec<String>>,
 }
 
 /// The database of known vulnerabilities the advisories check matches the change's packages against, as gate.toml's
@@ -151,6 +154,7 @@ impl Default for Settings {
             test_commands: vec![],
             python: None,
             advisories: None,
+            licenses: None,
         }
     }
 }
@@ -216,6 +220,7 @@ impl Settings {
         settings.changed_test_budget =
             budget("budgets.changed-test", budgets.changed_test, settings.changed_test_budget)?;
         settings.advisories = file.advisories.map(|a| a.database);
+        settings.licenses = file.licenses.map(|l| allow_list(l.allow)).transpose().map_err(invalid)?;
         for (k, test) in file.test.unwrap_or_default().into_iter().enumerate() {
             settings.test_commands.push(test.command(k).map_err(invalid)?);
         }
@@ -355,6 +360,18 @@ fn at_least_one<T: TryFrom<i64> + PartialOrd + From<u8>>(
     }
 }
 
+/// `licenses.allow`'s `ids` as [`Settings::licenses`] holds them; errs, with why, for none, or for one that is blank or
+/// holds a comma, which would take every license or a list of them where one was meant.
+fn allow_list(ids: Vec<String>) -> Result<Vec<String>, String> {
+    if ids.is_empty() {
+        return Err("`licenses.allow` must name at least one license".into());
+    }
+    match ids.iter().find(|id| crate::text::py_strip(id).is_empty() || id.contains(',')) {
+        Some(id) => Err(format!("`licenses.allow` must name SPDX license ids, one to a string, not {id:?}")),
+        None => Ok(ids),
+    }
+}
+
 /// Whether `path`, an absolute path, names the file `name` at the top level of the work tree at `root`, also through
 /// a symbolic link on either side.
 fn tree_s_own(root: &Path, path: &Path, name: &str) -> bool {
@@ -383,12 +400,19 @@ struct File {
     budgets: Option<Budgets>,
     test: Option<Vec<TestEntry>>,
     advisories: Option<Advisories>,
+    licenses: Option<Licenses>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Advisories {
     database: AdvisoryDatabase,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Licenses {
+    allow: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -559,6 +583,11 @@ mod tests {
             ("[generated]\n\"a.go\" = []\n", "<path>: `generated.a.go` must name the globs"),
             ("[generated]\n\"a.go\" = \"gen.py\"\n", ""),
             ("[advisories]\ndatabase = \"online\"\n", "unknown variant `online`, expected `download` or `local`"),
+            ("[licenses]\n", "missing field `allow`"),
+            ("[licenses]\nallow = []\n", "<path>: `licenses.allow` must name at least one license"),
+            ("[licenses]\nallow = [\"MIT,GPL-3.0\"]\n", "<path>: `licenses.allow` must name SPDX license ids, one to a"),
+            ("[licenses]\nallow = [\"MIT\", \" \"]\n", "string, not \" \""),
+            ("[licenses]\nallowed = [\"MIT\"]\n", "unknown field `allowed`"),
             ("[[test]]\nname = \"\"\ncommand = [\"x\"]\n", "<path>: `test[0].name` must be a non-empty string"),
             ("[[test]]\nname = \"t\"\ncommand = []\n", "<path>: `test[0].command` must be a non-empty list"),
             (
@@ -577,6 +606,13 @@ mod tests {
         let database = |name: &str| read(&format!("[advisories]\ndatabase = \"{name}\"\n")).unwrap().advisories;
         assert_eq!(database("download"), Some(AdvisoryDatabase::Download));
         assert_eq!(database("local"), Some(AdvisoryDatabase::Local));
+    }
+
+    #[test]
+    fn licenses_are_off_unless_an_allow_list_is_given() {
+        assert_eq!(read("").unwrap().licenses, None);
+        let allowed = read("[licenses]\nallow = [\"MIT\", \"Apache-2.0\"]\n").unwrap().licenses;
+        assert_eq!(allowed, Some(vec!["MIT".to_string(), "Apache-2.0".to_string()]));
     }
 
     #[test]

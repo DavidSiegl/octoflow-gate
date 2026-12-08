@@ -12,19 +12,22 @@ use crate::change::{Change, MUTMUT_STATE};
 use crate::changed_cases::changed_cases;
 use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_paths};
 use crate::coverage::new_coverage;
+use crate::declared_dependencies::declared_dependencies;
 use crate::diff::ChangedLines;
 use crate::doc_names::doc_names;
 use crate::doc_references::doc_references;
 use crate::flaky_tests::flaky_tests;
 use crate::generated_edit::generated_edits;
 use crate::linters::{Linter, LINTERS};
-use crate::lock_edits::{lock_edits, lock_files};
+use crate::lock_edits::{lock_edits, lock_files, LockEdit, LockFile};
 use crate::lock_files::stale_lock_files;
 use crate::never_ran::never_ran;
 use crate::tool::JudgedFiles;
 use crate::surviving_mutants::surviving_mutants;
+use crate::metrics::{Duplication, Metrics, Size};
 use crate::parser_checks::{
-    added_sleeps, dependency_cycles, duplicated_blocks, import_layers, too_complex, vague_names, weakened_tests,
+    added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, import_layers, too_complex, vague_names,
+    weakened_tests,
 };
 use crate::passes_at_base::passes_at_base;
 use crate::process::tool_env;
@@ -35,6 +38,7 @@ use crate::settings::JudgedBy;
 use crate::slow_tests::slow_tests;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
 use crate::junit::Case;
+use crate::licenses::licenses;
 use crate::test_commands::test_results;
 use crate::text::{self, series};
 use crate::timings::{Laps, Step, Timings};
@@ -78,7 +82,8 @@ pub struct Given {
 /// ([`judge_checks`]) has a finding of severity "error", each of which is listed beside the linters' while the others
 /// are listed to weigh; when a test fails, or a test command's tests could not be judged; when the settings turn the
 /// advisories check on and it could not run (advisories::advisories), the advisories it finds being listed to weigh
-/// after the other checks'; or when the coverage reports put new code below the minimum
+/// after the other checks', or the licenses check on and it could not run (licenses::licenses), the packages it finds
+/// being listed to weigh after the advisories; or when the coverage reports put new code below the minimum
 /// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's and a generated
 /// file's ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the linters.
 /// Suppressions the change added are listed, not counted against it. The report times the judgement and each test
@@ -148,14 +153,10 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
     // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
     let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
-    let mut to_weigh = judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
-    let ran = Instant::now();
-    let (found, problems) = advisories(&change, &locks, change.settings.advisories);
-    if change.settings.advisories.is_some() {
-        steps.push(Step::check("advisories", ran.elapsed(), found.len(), None));
-    }
-    to_weigh.extend(named("advisories", found));
-    conditions.extend(problems);
+    let (mut to_weigh, metrics) =
+        judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
+    let edits = lock_edits(&locks);
+    to_weigh.extend(judge_lock_files(&change, &locks, &edits, &mut conditions, &mut steps));
 
     let failing = tests.failing();
     conditions.extend(tests.problems);
@@ -181,11 +182,12 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         suppressions: added_suppressions(&root, changed)?,
         edited_config: edited_config(&touched, &change.settings),
         tool_config: tool_config(&root, &touched, cargo_home_in(&root, &tool_env()).as_deref()),
-        lock_edits: lock_edits(&locks),
+        lock_edits: edits,
         rules_from,
         settings_from,
         config_notes: change.settings.build_config.clone(),
         timings: Timings { seconds: start.elapsed(), steps },
+        metrics,
     })
 }
 
@@ -193,12 +195,13 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 /// dependency-cycles, import-layers, run only when the settings hold `[layers]` rules, duplicated-blocks,
 /// doc-references, doc-names, never-ran and slow-tests, both judging by `cases`, the cases of the JUnit reports read,
 /// and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the
-/// seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, vague-names, untested-edit and
-/// generated-edit. Appends to `conditions` import-layers' failed conditions on rules that can forbid nothing, then a
-/// failed condition for each check with findings of severity "error", in that order, to `issues` those findings, and
-/// to `steps` the time of each check that ran; returns the others, to weigh. Errs as [`dependency_cycles`],
-/// [`import_layers`], [`duplicated_blocks`], [`doc_references`] and [`doc_names`] do, having appended nothing to
-/// `conditions` and `issues`.
+/// seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, vague-names, untested-edit,
+/// generated-edit and declared-dependencies. Appends to `conditions` import-layers' failed conditions on rules that can
+/// forbid nothing, then a failed condition for each check with findings of severity "error", in that order, to `issues`
+/// those findings, and to `steps` the time of each check that ran; returns the others, to weigh, and the change's
+/// metrics, from what surviving-mutants and duplicated-blocks found and from `sources` (metrics::Metrics). Errs as
+/// [`dependency_cycles`], [`import_layers`], [`duplicated_blocks`], [`doc_references`], [`doc_names`] and
+/// [`declared_dependencies`] do, having appended nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -207,7 +210,7 @@ fn judge_checks(
     conditions: &mut Vec<String>,
     issues: &mut Vec<Finding>,
     steps: &mut Vec<Step>,
-) -> Result<Vec<Finding>, Unjudged> {
+) -> Result<(Vec<Finding>, Metrics), Unjudged> {
     let changed = cases.map(|cases| changed_cases(sources, cases));
     let mut found = vec![];
     let mut laps = Laps::start();
@@ -227,7 +230,9 @@ fn judge_checks(
         (findings, dead_rules) = import_layers(sources)?;
         ran("import-layers", findings, None);
     }
-    ran("duplicated-blocks", duplicated_blocks(sources)?, None);
+    let copied = duplicated_blocks(sources)?;
+    let duplication = Duplication { lines: copied.lines };
+    ran("duplicated-blocks", copied.findings, None);
     ran("doc-references", doc_references(sources.change)?, None);
     ran("doc-names", doc_names(sources)?, None);
     if let Some(changed) = &changed {
@@ -235,13 +240,14 @@ fn judge_checks(
         ran("slow-tests", slow_tests(changed, sources.change.settings.changed_test_budget), None);
     }
     ran("flaky-tests", named("flaky-tests", flaky_tests(sources)), None);
-    let (mutants, spent) = surviving_mutants(sources, mutmut, mutation_budget);
+    let (mutants, spent, mutation) = surviving_mutants(sources, mutmut, mutation_budget);
     ran("surviving-mutants", named("surviving-mutants", mutants), Some(spent));
     let (at_base, spent) = passes_at_base(sources, base_run_budget);
     ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
     ran("vague-names", vague_names(sources), None);
     ran("untested-edit", untested_edit(sources), None);
     ran("generated-edit", generated_edits(sources), None);
+    ran("declared-dependencies", named("declared-dependencies", declared_dependencies(sources)?), None);
     conditions.extend(dead_rules);
     let mut to_weigh = vec![];
     for found in found {
@@ -252,7 +258,37 @@ fn judge_checks(
         issues.extend(errors);
         to_weigh.extend(weighed);
     }
-    Ok(to_weigh)
+    let metrics = Metrics { complexity: complexity_sums(sources), mutation, size: Size::of(sources), duplication };
+    Ok((to_weigh, metrics))
+}
+
+/// Runs the checks of the packages in `change`'s lock files, `locks`, whose edits are `edits`, each only when the
+/// settings turn it on: advisories (advisories::advisories), then licenses (licenses::licenses). Appends to
+/// `conditions` the failed conditions of a check that could not run, and to `steps` the time of each check that ran;
+/// returns their findings, to weigh, in that order.
+fn judge_lock_files(
+    change: &Change,
+    locks: &[LockFile],
+    edits: &[LockEdit],
+    conditions: &mut Vec<String>,
+    steps: &mut Vec<Step>,
+) -> Vec<Finding> {
+    let settings = &change.settings;
+    let ran = Instant::now();
+    let (advised, problems) = advisories(change, locks, settings.advisories);
+    if settings.advisories.is_some() {
+        steps.push(Step::check("advisories", ran.elapsed(), advised.len(), None));
+    }
+    conditions.extend(problems);
+    let ran = Instant::now();
+    let (off_the_list, problems) = licenses(locks, edits, settings.licenses.as_deref());
+    if settings.licenses.is_some() {
+        steps.push(Step::check("licenses", ran.elapsed(), off_the_list.len(), None));
+    }
+    conditions.extend(problems);
+    let mut out = named("advisories", advised);
+    out.extend(named("licenses", off_the_list));
+    out
 }
 
 /// The lines the change added that its coverage is judged on: all but those of a file a tool generated in the working

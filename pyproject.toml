@@ -5,6 +5,7 @@
 
 [dependency-groups]
 dev = [
+    "deptry>=0.25.1",
     "mutmut>=3.8.0",
     "mypy>=2.4.0",
     "pymarkdownlnt>=0.9.41",

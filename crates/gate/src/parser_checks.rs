@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
+use checks::complexity::Sums;
+use checks::duplicates::Copied;
 use checks::{complexity, cycles, duplicates, integrity, layers, names, sleeps, Finding};
 use model::{CodeToken, Import, ImportGraph};
 
@@ -77,6 +79,21 @@ pub fn too_complex(sources: &Sources) -> Vec<Finding> {
     out.extend(complexity::too_complex(&sources.rust.files, &exempt, growth));
     out.extend(complexity::too_complex(&sources.go.files, &exempt, growth));
     by_path_and_line(out)
+}
+
+/// The cognitive complexity of the functions `sources` adds, edits or deletes, summed on each side over Python, Rust
+/// and Go, as complexity::sums says, over the files the cognitive-complexity check reads: generated files
+/// (Sources::generated) and those gate.toml's `complexity.exempt` names left out. For quality.json's `metrics`, which
+/// judge nothing.
+pub fn complexity_sums(sources: &Sources) -> Sums {
+    let settings = &sources.change.settings;
+    let exempt = |path: &OsStr| settings.complexity_exempt.matches(path);
+    let each = [&sources.python.files, &sources.rust.files, &sources.go.files].map(|files| complexity::sums(files, &exempt));
+    Sums {
+        base: each.iter().map(|s| s.base).sum(),
+        now: each.iter().map(|s| s.now).sum(),
+        functions: each.iter().map(|s| s.functions).sum(),
+    }
 }
 
 /// The vague-names check's findings on `sources`, by path and line.
@@ -299,13 +316,13 @@ type ReadImports = fn(&[(OsString, Vec<u8>)]) -> ImportGraph;
 /// lang_rust::code_tokens, lang_go::code_tokens) over the working tree's judged files outside mutmut's state that
 /// hold the language as the other parser checks tell it, by name or first line and in one of its projects, and are
 /// not generated (Sources::tree_sources). The files gate.toml's
-/// `duplicated-blocks.exempt` names are neither judged nor matched. Errs when one of the working tree's files cannot be
-/// read.
-pub fn duplicated_blocks(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
+/// `duplicated-blocks.exempt` names are neither judged nor matched. With the findings, the lines they cover
+/// (duplicates::Copied::lines), over the three languages. Errs when one of the working tree's files cannot be read.
+pub fn duplicated_blocks(sources: &Sources) -> Result<Copied, Unjudged> {
     let change = sources.change;
     let languages: [(&Language, ReadTokens); 3] =
         [(&PYTHON, lang_python::code_tokens), (&RUST, lang_rust::code_tokens), (&GO, lang_go::code_tokens)];
-    let mut out = vec![];
+    let mut out = Copied::default();
     for (language, code_tokens) in languages {
         let wanted = |path: &OsStr| !change.settings.duplicates_exempt.matches(path);
         // Every window the check reports lies on added lines, so without one in a judged file the tree is not read.
@@ -316,9 +333,12 @@ pub fn duplicated_blocks(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
         let files: Vec<(OsString, Vec<CodeToken>)> = (sources.tree_sources(language, wanted)?.into_iter())
             .map(|(path, bytes)| (path, code_tokens(&bytes)))
             .collect();
-        out.extend(duplicates::copied_blocks(&files, &change.changed, change.settings.duplicates_min_tokens));
+        let copied = duplicates::copied_blocks(&files, &change.changed, change.settings.duplicates_min_tokens);
+        out.findings.extend(copied.findings);
+        out.lines += copied.lines;
     }
-    Ok(by_path_and_line(out))
+    out.findings = by_path_and_line(out.findings);
+    Ok(out)
 }
 
 /// A front end's reading of a file's bytes into its code's tokens, as lang_python::code_tokens.

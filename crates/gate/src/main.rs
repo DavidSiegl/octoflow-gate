@@ -37,13 +37,14 @@ shellcheck, actionlint, clippy, golangci-lint, gitleaks and the formatters rustf
 the repository tracks, the checks test-integrity, test-sleeps, cognitive-complexity, vague-names, duplicated-blocks,
 never-ran, slow-tests, surviving-mutants, passes-at-base, untested-edit and generated-edit over Python, Rust and Go,
 flaky-tests over Python and Go, dependency-cycles, and import-layers when gate.toml has [layers], over Python and Rust,
-doc-references over Markdown, doc-names over Markdown and the doc comments of Python, Rust and Go, advisories over
-Cargo.lock, uv.lock and go.mod when gate.toml turns it on, gate.toml's [[test]] commands, the tests and coverage they
-report, files committed under mutmut's mutants/, stray line ends, uv.lock, go.mod and go.sum out of step, suppressions
-added and edited build configuration. It writes the quality file: GATE: OK or GATE: ERROR on its first line, then the
-failed conditions, the findings on lines added since --base, failing tests, coverage of new code, suppressions added
-and edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, writing nothing. --out
-FILE also writes quality.json, the same report as data.
+declared-dependencies over pyproject.toml and Cargo.toml with deptry and cargo-machete, doc-references over Markdown,
+doc-names over Markdown and the doc comments of Python, Rust and Go, advisories and licenses over Cargo.lock, uv.lock
+and go.mod when gate.toml turns them on, gate.toml's [[test]] commands, the tests and coverage they report, files
+committed under mutmut's mutants/, stray line ends, uv.lock, go.mod and go.sum out of step, suppressions added and
+edited build configuration. It writes the quality file: GATE: OK or GATE: ERROR on its first line, then the failed
+conditions, the findings on lines added since --base, failing tests, coverage of new code, suppressions added and
+edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, writing nothing. --out FILE
+also writes quality.json, the same report as data.
 
 options:
   --help                  show this help and exit

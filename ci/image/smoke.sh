@@ -3,13 +3,14 @@
 #
 #   smoke.sh VERSION PASSED
 #
-# Passes when `gate --version` names VERSION, the test and mutation tools the gate runs and osv-scanner are on PATH, and
-# the gate judges a fixture project as a project runs it in the image, under `uv run`, which puts the project's mypy on
-# PATH: a change of Python, a shell script, Markdown, a GitHub workflow, a Rust crate and a Go module, each clean, must
-# come out GATE: OK. A linter the image lacks is a failed condition naming it, and so fails the check; a missing test or
-# mutation tool would only be a warning, and the fixture's one test command runs none of them, nor does the fixture turn
-# on the advisories check, which runs osv-scanner, hence the PATH check. Then it writes PASSED, an empty file; otherwise
-# it exits non-zero, saying what does not hold on standard error, with the quality file when the gate wrote one.
+# Passes when `gate --version` names VERSION, the test and mutation tools the gate runs, cargo-machete and osv-scanner
+# are on PATH, and the gate judges a fixture project as a project runs it in the image, under `uv run`, which puts the
+# project's mypy on PATH: a change of Python, a shell script, Markdown, a GitHub workflow, a Rust crate and a Go module,
+# each clean, must come out GATE: OK. A linter the image lacks is a failed condition naming it, and so fails the check;
+# a missing test or mutation tool would only be a warning, and the fixture's one test command runs none of them, nor
+# does the fixture turn on the advisories or licenses check, which run osv-scanner, hence the PATH check. Then it writes
+# PASSED, an empty file; otherwise it exits non-zero, saying what does not hold on standard error, with the quality file
+# when the gate wrote one.
 set -euo pipefail
 
 [ $# -eq 2 ] || { echo "usage: smoke.sh VERSION PASSED" >&2; exit 2; }
@@ -17,7 +18,7 @@ version=$1 passed=$2
 
 said=$(gate --version)
 [ "$said" = "gate $version" ] || { echo "smoke.sh: gate --version said '$said', not 'gate $version'" >&2; exit 1; }
-for tool in cargo-nextest cargo-llvm-cov cargo-mutants gotestsum gremlins osv-scanner; do
+for tool in cargo-nextest cargo-llvm-cov cargo-mutants cargo-machete gotestsum gremlins osv-scanner; do
     command -v "$tool" >/dev/null || { echo "smoke.sh: $tool is not on PATH" >&2; exit 1; }
 done
 rustup component list --installed | grep -q '^llvm-tools' || { echo "smoke.sh: rustup has no llvm-tools" >&2; exit 1; }

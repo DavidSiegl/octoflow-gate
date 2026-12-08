@@ -36,7 +36,9 @@ pub const LINTER_NAMES: [&str; 11] = [
 /// says, a default for each key it leaves out.
 #[derive(Clone, Debug)]
 pub struct Settings {
+    /// Python's test files (`test-files.python`).
     pub python_tests: Globs,
+    /// Rust's test files (`test-files.rust`).
     pub rust_tests: Globs,
     /// Files that are not tests but go with them rather than with the code they test, such as fixtures and their
     /// data: the checks that run tests take them from the working tree, as they do the tests.
@@ -50,11 +52,19 @@ pub struct Settings {
     pub complexity_growth: u32,
     /// Files the dependency-cycles check leaves out of every cycle, their imports and the imports of them both.
     pub cycles_exempt: Globs,
+    /// The import-layers check's rules, in gate.toml's order: (glob, globs) for each, which forbids a file the glob
+    /// matches to import a file one of the globs matches. Never an empty list of globs.
+    pub layers: Vec<(String, Vec<String>)>,
+    /// The generated-edit check's generators, gate.toml's `[generated]`: (generated, generators) for each entry, the
+    /// files a tool generates and the files it generates them from, the tool's own included. Never an empty
+    /// generators.
+    pub generators: Vec<(Globs, Globs)>,
     /// Files the duplicated-blocks check neither judges nor matches a block against.
     pub duplicates_exempt: Globs,
     /// The fewest tokens a block the duplicated-blocks check reports may hold; at least 1.
     pub duplicates_min_tokens: usize,
-    /// Markdown files the doc-references check does not read, as a changelog that names files of the past.
+    /// Markdown files the doc-references check does not read, as a changelog that names files of the past, and files
+    /// whose docs the doc-names check does not read.
     pub doc_references_exempt: Globs,
     /// (path, note) for each file beyond BUILD_CONFIG_FILES that alters how the project is built or judged, in
     /// gate.toml's order: the note, a sentence, follows "The change edits `path`." in the quality file.
@@ -62,12 +72,14 @@ pub struct Settings {
     /// (linter, globs) for each linter whose files gate.toml chooses, among [`LINTER_NAMES`]; the rest read their
     /// own. No globs means the linter does not run.
     pub linters: Vec<(String, Globs)>,
-    /// Seconds; `--mutation-budget` and `--base-run-budget` replace them.
+    /// The seconds the surviving-mutants check's runs may take (`budgets.mutation`); `--mutation-budget` replaces it.
     pub mutation_budget: u64,
+    /// The seconds the passes-at-base check's runs may take (`budgets.base-run`); `--base-run-budget` replaces it.
     pub base_run_budget: u64,
     /// The seconds a test the change adds or edits may run, in its longest case, before the slow-tests check weighs
     /// it; at least 1.
     pub changed_test_budget: u64,
+    /// gate.toml's `[[test]]` entries, in its order; none when it has none.
     pub test_commands: Vec<TestCommand>,
     /// The judged project's Python, which `--python` replaces: a path, absolute or relative to the tree's top level,
     /// or a name without a slash, which PATH finds. None for `python3`. Never blank.
@@ -120,6 +132,8 @@ impl Default for Settings {
                 "**/*_test.py",
                 "**/conftest.py",
             ]),
+            layers: vec![],
+            generators: vec![],
             duplicates_exempt: Globs::new(&[
                 "**/tests/**",
                 "**/tests.rs",
@@ -176,6 +190,11 @@ impl Settings {
             at_least_one("complexity.growth", complexity.growth, settings.complexity_growth, "").map_err(invalid)?;
         if let Some(exempt) = file.dependency_cycles.and_then(|c| c.exempt) {
             settings.cycles_exempt = Globs::new(&exempt);
+        }
+        let rules = file.layers.map(|l| l.0).unwrap_or_default();
+        settings.layers = rules.into_iter().map(layers_entry).collect::<Result<_, _>>().map_err(invalid)?;
+        for (glob, generators) in file.generated.map(|g| g.0).unwrap_or_default() {
+            settings.generators.push(generated_entry(glob, &generators).map_err(invalid)?);
         }
         let duplicates = file.duplicated_blocks.unwrap_or_default();
         if let Some(exempt) = duplicates.exempt {
@@ -306,6 +325,24 @@ fn linter_entry(name: String, globs: &[String]) -> Result<(String, Globs), Strin
     Ok((name, Globs::new(globs)))
 }
 
+/// The `[layers]` entry `glob = forbidden`, as [`Settings::layers`] holds it; errs, with why, when `forbidden` is
+/// empty, a rule that forbids nothing.
+fn layers_entry((glob, forbidden): (String, Vec<String>)) -> Result<(String, Vec<String>), String> {
+    if forbidden.is_empty() {
+        return Err(format!("`layers.{glob}` must name the globs of the files it may not import"));
+    }
+    Ok((glob, forbidden))
+}
+
+/// The `[generated]` entry `glob = generators`, as [`Settings::generators`] holds it; errs, with why, when
+/// `generators` is empty, which would name no generator.
+fn generated_entry(glob: String, generators: &[String]) -> Result<(Globs, Globs), String> {
+    if generators.is_empty() {
+        return Err(format!("`generated.{glob}` must name the globs of the files that generate it"));
+    }
+    Ok((Globs::new(&[glob]), Globs::new(generators)))
+}
+
 /// The whole number gate.toml's `key` gives as `given`, `default` when `given` is None as the key is left out. Errs,
 /// with why, when it gives fewer than 1, or more than `T` holds; `unit` follows "a whole number" in the first why, as
 /// " of seconds", or is "".
@@ -351,6 +388,8 @@ struct File {
     complexity: Option<Complexity>,
     #[serde(rename = "dependency-cycles")]
     dependency_cycles: Option<Exempt>,
+    layers: Option<InOrder<Vec<String>>>,
+    generated: Option<InOrder<Vec<String>>>,
     #[serde(rename = "duplicated-blocks")]
     duplicated_blocks: Option<DuplicatedBlocks>,
     #[serde(rename = "doc-references")]
@@ -539,6 +578,10 @@ mod tests {
             ("[linters]\ngolangci-lint = [\"**/*.go\"]\n", "<path>: `linters.golangci-lint` must take in the go.mod"),
             ("[[test]]\nname = \"t\"\n", "missing field `command`"),
             ("[advisories]\n", "missing field `database`"),
+            ("[layers]\n\"a/**\" = []\n", "<path>: `layers.a/**` must name the globs of the files it may not import"),
+            ("[layers]\n\"a/**\" = \"b/**\"\n", ""),
+            ("[generated]\n\"a.go\" = []\n", "<path>: `generated.a.go` must name the globs"),
+            ("[generated]\n\"a.go\" = \"gen.py\"\n", ""),
             ("[advisories]\ndatabase = \"online\"\n", "unknown variant `online`, expected `download` or `local`"),
             ("[licenses]\n", "missing field `allow`"),
             ("[licenses]\nallow = []\n", "<path>: `licenses.allow` must name at least one license"),
@@ -601,6 +644,26 @@ mod tests {
         assert_eq!(settings.complexity_growth, 5);
         assert_eq!(read("[complexity]\nexempt = []\n").unwrap().complexity_growth, 8);
         assert_eq!(read("").unwrap().complexity_growth, 8);
+    }
+
+    #[test]
+    fn layers_keeps_the_file_s_order_and_none_by_default() {
+        assert_eq!(read("").unwrap().layers, []);
+        let settings = read("[layers]\n\"z/**\" = [\"a/**\"]\n\"a/**\" = [\"b/**\", \"c/**\"]\n").unwrap();
+        let rule =
+            |glob: &str, forbidden: &[&str]| (glob.to_string(), forbidden.iter().map(|g| g.to_string()).collect());
+        assert_eq!(settings.layers, [rule("z/**", &["a/**"]), rule("a/**", &["b/**", "c/**"])]);
+    }
+
+    #[test]
+    fn generated_names_each_glob_s_generators_and_none_by_default() {
+        assert!(read("").unwrap().generators.is_empty());
+        let settings = read("[generated]\n\"api/*.pb.go\" = [\"proto/**\", \"buf.gen.yaml\"]\n").unwrap();
+        let [(generated, generators)] = &settings.generators[..] else { panic!("{:?}", settings.generators) };
+        assert!(generated.matches(OsStr::new("api/a.pb.go")));
+        assert!(!generated.matches(OsStr::new("api/a.go")));
+        assert!(generators.matches(OsStr::new("proto/a/b.proto")));
+        assert!(generators.matches(OsStr::new("buf.gen.yaml")));
     }
 
     #[test]

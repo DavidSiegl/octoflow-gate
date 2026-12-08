@@ -41,9 +41,11 @@ pub struct LockEdit {
 /// lists it as it is, under its lock file's build configuration item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PackageEdit {
+    /// The package's name, as its lock file writes it.
     pub name: String,
-    /// The versions the base locks and the working tree does not, and the other way round, each in byte order.
+    /// The versions the base locks and the working tree does not, in byte order.
     pub base: Vec<String>,
+    /// The versions the working tree locks and the base does not, in byte order.
     pub head: Vec<String>,
 }
 

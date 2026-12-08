@@ -49,7 +49,9 @@ pub struct Unreadable {
 /// A run of lines, both ends included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lines {
+    /// The first line of the run.
     pub first: u32,
+    /// The last line of the run.
     pub last: u32,
 }
 
@@ -107,6 +109,7 @@ pub enum Flow {
     Nesting {
         /// Whether it calls itself, which scores a point.
         recursive: bool,
+        /// What its body holds, one level deeper than the closure, lambda or function itself.
         body: Vec<Flow>,
     },
     /// A run of `and` and `or` operators read as written, which scores one point for its first operator and one for
@@ -143,6 +146,7 @@ pub struct Test {
 /// holding expected values, as lang-go does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assertion {
+    /// The line it starts on.
     pub line: u32,
     /// The assertion as written, every line of it; a finding quotes its [`first_line`].
     pub text: String,
@@ -161,6 +165,7 @@ pub struct Assertion {
 /// nothing, so that the file itself says what it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Constant {
+    /// The name the file's top level binds, as written.
     pub name: String,
     /// The line its assignment starts on.
     pub line: u32,
@@ -186,6 +191,7 @@ pub struct Weakening {
     /// The lines its code spans, as [`Weakening::code`] takes it; a finding on it points at the first of them the
     /// change added.
     pub lines: Lines,
+    /// Its kind, as [`WeakeningKind`] describes it.
     pub kind: WeakeningKind,
     /// The code that weakens, whole, in a form that only that code has: the attribute or decorator with its
     /// arguments, the call, the clause or the comment. Two writings of the same code that differ only in whitespace
@@ -238,7 +244,9 @@ pub struct Sleep {
 /// A name the file binds: a variable, a parameter, a function, a type and the like.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
+    /// The name bound, as written.
     pub name: String,
+    /// The line the name is written on where it is bound.
     pub line: u32,
     /// The column, from 0, in bytes, which orders two bindings of one line.
     pub column: u32,
@@ -270,6 +278,39 @@ pub struct Import {
 /// Each source file of one language in a tree, by its path from the tree's top level, with its imports of the tree's
 /// other files in the order they are written; a file that imports none of them maps to none.
 pub type ImportGraph = std::collections::BTreeMap<std::ffi::OsString, Vec<Import>>;
+
+/// A function, a method or a type a file defines, which a doc can name: what the doc-names check matches the names
+/// in docs against. A front end's `definitions` lists those of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Definition {
+    /// Its name qualified by its module and by the items holding it, one part each, outermost first, as a doc
+    /// joins them with `::` or `.`: `["gate", "change", "Change", "new"]` for Rust's `Change::new` in
+    /// crates/gate/src/change.rs, `["pkg", "report", "markdown"]` for Python's `markdown` in pkg/report.py. Which
+    /// leading parts name the module is each front end's to say; a doc that names it by fewer of them, as
+    /// `report.markdown`, names it all the same.
+    pub name: Vec<String>,
+    /// A digest of its code but its name, comments and layout: equal for a definition renamed unchanged and its old
+    /// self.
+    pub body: String,
+}
+
+/// A doc comment or docstring of a file, its text as Markdown reads it: without the comment's markers or the
+/// string's quotes, and with the indentation its lines share removed. The front ends' `doc_comments` list a file's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Doc {
+    /// The line, from 1, of the text's first line; its n-th line after that is the file's `line + n`.
+    pub line: u32,
+    /// The doc's Markdown, its lines joined by `\n`.
+    pub text: String,
+}
+
+/// `lines` with the whitespace they all open with removed, blank lines not counted, each line kept on its own.
+pub fn dedented<'l>(lines: impl Iterator<Item = &'l str> + Clone) -> String {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let shared = lines.clone().filter(|l| !l.trim().is_empty()).map(indent).min().unwrap_or(0);
+    let cut: Vec<&str> = lines.map(|l| l.get(shared.min(indent(l))..).unwrap_or(l.trim_start())).collect();
+    cut.join("\n")
+}
 
 /// `text` with every whitespace character left out: the same for two layouts of code, as for [`Weakening::code`].
 pub fn without_whitespace(text: &str) -> String {

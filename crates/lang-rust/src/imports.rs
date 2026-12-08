@@ -3,7 +3,7 @@
 //! tree that only test code takes in.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
@@ -54,6 +54,28 @@ pub fn test_modules(files: &[(OsString, Vec<u8>)]) -> HashSet<OsString> {
         parsed[*i].as_ref().is_some_and(|p| p.test_only) || tree.of_file[*i].iter().all(|(_, test)| *test)
     };
     (0..files.len()).filter(only_tests).map(|i| files[i].0.clone()).collect()
+}
+
+/// Whether code in one of `files`, each Rust file of one tree as [`imports`] takes them, could ever import another, as
+/// [`imports`] reads an import: the returned function, given two paths from the tree's top level, says whether some
+/// path written outside test code in the first could be an import of the second. It cannot where the two are modules
+/// of no crate in common, where the module of one holds the other's at any depth, or where the first is test code
+/// whole (it opens with `#![cfg(test)]`, or only test code declares it) or does not parse. A path not among `files`
+/// neither imports nor is imported.
+pub fn could_import(files: &[(OsString, Vec<u8>)]) -> impl Fn(&OsStr, &OsStr) -> bool {
+    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
+    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
+    let tree = ModuleTree::of(&paths, &parsed);
+    let readable: Vec<bool> = parsed.iter().map(|p| p.as_ref().is_some_and(|p| !p.test_only)).collect();
+    let index: HashMap<OsString, usize> = files.iter().enumerate().map(|(i, (path, _))| (path.clone(), i)).collect();
+    move |from: &OsStr, to: &OsStr| {
+        let (Some(&from), Some(&to)) = (index.get(from), index.get(to)) else { return false };
+        let apart = |own: &Vec<String>, target: &Vec<String>| !(own.starts_with(target) || target.starts_with(own));
+        readable[from]
+            && tree.of_file[from].iter().filter(|(_, test)| !test).any(|((root, own), _)| {
+                tree.of_file[to].iter().any(|((r, target), _)| r == root && apart(own, target))
+            })
+    }
 }
 
 /// The modules of `files`, each Rust file of one tree as [`imports`] takes them, by the module tree [`imports`]

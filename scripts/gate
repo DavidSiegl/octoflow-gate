@@ -33,7 +33,8 @@
 #
 # In a Jenkins build (JENKINS_URL set, as Jenkins sets it for every build; WORKSPACE alone
 # may be any shell's or dev container's), crates are fetched into the workspace (CARGO_HOME), so
-# no build compiles sources an earlier one left, and temporary files go under WORKSPACE_TMP
+# no build compiles sources another job's build left (a pull request keeps its own for its next
+# build: the Jenkinsfile's cleanup), and temporary files go under WORKSPACE_TMP
 # rather than /tmp: the tests and the gate build Rust in temporary directories and run what
 # they build, and on the agent /tmp is the container's writable layer, where Falco reports
 # every program run from a file written there ("Drop and execute new binary in container").

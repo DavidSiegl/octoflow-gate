@@ -1,6 +1,7 @@
 //! The gate's judgement of one change: what it reads of the change, and the report it gives on it, from the linters
 //! and the checks beside them, over Python, Rust and Go.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -13,8 +14,10 @@ use crate::config_edits::{cargo_home_in, edited_config, tool_config, touched_pat
 use crate::coverage::new_coverage;
 use crate::declared_dependencies::declared_dependencies;
 use crate::diff::ChangedLines;
+use crate::doc_names::doc_names;
 use crate::doc_references::doc_references;
 use crate::flaky_tests::flaky_tests;
+use crate::generated_edit::generated_edits;
 use crate::linters::{Linter, LINTERS};
 use crate::lock_edits::{lock_edits, lock_files};
 use crate::lock_files::stale_lock_files;
@@ -23,13 +26,14 @@ use crate::tool::JudgedFiles;
 use crate::surviving_mutants::surviving_mutants;
 use crate::metrics::{Duplication, Metrics, Size};
 use crate::parser_checks::{
-    added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests,
+    added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, import_layers, too_complex, vague_names,
+    weakened_tests,
 };
 use crate::passes_at_base::passes_at_base;
 use crate::process::tool_env;
 use crate::surviving_mutants::Mutmut;
 use crate::report::{Finding, QualityReport};
-use crate::sources::{RustChange, Sources};
+use crate::sources::Sources;
 use crate::settings::JudgedBy;
 use crate::slow_tests::slow_tests;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
@@ -46,9 +50,10 @@ use crate::{git, Unjudged};
 pub struct Given {
     /// `--config`: the gate.toml to judge by, as [`JudgedBy::for_tree`] takes it.
     pub settings: Option<PathBuf>,
-    /// JUnit and coverage reports of the tree's tests, which replace gate.toml's `[[test]]` commands when either is
-    /// given (test_commands::test_results).
+    /// `--tests`: JUnit reports of the tree's tests. With [`Given::coverage`], these replace gate.toml's `[[test]]`
+    /// commands when either is given (test_commands::test_results).
     pub tests: Vec<PathBuf>,
+    /// `--coverage`: coverage reports of the tree's tests, as [`Given::tests`] says.
     pub coverage: Vec<PathBuf>,
     /// Seconds the surviving-mutants check's runs may take, in place of gate.toml's `budgets.mutation`.
     pub mutation_budget: Option<u64>,
@@ -67,7 +72,7 @@ pub struct Given {
 /// The change is [`Change::from_tree`]'s, read by the settings [`JudgedBy::for_tree`] gives for `given.settings`.
 /// Runs each of [`LINTERS`] whose files the repository tracks outside [`MUTMUT_STATE`] over those files, with the
 /// rules that go with those settings, and lists the findings on lines the change added and the lineless ones on
-/// files it touched.
+/// files it touched, but for those on a file a tool generated ([`by_hand`]).
 ///
 /// The gate is ERROR when the change adds or edits files under [`MUTMUT_STATE`], which is always mutmut's scratch
 /// state committed by accident; when there is such a linter finding; when a linter is missing, fails or prints
@@ -79,10 +84,10 @@ pub struct Given {
 /// advisories check on and it could not run (advisories::advisories), the advisories it finds being listed to weigh
 /// after the other checks', or the licenses check on and it could not run (licenses::licenses), the packages it finds
 /// being listed to weigh after the advisories; or when the coverage reports put new code below the minimum
-/// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's
-/// ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the linters. Suppressions
-/// the change added are listed, not counted against it. The report times the judgement and each test command, linter
-/// and check it ran (timings::Timings).
+/// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's and a generated
+/// file's ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the linters.
+/// Suppressions the change added are listed, not counted against it. The report times the judgement and each test
+/// command, linter and check it ran (timings::Timings).
 ///
 /// Errs when it cannot judge: `cwd` is not in a git work tree, `base` names no commit, the settings cannot be read
 /// or the rules are no file, a test or coverage report cannot be read, a report a test command names cannot be
@@ -112,6 +117,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let locks = lock_files(&change)?;
     let mut tests = test_results(&root, &change.settings.test_commands, &given.tests, &given.coverage)?;
 
+    let sources = Sources::read(&change)?;
     let judged = JudgedFiles::new(change.judged.clone());
     let mut conditions = mutmut_state_condition(&change.mutmut_state);
     let mut findings = vec![];
@@ -122,6 +128,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         if !files.is_empty() {
             let ran = Instant::now();
             let (found, problems) = linter.run(&root, rules, &files, &judged, changed);
+            let found = by_hand(linter, found, &sources);
             steps.push(Step::linter(linter.name, ran.elapsed(), found.len()));
             findings.extend(found);
             conditions.extend(problems);
@@ -144,7 +151,6 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     );
     let test_contexts = given.test_contexts.as_deref().map(crate::paths::abs_path);
     let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
-    let sources = Sources::read(&change)?;
     // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
     let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
     let (mut to_weigh, metrics) =
@@ -172,7 +178,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     }
     let coverage = match tests.coverage.is_empty() {
         true => None,
-        false => Some(new_coverage(&tests.coverage, &root, &lines_to_cover(&sources.rust))?),
+        false => Some(new_coverage(&tests.coverage, &root, &lines_to_cover(&sources))?),
     };
     conditions.extend(coverage.as_ref().and_then(|c| c.condition()));
     let touched = touched_paths(&change.diff, changed);
@@ -199,13 +205,15 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 }
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, test-sleeps, cognitive-complexity,
-/// dependency-cycles, duplicated-blocks, doc-references, never-ran and slow-tests, both judging by `cases`, the cases
-/// of the JUnit reports read, and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the
-/// last two's runs within the seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says,
-/// vague-names, untested-edit and declared-dependencies. Appends to `conditions` a failed condition for each check with
-/// findings of severity "error", in that order, to `issues` those findings, and to `steps` the time of each check that
-/// ran; returns the others, to weigh, and the change's metrics, from what surviving-mutants and duplicated-blocks found
-/// and from `sources` (metrics::Metrics). Errs as [`dependency_cycles`], [`duplicated_blocks`], [`doc_references`] and
+/// dependency-cycles, import-layers, run only when the settings hold `[layers]` rules, duplicated-blocks,
+/// doc-references, doc-names, never-ran and slow-tests, both judging by `cases`, the cases of the JUnit reports read,
+/// and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the
+/// seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, vague-names, untested-edit,
+/// generated-edit and declared-dependencies. Appends to `conditions` import-layers' failed conditions on rules that can
+/// forbid nothing, then a failed condition for each check with findings of severity "error", in that order, to `issues`
+/// those findings, and to `steps` the time of each check that ran; returns the others, to weigh, and the change's
+/// metrics, from what surviving-mutants and duplicated-blocks found and from `sources` (metrics::Metrics). Errs as
+/// [`dependency_cycles`], [`import_layers`], [`duplicated_blocks`], [`doc_references`], [`doc_names`] and
 /// [`declared_dependencies`] do, having appended nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
@@ -229,10 +237,17 @@ fn judge_checks(
     ran("test-sleeps", added_sleeps(sources), None);
     ran("cognitive-complexity", too_complex(sources), None);
     ran("dependency-cycles", dependency_cycles(sources)?, None);
+    let mut dead_rules = vec![];
+    if !sources.change.settings.layers.is_empty() {
+        let findings;
+        (findings, dead_rules) = import_layers(sources)?;
+        ran("import-layers", findings, None);
+    }
     let copied = duplicated_blocks(sources)?;
     let duplication = Duplication { lines: copied.lines };
     ran("duplicated-blocks", copied.findings, None);
     ran("doc-references", doc_references(sources.change)?, None);
+    ran("doc-names", doc_names(sources)?, None);
     if let Some(changed) = &changed {
         ran("never-ran", never_ran(sources, changed), None);
         ran("slow-tests", slow_tests(changed, sources.change.settings.changed_test_budget), None);
@@ -244,7 +259,9 @@ fn judge_checks(
     ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
     ran("vague-names", vague_names(sources), None);
     ran("untested-edit", untested_edit(sources), None);
+    ran("generated-edit", generated_edits(sources), None);
     ran("declared-dependencies", named("declared-dependencies", declared_dependencies(sources)?), None);
+    conditions.extend(dead_rules);
     let mut to_weigh = vec![];
     for found in found {
         let (errors, weighed): (Vec<Finding>, Vec<Finding>) = found.into_iter().partition(|f| f.severity == "error");
@@ -258,12 +275,15 @@ fn judge_checks(
     Ok((to_weigh, metrics))
 }
 
-/// The lines the change added that its coverage is judged on: all but those of Rust test code in the working tree, as
-/// its front end reads it (model::SourceFile::test_lines), a `#[cfg(test)]` item or a file among the tests whole. A
-/// passing test runs its own lines, so they would cover the code it lacks tests of. A file the front end could not
-/// read keeps every line, unless the project's settings place it among the tests (checks::Side::among_tests).
-fn lines_to_cover(rust: &RustChange) -> ChangedLines {
-    let mut out = rust.change.changed.clone();
+/// The lines the change added that its coverage is judged on: all but those of a file a tool generated in the working
+/// tree (Sources::changed_by_hand), which are the tool's to answer for and not its author's, and those of Rust test
+/// code in the working tree, as its front end reads it (model::SourceFile::test_lines), a `#[cfg(test)]` item or a file
+/// among the tests whole. A passing test runs its own lines, so they would cover the code it lacks tests of. A Rust
+/// file the front end could not read keeps every line, unless the project's settings place it among the tests
+/// (checks::Side::among_tests).
+fn lines_to_cover(sources: &Sources) -> ChangedLines {
+    let rust = &sources.rust;
+    let mut out = sources.changed_by_hand.clone();
     for side in rust.files.iter().filter_map(|f| f.after.as_ref()) {
         let Some(added) = out.get_mut(&side.path) else { continue };
         match &side.source {
@@ -273,6 +293,23 @@ fn lines_to_cover(rust: &RustChange) -> ChangedLines {
         }
     }
     out
+}
+
+/// `found`, the findings of `linter`, but those on a file a tool generated in the working tree (Sources::generated),
+/// as golangci-lint drops its linters' on one: the file is the tool's output, and the fix is the tool's input. Those of
+/// gitleaks are all kept, as a secret is one wherever it is pasted.
+fn by_hand(linter: &Linter, found: Vec<Finding>, sources: &Sources) -> Vec<Finding> {
+    if linter.name == "gitleaks" {
+        return found;
+    }
+    let mut generated: HashMap<OsString, bool> = HashMap::new();
+    found
+        .into_iter()
+        .filter(|f| {
+            let Some(path) = &f.path else { return true };
+            !*generated.entry(path.clone()).or_insert_with(|| sources.generated(path, false))
+        })
+        .collect()
 }
 
 /// `findings` of the check named `check`, as its find gives them (copies::finding), with the check's name before

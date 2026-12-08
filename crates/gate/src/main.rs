@@ -35,15 +35,16 @@ const HELP: &str = "
 Judges the change the git working tree around the current directory makes since --base: by ruff, mypy, pymarkdown,
 shellcheck, actionlint, clippy, golangci-lint, gitleaks and the formatters rustfmt, ruff format and gofmt over the files
 the repository tracks, the checks test-integrity, test-sleeps, cognitive-complexity, vague-names, duplicated-blocks,
-never-ran, slow-tests, surviving-mutants, passes-at-base and untested-edit over Python, Rust and Go, flaky-tests over
-Python and Go, dependency-cycles over Python and Rust, declared-dependencies over pyproject.toml and Cargo.toml with
-deptry and cargo-machete, doc-references over Markdown, advisories and licenses over Cargo.lock, uv.lock and go.mod when
-gate.toml turns them on, gate.toml's [[test]] commands, the tests and coverage they report, files committed under
-mutmut's mutants/, stray line ends, uv.lock, go.mod and go.sum out of step, suppressions added and edited build
-configuration. It writes the quality file: GATE: OK or GATE: ERROR on its first line, then the failed conditions, the
-findings on lines added since --base, failing tests, coverage of new code, suppressions added and edited build
-configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, writing nothing. --out FILE also writes
-quality.json, the same report as data.
+never-ran, slow-tests, surviving-mutants, passes-at-base, untested-edit and generated-edit over Python, Rust and Go,
+flaky-tests over Python and Go, dependency-cycles, and import-layers when gate.toml has [layers], over Python and Rust,
+declared-dependencies over pyproject.toml and Cargo.toml with deptry and cargo-machete, doc-references over Markdown,
+doc-names over Markdown and the doc comments of Python, Rust and Go, advisories and licenses over Cargo.lock, uv.lock
+and go.mod when gate.toml turns them on, gate.toml's [[test]] commands, the tests and coverage they report, files
+committed under mutmut's mutants/, stray line ends, uv.lock, go.mod and go.sum out of step, suppressions added and
+edited build configuration. It writes the quality file: GATE: OK or GATE: ERROR on its first line, then the failed
+conditions, the findings on lines added since --base, failing tests, coverage of new code, suppressions added and
+edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, writing nothing. --out FILE
+also writes quality.json, the same report as data.
 
 options:
   --help                  show this help and exit
@@ -309,7 +310,10 @@ fn write_aside<'a>(
 /// Removes what is left of the files written aside; one renamed into place, or never written, is gone already.
 fn remove_aside(aside: &[(&Path, PathBuf, PathBuf)]) {
     for (_, _, tmp) in aside {
-        // Nothing to report: the file is either gone, as expected, or a stray the error already reported explains.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "nothing to report: the file is gone, as expected, or a stray the error already reported explains"
+        )]
         let _ = std::fs::remove_file(tmp);
     }
 }

@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 
 use model::{Import, ImportGraph};
 
+use crate::imports::{added_imports, edges, AddedImport, Edges};
 use crate::Finding;
 
 /// The check's findings, each failing the gate, by path and line: one for each cycle of imports in `now` that `base`
@@ -31,55 +32,23 @@ pub fn new_cycles(
     exempt: &dyn Fn(&OsStr) -> bool,
 ) -> Vec<Finding> {
     let now_edges = edges(now, exempt);
-    let base_edges = edges(base, exempt);
-    let had = |from: &OsStr, to: &OsStr| base_edges.get(from).is_some_and(|targets| targets.contains_key(to));
     let mut reported: HashSet<BTreeSet<&OsStr>> = HashSet::new();
     let mut out = vec![];
-    for (&from, targets) in &now_edges {
-        let Some(lines) = added.get(from) else { continue };
-        for (&to, imports) in targets {
-            let closing = imports.iter().find_map(|i| Some((i, added_line(i, lines)?)));
-            let Some((closing, at)) = closing.filter(|_| !had(from, to)) else { continue };
-            let Some(back) = shortest_path(&now_edges, to, from) else { continue };
-            if !reported.insert(back.iter().copied().collect()) {
-                continue;
-            }
-            out.push(finding(from, closing, at, &back));
+    for AddedImport { from, to, import, line } in added_imports(&edges(base, exempt), &now_edges, added) {
+        let Some(back) = shortest_path(&now_edges, to, from) else { continue };
+        if !reported.insert(back.iter().copied().collect()) {
+            continue;
         }
+        out.push(finding(from, import, line, &back));
     }
     out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
-    out
-}
-
-/// The line a finding on `import` lies at, of `added`, the lines the change added to its file: the import's own where
-/// it is one of them, else the first of its statement's that is; None where the change added none of its statement.
-fn added_line(import: &Import, added: &BTreeSet<u32>) -> Option<u32> {
-    if added.contains(&import.line) {
-        return Some(import.line);
-    }
-    added.range(import.statement.clone()).next().copied()
-}
-
-/// `graph`'s imports between files `exempt` leaves in, by importing file, then imported file, each pair's imports in
-/// the order they are written.
-fn edges<'g>(
-    graph: &'g ImportGraph,
-    exempt: &dyn Fn(&OsStr) -> bool,
-) -> BTreeMap<&'g OsStr, BTreeMap<&'g OsStr, Vec<&'g Import>>> {
-    let mut out: BTreeMap<&OsStr, BTreeMap<&OsStr, Vec<&Import>>> = BTreeMap::new();
-    for (from, imports) in graph.iter().filter(|(path, _)| !exempt(path)) {
-        let targets = out.entry(from.as_os_str()).or_default();
-        for import in imports.iter().filter(|i| !exempt(&i.module) && i.module != *from) {
-            targets.entry(import.module.as_os_str()).or_default().push(import);
-        }
-    }
     out
 }
 
 /// The files of a shortest chain of imports from `start` to `end` in `edges`, both included; None when there is
 /// none. Of two chains of one length, the one through the files first by path.
 fn shortest_path<'g>(
-    edges: &BTreeMap<&'g OsStr, BTreeMap<&'g OsStr, Vec<&'g Import>>>,
+    edges: &Edges<'g>,
     start: &'g OsStr,
     end: &'g OsStr,
 ) -> Option<Vec<&'g OsStr>> {

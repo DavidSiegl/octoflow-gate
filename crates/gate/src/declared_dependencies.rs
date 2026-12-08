@@ -140,6 +140,26 @@ fn normalised(name: &str) -> String {
     out
 }
 
+/// The dependencies of `head`, as a [`Declared`] read `bytes`, the working tree's manifest, that `at_base`, the
+/// base's manifest as the same [`Declared`] read it, does not name, as [`Manifest`]'s `added` holds them: a dependency
+/// named twice keeps its first line. `at_base` is None where the base has no manifest there, or one that does not read
+/// as a manifest or declares no project or crate, and every dependency of `head` is then added.
+fn added_dependencies(
+    head: Vec<(String, usize)>,
+    bytes: &[u8],
+    at_base: Option<Vec<(String, usize)>>,
+) -> BTreeMap<String, (String, u32)> {
+    let known: BTreeSet<String> = at_base.into_iter().flatten().map(|(name, _)| normalised(&name)).collect();
+    let mut added = BTreeMap::new();
+    for (name, offset) in head {
+        let key = normalised(&name);
+        if !known.contains(&key) {
+            added.entry(key).or_insert((name, line_of(bytes, offset)));
+        }
+    }
+    added
+}
+
 /// The line of `bytes` that `offset` lies on, numbered from 1.
 fn line_of(bytes: &[u8], offset: usize) -> u32 {
     let before = bytes.get(..offset).unwrap_or(bytes);
@@ -212,23 +232,9 @@ fn judged_manifests(
             None => Some(bytes.as_slice()),
             Some(before) => before.and_then(|b| base.get(b).copied()),
         };
-        let known: BTreeSet<String> = match at_base.map(declared) {
-            Some(Ok(Some(at_base))) => at_base
-                .into_iter()
-                .map(|(name, _)| normalised(&name))
-                .collect(),
-            _ => BTreeSet::new(),
-        };
-        let mut added = BTreeMap::new();
-        for (name, offset) in head {
-            let key = normalised(&name);
-            if !known.contains(&key) {
-                added.entry(key).or_insert((name, line_of(bytes, offset)));
-            }
-        }
         read.manifests.push(Manifest {
             path: path.clone(),
-            added,
+            added: added_dependencies(head, bytes, at_base.and_then(|b| declared(b).ok().flatten())),
         });
     }
     Ok(read)

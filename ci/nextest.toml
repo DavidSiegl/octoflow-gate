@@ -5,3 +5,16 @@
 # gate.toml names as the command's report and Jenkins publishes (https://nexte.st/docs/machine-readable/junit/).
 [profile.ci.junit]
 path = "junit.xml"
+
+# The tests that run a project's own pytest, mutmut, go test or gremlins, each of which starts processes of its own,
+# take three of the profile's test threads, so a run starts no more than a third as many of them at once. Run one per
+# thread, they overloaded the build agent (agentbox0: 10 cores, 7 GB; load averages of 25 to 40), and a tool's
+# timeout or a test's budget then ran out (TODO.md, "Budget tests fail on a loaded host"; PR-167's build 2 and
+# PR-171's build 1). These binaries took 30 seconds a test or more there.
+[[profile.ci.overrides]]
+filter = """
+binary_id(gate::python_at_base) | binary_id(gate::flaky_tests) | binary_id(gate::python_mutants)
+| binary_id(gate::never_ran) | binary_id(gate::slow_tests) | binary_id(gate::go_flaky_tests)
+| binary_id(gate::python_files) | binary_id(gate::go_passes_at_base) | binary_id(gate::go_mutants)
+"""
+threads-required = 3

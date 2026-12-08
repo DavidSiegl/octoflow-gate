@@ -40,6 +40,9 @@ pub struct Sources<'a> {
     at_base: Blobs,
     /// The base paths the change deletes or renames, where a project's file ([`Language::project`]) may have stood.
     gone: HashSet<PathBuf>,
+    /// The lines the change added (Change::changed), but for those of the files a tool generated in the working tree
+    /// ([`Sources::generated`]): the lines the checks that judge what a change adds hold against its author.
+    pub changed_by_hand: ChangedLines,
 }
 
 /// Files' contents by their paths, shared between [`Sources`] and the language changes that read them.
@@ -59,7 +62,12 @@ impl<'a> Sources<'a> {
         let python = PythonChange::of(change, stored.files(&PYTHON, &python_tests)?);
         let rust = RustChange::of(change, &stored)?;
         let go = GoChange::of(change, stored.files(&GO, &|path, _, _| lang_go::among_tests(path.as_bytes()))?, &stored);
-        Ok(Sources { change, python, rust, go, at_base: stored.at_base, gone: stored.gone })
+        let (at_base, gone) = (stored.at_base, stored.gone);
+        let mut sources = Sources { change, python, rust, go, at_base, gone, changed_by_hand: ChangedLines::new() };
+        let mut by_hand = change.changed.clone();
+        by_hand.retain(|path, _| !sources.generated(path, false));
+        sources.changed_by_hand = by_hand;
+        Ok(sources)
     }
 
     /// (path, bytes) of each of the tree's judged regular files (Change::judged) outside mutmut's state whose path
@@ -69,10 +77,46 @@ impl<'a> Sources<'a> {
         trees(self.change, &self.at_base, suffix)
     }
 
+    /// The bytes at the base of the change's file at `base_path`, its path there; None where the change has no file
+    /// there that was a regular file at the base.
+    pub(crate) fn at_base(&self, base_path: &OsStr) -> Option<&[u8]> {
+        self.at_base.get(base_path).map(|bytes| &bytes[..])
+    }
+
     /// Whether the working tree's file at `path`, from the tree's top, holds `language`'s source as the language
     /// changes tell it: by its name or first line, in one of the language's projects where it has them.
     pub(crate) fn holds_source(&self, path: &OsStr, language: &Language) -> bool {
         holds_source(self.change, &self.gone, path, language)
+    }
+
+    /// The bytes of the change's file at `base_path`, its path at the base, as the base holds it; None where it is no
+    /// regular file there, or no file of the change is.
+    pub(crate) fn bytes_at_base(&self, base_path: &OsStr) -> Option<&[u8]> {
+        self.at_base.get(base_path).map(|blob| &blob[..])
+    }
+
+    /// Whether the file at `path`, from the tree's top, holds Python, Rust or Go source that a tool generated
+    /// ([`Language::generated`]), as the gate otherwise reads the language's files ([`Sources::holds_source`]). At the
+    /// base when `at_base`, where only the change's files are known, by their base paths, and false for any other;
+    /// else in the working tree, false for a file that is not a regular one or cannot be read, which no check then
+    /// reads as generated.
+    pub(crate) fn generated(&self, path: &OsStr, at_base: bool) -> bool {
+        if at_base {
+            let Some(blob) = self.bytes_at_base(path) else { return false };
+            let head = || blob[..blob.len().min(FIRST_LINE_BYTES)].to_vec();
+            return LANGUAGES.iter().any(|language| {
+                (language.holds)(path.as_bytes(), &head)
+                    && in_its_project(self.change, &self.gone, path, language)
+                    && (language.generated)(blob)
+            });
+        }
+        let held: Vec<&Language> = LANGUAGES.into_iter().filter(|language| self.holds_source(path, language)).collect();
+        let full = self.change.root.join(path);
+        if held.is_empty() || !regular_file(&full) {
+            return false;
+        }
+        let Ok(source) = std::fs::read(&full) else { return false };
+        held.iter().any(|language| (language.generated)(&source))
     }
 
     /// (path, bytes) of each of the working tree's judged regular files (Change::judged) outside mutmut's state that
@@ -458,7 +502,7 @@ pub(crate) const PYTHON: Language = Language {
     holds: |path, head| lang_python::is_python(path, head),
     base_of_any_name: true,
     project: None,
-    generated: |_| false,
+    generated: marked_generated,
     read: |source, path, among_tests| lang_python::read(source, Path::new(path), among_tests),
 };
 
@@ -467,7 +511,7 @@ pub(crate) const RUST: Language = Language {
     base_of_any_name: false,
     // Rust outside a Cargo package is still read, though it is no code under test ([`RustChange::is_code`]).
     project: None,
-    generated: |_| false,
+    generated: marked_generated,
     read: |source, _, among_tests| lang_rust::read(source, among_tests),
 };
 
@@ -478,6 +522,30 @@ pub(crate) const GO: Language = Language {
     generated: lang_go::generated,
     read: |source, _, among_tests| lang_go::read(source, among_tests),
 };
+
+/// Every language the gate reads the source of.
+const LANGUAGES: [&Language; 3] = [&PYTHON, &RUST, &GO];
+
+/// The lines at the top of a Python or Rust file, counted from 1, among which [`marked_generated`] looks for
+/// [`marks_generated`].
+pub(crate) const MARKED_LINES: usize = 5;
+
+/// Whether `source`, a Python or Rust file's bytes, says a tool generated it: one of its first [`MARKED_LINES`] lines
+/// [`marks_generated`]. Go's marker is [`lang_go::generated`]'s.
+fn marked_generated(source: &[u8]) -> bool {
+    source.split(|&b| b == b'\n').take(MARKED_LINES).any(marks_generated)
+}
+
+/// Whether `line`, a line of a Python or Rust file, holds the generated-file marker: `@generated` as a word, neither
+/// letter, digit nor `_` on either side, so that `user@generated.dev` is none. It is the marker Meta's tools, Cargo
+/// and prost-build write, as `# @generated by x` or `// This file is @generated by prost-build.`
+pub(crate) fn marks_generated(line: &[u8]) -> bool {
+    const MARKER: &[u8] = b"@generated";
+    let word = |b: Option<&u8>| b.is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_');
+    (0..line.len()).filter(|&i| line[i..].starts_with(MARKER)).any(|i| {
+        !word(i.checked_sub(1).and_then(|k| line.get(k))) && !word(line.get(i + MARKER.len()))
+    })
+}
 
 /// The files whose directory, and those below it, are a Rust package and a Go module.
 const CARGO_MANIFEST: &str = "Cargo.toml";
@@ -684,6 +752,21 @@ pub(crate) fn project_dir<'p>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_marked_generated_by_the_word_at_generated_in_its_first_five_lines() {
+        for source in [
+            "# @generated by protoc\n",
+            "// This file is @generated by prost-build.\r\n",
+            "#!/usr/bin/env python3\n\n\n\n\"\"\"@generated\"\"\"\n",
+            "x@ @generated",
+        ] {
+            assert!(marked_generated(source.as_bytes()), "{source:?}");
+        }
+        for source in ["\n\n\n\n\n# @generated\n", "# @generated_by x\n", "# x@generated.dev\n", "# @Generated\n", ""] {
+            assert!(!marked_generated(source.as_bytes()), "{source:?}");
+        }
+    }
 
     #[test]
     fn a_go_mod_names_its_module_bare_or_quoted() {

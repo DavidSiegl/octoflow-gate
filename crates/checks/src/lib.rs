@@ -8,6 +8,8 @@
 //! - [`duplicates`]: blocks of code the change added that the tree already holds, over the tokens of the whole
 //!   working tree (model::CodeToken).
 //! - [`integrity`]: tests the change removed or weakened.
+//! - [`layers`]: imports between modules the change added that the project's rules forbid, over the graphs
+//!   [`cycles`] judges.
 //! - [`names`]: vague names the change bound.
 //! - [`sleeps`]: calls that wait a fixed time the change added to test code.
 
@@ -20,7 +22,9 @@ use model::{SourceFile, Unreadable};
 pub mod complexity;
 pub mod cycles;
 pub mod duplicates;
+mod imports;
 pub mod integrity;
+pub mod layers;
 pub mod names;
 pub mod sleeps;
 

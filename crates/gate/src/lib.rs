@@ -16,9 +16,11 @@ mod config_edits;
 mod copies;
 mod coverage;
 mod diff;
+mod doc_names;
 mod doc_references;
 mod flaky_tests;
 mod formatters;
+mod generated_edit;
 mod git;
 mod gitleaks;
 mod glob;
@@ -55,11 +57,12 @@ pub use change::Change;
 pub use config_edits::{tool_config, touched_paths, ToolConfig};
 pub use coverage::NewCoverage;
 pub use diff::{changed_lines, unquote};
+pub use generated_edit::generated_edits;
 pub use glob::Globs;
 pub use judge::{judge_change, Given};
 pub use lock_edits::{LockEdit, PackageEdit};
 pub use parser_checks::{
-    added_sleeps, dependency_cycles, duplicated_blocks, too_complex, vague_names, weakened_tests,
+    added_sleeps, dependency_cycles, duplicated_blocks, import_layers, too_complex, vague_names, weakened_tests,
 };
 pub use paths::real_path;
 pub use process::{catch_interrupt, exit_interrupted, interrupted};

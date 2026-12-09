@@ -7,7 +7,7 @@
 //! `cognitive_complexity` reads no macro. tree-sitter leaves them a token tree, so [`Walk::macro_args`] parses each
 //! argument again on its own.
 
-use model::{first_line, Assertion, Binding, Constant, Flow, Weakening, WeakeningKind};
+use model::{first_line, Assertion, Binding, Constant, Flow, Sleep, Weakening, WeakeningKind};
 use tree_sitter::{Node, Parser, Tree};
 
 pub use parse_tree::{children, named};
@@ -180,6 +180,10 @@ pub struct Items {
     /// macro is a call. Out of scope, as Python's: one computed by a call, whose value the file does not spell out,
     /// and an edit to another constant one is built from.
     pub constants: Vec<Constant>,
+    /// The calls that wait a fixed time, as [`model::SourceFile::sleeps`] has them: each call, in a macro's arguments
+    /// too, whose path ends in `sleep`, as `thread::sleep`, `tokio::time::sleep` or a `sleep` a `use` names, in the
+    /// order they start.
+    pub sleeps: Vec<Sleep>,
 }
 
 /// What `tree`, parsed from `text`, the whole file whose line numbers `lines` gives, holds; `parser` parses macro
@@ -274,7 +278,22 @@ impl Walk<'_> {
                 self.children(node, text);
             }
             "macro_invocation" => self.macro_call(node, text),
+            "call_expression" => {
+                self.sleep(node, text);
+                self.children(node, text);
+            }
             _ => self.children(node, text),
+        }
+    }
+
+    /// Records the call `node` in [`Items::sleeps`] when it calls a path that ends in `sleep`, not a method.
+    fn sleep(&mut self, node: Node, text: Text) {
+        let function = node.child_by_field_name("function").filter(|f| f.kind() != "field_expression");
+        let path = function.and_then(|f| call_path(f, text)).unwrap_or_default();
+        if path.last().is_some_and(|name| name == "sleep") {
+            let last = self.lines.line(text.end(node).saturating_sub(1));
+            let lines = model::Lines { first: self.line(text, node), last };
+            self.items.sleeps.push(Sleep { lines, call: text.of(node).into() });
         }
     }
 

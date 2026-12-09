@@ -9,9 +9,12 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use checks::complexity::{scores, too_complex, LIMIT};
+use checks::complexity::{scores, sums, too_complex, Sums, LIMIT};
 use checks::ChangedFile;
 use common::{added, among_tests, changed, deleted, edited, replaced};
+
+/// The rise gate.toml's `complexity.growth` weighs by default.
+const GROWTH: u32 = 8;
 
 /// Each function of `source`, Python, that the check judges as one, by its qualified name, with its score.
 fn scores_of(source: &str) -> BTreeMap<String, u32> {
@@ -585,11 +588,11 @@ fn the_seven_functions_sonarqube_flagged_score_over_the_limit() {
 /// A finding as these tests compare it: its path, line and rule.
 type Found = (String, Option<u32>, String);
 
-/// The findings of the check on `files`, by gate.toml's default `complexity.exempt`: the files under a `tests`
-/// directory.
+/// The findings of the check on `files`, by gate.toml's default `complexity.exempt`, the files under a `tests`
+/// directory, and its default `complexity.growth`.
 fn found(files: &[ChangedFile]) -> (Vec<Found>, Vec<String>) {
     let exempt = |path: &OsStr| path.to_str().is_some_and(|p| p.split('/').any(|part| part == "tests"));
-    let found = too_complex(files, &exempt);
+    let found = too_complex(files, &exempt, GROWTH);
     let place = |f: &checks::Finding| {
         (f.path.as_ref().unwrap().to_string_lossy().into_owned(), f.line, f.rule.clone())
     };
@@ -598,6 +601,10 @@ fn found(files: &[ChangedFile]) -> (Vec<Found>, Vec<String>) {
 
 fn over_limit(path: &str, line: u32) -> Found {
     (path.into(), Some(line), "cognitive-complexity over-limit".into())
+}
+
+fn grew(path: &str, line: u32) -> Found {
+    (path.into(), Some(line), "cognitive-complexity grew".into())
 }
 
 const CALC: &str = "calc.py";
@@ -641,6 +648,48 @@ fn found_beside_fresh(mut files: Vec<ChangedFile>) -> Vec<(String, String)> {
 /// What [`found_beside_fresh`] gives for the function `name` of the file at `path` that scores `score` with no base.
 fn new_function(path: &str, name: &str, score: u32) -> (String, String) {
     (path.into(), format!("`{name}`: cognitive complexity {score}, a new function; the limit is 15."))
+}
+
+#[test]
+fn an_edited_function_raised_by_the_growth_up_to_the_limit_is_weighed_and_one_raised_by_less_is_not() {
+    let base = format!("{}\n\n{}\n\n{}", flat("up", 3, ""), flat("to_limit", 7, ""), flat("bit", 3, ""));
+    let now = format!("{}\n\n{}\n\n{}", flat("up", 11, ""), flat("to_limit", 15, ""), flat("bit", 10, ""));
+    let files = [edited(CALC, &base, &now)];
+    let (place, messages) = found(&files);
+    assert_eq!(place, [grew(CALC, 1), grew(CALC, 27)]);
+    assert_eq!(
+        messages,
+        [
+            "`up`: cognitive complexity 11, 3 at the base, a rise of 8; the change may raise a function's by less \
+             than 8, and the limit is 15.",
+            "`to_limit`: cognitive complexity 15, 7 at the base, a rise of 8; the change may raise a function's by \
+             less than 8, and the limit is 15.",
+        ]
+    );
+    let all = |growth: u32| too_complex(&files, &|_: &OsStr| false, growth);
+    let severities: Vec<String> = all(GROWTH).into_iter().map(|f| f.severity).collect();
+    assert_eq!(severities, ["warning", "warning"]);
+    // A larger step weighs neither.
+    assert_eq!(all(GROWTH + 1), []);
+}
+
+#[test]
+fn a_rise_that_takes_a_function_over_the_limit_is_left_to_the_failing_finding() {
+    let (place, _) = found(&[edited(CALC, &flat("grow", 3, ""), &flat("grow", 22, ""))]);
+    assert_eq!(place, [over_limit(CALC, 1)]);
+}
+
+#[test]
+fn added_moved_and_exempt_functions_are_not_weighed_for_their_rise() {
+    let moved = flat("moved", 12, "");
+    let kept = flat("kept", 1, "");
+    let files = vec![
+        added("fresh_low.py", &flat("fresh_low", 12, "")),
+        edited(CALC, &format!("{kept}\n\n{moved}"), &kept),
+        added("other.py", &moved),
+        edited("tests/helpers.py", &flat("helper", 1, ""), &flat("helper", 12, "")),
+    ];
+    assert_eq!(found_beside_fresh(files), []);
 }
 
 #[test]
@@ -953,3 +1002,62 @@ fn a_file_renamed_and_edited_is_compared_with_its_base_under_its_old_name() {
     let renamed = changed(Some((CALC, &base())), Some(("lib.py", &big_edited())));
     assert_eq!(found_beside_fresh(vec![renamed]), []);
 }
+
+/// [`sums`] over `files`, gate.toml exempting `exempt.py`.
+fn sums_of(files: &[ChangedFile]) -> Sums {
+    sums(files, &|path: &OsStr| path == "exempt.py")
+}
+
+#[test]
+fn the_sums_hold_the_functions_the_change_raised_lowered_added_and_deleted() {
+    let base = [flat("f", 3, ""), flat("g", 6, ""), flat("h", 4, ""), flat("k", 2, "")].join("\n\n");
+    // f raised by lines added, g lowered by lines removed alone, h deleted, n added and k left as it was.
+    let now = [flat("f", 5, ""), flat("g", 2, ""), flat("k", 2, ""), flat("n", 1, "")].join("\n\n");
+    let files = [edited(CALC, &base, &now)];
+    assert_eq!(sums_of(&files), Sums { base: 3 + 6 + 4, now: 5 + 2 + 1, functions: 4 });
+}
+
+#[test]
+fn the_sums_leave_out_unchanged_moved_and_renamed_functions_and_exempt_files() {
+    let kept = flat("kept", 1, "");
+    let files = [
+        edited(CALC, &format!("{kept}\n\n{}", flat("moved", 7, "")), &kept),
+        added("other.py", &replaced(&flat("moved", 7, ""), "def moved(", "def renamed(")),
+        edited(CALC.replace("calc", "comments").as_str(), &flat("c", 2, ""), &format!("# a note\n{}", flat("c", 2, ""))),
+        edited("exempt.py", &format!("{}\n\n{}", flat("e", 1, ""), flat("gone", 5, "")), &flat("e", 9, "")),
+    ];
+    assert_eq!(sums_of(&files), Sums::default());
+}
+
+#[test]
+fn an_edited_function_counts_once_and_a_new_file_s_have_no_base() {
+    let files = [
+        edited(CALC, &flat("f", 2, ""), &flat("f", 4, "")),
+        added("fresh.py", &flat("fresh", 3, "")),
+        deleted("old.py", &flat("old", 6, "")),
+    ];
+    assert_eq!(sums_of(&files), Sums { base: 2 + 6, now: 4 + 3, functions: 3 });
+}
+
+#[test]
+fn a_file_one_side_of_which_cannot_be_read_counts_on_neither() {
+    let readable = format!("{}\n\n{}", flat("f", 10, ""), flat("g", 8, ""));
+    let broken = format!("{readable}\ndef (:\n");
+    let files = [edited(CALC, &readable, &broken), edited("other.py", &broken, &readable)];
+    assert!(files.iter().all(|f| [&f.before, &f.after].into_iter().flatten().any(|s| s.source.is_err())));
+    assert_eq!(sums_of(&files), Sums::default());
+}
+
+#[test]
+fn a_function_moved_unchanged_among_exempt_files_lends_its_base_to_no_copy() {
+    let helper = flat("helper", 4, "");
+    let kept = flat("kept", 1, "");
+    // b.py, before a.py among the files, adds a copy of helper, which a.py moves to exempt.py unchanged.
+    let files = [
+        added("b.py", &helper),
+        edited("a.py", &format!("{kept}\n\n{helper}"), &kept),
+        added("exempt.py", &helper),
+    ];
+    assert_eq!(sums_of(&files), Sums { base: 0, now: 4, functions: 1 });
+}
+

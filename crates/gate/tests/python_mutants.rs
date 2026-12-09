@@ -98,7 +98,10 @@ type Found = (Option<String>, Option<u32>, String, String);
 /// How the gate is run beside the defaults.
 #[derive(Default)]
 struct Gate {
-    /// The seconds mutmut may run; None for 60.
+    /// The seconds mutmut may run; None for 600. A test that is not about the budget must not meet it, and mutmut met
+    /// 60 seconds in three such tests of Jenkins' PR-167 build 2 (2026-12-07), on a host running the whole suite,
+    /// where each passes in under 10 alone. A run that finishes sooner ends sooner, so the bound costs nothing where
+    /// the host is idle.
     budget: Option<u64>,
     /// The project's Python; None for the workspace's.
     python: Option<PathBuf>,
@@ -120,11 +123,30 @@ impl Gate {
 /// The check's findings, each a warning, on the change from HEAD to the working tree of `repo`, every file in it
 /// tracked, with the gate run as `how` says.
 fn findings(repo: &Repo, how: Gate) -> Vec<Found> {
+    findings_in(&quality_json(repo, how))
+}
+
+/// The check's findings in `report`, a quality.json, each a warning.
+fn findings_in(report: &serde_json::Value) -> Vec<Found> {
+    let mut out = vec![];
+    for f in report["findings"].as_array().unwrap() {
+        let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("surviving-mutants ") else { continue };
+        assert_eq!(f["severity"], "warning", "{f}");
+        let path = f["path"].as_str().map(String::from);
+        let line = f["line"].as_u64().map(|n| u32::try_from(n).unwrap());
+        out.push((path, line, rule.to_string(), f["message"].as_str().unwrap().to_string()));
+    }
+    out
+}
+
+/// The quality.json of the gate on the change from HEAD to the working tree of `repo`, every file in it tracked, run
+/// as `how` says.
+fn quality_json(repo: &Repo, how: Gate) -> serde_json::Value {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
     command.arg("--python").arg(how.python.unwrap_or_else(common::python)).arg("--json").arg(&json);
-    command.args(["--base-run-budget", "1", "--mutation-budget", &how.budget.unwrap_or(60).to_string()]);
+    command.args(["--base-run-budget", "1", "--mutation-budget", &how.budget.unwrap_or(600).to_string()]);
     if let Some(rules) = how.rules {
         let settings = rules.with_file_name("gate.toml");
         std::fs::copy(repo.repo.join("gate.toml"), &settings).unwrap();
@@ -135,16 +157,7 @@ fn findings(repo: &Repo, how: Gate) -> Vec<Found> {
     }
     let done = command.envs(how.env).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
-    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
-    let mut out = vec![];
-    for f in report["findings"].as_array().unwrap() {
-        let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("surviving-mutants ") else { continue };
-        assert_eq!(f["severity"], "warning", "{f}");
-        let path = f["path"].as_str().map(String::from);
-        let line = f["line"].as_u64().map(|n| u32::try_from(n).unwrap());
-        out.push((path, line, rule.to_string(), f["message"].as_str().unwrap().to_string()));
-    }
-    out
+    serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap()
 }
 
 /// The path, line and rule of each of `found`.
@@ -249,6 +262,33 @@ fn a_mutant_the_tests_do_not_notice_is_reported_and_a_killed_one_is_not() {
     assert_eq!(repo.git(&["status", "--porcelain", "--ignored"]), "M  calc.py\n");
 }
 
+#[test]
+fn the_metrics_count_the_mutants_killed_surviving_and_untested_and_score_those_tried() {
+    let repo = calc();
+    change_the_functions(&repo, &[]);
+    let report = quality_json(&repo, Gate::default());
+    let python = &report["metrics"]["mutation"]["python"];
+    // checked's mutant is killed; unchecked's and Box.size's survive; no test calls orphan.
+    assert_eq!(
+        *python,
+        serde_json::json!({"killed": 1, "survived": 2, "untested": 1, "budget_reached": false, "untried": 0,
+                           "score": 1.0 / 3.0}),
+        "{python}"
+    );
+    assert_eq!(report["metrics"]["mutation"].as_object().unwrap().len(), 1, "{report}");
+}
+
+#[test]
+fn the_metrics_give_no_score_when_no_mutant_was_tried() {
+    let repo = calc();
+    change_the_functions(&repo, &["orphan"]);
+    let report = quality_json(&repo, Gate::default());
+    let python = &report["metrics"]["mutation"]["python"];
+    assert_eq!((&python["killed"], &python["survived"]), (&serde_json::json!(0), &serde_json::json!(0)), "{python}");
+    assert!(python["untested"].as_u64().unwrap() > 0, "{python}");
+    assert_eq!(python["score"], serde_json::Value::Null, "{python}");
+}
+
 /// What a survivor changes is read from the mutants mutmut wrote, not from `mutmut show`, whose Python starts too
 /// slowly on a loaded host for the listing's bound to cover one per example (PR-156's builds lost `Box.size`'s).
 #[test]
@@ -280,10 +320,8 @@ fn gremlins_finds_none_of_mutmut_s_state_in_the_copy() {
     let seen = repo.outside.join("seen");
     let bin = repo.stub("gremlins", &format!("ls -A > '{}'\nexit 1", seen.display()));
     let path: OsString = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()).into();
-    // mutmut and gremlins share the budget, and gremlins does not start once mutmut has left it too little: mutmut
-    // alone takes over the default 60 seconds on a loaded host. The stub ends gremlins at once, so the bound costs
-    // nothing where the host is idle.
-    let found = findings(&repo, Gate { budget: Some(600), env: vec![("PATH", path)], ..Gate::default() });
+    // mutmut and gremlins share the budget, and gremlins does not start once mutmut has left it too little.
+    let found = findings(&repo, Gate { env: vec![("PATH", path)], ..Gate::default() });
     let mutated = |(path, _, rule, _): &Found| path.as_deref() == Some("calc.py") && rule == "survived";
     assert!(found.iter().any(mutated), "{found:?}");
     let listed = std::fs::read_to_string(&seen).unwrap_or_else(|e| panic!("gremlins never ran ({e}): {found:?}"));
@@ -466,8 +504,15 @@ fn the_budget_counts_tried_mutants_as_each_function_does() {
     let results = "    calc.x_checked__mutmut_1: killed\n    calc.x_orphan__mutmut_1: no tests\n\
                    \x20   calc.x_unchecked__mutmut_1: not checked\n";
     let python = fake_mutmut(&repo, "exec sleep 30", Listing::Prints(results), "");
-    let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
+    let report = quality_json(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
+    let found = findings_in(&report);
     assert_eq!(places(&found), [whole("budget-reached"), (Some("calc.py"), Some(13), "untested")]);
+    // Every function's mutants listed, so how many the stop left untried is known.
+    assert_eq!(
+        report["metrics"]["mutation"]["python"],
+        serde_json::json!({"killed": 1, "survived": 0, "untested": 1, "budget_reached": true, "untried": 1,
+                           "score": 1.0})
+    );
     assert_eq!(
         found[0].3,
         "budget reached after 1 of 3 mutants: mutmut was stopped at 1 seconds (`--mutation-budget`), so the mutants \
@@ -486,8 +531,14 @@ fn a_share_that_readying_the_run_used_up_starts_no_mutmut() {
     let data_file = repo.outside.join("contexts");
     std::fs::write(&data_file, b"").unwrap();
     let how = Gate { budget: Some(1), test_contexts: Some(data_file), ..Gate::with_python(python) };
-    let found = findings(&repo, how);
+    let report = quality_json(&repo, how);
+    let found = findings_in(&report);
     assert_eq!(places(&found), [whole("not-narrowed"), whole("budget-reached")]);
+    assert_eq!(
+        report["metrics"]["mutation"]["python"],
+        serde_json::json!({"killed": 0, "survived": 0, "untested": 0, "budget_reached": true, "untried": null,
+                           "score": null})
+    );
     assert_eq!(
         found[1].3,
         "budget reached before mutmut started: readying its run took all 1 seconds of `--mutation-budget`, so its \
@@ -802,8 +853,12 @@ fn stopped_over_both(repo: &Repo, run: &str) -> Gate {
 fn a_function_whose_file_the_budget_kept_mutmut_from_is_part_of_the_budget() {
     // mutmut makes and saves mutants file by file, so a run stopped while making them lists only some files'.
     let repo = calc_and_more("");
-    let found = findings(&repo, stopped_over_both(&repo, "exec sleep 30"));
+    let report = quality_json(&repo, stopped_over_both(&repo, "exec sleep 30"));
+    let found = findings_in(&report);
     assert_eq!(places(&found), [whole("budget-reached")]);
+    // g's mutants were never made, so how many the stop left untried is not known.
+    let python = &report["metrics"]["mutation"]["python"];
+    assert_eq!((&python["budget_reached"], &python["untried"]), (&serde_json::json!(true), &serde_json::Value::Null));
     let unreached = "; mutmut made no mutant of `g` in more.py before the budget ran out.";
     assert!(found[0].3.ends_with(unreached), "{}", found[0].3);
 }

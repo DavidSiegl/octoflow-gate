@@ -16,38 +16,75 @@
 # octoflow-gate
 
 octoflow-gate is a quality gate for changes to Python, Rust and Go projects. `gate` judges what a git working tree
-changed since a commit and writes its report twice: as the quality file, Markdown whose first line is `GATE: OK` or
-`GATE: ERROR`, for the people and agents who answer it, and as `quality.json`, the same report as data for a program to
-read. It was written for [octoflow](https://github.com/DavidSiegl/octoflow-ai), whose agents answer the quality file in
-a loop, and runs in any project as one binary.
+changed since a base commit, then writes two reports. The quality file is Markdown for the person or agent who answers
+it, and its first line is `GATE: OK` or `GATE: ERROR`. `quality.json` holds the same report as data for programs.
+
+The gate was written for [octoflow](https://github.com/DavidSiegl/octoflow-ai), whose agents answer the quality file
+in a loop. It works in any project and ships as one binary.
 
 ## What it judges
 
-It judges the change rather than the codebase: findings on lines the change did not add are counted and never held
-against it, but for the doc references the change broke.
+The gate judges the change, not the codebase. A linter finding on a line the change did not add is counted but does
+not fail the gate. A check's finding either fails the gate (an `error`) or is listed for the author to answer and the
+reviewer to weigh (a `warning`).
 
-- **Linters** over the files git tracks or does not ignore: ruff and mypy for Python, pymarkdown for Markdown,
-  shellcheck for shell scripts, actionlint for GitHub workflows, clippy for each Cargo workspace, golangci-lint for
-  each Go module, gitleaks for secrets in every file, and the formatters rustfmt, ruff format and gofmt, each over its
-  language's files, whose findings are the lines they would rewrite. Their findings on added lines fail the gate, and
-  so does a linter that is missing or fails, or a Cargo workspace or Go module that does not compile.
-- **Lock files**: a `uv.lock`, `go.mod` or `go.sum` the change leaves out of step with what it locks fails the gate,
-  as `uv lock --check` and `go mod tidy -diff` say, and a stale `Cargo.lock` through clippy's `--locked`.
-- **Tests and coverage**, from JUnit reports and Cobertura, LCOV or Go coverage reports: a failing test fails the
-  gate, and so does coverage below 80% on 20 or more new lines to cover.
-- **Checks of what the change did**: tests it weakened (removed, skipped, fewer assertions, expected values changed
-  together with the code, assertions that cannot fail), functions whose cognitive complexity it took over 15, imports
-  it added that close a cycle between the project's Python or Rust modules, tests it adds or edits that no JUnit
-  report lists, references of the tree's Markdown files to files it renamed or deleted, and, as findings to weigh that
-  do not fail the gate, tests it added with no assertion, tests that ran skipped, tests that ran longer than 5 seconds,
-  tests that are flaky, tests that pass without the change, surviving mutants of the functions it edits, vague names it
-  binds, blocks of code it adds that the tree already holds, names and literals aside, and code it edits with no test
-  added or edited. Go gets all of these but the import cycles, which Go's compiler refuses itself; Rust gets all but the
-  reruns for flakiness.
-- **What to read**: the suppressions it added, the build configuration it edited, and the packages it adds, removes
-  or moves to another version in its lock files.
-- **Advisories**, when `gate.toml` turns them on: the known vulnerabilities, from OSV's database, that the change
-  brings in with the package versions of its `Cargo.lock`, `uv.lock` or `go.mod`, as findings to weigh.
+### Linters
+
+The gate runs these linters and formatters, each over the files git tracks or does not ignore:
+
+| Tool | Files |
+|---|---|
+| ruff, mypy, ruff format | Python |
+| clippy, rustfmt | Rust, in each Cargo workspace |
+| golangci-lint, gofmt | Go, in each Go module |
+| pymarkdown | Markdown |
+| shellcheck | shell scripts |
+| actionlint | GitHub workflows |
+| gitleaks | every file, for secrets |
+
+A finding on a line the change added fails the gate. For a formatter, a finding is a hunk it would rewrite. The gate
+also fails when a linter is missing or fails, or when a Cargo workspace or Go module does not compile.
+
+### Tests, coverage and lock files
+
+These fail the gate:
+
+- A failing test, from the JUnit reports of the project's tests.
+- Coverage below 80% of the new lines to cover, the added lines the coverage reports list, when there are 20 or more.
+  Branch outcomes count toward the percentage. The gate reads Cobertura, LCOV and Go coverage reports.
+- A lock file the change leaves out of step with what it locks: `uv.lock` (`uv lock --check`), `go.mod` and `go.sum`
+  (`go mod tidy -diff`), and `Cargo.lock` (clippy runs with `--locked`).
+
+### Checks of what the change did
+
+| Check | Finds | Fails the gate |
+|---|---|---|
+| `test-integrity` | tests the change weakened: skipped, an assertion that cannot fail, an error swallowed; also removed tests, fewer assertions, added tests with none, tests left out on other platforms, and expected values or golden files edited or deleted together with the code | yes, but those after "also" only to weigh |
+| `test-sleeps` | calls that wait a fixed time, such as `time.sleep(0.5)`, the change adds to tests or test support | no |
+| `cognitive-complexity` | functions the change takes over a cognitive complexity of 15; also functions it edits whose score it raises by 8 or more below that | yes, but those after "also" only to weigh |
+| `dependency-cycles` | imports the change adds that close a cycle between the project's Python or Rust modules | yes |
+| `import-layers` | imports the change adds between the project's Python or Rust modules that `gate.toml`'s `[layers]` rules forbid; off without rules | yes |
+| `doc-references` | links and backticked paths in the tree's Markdown that named a file the change renamed or deleted | yes |
+| `doc-names` | backticked names of functions, methods and types in doc comments, docstrings and Markdown that the change removed or renamed | no |
+| `never-ran` | tests the change adds or edits that no JUnit report lists; also ones that ran skipped, and projects whose tests the gate could not judge because it could not read their manifest | yes, but those after "also" only to weigh |
+| `duplicated-blocks` | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside | no |
+| `slow-tests` | tests the change adds or edits that ran longer than `gate.toml` allows, 5 seconds by default | no |
+| `flaky-tests` | tests the change adds or edits that pass in one order and fail in another | no |
+| `passes-at-base` | tests the change adds or edits that pass without the rest of the change | no |
+| `surviving-mutants` | mutants of the functions the change edits that no test kills | no |
+| `vague-names` | names the change binds that fit anything, such as `data` or `raw_info` | no |
+| `untested-edit` | code edits with no test added or edited | no |
+| `generated-edit` | hand edits to Python, Rust or Go files a tool generated, by `// Code generated ... DO NOT EDIT.` or `@generated`, unless the change also edits what `gate.toml`'s `[generated]` names as their source; the linters but gitleaks, the other checks and coverage leave such files out | no |
+| `declared-dependencies` | runtime dependencies the change adds to a `pyproject.toml` or a `Cargo.toml` that no code imports, and imports it adds to Python code of packages the project does not declare | no |
+| `advisories` | known vulnerabilities, from OSV's database, in the package versions the change's lock files bring in; off unless `gate.toml` turns it on | no |
+| `licenses` | package versions the change's lock files bring in under a license `gate.toml`'s allow list does not take, from deps.dev; off unless `gate.toml` turns it on | no |
+
+Go gets every check but `dependency-cycles`, since Go's compiler refuses import cycles itself, `import-layers`, which
+golangci-lint's `depguard` covers, and `declared-dependencies`, since `go mod tidy -diff` judges a module's
+requirements. Rust gets every check but `flaky-tests`. `slow-tests` and `never-ran` need JUnit reports.
+
+The quality file also lists, without judging them, the suppressions the change adds, the build configuration it edits,
+and the packages it adds, removes or moves to another version in its lock files.
 
 [docs/quality-gate.md](docs/quality-gate.md) says what each of these judges and why.
 
@@ -58,10 +95,11 @@ gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--o
      [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-contexts COVERAGE] [--python PATH]
 ```
 
-`--base` is the commit the change is measured from; the working tree of the git repository around the current
-directory is the change. The quality file goes to `--out`, else to standard output; `quality.json` to `--json`, else
-beside `--out`'s file, its `.md` made `.json` (`quality.md` gives `quality.json`) or `.json` added. Each file is
-written whole or not at all. `gate --help` describes each option; `gate --version` prints `gate <version>`.
+`--base` names the commit the change is measured from. The change is the working tree of the git repository around
+the current directory. The gate writes the quality file to `--out`, or to standard output without it. It writes
+`quality.json` to `--json`, or beside `--out`'s file, its `.md` replaced by `.json` or `.json` added (`quality.md` gives
+`quality.json`). It writes each file whole or not at all. `gate --help` describes each option, and `gate --version`
+prints `gate <version>`.
 
 | Exit status | Means |
 |---|---|
@@ -70,26 +108,36 @@ written whole or not at all. `gate --help` describes each option; `gate --versio
 | 2 | it could not judge the change, or its arguments were wrong; it wrote neither file |
 | 130 | Ctrl-C, SIGTERM or SIGHUP stopped it; it wrote neither file |
 
+The gate runs the project's tests itself, with the `[[test]]` commands of its `gate.toml` (below), and reads the
+JUnit and coverage reports they write. A CI that already ran the tests passes their reports with `--tests` and
+`--coverage` instead, and the gate runs no test command.
+
 ### Reading the report from a program
 
-`quality.json` is the gate's interface for a program that integrates it, described by the JSON Schema
-[schema/quality-v1.json](schema/quality-v1.json): the gate, its failed conditions, every finding with whether it fails
-the gate and a fingerprint that survives the finding moving, the failing tests, coverage of new code, the suppressions
-added, the build configuration edited, and how long each test command, linter and check took. Its `schema_version` is
-raised on any change a reader could notice; a new optional field does not raise it, nor does a change to the words of
-a finding's message or a failing test's detail.
-The quality file is prose, whose wording may change in any release: read the JSON, not the Markdown. [The report as a contract](docs/quality-gate.md#the-report-as-a-contract) says more.
+Read `quality.json`, not the quality file, whose wording may change in any release. The JSON Schema
+[schema/quality-v1.json](schema/quality-v1.json) describes it. It holds the verdict, the failed conditions, every
+finding with whether it fails the gate and a fingerprint that survives the finding moving, the failing tests, the
+coverage of new code, the suppressions added, the build configuration edited, how long each test command, linter
+and check took, and the change's metrics: its size, the cognitive complexity of the functions it changes before and
+after, what the mutation tools made of their mutants, and the lines it duplicates. The metrics judge nothing.
+
+A change a reader could notice raises `schema_version`. A new optional field does not, and neither does new wording in
+a finding's message or a failing test's detail. [The report as a
+contract](docs/quality-gate.md#the-report-as-a-contract) says more.
 
 ## Running the gate in a project
 
-A project runs a release, pinned by its version and its sha256. Each
-[release](https://github.com/DavidSiegl/octoflow-gate/releases) `v<version>` has two assets:
-`octoflow-gate-<version>.tar.gz`, which holds `gate`, built for Linux x86_64, the JSON Schema in `schema/`, golden
-quality files in both formats in `golden/`, and this README; and `octoflow-gate-<version>.tar.gz.sha256`, its sha256.
-`gate` is one binary, which runs in the project's working tree:
+Pin a [release](https://github.com/DavidSiegl/octoflow-gate/releases) by its version and sha256. Each release
+`v<version>` has two assets:
+
+- `octoflow-gate-<version>.tar.gz` holds `gate`, built for Linux x86_64, the JSON Schema in `schema/`, golden quality
+  files in both formats in `golden/`, and this README.
+- `octoflow-gate-<version>.tar.gz.sha256` holds its sha256.
+
+Unpack it outside the working tree, which is the change, and run `gate` in the project:
 
 ```bash
-v=<version> gate=$(mktemp -d)   # outside the working tree, which is the change
+v=<version> gate=$(mktemp -d)
 release=https://github.com/DavidSiegl/octoflow-gate/releases/download/v$v
 curl -fsSL -o "$gate/gate.tar.gz" "$release/octoflow-gate-$v.tar.gz"
 echo "<sha256>  $gate/gate.tar.gz" | sha256sum -c -
@@ -97,91 +145,109 @@ tar -xzf "$gate/gate.tar.gz" -C "$gate"
 "$gate/gate" --base main --out quality.md
 ```
 
-[ci/fetch-gate.sh](ci/fetch-gate.sh) does the first five lines from a pin file, as this repository's own builds do. A
-merge into this repository's `main` that raises its version publishes that version's release; every release stays
-published. Releases up to 0.6.0 are judged by `gate.py`, the gate's first form, in Python;
-[docs/port-differences.md](docs/port-differences.md) lists where `gate` judges differently, for a project that raises
-its pin from one of them.
+[ci/fetch-gate.sh](ci/fetch-gate.sh) does the first five lines from a pin file, as this repository's builds do. A
+merge into `main` that raises the version publishes that version's release, and every release stays published.
+Releases up to 0.6.0 ran `gate.py`, the gate's first form, in Python. For a project that raises its pin from one of
+them, [docs/port-differences.md](docs/port-differences.md) lists where `gate` judges differently.
 
-The release's `gate` is linked against the GNU C library of the Jenkins agent that built it, and does not start on a
-machine whose glibc is older; there, run [the release image](#the-release-image), or, on another platform, build it
-from this repository at the release's tag:
+The release's `gate` needs a glibc at least as new as the Jenkins agent's that built it. On an older machine, run
+[the release image](#the-release-image). On another platform, build it from this repository at the release's tag:
 
 ```bash
 cargo build --release --locked --manifest-path path/to/octoflow-gate/Cargo.toml --package gate
 ```
 
-It runs the project's tests itself, with the commands its `gate.toml` lists as `[[test]]` (below), and judges the
-JUnit and coverage reports they write. A CI that has already run the tests passes their reports instead, with
-`--tests` and `--coverage`, and then no command runs.
+### What it needs on the machine
 
-It takes what it runs from the machine and the project: git 2.34 or later and gitleaks, always; ruff, mypy and
-pymarkdown from `PATH`, which `uv run` points at a project's environment, and only for a project that tracks Python
-or Markdown files; shellcheck, actionlint, clippy and rustfmt likewise, for shell scripts, GitHub workflows and Rust
-files, and gofmt for Go files. The
-flaky-tests, passes-at-base and surviving-mutants checks of a change to Python run pytest, pytest-randomly and mutmut
-through the project's Python, which `gate.toml`'s `python` or `--python` names, `python3` without either; those of a
-change to Rust run cargo-nextest and cargo-mutants, and the flaky-tests, passes-at-base and surviving-mutants checks of
-a change to Go run go test and gremlins. golangci-lint, and the go tool it and gremlins run, come from `PATH` for a
-project that tracks Go files; a Go project runs its tests with gotestsum
-([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)). uv, and go 1.23 or later, come from `PATH` for a
-change that touches a uv project's `pyproject.toml` or `uv.lock`, or a Go module's code, `go.mod` or `go.sum`, which
-they check are in step ([the gate](docs/quality-gate.md#the-gate)). osv-scanner comes from `PATH` for a project whose
-`gate.toml` turns [advisories](docs/quality-gate.md#advisories) on.
+The gate finds each tool on `PATH`, but for those the table says come from the project's Python. `uv run` puts a uv
+project's environment first on `PATH`.
 
-A linter that is missing is a failed condition naming it, and for clippy that is a `cargo clippy --version` that
-fails, as it does where rustup's `clippy` component is not installed; a check that cannot run is one of its own
-findings. The rules of ruff, mypy, pymarkdown and mutmut come from the `pyproject.toml` beside the project's
-`gate.toml`, and are the tools' defaults where there is none, as [whose rules judge a
-change](docs/quality-gate.md#whose-rules-judge-a-change) says.
+| Tool | Needed for |
+|---|---|
+| git 2.34 or later, gitleaks | every project |
+| ruff, mypy | Python files |
+| pymarkdown | Markdown files |
+| shellcheck, actionlint | shell scripts, GitHub workflows |
+| cargo with clippy and rustfmt, cargo-nextest, cargo-mutants | Rust files |
+| go, gofmt, golangci-lint, gremlins | Go files; a Go project runs its tests with gotestsum ([Go tests and coverage](docs/quality-gate.md#go-tests-and-coverage)) |
+| go 1.23 or later | a change to a Go module's code, `go.mod` or `go.sum`, for `go mod tidy -diff` |
+| pytest, pytest-randomly, mutmut | a change to Python, in the project's Python: `gate.toml`'s `python`, `--python`, or `python3` |
+| deptry | a change that adds a dependency or a line of code to a Python project, in the project's Python |
+| cargo-machete | a change that adds a dependency to a crate's `Cargo.toml` |
+| uv | a change to a uv project's `pyproject.toml` or `uv.lock` |
+| osv-scanner | a project whose `gate.toml` turns [advisories](docs/quality-gate.md#advisories) or [licenses](docs/quality-gate.md#licenses) on |
+
+A missing linter is a failed condition naming it. For clippy, a failing `cargo clippy --version` counts as missing,
+as it does where rustup's `clippy` component is not installed. A check that cannot run says so in a finding of its
+own.
+
+The rules of ruff, mypy, pymarkdown and mutmut come from the `pyproject.toml` beside the project's `gate.toml`, or
+are the tools' defaults where there is none ([whose rules judge a
+change](docs/quality-gate.md#whose-rules-judge-a-change)).
 
 ### The release image
 
-Each release from 0.22.0 on also publishes `ghcr.io/davidsiegl/octoflow-gate:v<version>`, a Linux x86_64 image of
-Debian 13 that holds the release's `gate` and what it runs: git, gitleaks, ruff, pymarkdown, shellcheck, actionlint,
-golangci-lint, gotestsum, gremlins, cargo-nextest, cargo-llvm-cov, cargo-mutants and osv-scanner, a Rust through rustup
-with clippy, rustfmt and llvm-tools, a Go, and uv with a Python 3.14 as `python3`. Its labels `io.github.davidsiegl.octoflow-gate.rust` and
-`.go` name the Rust and Go versions; [ci/image/Containerfile](ci/image/Containerfile) pins the rest. The release notes
-name the image by digest: pin that, as a project pins the tarball by its sha256.
+From 0.22.0, each release also publishes `ghcr.io/davidsiegl/octoflow-gate:v<version>`, a Linux x86_64 image of
+Debian 13. It holds the release's `gate` and the tools it runs: git, gitleaks, ruff, pymarkdown, shellcheck,
+actionlint, golangci-lint, gotestsum, gremlins, cargo-nextest, cargo-llvm-cov, cargo-mutants, cargo-machete and
+osv-scanner; a Rust through rustup with clippy, rustfmt and llvm-tools; a Go; and uv with Python 3.14 as `python3`.
+The labels `io.github.davidsiegl.octoflow-gate.rust` and `.go` name the Rust and Go versions, and
+[ci/image/Containerfile](ci/image/Containerfile) pins the rest. The release notes name the image by digest. Pin that
+digest, as a project pins the tarball by its sha256.
 
-The image judges alike wherever it runs, but it is a base, not every project's toolchain. mypy, pytest, pytest-randomly
-and mutmut import the project's code, so they come from the project's own environment: run the gate under `uv run`,
-which puts that environment first on `PATH`. A project whose `rust-toolchain.toml` names another Rust gets it from
-rustup when it first runs as root, the container's user (rustup's home, `/usr/local/rustup`, is root's), and one whose
-`go.mod` asks for a newer Go downloads it when it first runs; whatever else its tests need is the project's to add.
-Either mount the project's checkout and take the toolchain the image has:
+The image does not hold every project's toolchain. mypy, pytest, pytest-randomly and mutmut import the project's code,
+and deptry reads what the project's Python has installed, so they must come from the project's own environment: run the
+gate under `uv run`. A project whose `rust-toolchain.toml` names another Rust gets it from rustup on its first run as
+root, and a `go.mod` that asks for a newer Go downloads it on the first run. Anything else the tests need, the project
+adds.
+
+Mount the project's checkout and use the image's toolchain:
 
 ```bash
 image=ghcr.io/davidsiegl/octoflow-gate:v<version>@sha256:<digest>
 docker run --rm -v "$PWD:/src" -e UV_PROJECT_ENVIRONMENT=/tmp/venv "$image" uv run gate --base origin/main --out quality.md
 ```
 
-or extend the image with what the project needs, and run that the same way:
+Or extend the image with what the project needs, and run that the same way:
 
 ```dockerfile
 FROM ghcr.io/davidsiegl/octoflow-gate:v<version>@sha256:<digest>
 RUN rustup toolchain install 1.92.0 --component clippy,rustfmt,llvm-tools
 ```
 
-The container's working directory is `/src`, so a checkout mounted there is the change. It must hold the `--base`
-commit: a shallow clone, as CI checks out by default, needs that commit fetched first. `--config`, `--out` and `--json`
-name paths inside the container, so keep them under `/src`; the files the gate writes there belong to the container's
-user, root unless `docker run --user` names another. That user needs a writable `HOME` and `CARGO_HOME`, and, for a
-project on a Python other than the image's 3.14, a writable `UV_PYTHON_INSTALL_DIR` for uv to download it into
-(`-e HOME=/tmp -e CARGO_HOME=/tmp/cargo -e UV_PYTHON_INSTALL_DIR=/tmp/uv-python`); it gets no Rust but the image's, so
-extend the image for another. `UV_PROJECT_ENVIRONMENT` keeps the container's Python environment out of the checkout,
-whose own `.venv` uv would otherwise replace with one for the container's Python.
+Running the image:
+
+- The working directory is `/src`, so a checkout mounted there is the change. It must hold the `--base` commit, so a
+  shallow clone needs that commit fetched first.
+- `--config`, `--out` and `--json` name paths inside the container, so keep them under `/src`.
+- The files the gate writes belong to the container's user: root, unless `docker run --user` names another.
+- Another user needs a writable `HOME` and `CARGO_HOME`, and, for a Python other than 3.14, a writable
+  `UV_PYTHON_INSTALL_DIR` (`-e HOME=/tmp -e CARGO_HOME=/tmp/cargo -e UV_PYTHON_INSTALL_DIR=/tmp/uv-python`). It
+  cannot install another Rust, since rustup's home, `/usr/local/rustup`, is root's: extend the image for one.
+- `UV_PROJECT_ENVIRONMENT` keeps the container's Python environment out of the checkout. Without it, uv replaces the
+  checkout's `.venv` with one for the container's Python.
 
 ## Settings: `gate.toml`
 
-Which files are tests, which go with them, which hold expected output, which the complexity check leaves alone, which
-take part in no dependency cycle, which duplicated-blocks leaves alone and the shortest block it reports, which further
-files are build configuration, which files each linter reads, the checks' time budgets, the commands that run the
-tests and where advisories come from, if at all: a `gate.toml` at the project's top level says each, or the file
-`--config` names. Every key has a default, so a project without one is judged as the gate always judged: expected
-output, for one, is a file under a `golden` directory inside `tests`, or a `.golden` file under `testdata`, as Go keeps
-it; [the gate's settings](docs/quality-gate.md#the-gates-settings) lists them. An unknown key or a value of the wrong
-kind exits 2.
+A `gate.toml` at the project's top level, or the file `--config` names, sets:
+
+- which files are tests, test support and golden files (expected output);
+- which files the complexity, dependency-cycles, duplicated-blocks, doc-references and doc-names checks leave alone,
+  the rise in complexity the complexity check weighs, and the shortest block duplicated-blocks reports;
+- which of the project's modules may not import which (`[layers]`);
+- which files a tool generates, and from which, so that an edit of both is a regeneration (`[generated]`);
+- further files to note as build configuration;
+- the files each linter reads;
+- the time budgets of the mutation and base-run checks, and how long a test may run before slow-tests reports it;
+- the project's Python;
+- the commands that run the tests;
+- whether advisories are checked, and where their database comes from;
+- which licenses the packages a change brings in may have.
+
+Every key has a default, so a project without a `gate.toml` is judged as the gate always judged. For example, golden
+files default to those under a `golden` directory inside `tests`, and Go's `.golden` files under `testdata`. [The
+gate's settings](docs/quality-gate.md#the-gates-settings) lists every key. An unknown key or a value of the wrong type
+exits 2.
 
 octoflow's, for example:
 
@@ -206,9 +272,9 @@ mutation = 600
 base-run = 120
 ```
 
-A CI that passes `main`'s `gate.toml` with `--config` judges by it and by the rules of the `pyproject.toml` beside it,
-or by the tools' defaults where there is none, never by the change's own, so a change cannot loosen how it is judged:
-put `main`'s `pyproject.toml`, if it has one, beside `main`'s `gate.toml`.
+A change cannot loosen how it is judged when CI passes `main`'s `gate.toml` with `--config`. The gate then takes its
+rules from the `pyproject.toml` beside that file, or the tools' defaults, and never from the change's own. So put
+`main`'s `pyproject.toml`, if it has one, beside `main`'s `gate.toml`.
 
 ## License
 

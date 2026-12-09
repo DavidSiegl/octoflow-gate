@@ -6,12 +6,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use model::{Binding, Function, Lines, SourceFile, Unreadable};
+use model::{zero, Binding, Function, Lines, SourceFile, Sleep, Unreadable};
 use tree_sitter::{Node, Parser, Tree};
 
 mod code_tokens;
 mod binds;
 mod decode;
+mod docs;
 mod flow;
 mod imports;
 mod syntax;
@@ -20,6 +21,7 @@ mod units;
 
 use binds::{binds, type_parameters, How};
 pub use code_tokens::code_tokens;
+pub use docs::{definitions, doc_comments};
 pub use imports::imports;
 pub use units::{header_ends_outside, units, Statement, Unit};
 
@@ -43,7 +45,10 @@ use syntax::{children, declaration_digest, decorated, digest, end_line, fields, 
 /// - a binding is a name bound by an assignment (to a name or to an attribute of `self` or `cls`), as a parameter, by
 ///   a def or class, a loop, a with's or an except's `as`, an import, a match capture or a type parameter, the name
 ///   and parameters of a def marked `@override` fixed by its base class;
-/// - a constant is a name one module-level assignment binds to an expression that calls nothing.
+/// - a constant is a name one module-level assignment binds to an expression that calls nothing;
+/// - a sleep is a call of `sleep` by that name alone, as `from time import sleep` binds it, or as an attribute of
+///   `time`, `asyncio`, `trio`, `anyio` or `gevent` by those names, but for one whose first argument, by position or
+///   by keyword, is a number literal that is zero, as `asyncio.sleep(0)`, which yields to other tasks without waiting.
 ///
 /// Errs when `source` cannot be decoded as its byte order mark, its coding cookie or UTF-8 says, about the whole
 /// file; or when it does not parse as Python, at the line of the first token tree-sitter could not place.
@@ -54,6 +59,7 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
     let mut file = SourceFile {
         functions: functions(root, text),
         bindings: bindings(root, text),
+        sleeps: sleeps(root, text),
         // tree-sitter-python keeps the text between a string's escapes in no node, so a string is one token.
         code_lines: parse_tree::code_lines(root, |n| n.kind() == "comment" || docstring(n, text), |n| {
             n.kind() == "string"
@@ -69,6 +75,36 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
         file.constants = testing::constants(root, text);
     }
     Ok(file)
+}
+
+/// The calls of the module `root` that wait a fixed time, as [`read`] says, in the order they start.
+fn sleeps(root: Node, text: Text) -> Vec<Sleep> {
+    const MODULES: [&str; 5] = ["time", "asyncio", "trio", "anyio", "gevent"];
+    let mut out = vec![];
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        todo.extend(named(node).into_iter().rev());
+        let Some(callee) = node.child_by_field_name("function").filter(|_| node.kind() == "call") else { continue };
+        let waits = match callee.kind() {
+            "identifier" => text.of(callee) == "sleep",
+            "attribute" => {
+                let object = callee.child_by_field_name("object").filter(|o| o.kind() == "identifier");
+                let attribute = callee.child_by_field_name("attribute").map(|a| text.of(a));
+                attribute == Some("sleep") && object.is_some_and(|o| MODULES.contains(&text.of(o)))
+            }
+            _ => false,
+        };
+        // The wait is the first argument, by position or by keyword: `delay`, `seconds` or `secs` by the module.
+        let args = node.child_by_field_name("arguments").map(named).unwrap_or_default();
+        let first = args.into_iter().find(|a| a.kind() != "comment");
+        let wait =
+            first.and_then(|a| if a.kind() == "keyword_argument" { a.child_by_field_name("value") } else { Some(a) });
+        let no_wait = wait.is_some_and(|w| matches!(w.kind(), "integer" | "float") && zero(text.of(w)));
+        if waits && !no_wait {
+            out.push(Sleep { lines: Lines { first: line(node), last: end_line(node) }, call: text.of(node).into() });
+        }
+    }
+    out
 }
 
 /// Whether `node` is a docstring: an expression statement of a string alone that opens a module's, a class's or a

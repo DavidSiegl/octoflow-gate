@@ -342,6 +342,7 @@ pub fn interrupted() -> bool {
 pub fn exit_interrupted() -> ! {
     crate::scratch_directory::remove_scratch_directories();
     // Not eprintln!, which panics, and so exits 101, when standard error is a terminal SIGHUP hung up.
+    #[expect(clippy::let_underscore_must_use, reason = "the gate is exiting, with no one left to tell")]
     let _ = writeln!(std::io::stderr(), "interrupted; the report was not written whole");
     std::process::exit(EXIT_INTERRUPTED)
 }
@@ -402,8 +403,10 @@ mod tests {
 
     #[test]
     fn a_soft_stop_interrupts_first_and_kills_after_the_grace() {
+        // `wait` returns to run the trap at once, where a foreground sleep would hold it; the sleep is bounded, as
+        // in the other fixtures, because a child of a killed test binary is left running in its own session.
         let argv: Vec<&OsStr> = ["sh", "-c", "trap 'echo interrupted; exit 7' INT; echo $GATE_TEST_EXTRA; \
-                                  while :; do sleep 0.05; done"]
+                                  sleep 30 & wait"]
             .into_iter()
             .map(OsStr::new)
             .collect();

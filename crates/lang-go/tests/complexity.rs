@@ -211,9 +211,9 @@ fn base() -> String {
 const CALC: &str = "calc/calc.go";
 
 /// (path, line, message) of each of the check's findings on `files`, nothing exempt by path: Go's tests are exempt by
-/// their functions.
+/// their functions; gate.toml's default `complexity.growth`.
 fn found(files: &[ChangedFile]) -> Vec<(String, Option<u32>, String)> {
-    let findings = too_complex(files, &|_: &OsStr| false);
+    let findings = too_complex(files, &|_: &OsStr| false, 8);
     findings.into_iter().map(|f| (f.path.unwrap_or_default().to_string_lossy().into(), f.line, f.message)).collect()
 }
 

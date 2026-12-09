@@ -3,18 +3,20 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use model::{first_line, Function, Lines, SourceFile, Unreadable};
+use model::{first_line, zero, Function, Lines, SourceFile, Sleep, Unreadable};
 use tree_sitter::{Node, Parser};
 
 mod code_tokens;
 mod binds;
 mod constraint;
+mod docs;
 mod flow;
 mod syntax;
 mod testing;
 
 pub use code_tokens::code_tokens;
 pub use constraint::narrowing_platform_suffix;
+pub use docs::{definitions, doc_comments};
 use flow::Call;
 use syntax::{doc_line, end_line, function_name, line, named, receiver_name, receiver_type, Text};
 
@@ -60,7 +62,8 @@ pub fn among_tests(path: &[u8]) -> bool {
 /// - the tests, their assertions and the weakenings are those testing.rs's `read` finds, in a `_test.go` file only;
 /// - a binding is one of those binds.rs's `bindings` lists;
 /// - there are no test groups, as Go has no item that holds tests;
-/// - the constants are those testing.rs's `constants` gives.
+/// - the constants are those testing.rs's `constants` gives;
+/// - a sleep is a call of `time.Sleep` by that name, but for one whose argument is a number literal that is zero.
 ///
 /// Errs when `source` is not UTF-8, or does not parse as Go, at the line of the first token tree-sitter could not
 /// place.
@@ -76,9 +79,34 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
         test_lines: if among_tests { vec![Lines { first: 1, last: n }] } else { vec![] },
         code_lines: parse_tree::code_lines(root, |n| n.kind() == "comment", |_| false),
         weakenings,
+        sleeps: sleeps(root, text),
         bindings: binds::bindings(root, text),
         constants: testing::constants(root, text),
     })
+}
+
+/// The calls of `time.Sleep` under `root` that wait, as [`read`] says, in the order they start.
+fn sleeps(root: Node, text: Text) -> Vec<Sleep> {
+    let mut out = vec![];
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        todo.extend(named(node).into_iter().rev());
+        let Some(callee) = node.child_by_field_name("function").filter(|_| node.kind() == "call_expression") else {
+            continue;
+        };
+        let part = |field: &str| callee.child_by_field_name(field).map(|n| text.of(n));
+        let waits =
+            callee.kind() == "selector_expression" && part("operand") == Some("time") && part("field") == Some("Sleep");
+        let args = node.child_by_field_name("arguments").map(named).unwrap_or_default();
+        let mut args = args.into_iter().filter(|a| a.kind() != "comment");
+        let no_wait = args
+            .next()
+            .is_some_and(|a| matches!(a.kind(), "int_literal" | "float_literal") && zero(text.of(a)));
+        if waits && !no_wait {
+            out.push(Sleep { lines: Lines { first: line(node), last: end_line(node) }, call: text.of(node).into() });
+        }
+    }
+    out
 }
 
 /// Each function and method with a body that the Go source `source` declares, in the order they start, by its name as

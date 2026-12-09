@@ -2,22 +2,19 @@
 //! with the packages its lock files lock (docs/quality-gate.md, "Advisories").
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::change::Change;
 use crate::copies::{copy_working_tree, failed};
-use crate::tool::tool_process;
 use crate::lock_edits::{own_packages, LockFile};
+use crate::osv_scanner::{not_run, osv_scanner_argv, osv_scanner_report, OSV_SCANNER};
 use crate::report::Finding;
 use crate::scratch_directory::in_scratch_directory;
 use crate::settings::AdvisoryDatabase;
 use crate::text::{self, series};
-
-/// The program the check runs, which it finds on PATH.
-const OSV_SCANNER: &str = "osv-scanner";
 
 /// The advisories the working-tree sides of `locks`, the lock files of `change` as they were read, bring in, as
 /// findings to weigh, and the failed conditions, each a sentence, when osv-scanner could not say; none of either when
@@ -73,11 +70,6 @@ pub fn advisories(
     })
 }
 
-/// The failed condition that osv-scanner did not run, `why` saying what stopped it.
-fn not_run(why: &str) -> String {
-    format!("`{OSV_SCANNER}` did not run: {why}.")
-}
-
 /// What osv-scanner, run against `database`, reports on the base's side of each of `locks`, when `at_base`, or on the
 /// working tree's, in their order: each package it found advisories for, with them, and none for a side that holds no
 /// bytes. It reads the working tree's sides in a copy of `change`'s working tree made in `dir`, with its Go call
@@ -97,23 +89,10 @@ fn scan(
         return Ok(out);
     }
     let tree = scanned_tree(dir, change, &sides, at_base)?;
-    let argv = osv_scanner_argv(&sides, database, at_base);
-    let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
-    let done = tool_process(OSV_SCANNER, &argv, &tree)?;
-    // 1 means it found advisories, 0 none, and 128 that the files lock no package between them
-    // (<https://google.github.io/osv-scanner/output/#return-codes>).
-    if done.status == 128 {
+    let argv = osv_scanner_argv(&options(database, at_base), sides.iter().map(|side| side.path.as_path()));
+    let Some(report) = osv_scanner_report::<Report>(&argv, &tree)? else {
         return Ok(out);
-    }
-    if !matches!(done.status, 0 | 1) {
-        return Err(format!(
-            "`{OSV_SCANNER}` failed with exit status {}: {}",
-            done.status,
-            done.said()
-        ));
-    }
-    let report: Report = serde_json::from_slice(&done.stdout)
-        .map_err(|e| format!("`{OSV_SCANNER}` printed no report the gate could read: {e}."))?;
+    };
     for scanned in report.results {
         let side = sides
             .iter()
@@ -193,39 +172,17 @@ fn write_copy(copy: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(copy, bytes).map_err(|e| failed("write", copy, &e))
 }
 
-/// osv-scanner's argv to scan `sides` against `database`, by their paths below the directory it runs in, with its Go
-/// call analysis on for the working tree's sides and off for the base's (`at_base`), which [`brought_in`] does not
-/// weigh.
-fn osv_scanner_argv(sides: &[Side], database: AdvisoryDatabase, at_base: bool) -> Vec<OsString> {
+/// osv-scanner's options to match against `database`, with its Go call analysis on for the working tree's sides and
+/// off for the base's (`at_base`), which [`brought_in`] does not weigh.
+fn options(database: AdvisoryDatabase, at_base: bool) -> Vec<&'static str> {
     let analysis = if at_base { "--no-call-analysis=all" } else { "--call-analysis=go" };
-    let mut argv: Vec<OsString> = [
-        OSV_SCANNER,
-        "scan",
-        "source",
-        "--format",
-        "json",
-        analysis,
-        // In place of the `osv-scanner.toml` beside a lock file, which would ignore the advisories it names.
-        "--config",
-        "/dev/null",
-    ]
-    .map(OsString::from)
-    .into();
-    let offline: &[&str] = match database {
-        AdvisoryDatabase::Download => {
-            &["--offline-vulnerabilities", "--download-offline-databases"]
-        }
-        AdvisoryDatabase::Local => &["--offline"],
-    };
-    argv.extend(offline.iter().map(OsString::from));
-    for side in sides {
-        // `<parser>:<path>`, the parser named as the file is, so that a colon in the path is not read as one's end.
-        let mut lockfile = side.path.file_name().unwrap_or_default().to_os_string();
-        lockfile.push(":");
-        lockfile.push(side.path.as_os_str());
-        argv.extend([OsString::from("--lockfile"), lockfile]);
-    }
-    argv
+    // `--config` in place of the `osv-scanner.toml` beside a lock file, which would ignore the advisories it names.
+    let mut options = vec![analysis, "--config", "/dev/null"];
+    options.extend(match database {
+        AdvisoryDatabase::Download => ["--offline-vulnerabilities", "--download-offline-databases"].as_slice(),
+        AdvisoryDatabase::Local => ["--offline"].as_slice(),
+    });
+    options
 }
 
 /// The findings, on the lock file at `path`, of the advisories osv-scanner finds for its packages at `head`, and does

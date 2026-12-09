@@ -25,9 +25,11 @@ pub const MIN_NEW_LINES: usize = 20;
 pub struct NewCoverage {
     /// Added lines any of the reports can cover.
     pub lines: usize,
+    /// Of [`NewCoverage::lines`], those some report records as run.
     pub covered_lines: usize,
-    /// Branch outcomes on those lines, and how many of them were taken.
+    /// Branch outcomes on those lines.
     pub conditions: usize,
+    /// Of [`NewCoverage::conditions`], those some report records as taken.
     pub covered_conditions: usize,
     /// The changed Python files coverage.py cannot record, whose lines both counts leave out (unmeasured_files).
     pub unmeasured: Vec<OsString>,

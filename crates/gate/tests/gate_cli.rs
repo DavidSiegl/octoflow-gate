@@ -158,10 +158,12 @@ fn quality_json_times_each_step_the_gate_ran() {
     let ran: Vec<String> = steps.iter().map(|s| format!("{} {}", s["kind"], s["name"]).replace('"', "")).collect();
     let checks = [
         "test-integrity",
+        "test-sleeps",
         "cognitive-complexity",
         "dependency-cycles",
         "duplicated-blocks",
         "doc-references",
+        "doc-names",
         "never-ran",
         "slow-tests",
         "flaky-tests",
@@ -169,6 +171,8 @@ fn quality_json_times_each_step_the_gate_ran() {
         "passes-at-base",
         "vague-names",
         "untested-edit",
+        "generated-edit",
+        "declared-dependencies",
     ];
     let tools = ["test unit", "linter ruff", "linter mypy", "linter gitleaks", "linter ruff-format"].map(String::from);
     let expected: Vec<String> = tools.into_iter().chain(checks.map(|c| format!("check {c}"))).collect();

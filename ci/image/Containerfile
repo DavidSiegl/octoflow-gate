@@ -71,7 +71,8 @@ RUN curl -fsSL -o /tmp/golangci-lint.tar.gz \
         golangci-lint-2.15.0-linux-amd64/golangci-lint \
     && rm /tmp/golangci-lint.tar.gz
 
-# cargo-llvm-cov, cargo-nextest, cargo-mutants, osv-scanner and gitleaks, as this repository's builds install them.
+# cargo-llvm-cov, cargo-nextest, cargo-mutants, cargo-machete, osv-scanner and gitleaks, as this repository's builds
+# install them.
 COPY install-tools.sh /tmp/install-tools.sh
 RUN sh /tmp/install-tools.sh /usr/local/lib/gate-tools && rm /tmp/install-tools.sh
 ENV PATH=/usr/local/lib/gate-tools:$PATH

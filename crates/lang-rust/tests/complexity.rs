@@ -425,10 +425,10 @@ fn base() -> String {
 const CALC: &str = "engine/src/calc.rs";
 
 /// (path, line, message) of each of the check's findings on `files`, with the gate's default exemptions: the files
-/// gate.toml's default `test-files.rust` places among the tests.
+/// gate.toml's default `test-files.rust` places among the tests, and its default `complexity.growth`.
 fn found(files: &[ChangedFile]) -> Vec<(String, Option<u32>, String)> {
     let exempt = |path: &OsStr| common::among_tests(&path.to_string_lossy());
-    let findings = too_complex(files, &exempt);
+    let findings = too_complex(files, &exempt, 8);
     findings.into_iter().map(|f| (f.path.unwrap_or_default().to_string_lossy().into(), f.line, f.message)).collect()
 }
 
@@ -574,7 +574,7 @@ fn the_impls_of_two_traits_for_one_type_name_their_fns_apart() {
 fn a_rust_file_that_does_not_parse_is_not_scored_at_the_line_the_front_end_names() {
     let now = base() + "fn broken( {\n";
     let exempt = |_: &OsStr| false;
-    let findings = too_complex(&[edited(CALC, &base(), &now)], &exempt);
+    let findings = too_complex(&[edited(CALC, &base(), &now)], &exempt, 8);
     let [finding] = findings.as_slice() else { panic!("one finding, not {findings:?}") };
     // The brace left open is at the line the fn starts on.
     let line = u32::try_from(base().lines().count() + 1).ok();

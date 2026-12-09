@@ -45,6 +45,10 @@ cargo-nextest](#rust-tests-and-coverage).
 It runs eleven linters over the working tree's files outside `mutants/` (below), each over the files it reads, and keeps
 only the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are
 counted, never listed and never held against the change, so the gate judges the change rather than the codebase.
+Every linter but gitleaks also drops its findings on a Python, Rust or Go file a tool generated, as
+[reading the source](#reading-the-source) tells one, as golangci-lint does: such a file is fixed in what the tool
+generates it from, and a hand edit to it is [generated edit](#generated-edit)'s to weigh. gitleaks keeps them, since a
+secret is one wherever it is pasted.
 The files in the table are each linter's default, which a project's [settings](#the-gates-settings) can replace.
 
 | Linter | Files | Rules |
@@ -158,6 +162,23 @@ for, so the print lints suit a library, with the files that print by design left
 `#[allow(clippy::print_stdout, reason = "...")]` on a module). This repository takes `dbg_macro`, `todo` and `unimplemented`, and `T10`, `T20` and `FIX`,
 with `T201` left out for the gate's own Python, scripts that answer it on stdout.
 
+Nor has the gate a check of its own for a function's size, unsafe code, an error thrown away or a public item without
+docs: these too are lints, which a project switches on where it does the leftovers' lints, with rustc's own, as
+`missing_docs`, in `[workspace.lints.rust]` rather than `[workspace.lints.clippy]`:
+
+| Measure | clippy | ruff | golangci-lint |
+|---|---|---|---|
+| A function's size | `too_many_lines` (over 100), `too_many_arguments` (over 7, on by default) | `PLR0915` (over 50 statements), `PLR0913` (over 5 arguments) | `funlen`, `revive`'s `argument-limit` |
+| Unsafe code | rustc's `unsafe_code`, `undocumented_unsafe_blocks` for one without a `// SAFETY:` comment | `S`, as for `eval`, `pickle` and a shell | `gosec` |
+| An error thrown away | `let_underscore_must_use` for `let _ =` | `S110` for an `except` that does nothing, `BLE001` for a blind `except Exception` | `errcheck` |
+| A public item without docs | rustc's `missing_docs`, on what a crate exports | `D100`-`D107` | `revive`'s `exported` |
+
+This repository takes `too_many_lines`, `too_many_arguments`, `let_underscore_must_use`, `unsafe_code` and
+`missing_docs`, and ruff's `PLR0915`, `PLR0913`, `S`, `BLE001` and `D100`-`D104` and `D106`, without `D105` and `D107`
+as said above, each at its default limit. A must-use value it throws away on purpose says why, as
+`#[expect(clippy::let_underscore_must_use, reason = "...")]`, and an `unsafe` block as
+`#[allow(unsafe_code, reason = "...")]`. It has no Go, so no golangci-lint configuration.
+
 The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
 `dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there, ruff's formatter with ruff;
 shellcheck, actionlint, cargo, clippy and rustfmt come from the machine, in Jenkins the agent image, and so do go, gofmt
@@ -182,10 +203,13 @@ committed by accident. Deleting such files is no fault.
 | Check | Fails? | Finds |
 |---|---|---|
 | `test-integrity` | yes, but for removed tests, fewer assertions, tests with no assertion, changed expected values and Rust and Go tests left out on other platforms | tests the change weakened, in test files (by default `tests/**`, `test_*.py`, `*_test.py`; Rust's below) |
-| `cognitive-complexity` | yes | functions the change edits or adds that it takes over a cognitive complexity of 15 |
+| `test-sleeps` | no | calls that wait a fixed time the change adds to test code or to files that go with the tests |
+| `cognitive-complexity` | yes, but for a rise below the limit | functions the change edits or adds that it takes over a cognitive complexity of 15, and functions it edits whose score it raises by `complexity.growth`, 8 by default, without taking them over |
 | `dependency-cycles` | yes | imports the change adds that close a cycle of imports between the project's Python or Rust modules |
+| `import-layers` | yes, and off unless the settings hold `[layers]` rules | imports the change adds between the project's Python or Rust modules that a rule of the settings forbids ([import layers](#import-layers)) |
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
 | `doc-references` | yes | links and backticked paths in the tree's Markdown files that named a file of the tree at the base and lead nowhere now |
+| `doc-names` | no | backticked names of functions, methods and types in doc comments, docstrings and Markdown that the change removed or renamed |
 | `never-ran` | yes, but for skipped tests and unreadable manifests | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
 | `slow-tests` | no | tests the change adds or edits that the JUnit reports show running longer than gate.toml allows, 5 seconds by default |
 | `flaky-tests` | no | tests the change adds or edits that pass in one order and fail in another |
@@ -193,7 +217,10 @@ committed by accident. Deleting such files is no fault.
 | `passes-at-base` | no | tests the change adds or edits that pass without the rest of the change |
 | `vague-names` | no | names the change binds that fit anything, such as `data` or `raw_info` |
 | `untested-edit` | no | a change that edits code and adds or edits no test |
+| `generated-edit` | no | files a tool generated that the change edits by hand ([generated edit](#generated-edit)) |
+| `declared-dependencies` | no | runtime dependencies the change adds that no code imports, and imports it adds of Python packages the project does not declare ([declared dependencies](#declared-dependencies)) |
 | `advisories` | no, and off unless the settings turn it on | known vulnerabilities the change brings in with the packages of its lock files ([advisories](#advisories)) |
+| `licenses` | no, and off unless the settings turn it on | packages the change adds to its lock files, or moves to another version, under a license the settings do not allow ([licenses](#licenses)) |
 
 **Test integrity** compares each test file the change touches, outside `mutants/` as above, with its base, so a
 change cannot weaken its tests unseen. Each of these is a finding:
@@ -410,6 +437,21 @@ lints Go as the table above says, and the surviving-mutants check mutation-tests
 gremlins (**Go's mutants**, below). The flaky-tests check reruns the Go tests a change adds or edits, and passes-at-base
 runs them at the base (**Flaky tests** and **Passes at base**, below).
 
+**Test sleeps** finds the calls that wait a fixed time a change adds to test code, which slow every run and, on a loaded
+host, wait too little, so that a test fails by luck; waiting for the condition itself, with a deadline, does neither.
+Each is a finding to weigh, `test-sleeps`, on the call's first line the change added, naming the call. A call is one of
+`sleep` by that name alone or as an attribute of `time`, `asyncio`, `trio`, `anyio` or `gevent` in Python; one of a path
+that ends in `sleep` in Rust, as `thread::sleep` or `tokio::time::sleep`, in a macro's arguments too, but not a method;
+and `time.Sleep` in Go. A module imported under another name, as `import time as t`, is not followed. A Python call
+whose first argument, by position or by keyword, or a Go call whose argument, is a number literal that is zero, as
+`asyncio.sleep(0)`, yields rather than waits, and is none. Test code is what test integrity reads as such: a test file,
+by gate.toml's test files or Go's `_test.go`, and a Rust `#[cfg(test)]` item; and the whole of a file
+`test-files.support` names, as a conftest.py. A polling loop's sleep is found too: the reviewer weighs it. A sleep that
+moves with its function is not found: where the change removes a line of sleeps from the test code of a language, as
+many of the same call, whitespace aside, in a function of the same name, the last part of its qualified one, go
+unreported, the first in the order of the change's files; so a test moved to another file, or into a class, keeps its
+sleep unreported, and one renamed does not.
+
 **Cognitive complexity** scores the functions the change edits, so that a change cannot pile branches into the function
 it is editing rather than split it. A function counts when the change adds a line to it, decorators included, in a
 Python file, a `.py` file or a script whose `#!` line names python (a first line `#![`, whitespace allowed before the
@@ -474,6 +516,13 @@ is which. Each of these is a finding:
   passes, as if it were the original renamed and the edited one new, even when the edit takes the original below the
   limit, and wherever the copy is, in a file the check does not judge too. The cost is accepted (gate-standalone/06):
   telling a copy from a rename would take git's copy detection.
+- `grew`, to weigh: a function the change edits that it leaves at 15 or under but whose score it raised by at least
+  `complexity.growth` in `gate.toml`, 8 by default, at its `def` line, as "`_poll`: cognitive complexity 11, 3 at the
+  base, a rise of 8; the change may raise a function's by less than 8, and the limit is 15". A function reaches the
+  limit over several changes, and the last of them would carry the blame for all; this names each change that does
+  much of the climbing. Its base is found as `over-limit`'s is, a function over the limit taking a namesake first, and
+  a function with none, a new one among them, is left to the limit alone. A function taken over the limit is
+  `over-limit`'s, never this.
 - `not-scored`: a file the change adds lines to that could not be decoded or parsed, at the line the parser stopped
   at. Like any finding of the check, it fails the gate: a check that cannot do its work says so rather than pass. A
   base that cannot be decoded or parsed is not a finding: its file's functions are judged as new, as `test-integrity`
@@ -501,8 +550,11 @@ where `a` → `b` → `c` → `a` was already, closes `a` → `c` → `a`. A cyc
 two files already joined is not one, nor is a cycle the base holds that the change adds no import to, as nothing
 outside a change's added lines is a finding anywhere else in the gate. Nor is a cycle closed by an edit only to a line
 outside the import's statement that decides whether it is read at all, as `#[cfg(test)]` above a `use` rewritten to
-`#[cfg(feature = "x")]`, or `if TYPE_CHECKING:` to `if FLAG:`. The files the settings exempt, by default the tests,
-take part in no cycle.
+`#[cfg(feature = "x")]`, or `if TYPE_CHECKING:` to `if FLAG:`. A generated file ([reading the
+source](#reading-the-source)) is in the graphs, as its imports are real, but a line the change adds to it is not
+judged: a cycle is found only where a line added outside generated files closes it (`changed_by_hand` in
+`crates/gate/src/sources.rs`), as import layers' forbidden imports are. The files the settings exempt, by default the
+tests, take part in no cycle.
 
 - Python: `import a.b` and `from a import b`, absolute from the tree's top or from `src/`, and relative ones (`from .
   import x`, `from ..a import b`), are imports of the file `a/b.py` or `a/b/__init__.py`: `import a.b.c` of the
@@ -553,6 +605,27 @@ directory holding one. Each is a finding at its line, an inline link's at the li
 the gate, naming the path it led to and, when git saw a rename of it, or of a file under it, where it went, or that the
 change moved the Markdown file away from it. A reference that never resolved, as one to a file still to be written, is
 no finding.
+
+**Doc names** finds the names of code in the tree's docs that the change left naming nothing: a function, a method or
+a type it removed or renamed is still named in a doc comment, a docstring or a Markdown file, which now tells its reader
+something untrue (`crates/gate/src/doc_names.rs`). The docs are the doc comments of Rust (`///`, `//!`, `/** */`,
+`/*! */`) and Go (the comments right above a top-level declaration or the `package` clause, with no blank line between),
+the docstrings of Python, and the Markdown files doc-references reads, in the whole working tree, but for those
+`doc-references.exempt` matches; an ordinary comment is no doc. A name is an inline code span, read as Markdown reads
+the doc, of two or more parts joined by `::` or `.`, as `` `Change::new` `` or `` `report.markdown()` ``, a `()` after
+it and a `crate`, `self` or `super` before it aside; a bare `` `new` `` is none, as is a name outside backticks or in a
+code block. The definitions are the functions, methods and types the front ends list ([reading the
+source](#reading-the-source)), each named by its module and the items holding it: Rust's by its crate's directory,
+the one holding `src`, and the modules below it, Python's by its file's dotted path, Go's by its package. A doc names a
+definition when its parts are the last parts of the definition's name, so `report.markdown` names `pkg.report.markdown`.
+A name is a finding to weigh, `doc-names`, at its line, when it names a definition one of the change's files held at the
+base and no source file of the working tree defines by that name, wherever the doc is and whether the change touched it
+or not. When the change's files define, under a name the base held in none of them, exactly one definition of the same
+code but its name, and the change removed no other definition of that code, the finding names it as what may be the new
+name: `` `Calc::add` names code the change removed; `Calc::plus`, which it added with the same code, may be its new
+name ``. Two small definitions, as two empty classes, can share their code, so that is no proof of a rename. A name the
+gate cannot resolve, as one of another crate's, names nothing and is no finding; nor does a name a file binds other than
+by defining it, as a re-export (`pub use`, `from .render import markdown`) does, keep a name alive.
 
 **Never ran** reads every case of the JUnit reports the gate read, those of gate.toml's `[[test]]` commands or of
 `--tests`, and judges the tests the change adds or edits by them, picked as flaky-tests and passes-at-base pick them
@@ -1004,7 +1077,9 @@ The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
 - with a coverage report, Cobertura, LCOV or a Go coverage profile, from a `[[test]]` command or `--coverage`,
   coverage of new code below 80%, once the change has 20 or more new lines to cover. Coverage
   of new code is (covered branch outcomes + covered lines) / (branch outcomes + coverable lines), over the added
-  lines the report lists; a smaller change is not judged on coverage, since a few lines swing it too far.
+  lines the report lists, but those of a Python, Rust or Go file a tool generated ([reading the
+  source](#reading-the-source)), whose tests are the tool's; a smaller change is not judged on coverage, since a few
+  lines swing it too far.
   With more than one, as a project with Python and Rust has, the reports are merged by path and line: a
   line is coverable when any report lists it and covered when any report covers it, and its branch outcomes are
   the most any report counts and covers. A Cobertura report's paths are taken relative to its `<source>`
@@ -1066,7 +1141,10 @@ as one list, issues first, at most 50 in all, then a count:
   `<!-- pyml disable` pragma that is a line of its own, from its first column, as pymarkdown reads one; the attributes
   in Rust; in Go, golangci-lint's `//nolint`, with or without a space after the `//`, staticcheck's `//lint:ignore` and
   `//lint:file-ignore`, and the generated-code header `// Code generated ... DO NOT EDIT.`, which takes the whole file
-  out of the checks that read Go ([reading the source](#reading-the-source)). Any other file has none of these. In every
+  out of the checks that read Go ([reading the source](#reading-the-source)); in a Python or Rust file, also a line
+  among its first 5 that holds the generated-file marker `@generated`, which takes the whole file out of the linters
+  but gitleaks, the parser checks and coverage ([reading the source](#reading-the-source)), in a string or a
+  docstring too, as the marker counts there. Any other file has none of these. In every
   file, a line that holds `gitleaks:allow`, anywhere on it, is listed too, since gitleaks leaves out what it finds on
   it; its text is shown as `gitleaks:allow` alone, since the rest of it may be the secret.
 - **Build configuration**: an edit to `pyproject.toml` or `uv.lock` (`BUILD_CONFIG_FILES`), to the `gate.toml` at the
@@ -1091,6 +1169,58 @@ as one list, issues first, at most 50 in all, then a count:
   packages keep their versions is not listed, and one whose packages could not be listed, as one that does not parse or
   is a symlink on either side, is named with why. A rename from one of those names to another, as from `Cargo.lock` to
   `uv.lock`, is listed as the one deleted and the other added.
+
+### Generated edit
+
+**Generated edit** is a finding to weigh, `generated-edit`, without a line, at each Python, Rust or Go file whose base
+a tool generated, as [reading the source](#reading-the-source) tells one by its marker, and that the change edits: one
+it leaves in the working tree, under its name or another, with a line added or removed. The next run of the tool
+undoes such an edit, and an agent fixing a finding at the line it points to makes exactly that edit; the fix belongs in
+what the tool generates the file from (`generated_edits` in `crates/gate/src/generated_edit.rs`). A file the change
+adds, deletes or only renames is no edit, and neither is one whose marker the change adds. The gate cannot tell a
+regeneration from a hand edit without running the tool, so the finding is only weighed, and it is left out in two
+cases:
+
+- the change removes every line the base held, as a whole regeneration would. A real regeneration seldom does, since
+  it keeps the marker line, so the next case is the one that excuses it;
+- an entry of the settings' `[generated]` table matches the file, by either of its paths, and the change also adds,
+  deletes or edits another file one of the entry's globs matches. Each entry is a glob of generated files and the
+  globs of the files a tool generates them from, the tool's own included:
+
+```toml
+[generated]
+"api/*.pb.go" = ["proto/**/*.proto", "buf.gen.yaml"]
+```
+
+### Import layers
+
+**Import layers** finds the import a change adds that a project's own rules forbid, as a domain package's import of
+its web layer: a line no cycle shows, which an agent reaching for the nearest function crosses unseen. The rules are
+the settings' `[layers]` table, each a glob of the files that may not import and the globs of the files they may not
+import:
+
+```toml
+[layers]
+"src/domain/**" = ["src/web/**", "src/cli/**"]
+```
+
+The check runs only where the settings hold a rule, on the import graphs dependency cycles reads (above), Python's
+where the change holds Python and Rust's where it holds Rust, no file exempt (`import_layers` in
+`crates/gate/src/parser_checks.rs`, `crates/checks/src/layers.rs`). An `import-layers` finding, which fails the gate,
+lies on an import from a file the rule's key matches of a file one of its globs matches, where the base's file did not
+import that file and the change added a line of the statement that writes it, at the line dependency cycles would give
+it, and quotes the rule. A forbidden import the base held is not one: the check judges what a change adds, as the rest
+of the gate does.
+
+A rule judges the graph as the front ends read it: Python's imports of the tree's own files, from its top or from
+`src/`, and Rust's within one crate, a path that starts at `crate`, `self` or `super`. Neither reads an import of
+another crate, so layering between crates is their Cargo.toml dependencies' to say, and Go is golangci-lint's
+`depguard`'s. So that a rule never sits there forbidding nothing, the gate fails, whatever the change, with a condition
+naming the rule and the glob, for each glob of a rule, its key's or its list's, that matches no `.py` or `.rs` file it
+judges in the working tree; and with one naming the rule and the pair, for each pair of its key's glob and a glob of its
+list that no import it reads can join: the two do not each match a Python file, and no Rust file the key's glob matches
+could import one the list's matches, as where they are in two crates, where one's module holds the other's, or where the
+key's are test code whole.
 
 ### Advisories
 
@@ -1125,6 +1255,73 @@ stays. The base's side is read from its bytes alone, without the analysis: an ad
 or not, so a change that starts calling its code, with no version moved, brings nothing in. An `osv-scanner.toml`
 beside a lock file, which would ignore an advisory, is not read (`--config /dev/null`): the reviewer weighs the finding
 instead.
+
+### Licenses
+
+When [the settings](#the-gates-settings) give a `licenses.allow` list, the `licenses` check weighs each package the
+change adds to a `Cargo.lock`, `uv.lock` or `go.mod`, or moves to another version, whose license the list does not
+take (`crates/gate/src/licenses.rs`): the packages the quality file lists as added or moved under build configuration,
+at the versions they move into, so a package the change leaves at its version is not weighed, whatever its license.
+[osv-scanner](https://google.github.io/osv-scanner/) from `PATH` looks each package of the working tree's side of
+those files up at [deps.dev](https://deps.dev) (`--licenses`, with its matching of advisories turned off), so the check
+needs the network on every run, and is off by default. The list holds SPDX license ids, such as `MIT` and
+`Apache-2.0`; a package whose license is an SPDX expression is taken when the list satisfies it, so `Apache-2.0 OR MIT`
+passes a list of `MIT`. A package whose license deps.dev does not know, or knows by no SPDX id (`non-standard`), is
+weighed too. A module a go.mod replaces with another, by a `replace` directive, is judged by the license of the module
+that replaces it, which is what the build fetches; a `replace` the change adds for a module whose required version it
+leaves alone moves no version, and is not weighed.
+
+Each is a finding to weigh, `licenses`, on the lock file, with no line, naming the package, its version as the quality
+file lists it, the module that replaces it, if any, and each of its licenses the list does not take, or that deps.dev
+does not know it. A lock file whose packages could not be listed, as one that does not parse, is a finding to weigh
+too, `licenses not-run`, saying why, as its licenses were not weighed. osv-scanner missing, failing, as it does without
+the network or for an id on the list that is not SPDX's, or printing a report the gate cannot read is a failed
+condition; it is not run for a change that moves no package into a version.
+
+### Declared dependencies
+
+The `declared-dependencies` check weighs two things a change does to what a project depends on: a runtime dependency
+it adds to a manifest that no code of the project imports, weight every build and every advisory scan then carries,
+and an import it adds of a Python package the project does not declare, which breaks once whatever brought the
+package in stops doing so (`crates/gate/src/declared_dependencies.rs`). [deptry](https://deptry.com/) judges a Python
+project and [cargo-machete](https://github.com/bnjbvr/cargo-machete) a Rust crate, each over the whole project, and
+the check keeps what they find of what the change added. A Go module has neither: `go mod tidy -diff` already fails a
+change that leaves its `go.mod` declaring a module it does not import or lacking one it does ([the
+gate](#the-gate)'s lock files), and a Rust crate that uses one it does not declare does not compile, which clippy's
+failed condition reports.
+
+A Python project is the directory of a `pyproject.toml` with a `[project]` table, and its code each Python file
+outside the tests (`test-files.python` and `test-files.support`) of which it is the nearest such project above, so a
+`pyproject.toml` that holds a tool's settings alone takes no file from the project around it, and one that does not
+read as TOML keeps its files from it, though it judges none of them; deptry leaves a nested project's files out of the
+project around it. A crate is the directory of a `Cargo.toml` with a `[package]`, and cargo-machete judges it alone,
+not the crates below it. A manifest that `test-files.support` matches, as a test's fixture
+project, is neither. Findings, each one to weigh:
+
+- `unused`: a dependency the change adds that the project's code never imports, at the manifest's line naming it. Only
+  runtime dependencies count: `[project] dependencies` of a `pyproject.toml` and `[dependencies]` of a `Cargo.toml`,
+  not dev dependencies, optional ones (`[project.optional-dependencies]`), build dependencies, target-specific ones
+  (`[target.'cfg(...)'.dependencies]`) or plugins loaded by entry point. A dependency is added when the working
+  tree's manifest names it and the base's did not, names compared as [PEP 503](https://peps.python.org/pep-0503/)
+  normalises them, so `PyYAML` and `pyyaml` are one; every one a manifest the change adds names is added. One already
+  at the base, used or not, is not the change's.
+- `undeclared`: on a line the change adds to a project's Python code, an import of a package its `pyproject.toml` does
+  not declare among its dependencies, optional ones included: one not installed in the project's Python, or installed
+  only as another package's dependency. An import of a dev dependency is none, nor is an import in the tests.
+- `not-run`: deptry or cargo-machete missing, failing or printing no report the gate can read, or a manifest the change
+  adds or edits that does not read as one, on that manifest; a copy of the working tree that cannot be made, on none.
+
+deptry runs as `python -m deptry` in the project's Python (`--python`, [the settings](#the-gates-settings)' `python`),
+which must have it installed, as it has pytest and mutmut: a distribution's import names, `yaml` for `PyYAML`, come
+from the metadata of what is installed there, and so does whether a package is installed at all. A dependency that is
+not installed is taken to be imported by its own name. cargo-machete comes from `PATH`. Both run, once a project or a
+crate is judged, in a copy of the working tree, and read the project's own configuration of them, `[tool.deptry]` in
+its `pyproject.toml` and `[package.metadata.cargo-machete]` in its `Cargo.toml`, as clippy reads the workspace's
+lints: a reviewer sees an ignore the change adds there in its diff. Neither compiles anything: deptry reads the imports
+and cargo-machete searches the crate's source for each dependency's name, so a name used only in a macro's
+expansion can be found unused, which the project's configuration then ignores. In this repository deptry is in uv's
+`dev` group, and cargo-machete comes from the machine where it is on `PATH`, else `ci/install-tools.sh` downloads it,
+pinned.
 
 ### Rust tests and coverage
 
@@ -1213,7 +1410,13 @@ go tool leaves out of a package (a directory named
 `testdata`, a name or directory that starts with `.` or `_`) and of `./...` (a directory named `vendor`, which holds the
 module's dependencies), and not generated: a Go file with the header [Go's convention](https://go.dev/s/generatedcode)
 fixes, a line `// Code generated ... DO NOT EDIT.` before its `package` clause, is the generator's output, not code
-written to be judged; an added header is listed among the suppressions, so a hand-written file that gains one is seen. A
+written to be judged; an added header is listed among the suppressions, so a hand-written file that gains one is seen.
+A Python or Rust file is generated by the marker Meta's tools, Cargo and prost-build write, `@generated` on one of its
+first 5 lines, as a word, with no letter, digit or `_` on either side, as `# @generated by x` or `// This file is
+@generated by prost-build.` (`marked_generated` in `crates/gate/src/sources.rs`); an added marker is listed among the
+suppressions too. A generated file is read by none of the checks above but as the imports of dependency cycles' and
+import layers' graphs, whose lines it adds those checks do not judge, nor by the linters but gitleaks, nor counted in
+coverage of new code; it is [generated edit](#generated-edit)'s alone. A
 file not read can still be the code a change edits (`GoChange::is_code`). Each is read on each side of the change where
 it is a regular file: at the base as git stores it, and in the working tree. A side that is a symbolic link, a
 submodule, a directory or a special file is not read: a link's change is the name it points to, a submodule's object is
@@ -1275,6 +1478,16 @@ the names that skip a test, the `except`s that swallow an error and the module's
 the lines that hold code, as Rust's are, a docstring's left out with the comments: a string alone, without an `f` or
 `b` prefix, that opens a module's, a class's or a function's body.
 
+**What doc-names reads of each file**, across the whole working tree as well as the change's files, in a pass of its
+own: the functions, methods and types it defines, with a digest of each but its name, and its doc comments or
+docstrings. In Rust a definition is a `fn`, with a body or not, that no other `fn` holds, and a `struct`, `enum`,
+`union`, type alias or `trait`, inside inline modules, `impl`s (by the impl's type, `Foo` for `impl<T> Display for
+Foo<T>`) and traits; in Python a `def` or `class` that no `def` holds; in Go a top-level function, method (by its
+receiver's type) or type. A Rust or Go file that does not parse gives what tree-sitter placed in it; a Python file that
+does not parse or cannot be decoded, and a Python, Rust or Go file a tool generated, as
+[reading the source](#reading-the-source) tells one, give nothing, so a name only such a file still defines is weighed
+as removed.
+
 ### The gate's settings
 
 Which files are tests and the like is the project's to say, in a `gate.toml` at its top level, or in the one file
@@ -1294,15 +1507,19 @@ trailing `/**` for all below.
 | `test-files.support` | `**/conftest.py`, `**/tests/**` | files that go with the tests rather than the code, which the checks that run tests take from the working tree |
 | `test-files.golden` | `**/tests/**/golden/**`, `**/testdata/**/*.golden` | golden files, which test integrity reads as expected values |
 | `complexity.exempt` | `tests/**`, `**/tests/**/*.rs`, `**/tests.rs` | files whose functions cognitive complexity does not score |
+| `complexity.growth` | 8 | the rise in a function's score, from its base, at which cognitive complexity weighs a function the change edits without taking it over the limit, a whole number, at least 1; one over 15 weighs none |
 | `dependency-cycles.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py` | files that take part in no dependency cycle, their imports and the imports of them both left out |
+| `layers` | none, the check off | the import-layers rules: a table of glob to a non-empty list of globs, each forbidding the files the glob matches to import those the list's match ([import layers](#import-layers)). A glob that matches no Python or Rust file, or a pair no import can join, fails the gate |
+| `generated` | none | a table of glob to a non-empty list of globs: the files a tool generates and those it generates them from, by which [generated edit](#generated-edit) takes an edit of both for a regeneration |
 | `duplicated-blocks.exempt` | `**/tests/**`, `**/tests.rs`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/*_test.go`, `**/testdata/**`, `**/fixtures/**` | files duplicated-blocks neither judges nor matches a block against |
 | `duplicated-blocks.min-tokens` | 50 | the fewest tokens a block duplicated-blocks reports may hold, a whole number, at least 1 |
-| `doc-references.exempt` | `**/CHANGELOG.md`, `**/CHANGES.md`, `**/HISTORY.md` | Markdown files doc-references does not read |
+| `doc-references.exempt` | `**/CHANGELOG.md`, `**/CHANGES.md`, `**/HISTORY.md` | Markdown files doc-references does not read, and files whose docs doc-names does not read |
 | `build-config` | none | a table of file to note, a sentence the quality file gives after "The change edits `file`." |
 | `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy`, `golangci-lint`, `gitleaks`, `rustfmt`, `ruff-format` or `gofmt`; `[]` runs it on none. gofmt still leaves out the files the go tool does (above), whatever its globs say. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |
 | `budgets.base-run` | 120 | seconds, as `--base-run-budget`, which replaces it |
 | `budgets.changed-test` | 5 | seconds a test the change adds or edits may run before slow-tests weighs it, a whole number, at least 1 |
+| `licenses.allow` | none, the check off | the SPDX ids of the licenses [the licenses check](#licenses) takes, at least one, as `["MIT", "Apache-2.0"]` |
 | `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |
 | `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level). The gate runs them, as [running the tests](#running-the-tests) says |
 
@@ -1377,7 +1594,9 @@ gate](#the-gate) says.
 This repository's rule sets are ruff's defaults plus bugbear, simplifications, pyupgrade, bandit, cyclomatic complexity
 (`C90`, `max-complexity = 15`; nesting is the `cognitive-complexity` check's) and pylint's errors and warnings, with the
 docstring rules [the gate](#the-gate) names and `T10`, `T20` and `FIX`, which catch what a change leaves unfinished, as
-its leftovers table says; mypy at its default strictness on the Python the gate embeds, in `crates/gate/src`; pymarkdown
+its leftovers table says, and `PLR0915` and `PLR0913`, a function's size, as the table beside it says; mypy at its
+default strictness on the Python the gate embeds, in `crates/gate/src`, with the bodies of unannotated functions
+checked too (`check_untyped_defs`); pymarkdown
 without the line-length and inline-HTML rules. Only lines a change adds count, so what `main` already has does not
 block.
 
@@ -1396,9 +1615,42 @@ file. Beyond the quality file, `timings` gives how long the judgement and each s
 linter and check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with
 how many findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per
 language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them
-as a report that was not timed writes them. A reader checks itself against the
+as a report that was not timed writes them. `metrics` gives numbers that say how much better or worse the change
+left the code ([below](#the-changes-metrics)). A reader checks itself against the
 `tests/golden/*.json` files, which the gate's tests hold its report to (`crates/gate/tests/golden_reports.rs`) and a
 release ships as `golden/`, each beside the quality file of the same report.
+
+### The change's metrics
+
+quality.json's `metrics` hold numbers about the change that judge nothing: the verdict is the same without them. An
+agent that answers the quality file round after round can see whether a rewrite helped before it crosses a limit, and a
+series of reports shows how changes trend. The quality file leaves them out, so that numbers which fail nothing do not
+draw the attention of whoever answers it from what does. `complexity`, `mutation` and `duplication` read what the
+checks they come from read, so a file a tool generated ([generated edit](#generated-edit)) is in none of them, as it
+draws none of those checks' findings. `size`'s lines and files describe the diff, and count every file the change
+touches, generated or not; its test counts come from the files the tests' front ends read, so `tests_added` and
+`tests_edited` leave a generated test file out, and `test_files` does too unless `test-files.support` names it. Each
+group, as [schema/quality-v1.json](../schema/quality-v1.json) words it:
+
+- `complexity`: the cognitive complexity, as the cognitive-complexity check scores it, of the Python, Rust and Go
+  functions the change adds, edits or deletes, summed at the base (`base`) and in the working tree (`working_tree`),
+  with how many functions the sums cover. A function whose body is still in the working tree, its comments and layout
+  aside, is unchanged, moved or renamed and counts on neither side; of the rest, a function and the base function of
+  its name in its file's base are one function edited. A deleted function counts in `base`, so deleting code lowers
+  it. Test code and the files `complexity.exempt` names are left out, as the check leaves them out.
+- `mutation`: for each language whose mutation tool surviving-mutants ran, the mutants of the changed functions its
+  tests `killed`, a timed-out one's included, and those that `survived`, with `score`, killed / (killed + survived),
+  null rather than 0 when none was tried; the mutants on code no test runs, `untested`, out of the score;
+  `budget_reached` when the budget stopped a run, so that the counts are of the mutants it got to; and `untried`, the
+  mutants it made that the budget kept it from trying, where the tool says: mutmut and cargo-mutants do, gremlins does
+  not, so Go's is null. A run the budget kept from starting, or whose results its stop lost, still gives its language
+  an entry, with `budget_reached` and nothing counted; a language with nothing to mutate, whose tool made no mutant,
+  or whose run failed has none.
+- `size`: the lines added and removed, as `git diff --numstat` counts them from the base over the files the gate sees,
+  an untracked file's lines as added; the files touched, and of them the test files; and the tests added and edited,
+  as the checks that run changed tests pick them, a test being added when its file's base has none of its name.
+- `duplication`: the lines the change adds that hold a block the duplicated-blocks check reports, a block
+  the change adds twice counted at its later copy.
 
 The quality file is prose for the people and agents who answer it and review the answer, and its wording and layout may
 change in any release; a program reads `quality.json`. The parts below are the exception: a reader that has no

@@ -10,10 +10,10 @@
 // "Jenkins", says what the job and the agent need.
 
 // Each stage's timeout in minutes, by stage name, and why it is that size. Every stage has one of its own (Judged at
-// PR's on its script: see the stage), so that
-// what one spends waiting on the node does not run out another's: one timeout of 120 minutes for the whole build cut
-// off PR-172's first build in the octoflow stage, after its gate had passed in 74 minutes beside other builds and the
-// stage had waited 18 for octoflow's lock. buildMinutes() is the whole build's.
+// PR's on its script: see the stage), so that what one spends waiting on the node does not run out another's: one
+// timeout of 120 minutes for the whole build cut off PR-172's first build in the octoflow stage, after its gate had
+// passed in 74 minutes beside other builds and the stage had waited 18 for octoflow's lock. buildMinutes() is the
+// whole build's.
 Map stageMinutes() {
     return [
         // A sweep of the workspace (sweepKeptCargoState), which takes seconds; the bound catches a hung file system.

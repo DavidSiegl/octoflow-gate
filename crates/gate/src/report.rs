@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::config_edits::ToolConfig;
 use crate::coverage::NewCoverage;
 use crate::lock_edits::{LockEdit, PackageEdit};
+use crate::metrics::Metrics;
 use crate::settings::{RULES_FILE, SETTINGS_FILE};
 use crate::text::{self, fingerprint, one_line, series};
 use crate::timings::Timings;
@@ -36,8 +37,10 @@ pub const QUALITY_ERROR: &str = "ERROR";
 /// The gate's word on a change, the quality file's first line after `GATE: `.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Verdict {
+    /// No condition failed: the change passes.
     #[serde(rename = "OK")]
     Ok,
+    /// A condition failed: the change does not pass.
     #[serde(rename = "ERROR")]
     Error,
 }
@@ -57,14 +60,16 @@ impl Verdict {
 /// [`QualityReport::json`]. The verdict is ERROR when a condition failed, else OK.
 #[derive(Clone, Debug, Default)]
 pub struct QualityReport {
-    /// The commits judged, as full shas: HEAD of the work tree, whose working tree was judged, and the base.
+    /// The full sha of HEAD of the work tree whose working tree was judged.
     pub head: String,
+    /// The full sha of the base the change is judged against.
     pub base: String,
     /// The failed conditions, each a sentence; none means the gate is OK.
     pub conditions: Vec<String>,
-    /// The findings that fail the gate, then the ones to weigh, which do not; both renderings list them in this
-    /// order, and the quality file numbers them as one list.
+    /// The findings that fail the gate. Both renderings list them before [`QualityReport::to_weigh`], and the quality
+    /// file numbers the two as one list.
     pub issues: Vec<Finding>,
+    /// The findings to weigh, which do not fail the gate.
     pub to_weigh: Vec<Finding>,
     /// How many linter findings were left out for not being on lines the change added.
     pub elsewhere: usize,
@@ -76,9 +81,9 @@ pub struct QualityReport {
     pub suppressions: Vec<(OsString, u32, String)>,
     /// The build configuration files the change edits, as config_edits::edited_config gives them.
     pub edited_config: Vec<OsString>,
-    /// Where the gate took its rules and its settings from when that was not the tree's own pyproject.toml and
-    /// gate.toml, each as settings::JudgedBy gives it.
+    /// Where the gate took its rules from, as settings::JudgedBy's `rules_from` gives it.
     pub rules_from: Option<String>,
+    /// Where the gate took its settings from, as settings::JudgedBy's `settings_from` gives it.
     pub settings_from: Option<String>,
     /// The (path, note) of each file gate.toml adds to the build configuration.
     pub config_notes: Vec<(String, String)>,
@@ -88,9 +93,13 @@ pub struct QualityReport {
     pub timings: Timings,
     /// The lock files the change edits whose packages it alters, as lock_edits::lock_edits gives them.
     pub lock_edits: Vec<LockEdit>,
+    /// How much better or worse the change left the code, in numbers that judge nothing; quality.json alone gives
+    /// them.
+    pub metrics: Metrics,
 }
 
 impl QualityReport {
+    /// The gate's word on the change, by the rule [`QualityReport`]'s doc gives.
     pub fn verdict(&self) -> Verdict {
         if self.conditions.is_empty() {
             Verdict::Ok
@@ -166,6 +175,7 @@ impl QualityReport {
                 .map(|(path, line, text)| JsonSuppression { path: text::shown_path(path), line: *line, text })
                 .collect(),
             build_config: self.config_items(),
+            metrics: &self.metrics,
             timings: &self.timings,
         };
         // Serializing structs of strings and numbers cannot fail.
@@ -295,6 +305,8 @@ struct JsonReport<'a> {
     coverage: Option<JsonCoverage>,
     suppressions: Vec<JsonSuppression<'a>>,
     build_config: Vec<ConfigItem>,
+    metrics: &'a Metrics,
+    /// Last, as a reader that sets the run's timings apart finds them (crates/gate/tests/gate_cli.rs).
     timings: &'a Timings,
 }
 

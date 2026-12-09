@@ -98,6 +98,14 @@ pub fn removed_lines(diff: &[u8]) -> ChangedLines {
     hunk_positions(diff, |hunk| hunk.old.collect())
 }
 
+/// How many lines a `git diff -U0` adds and removes over all its files, deleted and binary ones included, the latter
+/// adding and removing none, as `git diff --numstat` counts them.
+pub fn line_counts(diff: &[u8]) -> (usize, usize) {
+    // Inside a hunk each line opens with `+`, `-`, ` ` or `\`, so only a hunk's own header opens with `@@`.
+    let hunks = diff.split(|&b| b == b'\n').filter(|line| line.starts_with(b"@@")).filter_map(Hunk::parse);
+    hunks.fold((0, 0), |(added, removed), hunk| (added + hunk.new.len(), removed + hunk.old.len()))
+}
+
 /// The lines a hunk spans on each side, as its `@@` line gives them; empty on the side it adds or removes nothing.
 /// git gives an empty side's start as the line before it, so a hunk that only removes lines starts its new side at
 /// the line it removed them after.
@@ -249,6 +257,15 @@ mod tests {
         @@ -9 +7,2 @@\n-q\n+r\n+s\n\
         diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n\
         diff --git a/old b/new\nsimilarity index 100%\nrename from old\nrename to new\n";
+
+    #[test]
+    fn the_line_counts_take_every_hunk_a_deleted_file_s_included() {
+        assert_eq!(line_counts(DIFF), (2, 5));
+        let binary = b"diff --git a/b.png b/b.png\nnew file mode 100644\nBinary files /dev/null and b/b.png differ\n";
+        assert_eq!(line_counts(binary), (0, 0));
+        // An added line that reads as a hunk header inside a hunk opens with its `+`.
+        assert_eq!(line_counts(b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+@@ -1,9 +1,9 @@\n"), (1, 0));
+    }
 
     #[test]
     fn each_reading_of_the_hunks() {

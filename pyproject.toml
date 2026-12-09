@@ -5,6 +5,7 @@
 
 [dependency-groups]
 dev = [
+    "deptry>=0.25.1",
     "mutmut>=3.8.0",
     "mypy>=2.4.0",
     "pymarkdownlnt>=0.9.41",
@@ -28,9 +29,11 @@ dev = [
 # extend-select keeps; a select would drop it.
 # Then what a change leaves unfinished (docs/quality-gate.md's table of leftovers, under "The gate"). The gate's own
 # Python is scripts that answer it on stdout, so they may print.
+# Then a function's size, at ruff's limits of 50 statements and 5 arguments (the table of measures beside the
+# leftovers').
 extend-select = [
     "B", "SIM", "UP", "S", "C90", "PLE", "PLW", "W505", "D100", "D101", "D102", "D103", "D104", "D106", "T10", "T20",
-    "FIX",
+    "FIX", "PLR0913", "PLR0915",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -43,8 +46,10 @@ max-doc-length = 120
 max-complexity = 15
 
 [tool.mypy]
-# The repository's Python: what the gate embeds to run in a judged project's Python.
+# The repository's Python: what the gate embeds to run in a judged project's Python. The body of a function without
+# annotations is checked too, which mypy's default leaves out.
 files = ["crates/gate/src"]
+check_untyped_defs = true
 
 [tool.pymarkdown]
 # The docs wrap at 120, by eye.

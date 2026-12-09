@@ -20,6 +20,7 @@ pub struct Globs {
 }
 
 impl Globs {
+    /// The globs `globs`, matching a path that any of them matches; none matches no path.
     pub fn new<S: AsRef<str>>(globs: &[S]) -> Globs {
         let globs: Vec<String> = globs.iter().map(|g| g.as_ref().to_string()).collect();
         let any: Vec<String> = globs.iter().map(|g| format!("(?s:{})", translate(g))).collect();

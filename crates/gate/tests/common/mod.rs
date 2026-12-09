@@ -183,6 +183,10 @@ pub fn logging_python(repo: &Repo) -> (PathBuf, PathBuf) {
 
 impl Drop for Repo {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a test's cleanup: what stays is litter in the temporary directory"
+        )]
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

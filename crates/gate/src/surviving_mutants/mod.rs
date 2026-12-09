@@ -6,7 +6,8 @@ mod go;
 mod python;
 mod rust;
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use model::{Function, Unreadable};
 
 use crate::budget::{Budget, LanguageTimes};
 use crate::copies::{finding, in_working_tree_copy, sort_by_place, OnCopy};
+use crate::metrics::MutantCounts;
 use crate::sources::Sources;
 use crate::text;
 use crate::timings::BudgetSpent;
@@ -48,30 +50,56 @@ const SURVIVOR_EXAMPLES: usize = 3;
 /// made is a `not-run` finding in place of all their runs, and one that cannot be removed afterwards a `not-removed`
 /// one.
 ///
-/// Gives with the findings how the check spent `budget`, each language's run timed (budget::LanguageTimes).
-pub fn surviving_mutants(sources: &Sources, mutmut: &Mutmut, budget: u64) -> (Vec<Finding>, BudgetSpent) {
+/// Gives with the findings how the check spent `budget`, each language's run timed (budget::LanguageTimes), and what
+/// each language's tool made of the mutants of the changed functions, for quality.json's `metrics` (metrics::Metrics's
+/// `mutation`).
+pub fn surviving_mutants(
+    sources: &Sources,
+    mutmut: &Mutmut,
+    budget: u64,
+) -> (Vec<Finding>, BudgetSpent, BTreeMap<&'static str, MutantCounts>) {
     let budget = Budget::starting_now(budget);
     let times = LanguageTimes::default();
+    let tally = Tally::default();
     let (rust, mut out) = edited_rust(&sources.rust);
     let (go, unread) = edited_functions(&sources.go);
     out.extend(unread);
     let (has_rust, has_go) = (!rust.is_empty(), !go.is_empty());
     let share = |later: &[bool]| budget.share(1 + later.iter().map(|&has| u32::from(has)).sum::<u32>());
     let python = share(&[has_rust, has_go]);
-    let (found, mutmut_run) = python_mutants(&sources.python, mutmut, &python);
+    let (found, mutmut_run) = python_mutants(&sources.python, mutmut, &python, &tally);
     out.extend(found);
     let mut runs: Vec<OnCopy> = mutmut_run.into_iter().map(|run| times.timing("python", run)).collect();
     if has_rust {
-        runs.push(times.timing("rust", Box::new(|copy| rust_mutants(copy, &rust, &share(&[has_go])))));
+        runs.push(times.timing("rust", Box::new(|copy| rust_mutants(copy, &rust, &share(&[has_go]), &tally))));
     }
     if has_go {
-        runs.push(times.timing("go", Box::new(|copy| go_mutants(copy, &sources.go.change.base, &go, &share(&[])))));
+        let base = &sources.go.change.base;
+        runs.push(times.timing("go", Box::new(|copy| go_mutants(copy, base, &go, &share(&[]), &tally))));
     }
     let unjudged = "the change's functions were not mutation-tested";
     out.extend(in_working_tree_copy(sources.rust.change, "not-run", unjudged, runs));
     sort_by_place(&mut out);
     let spent = times.spent(&budget, &out);
-    (out, spent)
+    (out, spent, tally.0.into_inner())
+}
+
+/// What each language's runs made of their mutants, as each run adds its counts, until [`surviving_mutants`] gives
+/// them.
+#[derive(Default)]
+struct Tally(RefCell<BTreeMap<&'static str, MutantCounts>>);
+
+impl Tally {
+    /// Adds `counts`, one run's, to those of `language`, its lowercase name ("python").
+    fn add(&self, language: &'static str, counts: MutantCounts) {
+        let mut tally = self.0.borrow_mut();
+        match tally.get_mut(language) {
+            Some(sum) => sum.add(counts),
+            None => {
+                tally.insert(language, counts);
+            }
+        }
+    }
 }
 
 /// A function the change edits, which the mutation tool of its language mutates.

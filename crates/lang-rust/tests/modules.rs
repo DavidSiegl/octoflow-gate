@@ -1,5 +1,5 @@
-//! lang_rust::test_modules and lang_rust::modules: the files of a tree that only test code takes in, and where each
-//! file sits in the module tree.
+//! lang_rust::test_modules, lang_rust::modules and lang_rust::could_import: the files of a tree that only test code
+//! takes in, where each file sits in the module tree, and which files could import which.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -117,4 +117,29 @@ fn each_file_is_placed_from_every_crate_root_that_reaches_it() {
         place("tests/b.rs", &["tests/b.rs: "]),
         place("tests/common/mod.rs", &["tests/a.rs: common", "tests/b.rs: common"]),
     ]);
+}
+
+#[test]
+fn a_file_could_import_another_of_its_crate_that_neither_holds_unless_it_is_test_code() {
+    let files: Vec<(OsString, Vec<u8>)> = [
+        ("src/lib.rs", "mod a;\nmod b;\nmod c;\n#[cfg(test)] mod t;\n"),
+        ("src/a.rs", "mod inner;\n"),
+        ("src/a/inner.rs", "pub fn f() {}\n"),
+        ("src/b.rs", "pub fn g() {}\n"),
+        ("src/c.rs", "#![cfg(test)]\npub fn h() {}\n"),
+        ("src/t.rs", "pub fn k() {}\n"),
+        ("other/lib.rs", "pub fn m() {}\n"),
+    ]
+    .iter()
+    .map(|&(path, source)| (path.into(), source.as_bytes().to_vec()))
+    .collect();
+    let could = lang_rust::could_import(&files);
+    let pair = |from: &str, to: &str| could(from.as_ref(), to.as_ref());
+    assert!(pair("src/a.rs", "src/b.rs") && pair("src/b.rs", "src/a.rs") && pair("src/a/inner.rs", "src/b.rs"));
+    // One module holds the other.
+    assert!(!pair("src/lib.rs", "src/a.rs") && !pair("src/a/inner.rs", "src/a.rs") && !pair("src/a.rs", "src/a.rs"));
+    // Test code, a file only test code declares, or one opening with a crate-level cfg(test).
+    assert!(!pair("src/t.rs", "src/b.rs") && !pair("src/c.rs", "src/b.rs"));
+    // No crate in common, or not a file of the tree.
+    assert!(!pair("src/b.rs", "other/lib.rs") && !pair("src/b.rs", "src/missing.rs"));
 }

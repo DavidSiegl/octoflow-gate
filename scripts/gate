@@ -33,13 +33,14 @@
 #
 # In a Jenkins build (JENKINS_URL set, as Jenkins sets it for every build; WORKSPACE alone
 # may be any shell's or dev container's), crates are fetched into the workspace (CARGO_HOME), so
-# no build compiles sources an earlier one left, and temporary files go under WORKSPACE_TMP
+# no build compiles sources another job's build left (a pull request keeps its own for its next
+# build: the Jenkinsfile's cleanup), and temporary files go under WORKSPACE_TMP
 # rather than /tmp: the tests and the gate build Rust in temporary directories and run what
 # they build, and on the agent /tmp is the container's writable layer, where Falco reports
 # every program run from a file written there ("Drop and execute new binary in container").
 #
-# cargo-llvm-cov, cargo-nextest, cargo-mutants, osv-scanner and gitleaks are taken from PATH
-# when all five are there, else downloaded by ci/install-tools.sh into .tools/bin, pinned;
+# cargo-llvm-cov, cargo-nextest, cargo-mutants, cargo-machete, osv-scanner and gitleaks are taken
+# from PATH when all six are there, else downloaded by ci/install-tools.sh into .tools/bin, pinned;
 # rustup's clippy, llvm-tools and rustfmt components must be installed, since a build cannot add
 # to the agent's rustup home, which is root's; rustfmt is the formatter the tests and the smoke
 # check run. uv installs the Python tools pyproject.toml lists, the linters the gate runs and
@@ -166,7 +167,7 @@ for component in clippy llvm-tools rustfmt; do
 done
 # command -v succeeds when any one of several names is found, so each is asked alone.
 # install-tools.sh keeps what an earlier run downloaded from the same pins.
-for tool in cargo-llvm-cov cargo-nextest cargo-mutants osv-scanner gitleaks; do
+for tool in cargo-llvm-cov cargo-nextest cargo-mutants cargo-machete osv-scanner gitleaks; do
 	if ! command -v "$tool" >/dev/null; then
 		ci/install-tools.sh "$top/.tools/bin"
 		export PATH="$top/.tools/bin:$PATH"

@@ -9,6 +9,16 @@ use model::CodeToken;
 
 use crate::Finding;
 
+/// What the check found in a change: its findings, and the lines they cover.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Copied {
+    /// The findings, by path and line, as [`copied_blocks`] says.
+    pub findings: Vec<Finding>,
+    /// How many lines the change added hold a token of a block a finding reports, each line counted once: of a
+    /// block the change adds twice, the later copy's alone, as only it is reported.
+    pub lines: usize,
+}
+
 /// The check's findings, each to weigh and none failing the gate, by path and line: one for each run of at least
 /// `min_tokens` tokens that the change added to a file and that occurs elsewhere in `files`, at the run's first line,
 /// naming the other place as `path:line`.
@@ -23,12 +33,12 @@ use crate::Finding;
 /// run, reported once, naming the place that matches most of its windows: of two such, one the change did not wholly
 /// add before one it did, then the first by path and line. A block the change adds twice, and `files` hold nowhere
 /// else, is reported once, at the later copy by path and line, naming the earlier; where `files` hold it elsewhere
-/// too, each copy is reported, naming that place.
+/// too, each copy is reported, naming that place. With the findings, the lines of the runs they report.
 pub fn copied_blocks(
     files: &[(OsString, Vec<CodeToken>)],
     added: &BTreeMap<OsString, BTreeSet<u32>>,
     min_tokens: usize,
-) -> Vec<Finding> {
+) -> Copied {
     let n = min_tokens;
     let shapes: Vec<Vec<u64>> = files.iter().map(|(_, tokens)| tokens.iter().map(|t| t.shape).collect()).collect();
     let ours: Vec<Vec<bool>> = files.iter().map(|(path, tokens)| changes_windows(tokens, added.get(path), n)).collect();
@@ -43,8 +53,11 @@ pub fn copied_blocks(
     }
     let line = |place: Place| files[place.file].1[place.start].line;
     let mut out = vec![];
-    for (f, (path, _)) in files.iter().enumerate() {
+    let mut lines = 0;
+    for (f, (path, tokens)) in files.iter().enumerate() {
+        let mut covered = BTreeSet::new();
         for run in runs(f, files, &shapes, &ours, &index, n) {
+            covered.extend(tokens[run.start..run.start + run.tokens(n)].iter().map(|t| t.line));
             let other = run.best_match(&ours, |p| (&files[p.file].0, line(p)));
             let here = Place { file: f, start: run.start };
             let shown = format!("{}:{}", files[other.file].0.to_string_lossy(), line(other));
@@ -55,9 +68,10 @@ pub fn copied_blocks(
             );
             out.push(Finding::of("duplicated-blocks", "", false, Some(path), Some(line(here)), message));
         }
+        lines += covered.len();
     }
     out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
-    out
+    Copied { findings: out, lines }
 }
 
 /// The most windows of one shape, in all the files, of which one the change added is still a copy. A shape held more
@@ -206,7 +220,7 @@ mod tests {
     fn found(files: &[(&str, &[u64])], lines: &[(&str, u32, u32)]) -> Vec<(String, u32, String)> {
         let files: Vec<(OsString, Vec<CodeToken>)> = files.iter().map(|&(p, s)| (p.into(), tokens(s))).collect();
         let at = |f: Finding| (f.path.unwrap().to_string_lossy().into_owned(), f.line.unwrap(), f.message);
-        copied_blocks(&files, &added(lines), 4).into_iter().map(at).collect()
+        copied_blocks(&files, &added(lines), 4).findings.into_iter().map(at).collect()
     }
 
     #[test]
@@ -273,7 +287,7 @@ mod tests {
     #[test]
     fn a_window_longer_than_every_file_finds_nothing_at_once() {
         let files = vec![(OsString::from("a.rs"), tokens(&[1, 2, 1, 2]))];
-        assert_eq!(copied_blocks(&files, &added(&[("a.rs", 1, 4)]), usize::MAX), []);
+        assert_eq!(copied_blocks(&files, &added(&[("a.rs", 1, 4)]), usize::MAX), Copied::default());
     }
 
     #[test]
@@ -291,5 +305,23 @@ mod tests {
         let found = found(files, &[("a.rs", 1, 6)]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].2.starts_with("these 6 tokens repeat `c.rs:1`"), "{}", found[0].2);
+    }
+
+    /// The lines [`copied_blocks`] says its findings on `files` cover, windows 4 tokens long.
+    fn lines_covered(files: &[(&str, &[u64])], lines: &[(&str, u32, u32)]) -> usize {
+        let files: Vec<(OsString, Vec<CodeToken>)> = files.iter().map(|&(p, s)| (p.into(), tokens(s))).collect();
+        copied_blocks(&files, &added(lines), 4).lines
+    }
+
+    #[test]
+    fn the_lines_covered_are_those_of_each_reported_run_once() {
+        // a.rs's lines 2 to 6 repeat b.rs's.
+        assert_eq!(lines_covered(&[("a.rs", &[9, 1, 2, 3, 4, 5, 9]), ("b.rs", &[8, 8, 1, 2, 3, 4, 5])], &[("a.rs", 2, 6)]), 5);
+        // A block added twice counts at the later copy alone.
+        assert_eq!(lines_covered(&[("a.rs", &[1, 2, 3, 4]), ("b.rs", &[1, 2, 3, 4])], &[("a.rs", 1, 4), ("b.rs", 1, 4)]), 4);
+        // Two tokens on one line count it once.
+        let one_line = vec![(OsString::from("a.rs"), vec![CodeToken { shape: 1, line: 1 }, CodeToken { shape: 2, line: 1 }, CodeToken { shape: 3, line: 2 }, CodeToken { shape: 4, line: 2 }]), (OsString::from("b.rs"), tokens(&[1, 2, 3, 4]))];
+        assert_eq!(copied_blocks(&one_line, &added(&[("a.rs", 1, 2)]), 4).lines, 2);
+        assert_eq!(lines_covered(&[("a.rs", &[1, 2, 3, 7]), ("b.rs", &[1, 2, 3, 8])], &[("a.rs", 1, 4)]), 0);
     }
 }

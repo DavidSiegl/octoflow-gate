@@ -16,15 +16,18 @@
 // stage had waited 18 for octoflow's lock. buildMinutes() is the whole build's.
 Map stageMinutes() {
     return [
+        // A sweep of the workspace (sweepKeptCargoState), which takes seconds; the bound catches a hung file system.
+        'Kept state': 10,
         // GitHub API calls (Judged at PR) and a git fetch (Change), which take seconds; the bound catches a hung
         // connection.
         'Judged at PR': 10,
         'Change': 10,
-        // The gate has taken 35 to 50 minutes on the node to itself (main's #63) and up to 109 beside other builds
-        // (pr-build-cache's first build, 2026-12-07, which ran to the end and failed on its findings). PR-142's fourth
-        // build, cut off at 89 with half its tests run, ran at cpus 2, before jenkins/agentbox0.yaml's 4 (Homelab).
-        'Gate': 150,
-        // Has taken 1 to 18 minutes.
+        // The gate has taken 35 to 50 minutes on the node to itself (main's #63) and up to 190 beside other builds
+        // and agent sessions' own test runs (PR-171's third build, 2026-12-07, which ran all 1046 tests after its
+        // second was cut off at 120 with 560 run). PR-142's fourth build, cut off at 89 with half its tests run, ran at
+        // cpus 2, before jenkins/agentbox0.yaml's 4 (Homelab).
+        'Gate': 260,
+        // Has taken 1 to 19 minutes (PR-171's third build).
         'Package': 45,
         // Has taken 2 to 41 minutes. Its bound covers the wait for octoflow's lock as well (the stage's comment): two
         // runs that each wait behind one of octoflow's cargo steps, which have held the lock for up to 78 minutes (the
@@ -69,6 +72,18 @@ pipeline {
     }
 
     stages {
+        // A pull request's build sweeps what its previous build kept (sweepKeptCargoState) once more before anything
+        // runs cargo, since that build's cleanup can have failed partway and left the rest (review 04, S4).
+        stage('Kept state') {
+            when { changeRequest() }
+            options { timeout(time: stageMinutes()['Kept state'], unit: 'MINUTES') }
+            steps {
+                script {
+                    sweepKeptCargoState()
+                }
+            }
+        }
+
         // A build of main skips Change and Gate when a pull request build already judged its tree
         // (ci/judged-at-pr.sh). Whatever stops the script from saying so, the build judges the tree itself. Package
         // still runs: Release publishes its tarball. Its bound is a timeout on the script, not the stage's option:
@@ -285,7 +300,8 @@ ${env.BUILD_URL}console""",
                 }
             }
         }
-        // Last, whatever the steps above did, so no build leaves the workspace to the next.
+        // Last, whatever the steps above did, so no build leaves the workspace to the next but what a pull request
+        // keeps for its own (below).
         cleanup {
             // The TMPDIR scripts/gate, Package and the octoflow stage use, which cleanWs leaves: scripts/gate empties
             // it before it runs, but a build of main judged at PR skips the gate, and the octoflow stage leaves a whole
@@ -297,7 +313,56 @@ ${env.BUILD_URL}console""",
                 [ ! -e "$tmp" ] || { chmod -R u+rwX "$tmp" && rm -rf "$tmp"; } ||
                     echo "could not empty $tmp; what this build left there stays" >&2
             '''
-            cleanWs()
+            // A pull request's next build reuses target/ and the downloaded crates (.cargo-home/registry/cache), so the
+            // Gate stage's test run compiles its dependencies only when they change; the workspace's own crates, and
+            // Package's and the octoflow stage's builds (in TMPDIR, emptied above), still compile in full every time.
+            // Everything else goes (sweepKeptCargoState says what of target/ and .cargo-home). What stays is the pull
+            // request's alone - in its job's workspace, which Jenkins removes with the job - but it is trusted as it
+            // is: a pull request's pass can rest on artifacts or crates an earlier commit of it left there, which the
+            // head's tree does not show (octoflow-gate review 04, S1). Accepted by the owner on 2026-12-07, with pull
+            // request and main builds sharing the agent and what they leave on it (Homelab's TODO.md, "A pull request
+            // build on agentbox0 can plant what main's next build runs"). Builds of main keep nothing.
+            script {
+                if (env.CHANGE_ID) {
+                    sh '''
+                        cd "$WORKSPACE"
+                        find . -mindepth 1 -maxdepth 1 -type l -exec rm -f {} +
+                        find . -mindepth 1 -maxdepth 1 ! -name target ! -name .cargo-home -exec chmod -R u+rwX {} + \\
+                            -exec rm -rf {} +
+                    '''
+                    sweepKeptCargoState()
+                } else {
+                    cleanWs()
+                }
+            }
         }
     }
+}
+
+// Leaves of target/ and .cargo-home/ in the workspace only what a pull request's next build reuses: target/ without
+// the JUnit report (target/nextest), so a build that stops before its tests publishes none rather than the previous
+// build's, and .cargo-home/registry/cache, the downloaded crates. Everything else under them goes, cargo's
+// configuration included. A kept name stays only as a real directory: one a build swapped for a symlink would carry
+// what it points to past the sweep (review 04, S2), so the symlink goes and its name with it. Write permission a build
+// took away is given back before anything is removed, so a directory made read-only cannot hold its contents
+// (review 04, S4). Fails the build when anything it should remove stays.
+void sweepKeptCargoState() {
+    sh '''
+        cd "$WORKSPACE"
+        for d in target .cargo-home .cargo-home/registry .cargo-home/registry/cache target/nextest; do
+            if [ -L "$d" ]; then
+                rm -f "$d"
+            elif [ -d "$d" ]; then
+                chmod u+rwx "$d"
+            fi
+        done
+        for d in .cargo-home:registry .cargo-home/registry:cache; do
+            dir=${d%:*} keep=${d#*:}
+            [ ! -d "$dir" ] || {
+                find "$dir" -mindepth 1 -maxdepth 1 -type l -exec rm -f {} +
+                find "$dir" -mindepth 1 -maxdepth 1 ! -name "$keep" -exec chmod -R u+rwX {} + -exec rm -rf {} +
+            }
+        done
+        [ ! -d target/nextest ] || { chmod -R u+rwX target/nextest && rm -rf target/nextest; }
+    '''
 }

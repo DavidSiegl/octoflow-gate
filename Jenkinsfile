@@ -8,6 +8,49 @@
 // it.
 // docs/agents/README.md says how a pull request then merges; the agent-estate README,
 // "Jenkins", says what the job and the agent need.
+
+// Each stage's timeout in minutes, by stage name, and why it is that size. Every stage has one of its own (Judged at
+// PR's on its script: see the stage), so that what one spends waiting on the node does not run out another's: one
+// timeout of 120 minutes for the whole build cut off PR-172's first build in the octoflow stage, after its gate had
+// passed in 74 minutes beside other builds and the stage had waited 18 for octoflow's lock. buildMinutes() is the
+// whole build's.
+Map stageMinutes() {
+    return [
+        // A sweep of the workspace (sweepKeptCargoState), which takes seconds; the bound catches a hung file system.
+        'Kept state': 10,
+        // GitHub API calls (Judged at PR) and a git fetch (Change), which take seconds; the bound catches a hung
+        // connection.
+        'Judged at PR': 10,
+        'Change': 10,
+        // The gate has taken 35 to 50 minutes on the node to itself (main's #63) and up to 190 beside other builds
+        // and agent sessions' own test runs (PR-171's third build, 2026-12-07, which ran all 1046 tests after its
+        // second was cut off at 120 with 560 run). PR-142's fourth build, cut off at 89 with half its tests run, ran at
+        // cpus 2, before jenkins/agentbox0.yaml's 4 (Homelab).
+        'Gate': 260,
+        // Has taken 1 to 19 minutes (PR-171's third build).
+        'Package': 45,
+        // Has taken 2 to 41 minutes. Its bound covers the wait for octoflow's lock as well (the stage's comment): two
+        // runs that each wait behind one of octoflow's cargo steps, which have held the lock for up to 78 minutes (the
+        // desktop build of octoflow's PR-855, fourth build), and then run for up to 20 minutes and 30
+        // seconds (ci/octoflow-check.sh), with 40 minutes left for the clone, octoflow's tool install and a margin. A run
+        // queued behind more than one holder can outlast it, and then the stage's timeout aborts the build.
+        'octoflow': 240,
+        // Has taken up to 18 minutes.
+        'Release': 45,
+    ]
+}
+
+// The whole build's timeout in minutes: every stage's (stageMinutes()) and 15 more, so that it never ends a stage
+// within its own bound. It is the only bound on the checkout and the post steps, which get whatever the stages leave of
+// it: nearly all of it when they end fast.
+int buildMinutes() {
+    int minutes = 15
+    for (int bound in stageMinutes().values()) {
+        minutes += bound
+    }
+    return minutes
+}
+
 pipeline {
     // Builds run code agents wrote: only on agents that hold nothing an agent should not
     // have. Jenkins enforces that per node (Job Restrictions plugin), not this label.
@@ -15,15 +58,7 @@ pipeline {
 
     options {
         buildDiscarder(logRotator(numToKeepStr: '30'))
-        // The Gate stage has taken 40 minutes on its own and 89 beside another build on the node (PR-142's fourth
-        // build, which a timeout of 120 minutes cut off with half its tests run); Package takes about 17, and the
-        // octoflow stage's runs 20 each at most (ci/octoflow-check.sh), plus its wait for octoflow's builds on the
-        // node. With ci/nextest.toml's threads-required on the binaries that run tools, the Gate stage ran 560 of 1046
-        // tests in 112 minutes on a node that agent sessions' own test runs loaded too (PR-171's second build, cut off
-        // at 120). In PR-171's third build it ran all of them in 190, Package took 19, and the octoflow stage, after
-        // waiting 22 on octoflow's lock (ci/octoflow-check.sh) while another build held it, was still waiting when a
-        // timeout of 240 cut the build off.
-        timeout(time: 360, unit: 'MINUTES')
+        timeout(time: buildMinutes(), unit: 'MINUTES')
         // One build per branch at a time, so a build's previous one has always finished.
         // The mail on a pass after a failure then compares each build with the one before
         // it (post).
@@ -41,6 +76,7 @@ pipeline {
         // runs cargo, since that build's cleanup can have failed partway and left the rest (review 04, S4).
         stage('Kept state') {
             when { changeRequest() }
+            options { timeout(time: stageMinutes()['Kept state'], unit: 'MINUTES') }
             steps {
                 script {
                     sweepKeptCargoState()
@@ -50,13 +86,15 @@ pipeline {
 
         // A build of main skips Change and Gate when a pull request build already judged its tree
         // (ci/judged-at-pr.sh). Whatever stops the script from saying so, the build judges the tree itself. Package
-        // still runs: Release publishes its tarball.
+        // still runs: Release publishes its tarball. Its bound is a timeout on the script, not the stage's option:
+        // a stage timeout would abort the build where a hung script must leave it to judge itself.
         stage('Judged at PR') {
             when { branch 'main' }
             steps {
                 withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
                     script {
-                        if (sh(returnStatus: true, script: 'ci/judged-at-pr.sh') == 0) {
+                        def limit = stageMinutes()['Judged at PR']
+                        if (sh(returnStatus: true, script: "timeout --kill-after=30s ${limit}m ci/judged-at-pr.sh") == 0) {
                             env.JUDGED_AT_PR = 'true'
                         }
                     }
@@ -68,6 +106,7 @@ pipeline {
         // of it to run.
         stage('Change') {
             when { expression { return env.JUDGED_AT_PR != 'true' } }
+            options { timeout(time: stageMinutes()['Change'], unit: 'MINUTES') }
             steps {
                 script {
                     def base
@@ -102,6 +141,7 @@ pipeline {
 
         stage('Gate') {
             when { expression { return env.JUDGED_AT_PR != 'true' } }
+            options { timeout(time: stageMinutes()['Gate'], unit: 'MINUTES') }
             steps {
                 script {
                     def status = sh(returnStatus: true, script: 'scripts/gate "$GATE_BASE"')
@@ -122,6 +162,7 @@ pipeline {
         // of that tarball, built and smoke-checked inside itself by the BuildKit daemon beside the agent
         // (ci/image.sh build), and pushed by no build but Release's.
         stage('Package') {
+            options { timeout(time: stageMinutes()['Package'], unit: 'MINUTES') }
             environment {
                 CARGO_HOME = "${env.WORKSPACE}/.cargo-home"
                 TMPDIR = "${env.WORKSPACE_TMP}/tmp"
@@ -145,9 +186,10 @@ pipeline {
         // CARGO_HOME and TMPDIR as Package's; the check's clone and build go under TMPDIR, which cleanup empties. The
         // check times each run itself, from when it holds octoflow's lock on the node (ci/cargo-lock.sh), so that a
         // slow check fails naming itself while a wait for another build's cargo steps fails nothing: a stage timeout
-        // counted that wait, and cut off PR-146's second build after 23 minutes of it. The whole build's timeout bounds
-        // the wait.
+        // counted that wait, and cut off PR-146's second build after 23 minutes of it. This stage's timeout bounds
+        // the wait too, so it allows for it (stageMinutes()).
         stage('octoflow') {
+            options { timeout(time: stageMinutes()['octoflow'], unit: 'MINUTES') }
             environment {
                 CARGO_HOME = "${env.WORKSPACE}/.cargo-home"
                 TMPDIR = "${env.WORKSPACE_TMP}/tmp"
@@ -167,6 +209,7 @@ pipeline {
         // on octoflow-ai's Release stage.
         stage('Release') {
             when { branch 'main' }
+            options { timeout(time: stageMinutes()['Release'], unit: 'MINUTES') }
             steps {
                 withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN'),
                                  usernamePassword(credentialsId: 'GitHub-CR', usernameVariable: 'REGISTRY_USER',

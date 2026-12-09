@@ -29,6 +29,9 @@ pub enum Formatter {
     Gofmt,
 }
 
+/// The runs of a formatter, each its options and the files it is given.
+type Commands<'a> = Vec<(Vec<OsString>, Vec<&'a OsString>)>;
+
 /// One rewrite a formatter would make, a hunk of its diff, or a line it says it cannot format.
 struct Hunk {
     /// The file, as the formatter printed it: absolute from rustfmt, as it was given from ruff and gofmt.
@@ -49,7 +52,9 @@ struct Hunk {
 /// it as a module. `rules` is the pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its
 /// defaults. A formatter that is missing, does not finish, says it could not read a file, as one that does not parse,
 /// or says it would rewrite something and prints nothing the gate can read, is a failed condition quoting what it
-/// said. So is each of `files` that [`Formatter::refusal`] refuses, which the formatter is then not run on at all.
+/// said. So is each of `files` that [`Formatter::refusal`] refuses, and each `rustfmt.toml` or `Cargo.toml` that
+/// may decide a Rust file's settings and cannot be stat'ed ([`rustfmt_config`], [`edition`]), naming it and the error;
+/// the formatter is then not run at all.
 pub fn run(
     formatter: Formatter,
     name: &str,
@@ -67,8 +72,15 @@ pub fn run(
     if !broken.is_empty() {
         return (vec![], broken);
     }
+    let runs = match formatter.commands(root, rules, files) {
+        Ok(runs) => runs,
+        Err(unknown) => {
+            let why = |why| format!("`{name}` cannot be run, since its settings depend on {why}");
+            return (vec![], unknown.into_iter().map(why).collect());
+        }
+    };
     let mut found = vec![];
-    for (options, given) in formatter.commands(root, rules, files) {
+    for (options, given) in runs {
         let hunks = match formatter.hunks(name, root, &options, &given) {
             Ok(hunks) => hunks,
             Err(problem) => return (vec![], vec![problem]),
@@ -160,27 +172,34 @@ impl Formatter {
 
     /// The runs that ask the formatter what it would rewrite in `files`, run in `root`, each its options and the files
     /// it is given: rustfmt one for each pair of edition ([`edition`]) and configuration ([`rustfmt_config`]) among
-    /// the files, the others one for all.
+    /// the files, the others one for all. Err with each file, once, that may decide a file's edition or configuration
+    /// and cannot be stat'ed, as those functions say.
     fn commands<'a>(
         self,
         root: &Path,
         rules: Option<&Path>,
         files: &'a [OsString],
-    ) -> Vec<(Vec<OsString>, Vec<&'a OsString>)> {
+    ) -> Result<Commands<'a>, BTreeSet<String>> {
         let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
         match self {
             Formatter::Rustfmt => {
                 let mut by_settings: BTreeMap<(String, OsString), Vec<&OsString>> = BTreeMap::new();
+                let mut unknown = BTreeSet::new();
                 for f in files {
-                    let settings = (edition(root, Path::new(f)), rustfmt_config(root, Path::new(f)));
-                    by_settings.entry(settings).or_default().push(f);
+                    match (edition(root, Path::new(f)), rustfmt_config(root, Path::new(f))) {
+                        (Ok(edition), Ok(config)) => by_settings.entry((edition, config)).or_default().push(f),
+                        (edition, config) => unknown.extend(edition.err().into_iter().chain(config.err())),
+                    }
+                }
+                if !unknown.is_empty() {
+                    return Err(unknown);
                 }
                 let check = |(edition, config): (String, OsString)| {
                     let mut check = words(&["rustfmt", "--check", "--color", "never", "--edition", &edition]);
                     check.extend([OsString::from("--config-path"), config]);
                     check
                 };
-                by_settings.into_iter().map(|(settings, given)| (check(settings), given)).collect()
+                Ok(by_settings.into_iter().map(|(settings, given)| (check(settings), given)).collect())
             }
             Formatter::RuffFormat => {
                 let mut check = words(&["ruff", "format", "--check", "--diff", "--no-cache"]);
@@ -188,9 +207,9 @@ impl Formatter {
                     Some(rules) => check.extend([OsString::from("--config"), rules.as_os_str().to_owned()]),
                     None => check.push("--isolated".into()),
                 }
-                vec![(check, files.iter().collect())]
+                Ok(vec![(check, files.iter().collect())])
             }
-            Formatter::Gofmt => vec![(words(&["gofmt", "-d"]), files.iter().collect())],
+            Formatter::Gofmt => Ok(vec![(words(&["gofmt", "-d"]), files.iter().collect())]),
         }
     }
 
@@ -218,30 +237,35 @@ impl Formatter {
 
 /// The configuration rustfmt takes for the Rust file at `file`, a path relative to `root`: the `.rustfmt.toml` or
 /// `rustfmt.toml` nearest above it within the tree, as rustfmt looks for one, the first where a directory holds both;
-/// `/dev/null`, none at all, when the tree holds neither there, so that one outside the tree is not read.
-fn rustfmt_config(root: &Path, file: &Path) -> OsString {
-    let in_tree = file.ancestors().skip(1).find_map(|dir| {
-        [".rustfmt.toml", "rustfmt.toml"].iter().map(|name| root.join(dir).join(name)).find(|path| path.is_file())
-    });
-    in_tree.map_or_else(|| "/dev/null".into(), |path| path.into_os_string())
+/// `/dev/null`, none at all, when the tree holds neither there, so that one outside the tree is not read. Err as
+/// [`file_at`] says for the first of those names, nearest first, whose stat fails other than for not being there.
+fn rustfmt_config(root: &Path, file: &Path) -> Result<OsString, String> {
+    for dir in file.ancestors().skip(1) {
+        for name in [".rustfmt.toml", "rustfmt.toml"] {
+            if file_at(root, &dir.join(name))? {
+                return Ok(root.join(dir).join(name).into_os_string());
+            }
+        }
+    }
+    Ok("/dev/null".into())
 }
 
 /// The edition of the Rust file at `file`, a path relative to `root`: that of the package of the nearest Cargo.toml
 /// above it within the tree that has a `[package]` table, read from its workspace's `[workspace.package]` when it says
 /// `edition.workspace = true`; "2015", Cargo's own default, when there is none, or when the nearest Cargo.toml cannot
-/// be read, which clippy then reports.
-fn edition(root: &Path, file: &Path) -> String {
+/// be read, which clippy then reports. Err as [`file_at`] says for a Cargo.toml it looks for whose stat fails other
+/// than for not being there.
+fn edition(root: &Path, file: &Path) -> Result<String, String> {
     // None for a directory without a Cargo.toml, Some(None) for one whose Cargo.toml cannot be read.
-    let manifest = |dir: &Path| -> Option<Option<toml::Table>> {
-        let path = root.join(dir).join("Cargo.toml");
-        path.is_file().then(|| std::fs::read_to_string(path).ok()?.parse().ok())
+    let manifest = |dir: &Path| -> Result<Option<Option<toml::Table>>, String> {
+        let at = file_at(root, &dir.join("Cargo.toml"))?;
+        Ok(at.then(|| std::fs::read_to_string(root.join(dir).join("Cargo.toml")).ok()?.parse().ok()))
     };
-    let read = |dir: &Path| manifest(dir).flatten();
     let mut package = None;
     for dir in file.ancestors().skip(1) {
-        match manifest(dir) {
+        match manifest(dir)? {
             None => continue,
-            Some(None) => return "2015".into(),
+            Some(None) => return Ok("2015".into()),
             Some(Some(m)) if m.contains_key("package") => {
                 package = Some((dir, m));
                 break;
@@ -249,20 +273,32 @@ fn edition(root: &Path, file: &Path) -> String {
             Some(Some(_)) => continue,
         }
     }
-    let Some((dir, manifest)) = package else { return "2015".into() };
-    let edition = &manifest["package"].get("edition");
+    let Some((dir, package)) = package else { return Ok("2015".into()) };
+    let edition = &package["package"].get("edition");
     if let Some(toml::Value::String(e)) = edition {
-        return e.clone();
+        return Ok(e.clone());
     }
     let inherited = edition.and_then(|e| e.get("workspace")).and_then(toml::Value::as_bool) == Some(true);
-    let workspace = || {
-        let edition = |m: toml::Table| m.get("workspace")?.get("package")?.get("edition")?.as_str().map(String::from);
-        dir.ancestors().find_map(|d| read(d).and_then(edition))
-    };
-    if inherited {
-        workspace().unwrap_or_else(|| "2015".into())
-    } else {
-        "2015".into()
+    if !inherited {
+        return Ok("2015".into());
+    }
+    let declared = |m: toml::Table| m.get("workspace")?.get("package")?.get("edition")?.as_str().map(String::from);
+    for d in dir.ancestors() {
+        if let Some(e) = manifest(d)?.flatten().and_then(declared) {
+            return Ok(e);
+        }
+    }
+    Ok("2015".into())
+}
+
+/// Whether a file is at `path`, relative to `root`, following symbolic links: false when nothing is there, a dangling
+/// link included, or something other than a file is. Err naming `path` and the error when its stat fails otherwise,
+/// as for a loop of links (ELOOP), an I/O error, or a directory above it without search permission.
+fn file_at(root: &Path, path: &Path) -> Result<bool, String> {
+    match std::fs::metadata(root.join(path)) {
+        Ok(found) => Ok(found.is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("`{}`, which cannot be stat'ed: {e}", crate::text::shown_path(path.as_os_str()))),
     }
 }
 
@@ -426,6 +462,7 @@ impl Walk {
 mod tests {
     use super::*;
     use crate::scratch::ScratchDir;
+    use crate::tool::JudgedFiles;
 
     fn lines(hunk: &Hunk) -> Vec<u32> {
         hunk.lines.iter().copied().collect()
@@ -486,11 +523,15 @@ mod tests {
         put("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n\n[workspace.package]\nedition = \"2024\"\n");
         put("a/Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n");
         put("b/Cargo.toml", "[package]\nname = \"b\"\nedition.workspace = true\n");
-        assert_eq!(edition(&root, Path::new("a/src/lib.rs")), "2021");
-        assert_eq!(edition(&root, Path::new("b/src/deep/m.rs")), "2024");
-        assert_eq!(edition(&root, Path::new("loose.rs")), "2015");
+        let of = |file: &str| edition(&root, Path::new(file)).unwrap();
+        assert_eq!(of("a/src/lib.rs"), "2021");
+        assert_eq!(of("b/src/deep/m.rs"), "2024");
+        assert_eq!(of("loose.rs"), "2015");
         put("a/inner/Cargo.toml", "[package\n");
-        assert_eq!(edition(&root, Path::new("a/inner/src/lib.rs")), "2015");
+        assert_eq!(of("a/inner/src/lib.rs"), "2015");
+        std::fs::create_dir_all(root.join("a/gone")).unwrap();
+        std::os::unix::fs::symlink("nowhere", root.join("a/gone/Cargo.toml")).unwrap();
+        assert_eq!(of("a/gone/m.rs"), "2021");
     }
 
     #[test]
@@ -500,10 +541,44 @@ mod tests {
         std::fs::write(root.join("rustfmt.toml"), "").unwrap();
         std::fs::write(root.join("a/rustfmt.toml"), "").unwrap();
         std::fs::write(root.join("a/.rustfmt.toml"), "").unwrap();
-        assert_eq!(rustfmt_config(&root, Path::new("a/b/c.rs")), root.join("a/.rustfmt.toml").into_os_string());
-        assert_eq!(rustfmt_config(&root, Path::new("d.rs")), root.join("rustfmt.toml").into_os_string());
+        let config = |root: &Path, file: &str| rustfmt_config(root, Path::new(file)).unwrap();
+        assert_eq!(config(&root, "a/b/c.rs"), root.join("a/.rustfmt.toml").into_os_string());
+        assert_eq!(config(&root, "d.rs"), root.join("rustfmt.toml").into_os_string());
         let bare = ScratchDir::new();
-        assert_eq!(rustfmt_config(&bare, Path::new("d.rs")), "/dev/null");
+        assert_eq!(config(&bare, "d.rs"), "/dev/null");
+        std::os::unix::fs::symlink("nowhere", bare.join("rustfmt.toml")).unwrap();
+        assert_eq!(config(&bare, "d.rs"), "/dev/null");
+    }
+
+    /// The conditions of rustfmt over `a/b.rs`, a file it would reformat, in a tree whose `[package]` is at the top and
+    /// where `looped`, a path from the top, is a link to itself.
+    fn rustfmt_with_a_loop_at(looped: &str) -> (Vec<Finding>, Vec<String>) {
+        let root = ScratchDir::new();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"p\"\nedition = \"2021\"\n").unwrap();
+        std::fs::write(root.join("a/b.rs"), "fn  main( ) { }\n").unwrap();
+        std::os::unix::fs::symlink(Path::new(looped).file_name().unwrap(), root.join(looped)).unwrap();
+        let files = [OsString::from("a/b.rs")];
+        let judged = JudgedFiles::new(files.to_vec());
+        run(Formatter::Rustfmt, "rustfmt", &root, None, &files, &judged, &ChangedLines::new())
+    }
+
+    #[test]
+    fn a_rustfmt_toml_that_cannot_be_stat_ed_is_a_failed_condition_and_rustfmt_is_not_run() {
+        let (found, failed) = rustfmt_with_a_loop_at("a/rustfmt.toml");
+        assert!(found.is_empty());
+        let [failed] = &failed[..] else { panic!("{failed:?}") };
+        let said = "`rustfmt` cannot be run, since its settings depend on `a/rustfmt.toml`, which cannot be stat'ed: ";
+        assert!(failed.starts_with(said) && failed.contains("(os error 40)"), "{failed}");
+    }
+
+    #[test]
+    fn a_cargo_toml_that_cannot_be_stat_ed_is_a_failed_condition_and_rustfmt_is_not_run() {
+        let (found, failed) = rustfmt_with_a_loop_at("a/Cargo.toml");
+        assert!(found.is_empty());
+        let [failed] = &failed[..] else { panic!("{failed:?}") };
+        let said = "`rustfmt` cannot be run, since its settings depend on `a/Cargo.toml`, which cannot be stat'ed: ";
+        assert!(failed.starts_with(said) && failed.contains("(os error 40)"), "{failed}");
     }
 
     #[test]

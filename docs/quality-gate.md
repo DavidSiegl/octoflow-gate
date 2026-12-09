@@ -877,7 +877,8 @@ such as to a `use` or a `const`, gives nothing. The findings are mutmut's kinds:
 
 cargo-mutants' own skip attribute, `#[mutants::skip]`, also inside a `cfg_attr`, wrapped or not, is a suppression: the
 quality file lists the change's, as it lists an `#[allow(...)]`. Each run builds into a new target directory outside
-the copy, so it builds the workspace and its dependencies anew within the budget.
+the copy, so it builds the workspace and its dependencies anew within the budget; whether that starves the budget is
+open (todo/73).
 
 **Go's mutants.** After cargo-mutants, with what is left of the budget, shared as for Rust's, the check mutation-tests
 the Go functions a change edits with [gremlins](https://gremlins.dev/): a function or method, from its `func` line to
@@ -981,7 +982,7 @@ the base. Any other cargo error, as a lock file `--locked` refuses, is a `not-ru
 above, `cargo nextest` in place of pytest; a test passes when every case nextest reports under its name passed, and a
 test it did not report, as one a `cfg` leaves out at the base, gives nothing. A test edited by removing its first
 attribute, as an `#[ignore]`, counts as edited. The target directory is new for every run, so each run compiles the
-package's dependencies anew, within the budget.
+package's dependencies anew, within the budget; whether that starves the budget is open (todo/73).
 
 Go's tests are judged after Rust's, with what is left of the same `--base-run-budget`, when the change edits Go code
 outside the tests: a `.go` file of a Go module that is not a `_test.go` file and lies in no `testdata` directory. The

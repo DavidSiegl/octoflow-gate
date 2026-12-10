@@ -126,7 +126,7 @@ fn shape_and_literals(assertion: Node, text: Text) -> (String, Vec<String>) {
     let (mut shape, mut literals) = (vec![], vec![]);
     // The nodes opened and not yet closed, innermost last, below them the assertion's outside, never one literal.
     let mut open = vec![Open { kind: "", from: (0, 0), constant: false, written: vec![] }];
-    tokens(assertion, text, &mut |token| {
+    tokens(assertion, text, &|_| false, &mut |token| {
         let innermost = open.last_mut().expect("the outside is never closed");
         match token {
             Token::Open(kind) => {

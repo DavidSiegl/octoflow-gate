@@ -153,11 +153,9 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   definitions from every file that holds a language's source; the second, by a module resolver per language, as
   lang_rust::imports has for Rust. A name a file binds other than by a definition, as a re-export (`pub use`, `from
   .render import markdown`), is not taken to keep a name alive either; it closes with the front ends listing those.
-- **doc-names tells a rename apart less well in Python and Go than in Rust** (cross-review 72 F8). Python's digests
-  keep the docstring (`crates/lang-python/src/docs.rs`), so a rename that also edits the docstring is reported as
-  removed with no new name; Rust's and Go's doc comments stay out of their digests. A Go method's digest includes its
-  receiver (`crates/lang-go/src/docs.rs`), so renaming a type reports its methods as removed, where Rust names their
-  new names. Closes by leaving the docstring and the receiver out of the digests.
+- **doc-names tells a rename apart less well in Go than in Rust** (cross-review 72 F8). A Go method's digest includes
+  its receiver (`crates/lang-go/src/docs.rs`), so renaming a type reports its methods as removed, where Rust names
+  their new names. Closes by leaving the receiver out of the digest.
 - **doc-names reads more than it needs whenever a change removes a definition** (cross-review 72 F10). Every
   definition of the whole tree is digested though only its name is used there, and the change's Python and Go files
   are read from disk again though `Sources` holds their bytes (`crates/gate/src/doc_names.rs`). Cost only. Closes by

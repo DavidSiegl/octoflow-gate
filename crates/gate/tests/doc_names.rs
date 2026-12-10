@@ -161,6 +161,23 @@ fn python_and_markdown_names_of_a_removed_function_are_found_but_an_ordinary_com
     assert!(found[0].2.starts_with("`pkg.report.markdown` names code the change removed. "), "{found:?}");
 }
 
+#[test]
+fn a_python_function_renamed_with_its_docstring_edited_is_found_naming_its_new_name() {
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("docs/use.md", b"# Use\n\nCall `pkg.report.render_markdown`.\n"),
+        ("pkg/__init__.py", b""),
+        ("pkg/report.py", b"def render_markdown():\n    \"\"\"Renders as Markdown.\"\"\"\n    return \"md\"\n"),
+    ]);
+    let renamed = "def markdown():\n    \"\"\"The report as Markdown.\"\"\"\n    return \"md\"\n";
+    edit(&repo, "pkg/report.py", "def render_markdown():\n    \"\"\"Renders as Markdown.\"\"\"\n    return \"md\"\n", renamed);
+    let found = findings(&repo);
+    assert_eq!(places(&found), [("docs/use.md", 3)]);
+    let named = "`pkg.report.render_markdown` names code the change removed; `pkg.report.markdown`, which it added with \
+                 the same code, may be its new name. ";
+    assert!(found[0].2.starts_with(named), "{found:?}");
+}
+
 const CALC_GO: &str = "\
 // Package calc sums. See `calc.Add` and `Stack.Push`.
 package calc

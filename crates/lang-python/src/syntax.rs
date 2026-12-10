@@ -56,13 +56,17 @@ pub fn decorated(definition: Node) -> Node {
     definition.parent().filter(|p| p.kind() == "decorated_definition").unwrap_or(definition)
 }
 
-/// A digest, as [`digest_of`]'s, of the function `definition` but its name: its decorators, any `async`, its
-/// parameters, its result's annotation and its body.
+/// A digest, as [`digest_of`]'s, of the function `definition` but its name ([`declaration`]).
 pub fn declaration_digest(definition: Node, text: Text) -> String {
+    digest_of(&declaration(definition), text)
+}
+
+/// The function `definition` but its name, in the order they are written: its decorators, any `async`, its
+/// parameters, its result's annotation and its body.
+pub fn declaration(definition: Node) -> Vec<Node> {
     let name = definition.child_by_field_name("name");
     let unnamed = children(definition).into_iter().filter(|c| Some(*c) != name);
-    let code: Vec<Node> = of_kind(decorated(definition), "decorator").into_iter().chain(unnamed).collect();
-    digest_of(&code, text)
+    of_kind(decorated(definition), "decorator").into_iter().chain(unnamed).collect()
 }
 
 /// `node` without the parentheses around it.
@@ -146,7 +150,15 @@ enum Item<'t> {
 /// only ends a bracket's or a statement's list ([`ends_a_list`]). Two pieces of code with
 /// the same tokens are the same code, but for what Python reads alike and writes differently other than quotes:
 /// escapes in strings, the spelling of a number, redundant parentheses.
-pub fn tokens<'t>(root: Node<'t>, text: Text<'t>, emit: &mut dyn FnMut(Token<'t>)) {
+///
+/// `left_out` says of a node whether to leave it out with all it holds, as if it were not written; `root` itself is
+/// never left out.
+pub fn tokens<'t>(
+    root: Node<'t>,
+    text: Text<'t>,
+    left_out: &dyn Fn(Node) -> bool,
+    emit: &mut dyn FnMut(Token<'t>),
+) {
     // A stack rather than recursion: a sum of a few thousand terms is that deep.
     let mut todo = vec![Item::Node(root)];
     while let Some(item) = todo.pop() {
@@ -155,6 +167,7 @@ pub fn tokens<'t>(root: Node<'t>, text: Text<'t>, emit: &mut dyn FnMut(Token<'t>
                 emit(token);
                 continue;
             }
+            Item::Node(node) if node != root && left_out(node) => continue,
             Item::Node(node) => node,
         };
         let strings = match node.kind() {
@@ -270,6 +283,12 @@ pub fn digest(root: Node, text: Text) -> String {
 /// [`digest`] of the code of `roots` read one after the other, as of the head of an `except` clause without its
 /// body.
 pub fn digest_of(roots: &[Node], text: Text) -> String {
+    digest_leaving_out(roots, text, &|_| false)
+}
+
+/// [`digest_of`] `roots`, each node inside them for which `left_out` is true left out with all it holds, as if it
+/// were not written.
+pub fn digest_leaving_out(roots: &[Node], text: Text, left_out: &dyn Fn(Node) -> bool) -> String {
     let mut code = String::new();
     let mut add = |token: &str| {
         // Each token ends with a character no token holds, so that no two runs of tokens join alike.
@@ -277,7 +296,7 @@ pub fn digest_of(roots: &[Node], text: Text) -> String {
         code.push('\0');
     };
     for root in roots {
-        tokens(*root, text, &mut |token| match token {
+        tokens(*root, text, left_out, &mut |token| match token {
             Token::Open(kind) => {
                 add("(");
                 add(kind);

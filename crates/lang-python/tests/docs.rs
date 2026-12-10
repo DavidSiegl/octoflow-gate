@@ -37,6 +37,32 @@ fn definitions_are_named_by_module_classes_and_own_name_in_the_order_they_start(
 }
 
 #[test]
+fn definitions_that_differ_only_in_their_docstrings_have_one_body() {
+    let bodies = |source: &str| -> Vec<String> {
+        definitions(Path::new("m.py"), source.as_bytes()).into_iter().map(|d| d.body).collect()
+    };
+    let documented = "\
+class Report:
+    \"\"\"Renders.\"\"\"
+
+    def render(self):
+        'Renders it.'
+        return 1
+
+
+def markdown():
+    \"\"\"Markdown.\"\"\"
+    return \"md\"
+";
+    let edited = documented.replace("Renders.", "Draws.").replace("Renders it.", "Draws it.").replace("Markdown.", "MD.");
+    let undocumented = "class Report:\n    def render(self):\n        return 1\n\n\ndef markdown():\n    return \"md\"\n";
+    assert_eq!(bodies(&edited), bodies(documented));
+    assert_eq!(bodies(undocumented), bodies(documented));
+    let changed = documented.replace("return \"md\"", "return \"html\"");
+    assert_ne!(bodies(&changed)[2], bodies(documented)[2]);
+}
+
+#[test]
 fn docstrings_are_listed_at_their_line_without_quotes_their_shared_indentation_removed() {
     let docs: Vec<(u32, String)> = doc_comments(SOURCE.as_bytes()).into_iter().map(|d| (d.line, d.text)).collect();
     assert_eq!(docs, [

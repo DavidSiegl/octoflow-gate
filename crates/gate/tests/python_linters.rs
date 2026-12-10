@@ -43,7 +43,7 @@ fn ruff_and_mypy_are_given_the_rules_and_every_python_file_where_the_rules_name_
         let given = ["check", "--config", rules, "--output-format", "concise", "--no-cache", "f.py", "sub/g.py"];
         assert_eq!(repo.argv("ruff"), given, "{name}");
         let given = ["--config-file", rules, "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null"];
-        assert_eq!(repo.argv("mypy"), [&given[..], &["--", "f.py", "sub/g.py"]].concat(), "{name}");
+        assert_eq!(repo.argv("mypy"), [&given[..], &["f.py", "sub/g.py"]].concat(), "{name}");
     }
 }
 
@@ -57,7 +57,7 @@ fn mypy_is_given_the_rules_alone_where_they_name_its_files_packages_or_modules()
         repo.put("f.py", &appended(format!("new{k} = {k}\n").as_bytes()));
         let (status, file) = gate(&repo, &[]);
         assert_eq!(status, Some(0), "{named}: {file}");
-        assert_eq!(repo.argv("mypy"), [&given[..], &["/dev/null", "--"]].concat(), "{named}");
+        assert_eq!(repo.argv("mypy"), [&given[..], &["/dev/null"]].concat(), "{named}");
     }
 }
 
@@ -72,7 +72,7 @@ fn mypy_reads_the_files_gate_toml_gives_it_where_the_rules_name_no_targets() {
     let (status, file) = gate(&repo, &[]);
     assert_eq!(status, Some(0), "{file}");
     let argv = repo.argv("mypy");
-    let files = argv.iter().position(|word| word == "--").map(|k| &argv[k + 1..]);
+    let files = argv.iter().position(|word| word == "/dev/null").map(|k| &argv[k + 1..]);
     assert_eq!(files, Some(&["src/g.py".to_string()][..]), "{argv:?}");
 }
 
@@ -84,8 +84,7 @@ fn without_a_pyproject_toml_ruff_and_mypy_run_on_their_defaults_whatever_the_tre
     let (status, file) = gate(&repo, &[]);
     assert_eq!(status, Some(0), "{file}");
     assert_eq!(repo.argv("ruff"), ["check", "--isolated", "--output-format", "concise", "--no-cache", "f.py"]);
-    let given =
-        ["--config-file", "", "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--", "f.py"];
+    let given = ["--config-file", "", "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "f.py"];
     assert_eq!(repo.argv("mypy"), given);
     assert!(file.contains("judged the working tree at"), "{file}");
     assert!(!file.contains("by the rules from"), "{file}");
@@ -258,13 +257,17 @@ fn a_mypy_option_without_files_judges_the_gate_s_files() {
 }
 
 #[test]
-fn a_file_named_like_a_mypy_option_is_checked_as_a_file() {
-    // Read as an option, --platform=x.py would have mypy skip the branch for Linux and find nothing (cross-review 84,
-    // S1).
+fn files_named_like_a_mypy_option_or_a_file_of_arguments_are_checked_as_files() {
+    // Read as an option, --platform=x.py would have mypy skip the branch for Linux; read as a file of arguments,
+    // @a.py would be replaced by the lines of the empty a.py, and its own error go unchecked (cross-review 84, S1 and
+    // R2-1).
     let repo = real_mypy_repo(b"[project]\nname = \"p\"\nversion = \"0\"\n", b"");
-    repo.commit(&[("--platform=x.py", b"")], "a file named like an option");
+    repo.commit(&[("--platform=x.py", b""), ("a.py", b"")], "files named like an option and an argument file");
     repo.put("f.py", b"one = 1\nimport sys\nif sys.platform == \"linux\":\n    two: int = \"2\"\n");
+    repo.put("@a.py", b"three: int = \"3\"\n");
+    repo.git(&["add", "@a.py"]);
     let (status, file) = gate_with_real_mypy(&repo);
     assert_eq!(status, Some(1), "{file}");
     assert!(file.contains("`f.py:4` error mypy assignment: Incompatible types in assignment"), "{file}");
+    assert!(file.contains("`@a.py:1` error mypy assignment: Incompatible types in assignment"), "{file}");
 }

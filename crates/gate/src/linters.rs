@@ -80,22 +80,21 @@ pub static LINTERS: [Linter; 11] = [
     // What mypy checks is one of its rules where they name it ([`mypy_targets_named`]), since files on its command
     // line would replace those; otherwise, as without rules, it is the files it reads. A configuration file named ""
     // is none at all, and keeps mypy from looking for one: observed with mypy 2.4.0, which has no flag for it. A note
-    // elaborates an error; it is not one. `--` ends the options, so that a file named like one, such as
-    // `--platform=x.py`, is checked as a file and cannot change the run (cross-review 84, S1); with no files after it,
-    // mypy still takes them from its rules: observed with mypy 2.4.0.
+    // elaborates an error; it is not one.
     Linter {
         name: "mypy",
         globs: &["**/*.py"],
         line_ends: &['\r'],
         kind: Kind::Lines {
             command: |rules, files| {
-                let words = ["--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--"];
+                let words = ["--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null"];
+                let files: Vec<OsString> = files.iter().map(|f| as_mypy_file(f)).collect();
                 match rules {
                     Some(rules) if mypy_targets_named(rules) => {
                         argv(&["mypy", "--config-file"], Some(rules), &words, &[])
                     }
-                    Some(rules) => argv(&["mypy", "--config-file"], Some(rules), &words, files),
-                    None => argv(&["mypy", "--config-file", ""], None, &words, files),
+                    Some(rules) => argv(&["mypy", "--config-file"], Some(rules), &words, &files),
+                    None => argv(&["mypy", "--config-file", ""], None, &words, &files),
                 }
             },
             apart: false,
@@ -184,6 +183,17 @@ fn mypy_targets_named(rules: &Path) -> bool {
         _ => truthy(value),
     };
     ["files", "packages", "modules"].iter().any(|key| mypy.get(key).is_some_and(names))
+}
+
+/// `file`, a path from the tree's top level, as mypy's command line names it: behind `./` where it starts with `-` or
+/// `@`, which mypy would read as an option or as a file of more arguments, `--` or not (mypy 2.4.0's parser has
+/// `fromfile_prefix_chars="@"`, which argparse applies before it reads `--`; cross-review 84, S1 and R2-1). mypy prints
+/// the path without the `./`, so its findings are placed as any other's.
+fn as_mypy_file(file: &OsStr) -> OsString {
+    match file.as_bytes().first() {
+        Some(b'-' | b'@') => Path::new(".").join(file).into_os_string(),
+        _ => file.to_owned(),
+    }
 }
 
 /// `words`, then `path` when given, then `more`, then `files`, as an argv.

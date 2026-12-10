@@ -88,12 +88,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   line there that rustfmt would rewrite fails the gate, where `cargo fmt` would leave the file alone (cross-review 54,
   round 3). A project can leave such a file out with `[linters] rustfmt` globs. Closes with rustfmt run from each crate
   root, as `cargo fmt` runs it, or the gate reading the `#[rustfmt::skip]` on a `mod` and leaving its files out.
-- **The linters other than the formatters take a file named like an option as one.** `argv`
+- **The linters other than the formatters and mypy take a file named like an option as one.** `argv`
   (`crates/gate/src/linters.rs`) puts the files straight after the options, with no `--`, so a changed file at the
   top of the tree named `--stdin-filename=a.py` has `ruff check` lint standard input instead of the real files and
-  pass them silently (cross-review 64, audit S1, where the formatters got their `--`; mypy got its own in cross-review
-  84, S1, where `--platform=x.py` had it pass a type error). Closes with `argv` ending the options with `--` before the
-  files, checked against each linter's parser (pymarkdown takes the files after `scan`).
+  pass them silently (cross-review 64, audit S1, where the formatters got their `--`). mypy names such a file, and one
+  starting with `@`, which its parser expands before `--`, as `./<name>` (`as_mypy_file`; cross-review 84, S1 and
+  R2-1). Closes with `argv` ending the options with `--` before the files, or naming them as mypy's are, checked
+  against each linter's parser (pymarkdown takes the files after `scan`).
 - **mypy given the judged files stops on two same-named modules outside a package.** Without rules, or with rules
   that name no `[tool.mypy]` target, mypy's entry in `LINTERS` (`crates/gate/src/linters.rs`) passes it every judged
   `.py` file; on a tree that tracks `a/conftest.py` and `b/conftest.py` with no `__init__.py`, a common test layout,

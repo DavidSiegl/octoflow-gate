@@ -8,9 +8,13 @@
 # project's mypy on PATH: a change of Python, a shell script, Markdown, a GitHub workflow, a Rust crate and a Go module,
 # each clean, must come out GATE: OK. A linter the image lacks is a failed condition naming it, and so fails the check;
 # a missing test or mutation tool would only be a warning, and the fixture's one test command runs none of them, nor
-# does the fixture turn on the advisories or licenses check, which run osv-scanner, hence the PATH check. Then it writes
-# PASSED, an empty file; otherwise it exits non-zero, saying what does not hold on standard error, with the quality file
-# when the gate wrote one.
+# does the fixture turn on the advisories or licenses check, which run osv-scanner, hence the PATH check. The crate
+# depends on a path crate of the fixture that its code uses, which cargo-machete judges offline, and quality.json must
+# hold no declared-dependencies finding but the Python side's on pyproject.toml: a cargo-machete that fails, or whose
+# report the gate cannot read, is only a `not-run` warning, which GATE: OK does not catch. That Python one is the
+# `not-run` of deptry, which the fixture's Python lacks, so smoke never runs the image's deptry (TODO.md). Then it
+# writes PASSED, an empty file; otherwise it exits non-zero, saying what does not hold on standard error, with the
+# quality file when the gate wrote one.
 set -euo pipefail
 
 [ $# -eq 2 ] || { echo "usage: smoke.sh VERSION PASSED" >&2; exit 2; }
@@ -97,13 +101,28 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+sum = { path = "sum" }
 EOF
-mkdir -p src
+mkdir -p src sum/src
 cat >src/lib.rs <<'EOF'
 //! Adds.
 
 /// The sum of `a` and `b`.
 pub fn add(a: u32, b: u32) -> u32 {
+    sum::of(a, b)
+}
+EOF
+cat >sum/Cargo.toml <<'EOF'
+[package]
+name = "sum"
+version = "0.1.0"
+edition = "2021"
+EOF
+cat >sum/src/lib.rs <<'EOF'
+//! Sums.
+
+/// The sum of `a` and `b`.
+pub fn of(a: u32, b: u32) -> u32 {
     a + b
 }
 EOF
@@ -128,6 +147,21 @@ uv run --quiet gate --base "$base" --out quality.md || status=$?
 if [ "$status" -ne 0 ]; then
     echo "smoke.sh: the fixture project was judged with exit status $status, not 0 for GATE: OK" >&2
     [ ! -f quality.md ] || cat quality.md >&2
+    exit 1
+fi
+# Each declared-dependencies finding of quality.json but deptry's `not-run` on pyproject.toml, a line of its own.
+found=$(python3 -I -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    report = json.load(f)
+for finding in report["findings"]:
+    if finding["check"] == "declared-dependencies" and finding["path"] != "pyproject.toml":
+        print(f"{finding["path"]}: {finding["rule"]}: {finding["message"]}")
+' quality.json) || { echo "smoke.sh: quality.json could not be read" >&2; exit 1; }
+if [ -n "$found" ]; then
+    echo "smoke.sh: the fixture project came out GATE: OK, but quality.json holds a declared-dependencies finding:" >&2
+    echo "$found" >&2
+    cat quality.md >&2
     exit 1
 fi
 : >"$passed"

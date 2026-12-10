@@ -14,11 +14,11 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `cargo_dependencies` (`crates/gate/src/declared_dependencies.rs`) reads `[dependencies]` alone (cross-review 74, F3,
   ruled not required). Closes with a source other than cargo-machete for them, or a cargo-machete release that judges
   them.
-- **The release image's smoke check cannot fail on the declared-dependencies check.** `ci/image/smoke.sh`'s fixture
-  adds no dependency to its crate, so cargo-machete never runs there (only `command -v` checks it), and its Python
-  has no deptry, so the Python side is a `not-run` warning, which still passes (cross-review 74, F8). A cargo-machete
-  whose report the gate cannot read passes smoke. Closes with the fixture adding a path dependency its crate uses, which
-  cargo-machete judges offline, and checking quality.json for no `declared-dependencies` finding.
+- **The release image's smoke check never runs deptry.** `ci/image/smoke.sh`'s fixture Python has no deptry, so the
+  declared-dependencies check's Python side is a `not-run` warning on its `pyproject.toml`, which smoke lets pass; only
+  the Rust side, cargo-machete, must come out with no finding (todo/46, Ruling (L) on C1). A deptry the image's projects
+  install but whose report the gate cannot read reaches a release. Closes with the fixture adding deptry to its `dev`
+  group, pinned as mypy is, and smoke failing on any `declared-dependencies` finding.
 - **mutmut's `skipped` mutants count as tried, in surviving-mutants' counts and in `metrics.mutation`'s killed.**
   Cross-review 76 R1-5: "`skipped` is a mutant mutmut did not run … counting them killed raises the score. Failure:
   2 killed, 1 survived, 3 `skipped` → killed 5, score 0.83 where 0.67 is right." Both read a mutant as tried when its

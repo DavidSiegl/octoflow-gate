@@ -63,6 +63,12 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   (its header), and `ci/image/Containerfile` pins gremlins at v0.6.0, but a host that runs the tests or `scripts/gate`
   takes whatever gremlins is on `PATH`, so the Go mutants tests can judge differently there than in CI. Closes with
   gremlins pinned in `ci/install-tools.sh` beside cargo-mutants, or `scripts/gate` checking its version.
+- **A Go mutant whose tests gremlins 0.8 could not run draws no finding.** gremlins 0.8.0 marks ERRORED a mutant
+  whose test run exits 1 without a `FAIL` line, ends on a signal, passes `--test-memory-limit` or cannot start, where
+  0.7.0 made KILLED of the first and LIVED of the second (cross-review 09, S1). The gate prints them (`e` in
+  `--output-statuses`) and counts them as not tried (`crates/gate/src/surviving_mutants/go.rs`, `TRIED`), but no
+  finding names them, so a module whose every mutant errors, its tests broken for every mutant, reads as tried and
+  clean. Closes with a finding, as `not-run` says why a run tried nothing, for a function whose mutants errored.
 - **A pull request's pass can rest on build state an earlier commit of it left, which the head's tree does not
   show.** The Jenkinsfile's cleanup keeps `target/` and `.cargo-home/registry/cache` between a pull request's builds
   (cross-review 04, S1): "a commit A of the pull request can, in a build.rs or a test, ... forge fingerprints and

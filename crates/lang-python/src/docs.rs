@@ -13,7 +13,7 @@ use crate::{decode, docstring, parse, STATEMENT_HOLDERS};
 /// under a module-level statement such as an `if`. A name's parts are the module's, the directories of `path` and its
 /// stem, an `__init__` left out, then the classes holding it: `["pkg", "report", "Report", "markdown"]` for a method
 /// of pkg/report.py. A definition's body leaves out the docstrings in it, its own and those of the defs and classes
-/// it holds, as [`doc_comments`] finds them. None where `source` cannot be read as Python ([`crate::read`]).
+/// it holds, concatenated ones too. None where `source` cannot be read as Python ([`crate::read`]).
 pub fn definitions(path: &Path, source: &[u8]) -> Vec<Definition> {
     let Ok(decoded) = decode::decode(source) else { return vec![] };
     let Ok(tree) = parse(&decoded) else { return vec![] };

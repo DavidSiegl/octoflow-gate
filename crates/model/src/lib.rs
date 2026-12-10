@@ -289,8 +289,8 @@ pub struct Definition {
     /// leading parts name the module is each front end's to say; a doc that names it by fewer of them, as
     /// `report.markdown`, names it all the same.
     pub name: Vec<String>,
-    /// A digest of its code but its name, its docs (doc comments, docstrings), other comments and layout: equal for a
-    /// definition renamed unchanged, or with only its docs edited, and its old self.
+    /// A digest of its code but its name, its doc comments or docstrings, other comments and layout: equal for a
+    /// definition renamed unchanged, or with only those edited, and its old self.
     pub body: String,
 }
 

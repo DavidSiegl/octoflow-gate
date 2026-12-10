@@ -29,9 +29,9 @@ use crate::Unjudged;
 /// reported when it names a definition one of the change's source files held at the base and none of the working
 /// tree's source files, whatever it says now. Its new name may be that of the one definition of the change's files in
 /// the working tree whose name the base held in none of them and whose body is the same, when the change removed no
-/// other definition with that body: two small definitions, as two empty classes, can share one. A file that
-/// cannot be read as its language defines nothing and holds no doc; a name a file binds otherwise, as by a
-/// re-export, is no definition.
+/// other definition with that body: two small definitions, as two empty classes or two whose body is only a
+/// docstring, can share one. A file that cannot be read as its language defines nothing and holds no doc; a name a
+/// file binds otherwise, as by a re-export, is no definition.
 ///
 /// Errs when a file of the working tree cannot be read.
 pub fn doc_names(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {

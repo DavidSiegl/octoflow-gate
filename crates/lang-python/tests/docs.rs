@@ -54,8 +54,10 @@ def markdown():
     \"\"\"Markdown.\"\"\"
     return \"md\"
 ";
-    let edited = documented.replace("Renders.", "Draws.").replace("Renders it.", "Draws it.").replace("Markdown.", "MD.");
-    let undocumented = "class Report:\n    def render(self):\n        return 1\n\n\ndef markdown():\n    return \"md\"\n";
+    let edited = documented.replace("Renders.", "Draws.").replace("Renders it.", "Draws it.");
+    let edited = edited.replace("Markdown.", "MD.");
+    let undocumented = "class Report:\n    def render(self):\n        return 1\n\n\n\
+                        def markdown():\n    return \"md\"\n";
     assert_eq!(bodies(&edited), bodies(documented));
     assert_eq!(bodies(undocumented), bodies(documented));
     let changed = documented.replace("return \"md\"", "return \"html\"");

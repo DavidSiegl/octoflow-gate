@@ -169,12 +169,12 @@ fn a_python_function_renamed_with_its_docstring_edited_is_found_naming_its_new_n
         ("pkg/__init__.py", b""),
         ("pkg/report.py", b"def render_markdown():\n    \"\"\"Renders as Markdown.\"\"\"\n    return \"md\"\n"),
     ]);
-    let renamed = "def markdown():\n    \"\"\"The report as Markdown.\"\"\"\n    return \"md\"\n";
-    edit(&repo, "pkg/report.py", "def render_markdown():\n    \"\"\"Renders as Markdown.\"\"\"\n    return \"md\"\n", renamed);
+    let old = "def render_markdown():\n    \"\"\"Renders as Markdown.\"\"\"\n";
+    edit(&repo, "pkg/report.py", old, "def markdown():\n    \"\"\"The report as Markdown.\"\"\"\n");
     let found = findings(&repo);
     assert_eq!(places(&found), [("docs/use.md", 3)]);
-    let named = "`pkg.report.render_markdown` names code the change removed; `pkg.report.markdown`, which it added with \
-                 the same code, may be its new name. ";
+    let named = "`pkg.report.render_markdown` names code the change removed; `pkg.report.markdown`, which it added \
+                 with the same code, may be its new name. ";
     assert!(found[0].2.starts_with(named), "{found:?}");
 }
 

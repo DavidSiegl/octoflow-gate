@@ -151,8 +151,7 @@ enum Item<'t> {
 /// the same tokens are the same code, but for what Python reads alike and writes differently other than quotes:
 /// escapes in strings, the spelling of a number, redundant parentheses.
 ///
-/// `left_out` says of a node whether to leave it out with all it holds, as if it were not written; `root` itself is
-/// never left out.
+/// `left_out` says of a node whether to leave it out with all it holds, as if it were not written.
 pub fn tokens<'t>(
     root: Node<'t>,
     text: Text<'t>,
@@ -167,7 +166,7 @@ pub fn tokens<'t>(
                 emit(token);
                 continue;
             }
-            Item::Node(node) if node != root && left_out(node) => continue,
+            Item::Node(node) if left_out(node) => continue,
             Item::Node(node) => node,
         };
         let strings = match node.kind() {
@@ -286,8 +285,8 @@ pub fn digest_of(roots: &[Node], text: Text) -> String {
     digest_leaving_out(roots, text, &|_| false)
 }
 
-/// [`digest_of`] `roots`, each node inside them for which `left_out` is true left out with all it holds, as if it
-/// were not written.
+/// [`digest_of`] `roots`, each node of them for which `left_out` is true left out with all it holds, as if it were
+/// not written.
 pub fn digest_leaving_out(roots: &[Node], text: Text, left_out: &dyn Fn(Node) -> bool) -> String {
     let mut code = String::new();
     let mut add = |token: &str| {

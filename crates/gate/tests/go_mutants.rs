@@ -210,7 +210,7 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
     assert!(std::path::Path::new(lines[0]).ends_with("tree/calc"), "{recorded}");
     let base = repo.git(&["rev-parse", "HEAD"]);
     let argv = [
-        "unleash", "--silent=false", "--output-statuses", "lctkvsr", "--threshold-efficacy", "0", "--threshold-mcover",
+        "unleash", "--silent=false", "--output-statuses", "lctkvsre", "--threshold-efficacy", "0", "--threshold-mcover",
         "0", "--timeout-coefficient", "10", "--diff", base.trim(), "--coverpkg", "./...", "--integration",
     ];
     assert_eq!(lines[1..16], argv);

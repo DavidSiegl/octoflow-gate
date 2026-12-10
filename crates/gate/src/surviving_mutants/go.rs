@@ -29,8 +29,8 @@ const LANGUAGE: &str = "Go";
 /// How each status gremlins 0.6 to 0.8 prints for a mutant counts: a mutant that LIVED survived its module's tests; a
 /// KILLED one, and one whose tests outlived gremlins' timeout, did not; one NOT COVERED is on a line no test runs, so
 /// gremlins did not try it, and could not have found it caught. NOT VIABLE, which does not build, and SKIPPED, outside
-/// the lines the gate gave it, were not tried. 0.8's ERRORED, a mutant whose tests could not be run, is never printed:
-/// `--output-statuses` would need an `e`, which 0.7 refuses.
+/// the lines the gate gave it, were not tried, nor was 0.8's ERRORED, one whose tests could not be run or ended
+/// without a verdict (a crash, a signal, `--test-memory-limit`).
 const SURVIVED: &str = "LIVED";
 const TRIED: [&str; 3] = ["LIVED", "KILLED", "TIMED OUT"];
 const NOT_COVERED: &str = "NOT COVERED";
@@ -236,7 +236,7 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
         "unleash",
         "--silent=false",
         "--output-statuses",
-        "lctkvsr",
+        "lctkvsre",
         "--threshold-efficacy",
         "0",
         "--threshold-mcover",
@@ -270,11 +270,11 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
     }
 }
 
-/// Writes `diff` and, beside it, an executable `git` that prints it when asked for a diff, a command with `diff` and
-/// `--merge-base` among its arguments as gremlins 0.6.0 to 0.8.0 give them (internal/diff/parse.go), and nothing when
-/// asked for the files git does not track, a command with `ls-files` and `--others` as 0.8.0 gives it, since the diff
-/// already holds every edited function, tracked or not; and runs the git of the gate's PATH for anything else, into
-/// `scratch`, a directory it makes; gives back the PATH that finds that `git` first. Errs when a file cannot be
+/// Writes into `scratch`, a directory it makes, `diff` and, beside it, an executable `git` that prints it when asked
+/// for a diff, a command with `diff` and `--merge-base` among its arguments as gremlins 0.6.0 to 0.8.0 give them
+/// (internal/diff/parse.go); prints nothing when asked for the files git does not track, a command with `ls-files` and
+/// `--others` as 0.8.0 gives it, since the diff already holds every edited function, tracked or not; and runs the git
+/// of the gate's PATH for anything else. Gives back the PATH that finds that `git` first. Errs when a file cannot be
 /// written.
 fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
     let bin = scratch.join("bin");
@@ -473,6 +473,16 @@ mod tests {
         );
         let at_top = printed_mutants(b"       LIVED X at calc.go:1:2\n", Path::new(""));
         assert_eq!(at_top[0].path, OsString::from("calc.go"));
+        // gremlins 0.8.0 follows each with the mutant's id.
+        let with_ids = b" NOT COVERED INVERT_NEGATIVES at calc.go:20:2 [calc.go:Untested:INVERT_NEGATIVES#1]\n\
+                         \x20    ERRORED ARITHMETIC_BASE at sub/a b.go:5:11 [sub/a b.go:Add:ARITHMETIC_BASE#1]\n";
+        assert_eq!(
+            printed_mutants(with_ids, Path::new("m")),
+            [
+                mutant("NOT COVERED", "INVERT_NEGATIVES", "m/calc.go", 20, 2),
+                mutant("ERRORED", "ARITHMETIC_BASE", "m/sub/a b.go", 5, 11),
+            ]
+        );
     }
 
     #[test]

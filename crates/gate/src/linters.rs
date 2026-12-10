@@ -80,14 +80,16 @@ pub static LINTERS: [Linter; 11] = [
     // What mypy checks is one of its rules where they name it ([`mypy_targets_named`]), since files on its command
     // line would replace those; otherwise, as without rules, it is the files it reads. A configuration file named ""
     // is none at all, and keeps mypy from looking for one: observed with mypy 2.4.0, which has no flag for it. A note
-    // elaborates an error; it is not one.
+    // elaborates an error; it is not one. `--` ends the options, so that a file named like one, such as
+    // `--platform=x.py`, is checked as a file and cannot change the run (cross-review 84, S1); with no files after it,
+    // mypy still takes them from its rules: observed with mypy 2.4.0.
     Linter {
         name: "mypy",
         globs: &["**/*.py"],
         line_ends: &['\r'],
         kind: Kind::Lines {
             command: |rules, files| {
-                let words = ["--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null"];
+                let words = ["--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--"];
                 match rules {
                     Some(rules) if mypy_targets_named(rules) => {
                         argv(&["mypy", "--config-file"], Some(rules), &words, &[])
@@ -169,14 +171,19 @@ pub static LINTERS: [Linter; 11] = [
 ];
 
 /// Whether the pyproject.toml at `rules` names what mypy checks: a `[tool.mypy]` `files`, `packages` or `modules`
-/// that Python takes for true, which mypy 2.4.0 checks when its command line names nothing, and without which it
-/// prints its usage and exits 2 (its `main.process_options`). Rules that cannot be read or parsed count as naming
-/// it, so that mypy, run on them alone, reports what is wrong with them.
+/// that is a string with more than whitespace, or another value Python takes for true. mypy 2.4.0 checks those when
+/// its command line names nothing, and without any prints its usage and exits 2 (its `main.process_options`); a
+/// blank string names nothing to it, though `","` names something. Rules that cannot be read or parsed count as
+/// naming it, so that mypy, run on them alone, reports what is wrong with them.
 fn mypy_targets_named(rules: &Path) -> bool {
     let Ok(source) = std::fs::read_to_string(rules) else { return true };
     let Ok(whole) = source.parse::<toml::Table>() else { return true };
-    let mypy = whole.get("tool").and_then(|tool| tool.get("mypy"));
-    ["files", "packages", "modules"].iter().any(|key| mypy.and_then(|m| m.get(key)).is_some_and(truthy))
+    let Some(mypy) = whole.get("tool").and_then(|tool| tool.get("mypy")) else { return false };
+    let names = |value: &toml::Value| match value {
+        toml::Value::String(s) => !text::py_strip(s).is_empty(),
+        _ => truthy(value),
+    };
+    ["files", "packages", "modules"].iter().any(|key| mypy.get(key).is_some_and(names))
 }
 
 /// `words`, then `path` when given, then `more`, then `files`, as an argv.
@@ -324,6 +331,7 @@ fn trim_bytes<'a>(bytes: &'a [u8], strip: &[u8]) -> &'a [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDir;
     use std::os::unix::ffi::OsStringExt;
 
     fn linter(name: &str) -> &'static Linter {
@@ -427,15 +435,17 @@ mod tests {
     }
 
     #[test]
-    fn mypy_s_targets_are_named_by_files_packages_or_modules_that_are_not_empty() {
-        let dir = std::env::temp_dir().join(format!("gate-mypy-targets-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn mypy_s_targets_are_named_by_files_packages_or_modules_that_are_not_blank() {
+        let dir = ScratchDir::new();
         let rules = dir.join("pyproject.toml");
-        let cases: [(&str, bool); 10] = [
+        let cases: [(&str, bool); 13] = [
             ("[project]\nname = \"p\"\n", false),
             ("[tool.mypy]\nstrict = true\n", false),
             ("[tool.mypy]\nfiles = []\npackages = \"\"\n", false),
             ("[tool.ruff]\nfiles = [\"a.py\"]\n", false),
+            ("[tool.mypy]\nfiles = \" \"\npackages = \"\\t\"\n", false),
+            ("[tool.mypy]\nmodules = \",\"\n", true),
+            ("[tool.mypy]\nfiles = [\"\"]\n", true),
             ("[tool.mypy]\nfiles = [\"src\"]\n", true),
             ("[tool.mypy]\nfiles = \"src, tests\"\n", true),
             ("[tool.mypy]\npackages = [\"p\"]\n", true),
@@ -449,7 +459,6 @@ mod tests {
         }
         std::fs::remove_file(&rules).unwrap();
         assert!(mypy_targets_named(&rules), "rules that cannot be read");
-        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

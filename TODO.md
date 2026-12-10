@@ -91,9 +91,17 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 - **The linters other than the formatters take a file named like an option as one.** `argv`
   (`crates/gate/src/linters.rs`) puts the files straight after the options, with no `--`, so a changed file at the
   top of the tree named `--stdin-filename=a.py` has `ruff check` lint standard input instead of the real files and
-  pass them silently; mypy fails on it instead (cross-review 64, audit S1, where the formatters got their `--`).
-  Closes with `argv` ending the options with `--` before the files, checked against each linter's parser (pymarkdown
-  takes the files after `scan`).
+  pass them silently (cross-review 64, audit S1, where the formatters got their `--`; mypy got its own in cross-review
+  84, S1, where `--platform=x.py` had it pass a type error). Closes with `argv` ending the options with `--` before the
+  files, checked against each linter's parser (pymarkdown takes the files after `scan`).
+- **mypy given the judged files stops on two same-named modules outside a package.** Without rules, or with rules
+  that name no `[tool.mypy]` target, mypy's entry in `LINTERS` (`crates/gate/src/linters.rs`) passes it every judged
+  `.py` file; on a tree that tracks `a/conftest.py` and `b/conftest.py` with no `__init__.py`, a common test layout,
+  mypy stops with `b/conftest.py: error: Duplicate module named "conftest" (also at "a/conftest.py")` and exits 2, so
+  the gate reports "`mypy` failed with exit status 2" on every Python change (cross-review 84, R1-3). A project with
+  rules can set `explicit_package_bases = true` in `[tool.mypy]` (docs/quality-gate.md, "Whose rules judge a change");
+  one without has only `[linters] mypy`. Closes with `--explicit-package-bases` passed where the gate gives mypy the
+  files, once checked against a src layout, whose imports it changes, or with the failure kept and named as such.
 - **The linters other than the formatters can put a finding in a file whose name is not UTF-8 on another file.**
   `JudgedFiles::name_of` (`crates/gate/src/tool.rs`) reads a printed name as a judged file's own before it reads it as
   the U+FFFD showing of one that is not UTF-8, so where a tree holds both `a\xff.py` and `a\uFFFD.py`, what ruff's

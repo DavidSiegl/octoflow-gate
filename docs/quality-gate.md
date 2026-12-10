@@ -1567,7 +1567,11 @@ configuration the tree holds (ruff with `--isolated`, mypy with an empty `--conf
 and the surviving-mutants check does not run mutmut (below): no project needs a `pyproject.toml`. One that is there
 but is no file leaves the change unjudged (exit 2). Given one, mypy checks what its `[tool.mypy]` names in `files`,
 `packages` or `modules`, and where it names none, as in one with only a `[project]` table, the files it reads, as
-without one: on its own, mypy would print its usage and fail. A
+without one: on its own, mypy would print its usage and fail. Its `exclude` then leaves none of those files out,
+since mypy applies it only to files it finds itself; `[linters] mypy` narrows them. Given the files it reads, mypy
+stops on two of one module name outside a package, such as `a/conftest.py` and `b/conftest.py` with no
+`__init__.py`, with `Duplicate module named`, a failed condition; `explicit_package_bases = true` in `[tool.mypy]`
+names each by its path instead. A
 quality build passes `main`'s `gate.toml`, with `main`'s `pyproject.toml` beside it, and runs the release of the gate
 that `main` pins, so a change cannot loosen the rules it is judged by.
 pymarkdown runs in an empty directory of the gate's own, on absolute paths: given a configuration with `--config`,

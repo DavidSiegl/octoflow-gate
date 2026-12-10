@@ -165,9 +165,7 @@ fn a_gofmt_rewrite_of_older_and_added_lines_lies_at_the_first_added_one() {
 #[test]
 fn a_file_named_like_an_option_does_not_turn_ruff_s_formatter_off() {
     // Given before the other files, an unprotected `--stdin-filename=…` would have ruff format standard input instead.
-    // mypy and ruff's linter, which take the name as an option too (TODO.md), are off.
-    let gate_toml: &[u8] = b"[linters]\nruff = []\nmypy = []\n";
-    let repo = Repo::with(&[("a.py", b"x = 1\n"), ("--stdin-filename=b.py", b"z = 3\n"), ("gate.toml", gate_toml)]);
+    let repo = Repo::with(&[("a.py", b"x = 1\n"), ("--stdin-filename=b.py", b"z = 3\n")]);
     repo.put("a.py", b"x = 1\ny=2\n");
     repo.put("--stdin-filename=b.py", b"z = 3\nw = 4\n");
     fails_on(&repo, "`a.py:2` error ruff-format: would reformat line 2");

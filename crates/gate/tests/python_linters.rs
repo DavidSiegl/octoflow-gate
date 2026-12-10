@@ -40,9 +40,9 @@ fn ruff_is_given_the_rules_and_every_python_file_and_mypy_the_rules_alone() {
     // Whatever syntax the environment gives git's pathspecs, every tracked file is listed.
     for name in ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS"] {
         assert_eq!(gate(&repo, &[(name, "1")]).0, Some(0), "{name}");
-        let given = ["check", "--config", rules, "--output-format", "concise", "--no-cache", "f.py", "sub/g.py"];
+        let given = ["check", "--config", rules, "--output-format", "concise", "--no-cache", "--", "f.py", "sub/g.py"];
         assert_eq!(repo.argv("ruff"), given, "{name}");
-        let given = ["--config-file", rules, "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null"];
+        let given = ["--config-file", rules, "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--"];
         assert_eq!(repo.argv("mypy"), given, "{name}");
     }
 }
@@ -54,8 +54,8 @@ fn without_a_pyproject_toml_ruff_and_mypy_run_on_their_defaults_whatever_the_tre
     repo.put("f.py", b"line1 = 1\nnew2 = 2\n");
     let (status, file) = gate(&repo, &[]);
     assert_eq!(status, Some(0), "{file}");
-    assert_eq!(repo.argv("ruff"), ["check", "--isolated", "--output-format", "concise", "--no-cache", "f.py"]);
-    let given = ["--config-file", "", "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "f.py"];
+    assert_eq!(repo.argv("ruff"), ["check", "--isolated", "--output-format", "concise", "--no-cache", "--", "f.py"]);
+    let given = ["--config-file", "", "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--", "f.py"];
     assert_eq!(repo.argv("mypy"), given);
     assert!(file.contains("judged the working tree at"), "{file}");
     assert!(!file.contains("by the rules from"), "{file}");
@@ -117,7 +117,7 @@ fn pymarkdown_runs_in_a_directory_of_its_own_on_absolute_paths() {
     assert_eq!(done.status.code(), Some(1), "{file}");
     assert!(file.contains("1. `README.md:3` error pymarkdown MD047: Each file should end"), "{file}");
     let rules = repo.repo.join("pyproject.toml");
-    assert_eq!(repo.argv("pymarkdown"), ["--config", rules.to_str().unwrap(), "--strict-config", "scan", readme]);
+    assert_eq!(repo.argv("pymarkdown"), ["--config", rules.to_str().unwrap(), "--strict-config", "scan", "--", readme]);
     let ran_in = std::fs::read_to_string(cwd).unwrap();
     let ran_in = std::path::Path::new(ran_in.trim_end());
     assert!(!ran_in.starts_with(&repo.repo) && !ran_in.exists(), "{}", ran_in.display());

@@ -163,11 +163,14 @@ pub static LINTERS: [Linter; 11] = [
     Linter { name: "gofmt", globs: &["**/*.go"], line_ends: &[], kind: Kind::Formatter(Formatter::Gofmt) },
 ];
 
-/// `words`, then `path` when given, then `more`, then `files`, as an argv.
+/// `words`, then `path` when given, then `more`, then `--`, then `files`, as an argv. The `--` ends the options, so
+/// that a file named like one, as `--stdin-filename=a.py` is to ruff, is still read as a file: every linter here takes
+/// it, pymarkdown after `scan`, and mypy with no files after it still checks those its rules name.
 fn argv(words: &[&str], path: Option<&Path>, more: &[&str], files: &[OsString]) -> Vec<OsString> {
     let mut out: Vec<OsString> = words.iter().map(OsString::from).collect();
     out.extend(path.map(|p| p.as_os_str().to_owned()));
     out.extend(more.iter().map(OsString::from));
+    out.push("--".into());
     out.extend(files.iter().cloned());
     out
 }

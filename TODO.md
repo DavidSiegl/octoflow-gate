@@ -95,12 +95,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   line there that rustfmt would rewrite fails the gate, where `cargo fmt` would leave the file alone (cross-review 54,
   round 3). A project can leave such a file out with `[linters] rustfmt` globs. Closes with rustfmt run from each crate
   root, as `cargo fmt` runs it, or the gate reading the `#[rustfmt::skip]` on a `mod` and leaving its files out.
-- **The linters other than the formatters take a file named like an option as one.** `argv`
-  (`crates/gate/src/linters.rs`) puts the files straight after the options, with no `--`, so a changed file at the
-  top of the tree named `--stdin-filename=a.py` has `ruff check` lint standard input instead of the real files and
-  pass them silently; mypy fails on it instead (cross-review 64, audit S1, where the formatters got their `--`).
-  Closes with `argv` ending the options with `--` before the files, checked against each linter's parser (pymarkdown
-  takes the files after `scan`).
 - **The linters other than the formatters can put a finding in a file whose name is not UTF-8 on another file.**
   `JudgedFiles::name_of` (`crates/gate/src/tool.rs`) reads a printed name as a judged file's own before it reads it as
   the U+FFFD showing of one that is not UTF-8, so where a tree holds both `a\xff.py` and `a\uFFFD.py`, what ruff's

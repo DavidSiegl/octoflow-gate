@@ -61,8 +61,8 @@ impl Budget {
     /// Has the whole of it, its unrounded length, start again now, and the budget it is a share of, with every other
     /// share of that, run out later by as much. So the time since it began counts against none of them, and a share
     /// made of them afterwards is what it would have been had that time not passed. For a test-only seam
-    /// (surviving_mutants::python's `BUDGET_AT_MUTMUT_VARIABLE`): the gate's users have their budgets count from the
-    /// check's start.
+    /// (surviving_mutants::python's `MUTMUT_BUDGET_AT_START_VARIABLE`): the gate's users have their budgets count from
+    /// the check's start.
     pub fn restart_now(&self) {
         let later = (Instant::now() + self.length).saturating_duration_since(self.end());
         self.excused.set(self.excused.get() + later);
@@ -231,31 +231,45 @@ mod tests {
     }
 
     #[test]
-    fn a_restarted_share_has_its_whole_length_and_moves_the_budget_it_is_a_share_of() {
-        // Seconds are only a budget's name: a restart gives its length, so a share named 0 seconds, as a third of a
-        // 1-second budget is once rounded, still runs (cross-review 91 F2).
-        let named_none = Budget::ending_in(0, Duration::from_secs(300));
+    fn a_restarted_budget_has_its_whole_length_and_moves_the_budget_it_is_a_share_of() {
+        // Every bound below comes from Instants read around the step it bounds, so a pause on a loaded host widens it
+        // rather than failing the test.
+        //
+        // A budget runs for its length, not its seconds, which only name it: one named 0 seconds, as a third of a
+        // 1-second budget is once rounded, gets its second again when restarted after running out (cross-review 91 F2).
+        let named_none = Budget::ending_in(0, Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(named_none.left().is_zero());
+        let restarted = Instant::now();
         named_none.restart_now();
-        assert!(named_none.left() > Duration::from_secs(200), "{:?}", named_none.left());
-        // The bounds below come from Instants read around each step, so a pause on a loaded host widens them rather
-        // than failing the test.
+        let left = named_none.left();
+        let read = Instant::now();
+        assert!(left <= Duration::from_secs(1) && left + (read - restarted) >= Duration::from_secs(1), "{left:?}");
+
+        // A share restarted twice, each time after `passed`, moves the budget it is a share of by all the time since
+        // the share was made, no more: what the budget leaves the shares after it loses none of that time.
         let passed = Duration::from_millis(200);
         let made = Instant::now();
         let budget = Budget::ending_in(300, Duration::from_secs(300));
         let third = budget.share(3);
         let shared = Instant::now();
-        std::thread::sleep(passed);
-        let restarted = Instant::now();
-        third.restart_now();
-        let (third_left, budget_left) = (third.left(), budget.left());
-        let read = Instant::now();
-        // The third has its whole length again, a third of what the budget had left when it was made.
-        assert!(third_left <= Duration::from_secs(100), "{third_left:?}");
         let length = (Duration::from_secs(300) - (shared - made)) / 3;
-        assert!(third_left + (read - restarted) >= length, "{third_left:?}");
-        // The budget runs out later by the time the third had spent, at least `passed`, so what it leaves the shares
-        // after the third does not lose that time.
-        assert!(budget_left + (read - made) >= Duration::from_secs(300) + passed, "{budget_left:?}");
+        for restarts in 1..=2 {
+            std::thread::sleep(passed);
+            let restarted = Instant::now();
+            third.restart_now();
+            let (third_left, budget_left) = (third.left(), budget.left());
+            let read = Instant::now();
+            assert!(third_left <= Duration::from_secs(100), "{third_left:?}");
+            assert!(third_left + (read - restarted) >= length, "{third_left:?}");
+            // The budget's end moved by the time from the share's making to this restart, at least `restarts` times
+            // `passed`, so it has 300 seconds left again: no more than that, give or take how far the clock moved
+            // across the Instants around its making and around this restart.
+            let floor = Duration::from_secs(300) + passed * restarts;
+            assert!(budget_left + (read - made) >= floor, "restart {restarts}: {budget_left:?}");
+            let ceiling = Duration::from_secs(300) + (shared - made) + (read - restarted);
+            assert!(budget_left <= ceiling, "restart {restarts}: {budget_left:?}");
+        }
     }
 
     #[test]

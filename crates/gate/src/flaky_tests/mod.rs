@@ -26,16 +26,17 @@ use python::python_findings;
 const SEEDS: [u32; 5] = [1, 2, 3, 4, 5];
 
 /// The environment variable by which the gate's own tests give [`run_timeout`] in whole seconds (lib.rs).
-const RUN_TIMEOUT_VARIABLE: &str = "GATE_TEST_FLAKY_RUN_SECONDS";
+const FLAKY_RUN_SECONDS_VARIABLE: &str = "GATE_TEST_FLAKY_RUN_SECONDS";
 
 /// How long one pytest or go test run of the check may take: pytest's collection, and each rerun. 30 seconds, or what
-/// [`RUN_TIMEOUT_VARIABLE`] gives, 0 included.
+/// [`FLAKY_RUN_SECONDS_VARIABLE`] gives, 0 included.
 ///
 /// Panics when that variable is set to anything but a whole number of seconds; by convention only tests set it.
 fn run_timeout() -> Duration {
-    let Some(seconds) = std::env::var_os(RUN_TIMEOUT_VARIABLE) else { return Duration::from_secs(30) };
+    let Some(seconds) = std::env::var_os(FLAKY_RUN_SECONDS_VARIABLE) else { return Duration::from_secs(30) };
     let seconds = seconds.to_str().and_then(|text| text.parse().ok());
-    Duration::from_secs(seconds.unwrap_or_else(|| panic!("{RUN_TIMEOUT_VARIABLE} must be a whole number of seconds")))
+    let seconds = seconds.unwrap_or_else(|| panic!("{FLAKY_RUN_SECONDS_VARIABLE} must be a whole number of seconds"));
+    Duration::from_secs(seconds)
 }
 
 /// The flaky-tests check's findings on the Python and Go tests of `sources`, by path and line, a finding on no path or
@@ -196,7 +197,7 @@ mod tests {
     #[test]
     fn a_run_has_30_seconds_unless_a_test_says_otherwise() {
         // The tests set the variable on the gates they start, never in their own environment (tests/common).
-        assert_eq!(std::env::var_os(RUN_TIMEOUT_VARIABLE), None);
+        assert_eq!(std::env::var_os(FLAKY_RUN_SECONDS_VARIABLE), None);
         assert_eq!(run_timeout(), Duration::from_secs(30));
     }
 }

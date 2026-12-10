@@ -48,7 +48,7 @@ const UNTRIED: [&str; 3] = ["not checked", "check was interrupted by user", "no 
 /// The environment variable that, set to anything, has mutmut's share of the budget count from mutmut's start rather
 /// than from the check's ([`python_mutants`], budget::Budget::restart_now), so that a test whose fake mutmut must run
 /// before the budget stops it does not depend on how long readying its run takes (lib.rs).
-const BUDGET_AT_MUTMUT_VARIABLE: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
+const MUTMUT_BUDGET_AT_START_VARIABLE: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
 
 /// The seconds listing mutmut's results gets, its stop included.
 const LISTING_TIMEOUT: u64 = 60;
@@ -111,10 +111,10 @@ pub struct Mutmut<'a> {
 /// says: its source_paths, only_mutate and do_not_mutate decide which files can be mutated, and a changed function
 /// outside them, or one mutmut never mutates, is a `not-mutated` finding saying why; its test selection says which
 /// tests run. mutmut may run until `budget`'s deadline, which counts from the check's start, so what readies its run
-/// takes from it, or, with [`BUDGET_AT_MUTMUT_VARIABLE`] set, for the whole of `budget` from mutmut's start; a run
-/// stopped there is a `budget-reached` finding that says how many of the mutants it tried, beside what those showed,
-/// and one that readying left no time to start is a `budget-reached` finding saying so. Listing the results then
-/// takes at most [`LISTING_TIMEOUT`] seconds more.
+/// takes from it, or, with [`MUTMUT_BUDGET_AT_START_VARIABLE`] set, for the whole of `budget` from mutmut's start;
+/// a run stopped there is a `budget-reached` finding that says how many of the mutants it tried, beside what those
+/// showed, and one that readying left no time to start is a `budget-reached` finding saying so. Listing the results
+/// then takes at most [`LISTING_TIMEOUT`] seconds more.
 ///
 /// With `mutmut.test_contexts`, mutmut runs only the tests of its selection, as pytest collects it in the copy with
 /// mutmut's options, that the file records running a line of a mutated function's body ([`recorded_tests`]), which
@@ -540,7 +540,7 @@ fn on_copy(
     };
     // The whole share, not Budget::before_soft_stop's: the stop's overrun past it goes into the check's bound
     // (docs/quality-gate.md, `--mutation-budget`), and a share shorter than the stop still tries mutants.
-    if std::env::var_os(BUDGET_AT_MUTMUT_VARIABLE).is_some() {
+    if std::env::var_os(MUTMUT_BUDGET_AT_START_VARIABLE).is_some() {
         budget.restart_now();
     }
     let left = budget.left();

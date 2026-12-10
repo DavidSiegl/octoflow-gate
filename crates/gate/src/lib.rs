@@ -10,10 +10,10 @@
 //! so that their runs hold on a loaded host (load averages of 25 to 47 on agentbox0 and locally, todo/57). They are
 //! neither flags nor gate.toml keys, docs/quality-gate.md does not name them, and no release promises them:
 //!
-//! - flaky_tests' `RUN_TIMEOUT_VARIABLE` replaces the 30 seconds each pytest or go test run of the check has, which
-//!   runs met in Jenkins' PR-171 build 1 (2026-12-07) and main's build 65 (2026-12-08), each then a `not-rerun`
-//!   finding.
-//! - surviving_mutants::python's `BUDGET_AT_MUTMUT_VARIABLE` has mutmut's share of the mutation budget count from
+//! - flaky_tests' `FLAKY_RUN_SECONDS_VARIABLE` replaces the 30 seconds each pytest or go test run of the check has,
+//!   which runs met in Jenkins' PR-171 build 1 (2026-12-07) and main's build 65 (2026-12-08), each then a
+//!   `not-rerun` finding.
+//! - surviving_mutants::python's `MUTMUT_BUDGET_AT_START_VARIABLE` has mutmut's share of the mutation budget count from
 //!   mutmut's start: readying its run spent all of a 1-second budget in Jenkins' PR-207 build 1 (2026-12-10), and
 //!   mutmut never started.
 

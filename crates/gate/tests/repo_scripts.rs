@@ -326,10 +326,30 @@ fn a_judge_that_pins_a_release_without_gate_is_refused_before_anything_is_instal
     assert_eq!((judged.status, judged.stderr.as_str()), (Some(2), refused));
 }
 
-/// A PATH of the stubs [`script_repo`] and [`run_gate`] leave and the system's directories alone, so that a tool a
-/// test removes from the stubs is not found in a directory of the host's own.
-fn stubs_and_system(repo: &Repo) -> PathBuf {
-    PathBuf::from(format!("{}:/usr/bin:/bin", repo.outside.join("bin").display()))
+/// The environment for [`run_gate_with`] that finds only the stubs [`script_repo`] and [`run_gate`] leave, and links
+/// to the host's own copies of the commands scripts/gate and the stubs run besides: a tool a test removes from the
+/// stubs is then found nowhere, though a host may have its own go or golangci-lint in a directory such as /usr/bin.
+/// Git hooks are off, since the host's (core.hooksPath) may run commands this PATH leaves out. Panics when the host
+/// lacks one of those commands.
+fn only_stubs_and_system(repo: &Repo) -> Vec<(&'static str, PathBuf)> {
+    let system = repo.outside.join("system");
+    std::fs::create_dir_all(&system).unwrap();
+    let host = std::env::var_os("PATH").unwrap();
+    let commands = [
+        "bash", "git", "sed", "awk", "grep", "mktemp", "tar", "rm", "uname", "cmp", "dirname", "cat", "cut", "cp",
+        "chmod", "mkdir",
+    ];
+    for command in commands {
+        let found = std::env::split_paths(&host)
+            .map(|dir| dir.join(command))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("{command} is not on PATH"));
+        std::os::unix::fs::symlink(found, system.join(command)).unwrap();
+    }
+    let path = format!("{}:{}", repo.outside.join("bin").display(), system.display());
+    let no_hooks =
+        [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.hooksPath"), ("GIT_CONFIG_VALUE_0", "/dev/null")];
+    [("PATH", path.as_str())].into_iter().chain(no_hooks).map(|(name, value)| (name, PathBuf::from(value))).collect()
 }
 
 #[test]
@@ -354,7 +374,7 @@ fn a_go_tool_at_another_version_than_the_containerfile_pins_is_refused_naming_bo
 
 #[test]
 fn a_go_tool_whose_version_go_cannot_read_is_refused() {
-    // As gremlins' own `--version` cannot be asked: a go-installed build calls itself `dev`.
+    // A gremlins that is no Go build: go cannot read a version from it.
     let repo = script_repo();
     commit_judge(&repo, "0.7.0", &fetching());
     let gremlins = repo.stub("gremlins", "").join("gremlins");
@@ -372,16 +392,17 @@ fn a_go_tool_whose_version_go_cannot_read_is_refused() {
 fn a_go_tool_or_go_missing_from_path_is_refused() {
     let repo = script_repo();
     commit_judge(&repo, "0.7.0", &fetching());
-    let path = stubs_and_system(&repo);
-    let judged = run_gate_with(&repo, 0, &[("PATH", &path)]);
+    let env = only_stubs_and_system(&repo);
+    let env: Vec<(&str, &Path)> = env.iter().map(|(name, value)| (*name, value.as_path())).collect();
+    let judged = run_gate_with(&repo, 0, &env);
     assert_eq!(judged.status, Some(0), "{}", judged.stderr);
     std::fs::remove_file(repo.outside.join("bin/golangci-lint")).unwrap();
-    let judged = run_gate_with(&repo, 0, &[("PATH", &path)]);
+    let judged = run_gate_with(&repo, 0, &env);
     assert_eq!(judged.status, Some(2), "{}", judged.stderr);
     let refused = "gate: golangci-lint is not on PATH; ci/image/Containerfile pins v2.15.0\n";
     assert!(judged.stderr.ends_with(refused), "{}", judged.stderr);
     std::fs::remove_file(repo.outside.join("bin/go")).unwrap();
-    let judged = run_gate_with(&repo, 0, &[("PATH", &path)]);
+    let judged = run_gate_with(&repo, 0, &env);
     assert_eq!(judged.status, Some(2), "{}", judged.stderr);
     let refused = "gate: go is not on PATH, to read the Go tools' versions with\n";
     assert!(judged.stderr.ends_with(refused), "{}", judged.stderr);
@@ -392,6 +413,7 @@ fn the_go_tools_pins_are_the_change_s_not_the_judge_s() {
     // A change that raises a pin, with the Jenkins agent raised in step, is judged with the tools it raises them to.
     let repo = script_repo();
     commit_judge(&repo, "0.7.0", &fetching());
+    assert_eq!(repo.git(&["show", "main:ci/image/Containerfile"]), CONTAINERFILE, "the judge pins v1.13.0");
     repo.put("ci/image/Containerfile", CONTAINERFILE.replace("gotestsum@v1.13.0", "gotestsum@v1.14.0").as_bytes());
     repo.stub("gotestsum", &go_build("v1.14.0"));
     let judged = run_gate(&repo, 0);
@@ -402,6 +424,11 @@ fn the_go_tools_pins_are_the_change_s_not_the_judge_s() {
 fn a_containerfile_that_pins_no_one_version_of_a_go_tool_is_refused() {
     let repo = script_repo();
     commit_judge(&repo, "0.7.0", &fetching());
+    // An old pin kept in a comment is not a second one.
+    let commented = format!("{CONTAINERFILE}#   && go install gotest.tools/gotestsum@v1.12.0 \\\n");
+    repo.put("ci/image/Containerfile", commented.as_bytes());
+    let judged = run_gate(&repo, 0);
+    assert_eq!(judged.status, Some(0), "{}", judged.stderr);
     let twice = format!("{CONTAINERFILE}    && go install gotest.tools/gotestsum@v1.14.0\n");
     let none = CONTAINERFILE.replace("golangci-lint/releases/download", "golangci-lint/archive");
     for (containerfile, tool) in [(twice.as_str(), "gotestsum"), (none.as_str(), "golangci-lint")] {

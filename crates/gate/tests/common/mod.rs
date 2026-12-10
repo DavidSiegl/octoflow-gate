@@ -146,8 +146,8 @@ impl Repo {
 }
 
 /// A gate.toml, as [`Repo::with`] takes a file, that turns ruff, mypy and ruff's formatter off, for a repository of
-/// Python whose tests are of something else: a pyproject.toml without mypy's `files` has mypy fail, and with it the
-/// gate.
+/// Python whose tests are of something else, so that what the linters find of its files, or the linters missing from
+/// PATH, cannot fail the gate.
 pub const NO_PYTHON_LINTERS: (&str, &[u8]) = ("gate.toml", b"[linters]\nruff = []\nmypy = []\nruff-format = []\n");
 
 /// The Python of the workspace's own environment, which has the pytest, pytest-randomly, pytest-cov and mutmut that

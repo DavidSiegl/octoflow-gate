@@ -45,13 +45,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   a docs-only change pays the whole-tree parse for the rules' conditions (cross-review 71, R4). It costs only time, and
   only for a repo that opts in. Closes with the trees and import graphs read once per run and shared by both checks,
   as a lazily filled cache on `Sources`.
-- **mypy given rules with no `files` checks nothing and fails.** A `pyproject.toml` at the root is mypy's rules
-  (`settings::RULES_FILE`) whether or not it has a `[tool.mypy]` table; when it names no `[tool.mypy] files`, mypy's
-  entry in `LINTERS` (`crates/gate/src/linters.rs`) passes it the rules and no files, and mypy prints its usage text and
-  exits 2, which the gate reports as a failed condition (seen in gate-additions/27's acceptance on a gate with and
-  without 27, and again in gate-findings-1's, on a pyproject.toml with only `[project]`). Closes with the files the gate
-  would give it without rules passed when the rules name none, or a failed condition that says the rules name no
-  files.
 - **doc-names takes a name only a generated file still defines for removed.** `tree_names_and_docs`
   (`crates/gate/src/doc_names.rs`) reads the tree through `Sources::tree_sources`, which leaves out generated files,
   for the docs it weighs and also for the names the tree still defines, so a change that moves a definition into

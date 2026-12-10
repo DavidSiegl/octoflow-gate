@@ -1487,9 +1487,10 @@ docstrings. In Rust a definition is a `fn`, with a body or not, that no other `f
 `union`, type alias or `trait`, inside inline modules, `impl`s (by the impl's type, `Foo` for `impl<T> Display for
 Foo<T>`) and traits; in Python a `def` or `class` that no `def` holds; in Go a top-level function, method (by its
 receiver's type) or type. A Rust or Go file that does not parse gives what tree-sitter placed in it; a Python file that
-does not parse or cannot be decoded, and a Python, Rust or Go file a tool generated, as
-[reading the source](#reading-the-source) tells one, give nothing, so a name only such a file still defines is weighed
-as removed.
+does not parse or cannot be decoded gives nothing, so a name only such a file still defines is weighed as removed. A
+Python, Rust or Go file a tool generated, as [reading the source](#reading-the-source) tells one, gives the
+definitions of the working tree all the same, as code still names them, but not its doc comments or docstrings, which
+are its generator's to keep true.
 
 ### The gate's settings
 

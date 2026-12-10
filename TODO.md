@@ -52,13 +52,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   without 27, and again in gate-findings-1's, on a pyproject.toml with only `[project]`). Closes with the files the gate
   would give it without rules passed when the rules name none, or a failed condition that says the rules name no
   files.
-- **doc-names takes a name only a generated file still defines for removed.** `tree_names_and_docs`
-  (`crates/gate/src/doc_names.rs`) reads the tree through `Sources::tree_sources`, which leaves out generated files,
-  for the docs it weighs and also for the names the tree still defines, so a change that moves a definition into
-  generated code, or removes one a generated file also has, gets a finding on every doc naming it. Since 0.24.0 that
-  covers `@generated` Python and Rust, not only Go (gate-findings-1's merge of gate-additions/22 with 27). Documented
-  (docs/quality-gate.md, "What doc-names reads of each file"); only weighed. Closes with the definitions read from
-  generated files too, their docs still left out.
 - **gremlins' version is not pinned for a local run.** `ci/install-tools.sh` leaves Go's tools to the agent image
   (its header), and `ci/image/Containerfile` pins gremlins at v0.6.0, but a host that runs the tests or `scripts/gate`
   takes whatever gremlins is on `PATH`, so the Go mutants tests can judge differently there than in CI. Closes with

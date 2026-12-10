@@ -120,15 +120,14 @@ impl<'a> Sources<'a> {
     }
 
     /// (path, bytes) of each of the working tree's judged regular files (Change::judged) outside mutmut's state that
-    /// holds `language`'s source ([`Sources::holds_source`]), is not generated ([`Language::generated`]) and `wanted`
-    /// accepts, in byte order of their paths. Errs when one cannot be read.
+    /// holds `language`'s source ([`Sources::holds_source`]) and `wanted` accepts, in byte order of their paths,
+    /// generated ones included: the caller tells those by [`Language::generated`]. Errs when one cannot be read.
     pub(crate) fn tree_sources(
         &self,
         language: &Language,
         wanted: impl Fn(&OsStr) -> bool,
     ) -> Result<TreeFiles, Unjudged> {
-        let files = working_tree_files(self.change, |path| wanted(path) && self.holds_source(path, language))?;
-        Ok(files.into_iter().filter(|(_, bytes)| !(language.generated)(bytes)).collect())
+        working_tree_files(self.change, |path| wanted(path) && self.holds_source(path, language))
     }
 }
 
@@ -489,8 +488,9 @@ pub(crate) struct Language {
     /// language whose files are read wherever they are.
     project: Option<&'static str>,
     /// Whether a file that holds the language's source, `source` being all its bytes, is generated, as its generator
-    /// marks it, and so not read as the language's: a generator's output is not code written to be judged.
-    generated: fn(source: &[u8]) -> bool,
+    /// marks it, and so not read as the language's: a generator's output is not code written to be judged. What it
+    /// defines is still there for the code that names it (doc_names).
+    pub(crate) generated: fn(source: &[u8]) -> bool,
     /// Whether a file that holds the language's source in the working tree has its base read as the language's too,
     /// whatever the base's name and first line say, so that a file is compared with its base under any name.
     base_of_any_name: bool,

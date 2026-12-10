@@ -17,7 +17,8 @@ const CALC_TEST: &str = "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *t
 /// Their `func` lines are 9, 14 and 19 of calc.go with them.
 const ADDED: &str = "\n// Checked doubles a.\nfunc Checked(a int) int {\n\treturn a * 2\n}\n\n\
                      // Unchecked says whether a is big.\nfunc Unchecked(a int) bool {\n\treturn a > 3\n}\n\n\
-                     // Untested negates a.\nfunc Untested(a int) int {\n\treturn -a\n}\n";
+                     // Untested clamps a at zero.\nfunc Untested(a int) int {\n\
+                     \tif a > 0 {\n\t\treturn a\n\t}\n\treturn 0\n}\n";
 const ADDED_TEST: &str = "package calc\n\nimport \"testing\"\n\nfunc TestChecked(t *testing.T) {\n\
                           \tif Checked(3) != 6 || Checked(0) != 0 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n\n\
                           func TestUnchecked(t *testing.T) {\n\tUnchecked(1)\n}\n";
@@ -182,13 +183,15 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
     let repo = repo("calc/");
     repo.put("calc/calc.go", format!("{CALC}{ADDED}").as_bytes());
     let record = repo.outside.join("record");
-    // The diff is what git gives when asked as gremlins 0.6.0 asks and as 0.7.0 does, from the module's directory
-    // (internal/diff/parse.go); a SIGINT is recorded, and ends the stub.
+    // The diff is what git gives when asked as gremlins 0.6.0 asks and as 0.7.0 does, from the module's directory, and
+    // the untracked files what it gives when asked as 0.8.0 asks (internal/diff/parse.go); the mutant is printed as
+    // 0.8.0 prints it, with its id; a SIGINT is recorded, and ends the stub.
     let script = format!(
         "{{ pwd; printf '%s\\n' \"$@\"; echo \"color=$NO_COLOR token=${{JENKINS_TOKEN-unset}} goflags=$GOFLAGS\"; \
          git diff --merge-base \"${{12}}\"; git -C \"$PWD\" diff --relative --merge-base \"${{12}}\"; \
+         git -C \"$PWD\" ls-files -z --others --exclude-standard; echo \"ls-files: $?\"; \
          git --version; }} > '{0}'\n\
-         echo '       LIVED CONDITIONALS_BOUNDARY at calc.go:15:11'\n\
+         echo '       LIVED CONDITIONALS_BOUNDARY at calc.go:15:11 [calc.go:Unchecked:CONDITIONALS_BOUNDARY#1]'\n\
          trap 'echo interrupted >> \"{0}\"; exit 0' INT\nsleep 30 & wait",
         record.display()
     );
@@ -207,16 +210,17 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
     assert!(std::path::Path::new(lines[0]).ends_with("tree/calc"), "{recorded}");
     let base = repo.git(&["rev-parse", "HEAD"]);
     let argv = [
-        "unleash", "--silent=false", "--output-statuses", "lctkvsr", "--threshold-efficacy", "0", "--threshold-mcover",
+        "unleash", "--silent=false", "--output-statuses", "lctkvsre", "--threshold-efficacy", "0", "--threshold-mcover",
         "0", "--timeout-coefficient", "10", "--diff", base.trim(), "--coverpkg", "./...", "--integration",
     ];
     assert_eq!(lines[1..16], argv);
     assert!(lines[16].starts_with("color=1 token=unset goflags=") && lines[16].ends_with(" -count=1"), "{recorded}");
     let diff = "diff --git a/calc.go b/calc.go\n--- a/calc.go\n+++ b/calc.go\n@@ -0,0 +9,3 @@\n+\n+\n+\n\
-                @@ -0,0 +14,3 @@\n+\n+\n+\n@@ -0,0 +19,3 @@\n+\n+\n+\n";
-    assert_eq!(lines[17..32].join("\n") + "\n", diff);
-    assert_eq!(lines[32..47].join("\n") + "\n", diff);
-    assert!(lines[47].starts_with("git version "), "{recorded}");
+                @@ -0,0 +14,3 @@\n+\n+\n+\n@@ -0,0 +19,6 @@\n+\n+\n+\n+\n+\n+\n";
+    assert_eq!(lines[17..35].join("\n") + "\n", diff);
+    assert_eq!(lines[35..53].join("\n") + "\n", diff);
+    assert_eq!(lines[53], "ls-files: 0", "{recorded}");
+    assert!(lines[54].starts_with("git version "), "{recorded}");
     assert_eq!(lines.last(), Some(&"interrupted"));
 }
 

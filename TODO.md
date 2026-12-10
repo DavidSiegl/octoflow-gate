@@ -4,6 +4,7 @@ What is known to be open in the gate (`crates/`), its scripts and its CI, and wh
 keeps what was done. An entry that a fix only narrows is rewritten to say what is left.
 
 ## Open issues
+
 - **The release image's smoke check never runs deptry.** `ci/image/smoke.sh`'s fixture Python has no deptry, so the
   declared-dependencies check's Python side is a `not-run` warning on its `pyproject.toml`, which smoke lets pass; only
   the Rust side, cargo-machete, must come out with no finding (todo/46, Ruling (L) on C1). A deptry the image's projects

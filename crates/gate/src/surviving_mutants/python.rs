@@ -940,9 +940,9 @@ fn mutmut_findings(
 }
 
 /// What mutmut made of `mutants`, each function's as [`mutants_by_function`] gives them, in a run the budget `stopped`
-/// or not: what it tried, killed or survived; those no test calls; and those it did not try for any other reason, as
-/// the budget's stop leaves them, which is how many it left untried when `all_listed`, every function it was given
-/// having mutants listed or none to make, and not known otherwise.
+/// or not: what it tried, killed or survived; those no test calls; and those it did not try for any other reason, the
+/// budget's stop or its own skipping ([`UNTRIED`]), which is how many it left untried when `all_listed`, every
+/// function it was given having mutants listed or none to make, and not known otherwise.
 fn counted(mutants: &[(usize, Listed)], stopped: bool, all_listed: bool) -> MutantCounts {
     let mut out = MutantCounts { budget_reached: stopped, untried: Some(0), ..MutantCounts::default() };
     // Each mutant's fate, mutmut's word for what became of it (Statuses).
@@ -1111,7 +1111,8 @@ fn prefix_of(mutant: &str) -> &str {
 
 /// The finding that the budget of `seconds` stopped mutmut, having made the mutants of `statuses` and none yet of
 /// `unreached`, the functions it was given in modules it had not reached; of those, the ones in `cut_off`, paths of
-/// modules whose results the stop lost mid-save, are said to be so.
+/// modules whose results the stop lost mid-save, are said to be so. Mutants mutmut skipped count among those it did
+/// not try, as [`UNTRIED`] has it, and are said to be its own doing rather than the budget's.
 fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cut_off: &[OsString]) -> Finding {
     let tried = statuses.iter().filter(|(_, status)| !UNTRIED.contains(&status.as_str())).count();
     let named = |functions: Vec<&&Function>| {
@@ -1128,6 +1129,10 @@ fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cu
     message.push_str(&format!(
         ": mutmut was stopped at {seconds} seconds (`--mutation-budget`), so the mutants it did not try may survive too"
     ));
+    let skipped = statuses.iter().filter(|(_, status)| status == "skipped").count();
+    if skipped > 0 {
+        message.push_str(&format!("; mutmut skipped {skipped} of them itself"));
+    }
     if !unmade.is_empty() {
         message.push_str(&format!("; mutmut made no mutant of {} before the budget ran out", named(unmade)));
     }
@@ -1587,7 +1592,10 @@ mod tests {
         assert_eq!((found.path, found.line, found.rule.as_str()), (None, None, "budget-reached"));
         assert_eq!(
             found.message,
-            format!("budget reached after 1 of 3 mutants: mutmut was stopped at 1 seconds {stopped}.")
+            format!(
+                "budget reached after 1 of 3 mutants: mutmut was stopped at 1 seconds {stopped}; mutmut skipped 1 of \
+                 them itself."
+            )
         );
         let found = budget_reached(&vec![], 3, &[], &[]);
         assert_eq!(

@@ -152,7 +152,7 @@ impl Formatter {
     /// printed; Err with the failed condition when it is missing, does not finish, fails, or says it would rewrite
     /// something and prints nothing the gate can read.
     fn hunks(self, name: &str, root: &Path, options: &[OsString], given: &[&OsString]) -> Result<Vec<Hunk>, String> {
-        // `--` ends the options, so that a file named like one, as `--stdin-filename=a.py`, is still a file.
+        // `--` ends the options, for the reason the linters' `argv` (linters.rs) gives.
         let end = OsString::from("--");
         let argv: Vec<&OsStr> =
             options.iter().chain([&end]).chain(given.iter().copied()).map(OsString::as_os_str).collect();

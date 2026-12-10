@@ -42,7 +42,8 @@ fn ruff_is_given_the_rules_and_every_python_file_and_mypy_the_rules_alone() {
         assert_eq!(gate(&repo, &[(name, "1")]).0, Some(0), "{name}");
         let given = ["check", "--config", rules, "--output-format", "concise", "--no-cache", "--", "f.py", "sub/g.py"];
         assert_eq!(repo.argv("ruff"), given, "{name}");
-        let given = ["--config-file", rules, "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--"];
+        let given =
+            ["--config-file", rules, "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--"];
         assert_eq!(repo.argv("mypy"), given, "{name}");
     }
 }
@@ -55,7 +56,8 @@ fn without_a_pyproject_toml_ruff_and_mypy_run_on_their_defaults_whatever_the_tre
     let (status, file) = gate(&repo, &[]);
     assert_eq!(status, Some(0), "{file}");
     assert_eq!(repo.argv("ruff"), ["check", "--isolated", "--output-format", "concise", "--no-cache", "--", "f.py"]);
-    let given = ["--config-file", "", "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--", "f.py"];
+    let given =
+        ["--config-file", "", "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--", "f.py"];
     assert_eq!(repo.argv("mypy"), given);
     assert!(file.contains("judged the working tree at"), "{file}");
     assert!(!file.contains("by the rules from"), "{file}");

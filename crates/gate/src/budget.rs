@@ -1,8 +1,9 @@
 //! The budget a check that runs a project's tools runs them within, surviving-mutants' `--mutation-budget` or
 //! passes-at-base's `--base-run-budget`, and the time each language's run took of it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::copies::OnCopy;
@@ -15,21 +16,31 @@ use crate::timings::BudgetSpent;
 pub struct Budget {
     /// Its length in whole seconds, as findings name what a run was stopped at.
     seconds: u64,
-    /// When it runs out.
+    /// Its length, unrounded: from when it was made to when it runs out.
+    length: Duration,
+    /// When it runs out, less `excused`.
     deadline: Instant,
+    /// The time [`Budget::restart_now`] has excused from the check's budget, shared by it and every share made of it,
+    /// which all run out that much later.
+    excused: Rc<Cell<Duration>>,
 }
 
 impl Budget {
     /// A budget of `seconds` that starts now.
     pub fn starting_now(seconds: u64) -> Budget {
-        Budget { seconds, deadline: Instant::now() + Duration::from_secs(seconds) }
+        Budget::ending_after(seconds, Duration::from_secs(seconds))
+    }
+
+    /// A budget of `seconds`, as findings name it, that runs out `after` from now.
+    fn ending_after(seconds: u64, after: Duration) -> Budget {
+        Budget { seconds, length: after, deadline: Instant::now() + after, excused: Rc::default() }
     }
 
     /// A budget of `seconds`, as findings name it, that runs out `after` from now, which need not be `seconds`: a
     /// test's budget that is spent already, or that ends just past a run's stop.
     #[cfg(test)]
     pub fn ending_in(seconds: u64, after: Duration) -> Budget {
-        Budget { seconds, deadline: Instant::now() + after }
+        Budget::ending_after(seconds, after)
     }
 
     /// Its length in whole seconds, as findings name what a run was stopped at: the check's budget, or a share of it.
@@ -39,7 +50,22 @@ impl Budget {
 
     /// The time left of it from now; zero once it has run out.
     pub fn left(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
+        self.end().saturating_duration_since(Instant::now())
+    }
+
+    /// When it runs out.
+    fn end(&self) -> Instant {
+        self.deadline + self.excused.get()
+    }
+
+    /// Has the whole of it, its unrounded length, start again now, and the budget it is a share of, with every other
+    /// share of that, run out later by as much. So the time since it began counts against none of them, and a share
+    /// made of them afterwards is what it would have been had that time not passed. For a test-only seam
+    /// (surviving_mutants::python's `BUDGET_AT_MUTMUT_VARIABLE`): the gate's users have their budgets count from the
+    /// check's start.
+    pub fn restart_now(&self) {
+        let later = (Instant::now() + self.length).saturating_duration_since(self.end());
+        self.excused.set(self.excused.get() + later);
     }
 
     /// One of `parts` equal shares of what is left of this budget from now: a deadline that share from now, and its
@@ -47,15 +73,20 @@ impl Budget {
     pub fn share(&self, parts: u32) -> Budget {
         // One reading of the clock, so that the share ends by this budget's deadline.
         let now = Instant::now();
-        let share = self.deadline.saturating_duration_since(now) / parts.max(1);
-        Budget { seconds: share.as_secs_f64().round() as u64, deadline: now + share }
+        let share = self.end().saturating_duration_since(now) / parts.max(1);
+        Budget {
+            seconds: share.as_secs_f64().round() as u64,
+            length: share,
+            deadline: now + share - self.excused.get(),
+            excused: Rc::clone(&self.excused),
+        }
     }
 
     /// The timeout to give a run that is stopped softly with `grace` (process::Extras::soft_stop), so that it ends by
     /// the deadline, its stop and the wait for what it printed (process::KILL_WAIT) included; None when no time is
     /// left for it.
     pub fn before_soft_stop(&self, grace: Duration) -> Option<Duration> {
-        self.deadline.checked_duration_since(Instant::now() + grace + KILL_WAIT).filter(|left| !left.is_zero())
+        self.end().checked_duration_since(Instant::now() + grace + KILL_WAIT).filter(|left| !left.is_zero())
     }
 }
 
@@ -197,6 +228,23 @@ mod tests {
         assert_eq!(budget.share(0).seconds(), 300);
         let spent = Budget::ending_in(300, Duration::ZERO);
         assert_eq!(spent.share(2).seconds(), 0);
+    }
+
+    #[test]
+    fn a_restarted_share_has_its_whole_length_and_the_shares_after_it_what_they_would_have_had() {
+        // A third of a 1-second budget names 0 seconds, rounded, but has a third of a second: a restart gives it that,
+        // not none (cross-review 91 F2).
+        let budget = Budget::ending_in(1, Duration::from_secs(1));
+        let third = budget.share(3);
+        assert_eq!(third.seconds(), 0);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(third.left().is_zero());
+        third.restart_now();
+        assert!(third.left() > Duration::from_millis(300), "{:?}", third.left());
+        // The 400 ms the third spent before its restart are not taken from what the budget leaves the others.
+        assert!(budget.left() > Duration::from_millis(900), "{:?}", budget.left());
+        let half = budget.share(2);
+        assert!(half.left() > Duration::from_millis(450) && half.left() <= Duration::from_millis(500));
     }
 
     #[test]

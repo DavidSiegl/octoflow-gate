@@ -25,15 +25,13 @@ use python::python_findings;
 /// The seeds the changed tests are rerun under, once each, in this order: pytest-randomly's, and `go test -shuffle`'s.
 const SEEDS: [u32; 5] = [1, 2, 3, 4, 5];
 
-/// The environment variable by which the gate's own tests give [`run_timeout`] in whole seconds, so that their runs
-/// hold on a loaded host, where pytest met 30 seconds (Jenkins' PR-171 build 1 and main's build 65, load averages of
-/// 25 to 40). Only tests set it (lib.rs).
+/// The environment variable by which the gate's own tests give [`run_timeout`] in whole seconds (lib.rs).
 const RUN_TIMEOUT_VARIABLE: &str = "GATE_TEST_FLAKY_RUN_SECONDS";
 
 /// How long one pytest or go test run of the check may take: pytest's collection, and each rerun. 30 seconds, or what
-/// [`RUN_TIMEOUT_VARIABLE`] gives.
+/// [`RUN_TIMEOUT_VARIABLE`] gives, 0 included.
 ///
-/// Panics when that variable is set to anything but a whole number of seconds, which only a test can do.
+/// Panics when that variable is set to anything but a whole number of seconds; by convention only tests set it.
 fn run_timeout() -> Duration {
     let Some(seconds) = std::env::var_os(RUN_TIMEOUT_VARIABLE) else { return Duration::from_secs(30) };
     let seconds = seconds.to_str().and_then(|text| text.parse().ok());
@@ -189,4 +187,16 @@ impl<K: Eq + Hash> Reruns<K> {
 fn seeds(seeds: &[u32]) -> String {
     let named: Vec<String> = seeds.iter().map(u32::to_string).collect();
     format!("seed{} {}", if seeds.len() > 1 { "s" } else { "" }, series(&named, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_has_30_seconds_unless_a_test_says_otherwise() {
+        // The tests set the variable on the gates they start, never in their own environment (tests/common).
+        assert_eq!(std::env::var_os(RUN_TIMEOUT_VARIABLE), None);
+        assert_eq!(run_timeout(), Duration::from_secs(30));
+    }
 }

@@ -112,8 +112,7 @@ struct Gate {
     test_contexts: Option<PathBuf>,
     /// Whether the budget counts from the check's start, as the gate's users have it, so that readying mutmut's run
     /// takes from it. False, the default, has it count from mutmut's start (common::MUTMUT_BUDGET_AT_START), so that
-    /// a fake mutmut runs for all of a short budget: readying took all of a 1-second budget on a loaded host (Jenkins'
-    /// PR-207 build 1, 2026-12-10), and mutmut never started.
+    /// a fake mutmut runs for all of a short budget however long readying took on a loaded host (src/lib.rs).
     budget_from_check_start: bool,
     /// Variables of the gate's environment.
     env: Vec<(&'static str, OsString)>,
@@ -1047,10 +1046,11 @@ const CUTS_OFF_CALC_META: &str = "mkdir -p mutants; printf '{\"exit' > mutants/c
 
 /// The `--mutation-budget`, in seconds, of the tests whose fake mutmut cuts its save off and then waits for the budget
 /// to stop it. It counts from mutmut's start ([`Gate::budget_from_check_start`]), so only the fake's first commands
-/// race it. Counted from the check's start, readying the copy spent a 1-second budget before the fake wrote anything
-/// on agentbox0 under load (PR-207's build 1), which a7090a2 met with 20 seconds; with readying left out, 5 is a
-/// margin over the few milliseconds of shell left, and each such test waits it out.
-const CUT_OFF_BUDGET: u64 = 5;
+/// race it, as in the other tests of a stop at 1 second, such as [`stopped_over_both`]'s. Counted from the check's
+/// start, readying spent a 1-second budget before the fake wrote anything (src/lib.rs), which a7090a2 met with 20
+/// seconds; with readying left out, a second is margin enough over a few shell commands, and each such test waits it
+/// out.
+const CUT_OFF_BUDGET: u64 = 1;
 
 /// The findings on a change to checked of a fake mutmut that [`CUT_OFF_BUDGET`] stops, having run the sh `run` after
 /// [`CUTS_OFF_CALC_META`], and that lists its results by the sh `listing`.

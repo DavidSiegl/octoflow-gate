@@ -46,9 +46,8 @@ const SKIP: &[u8] = b"  # pragma: no mutate block";
 const UNTRIED: [&str; 3] = ["not checked", "check was interrupted by user", "no tests"];
 
 /// The environment variable that, set to anything, has mutmut's share of the budget count from mutmut's start rather
-/// than from the check's ([`python_mutants`]), so that a test whose fake mutmut must run before the budget stops it
-/// does not depend on how long readying its run takes: on a loaded host that spent a 1-second budget before mutmut
-/// started (Jenkins' PR-207 build 1, 2026-12-10). Only tests set it (lib.rs).
+/// than from the check's ([`python_mutants`], budget::Budget::restart_now), so that a test whose fake mutmut must run
+/// before the budget stops it does not depend on how long readying its run takes (lib.rs).
 const BUDGET_AT_MUTMUT_VARIABLE: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
 
 /// The seconds listing mutmut's results gets, its stop included.
@@ -112,7 +111,7 @@ pub struct Mutmut<'a> {
 /// says: its source_paths, only_mutate and do_not_mutate decide which files can be mutated, and a changed function
 /// outside them, or one mutmut never mutates, is a `not-mutated` finding saying why; its test selection says which
 /// tests run. mutmut may run until `budget`'s deadline, which counts from the check's start, so what readies its run
-/// takes from it, or, with [`BUDGET_AT_MUTMUT_VARIABLE`] set, for `budget`'s seconds from mutmut's start; a run
+/// takes from it, or, with [`BUDGET_AT_MUTMUT_VARIABLE`] set, for the whole of `budget` from mutmut's start; a run
 /// stopped there is a `budget-reached` finding that says how many of the mutants it tried, beside what those showed,
 /// and one that readying left no time to start is a `budget-reached` finding saying so. Listing the results then
 /// takes at most [`LISTING_TIMEOUT`] seconds more.
@@ -541,11 +540,10 @@ fn on_copy(
     };
     // The whole share, not Budget::before_soft_stop's: the stop's overrun past it goes into the check's bound
     // (docs/quality-gate.md, `--mutation-budget`), and a share shorter than the stop still tries mutants.
-    let left = if std::env::var_os(BUDGET_AT_MUTMUT_VARIABLE).is_some() {
-        Duration::from_secs(budget.seconds())
-    } else {
-        budget.left()
-    };
+    if std::env::var_os(BUDGET_AT_MUTMUT_VARIABLE).is_some() {
+        budget.restart_now();
+    }
+    let left = budget.left();
     if left.is_zero() {
         let message = format!(
             "budget reached before mutmut started: readying its run took all {} seconds of `--mutation-budget`, so \

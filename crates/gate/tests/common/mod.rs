@@ -8,9 +8,11 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The seconds each pytest or go test run of the flaky-tests check may take in a gate run as [`hold_under_load`] says,
-/// in place of the 30 the gate's users get: runs met 30 seconds at load averages of 25 to 40 in Jenkins (PR-171's
-/// build 1, 2026-12-07; main's build 65, 2026-12-08) and found `not-rerun`.
+/// in place of the 30 the gate's users get, which runs met on a loaded host (src/lib.rs).
 pub const FLAKY_RUN_SECONDS: u64 = 120;
+
+/// The variable that gives the flaky-tests check's runs their seconds, [`FLAKY_RUN_SECONDS`] here.
+pub const FLAKY_RUN_SECONDS_VARIABLE: &str = "GATE_TEST_FLAKY_RUN_SECONDS";
 
 /// The variable that has mutmut's share of `--mutation-budget` count from mutmut's start rather than the check's, so
 /// that how long readying its run takes on a loaded host does not decide what a short budget lets mutmut do.
@@ -20,7 +22,7 @@ pub const MUTMUT_BUDGET_AT_START: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
 /// run [`FLAKY_RUN_SECONDS`], and mutmut's budget counted from its start ([`MUTMUT_BUDGET_AT_START`]). A test of the
 /// budget as the gate's users have it removes that variable.
 pub fn hold_under_load(command: &mut Command) {
-    command.env("GATE_TEST_FLAKY_RUN_SECONDS", FLAKY_RUN_SECONDS.to_string()).env(MUTMUT_BUDGET_AT_START, "1");
+    command.env(FLAKY_RUN_SECONDS_VARIABLE, FLAKY_RUN_SECONDS.to_string()).env(MUTMUT_BUDGET_AT_START, "1");
 }
 
 /// A git repository on branch main in a fresh directory, beside an empty directory outside it; both are removed when

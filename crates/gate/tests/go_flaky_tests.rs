@@ -66,8 +66,8 @@ fn a_go_test_that_passes_in_every_order_is_not_reported() {
     assert_eq!(findings(&repo), []);
 }
 
-/// A stub go ahead of the real one makes a run with `-json` take longer than a rerun may, unless a `-c` build came
-/// first: a package whose build alone outlasts a rerun's time.
+/// A stub go ahead of the real one makes a run with `-json` take longer than a rerun may, common::FLAKY_RUN_SECONDS,
+/// unless a `-c` build came first: a package whose build alone outlasts a rerun's time.
 #[test]
 fn the_reruns_time_leaves_out_building_the_package() {
     let repo = repo();
@@ -78,10 +78,11 @@ fn the_reruns_time_leaves_out_building_the_package() {
     let real = String::from_utf8(which.stdout).unwrap();
     let built = repo.outside.join("built");
     let script = format!(
-        "case \" $* \" in\n*\" -c \"*) : > '{0}' ;;\n*\" -json \"*) [ -f '{0}' ] || sleep 35 ;;\nesac\n\
+        "case \" $* \" in\n*\" -c \"*) : > '{0}' ;;\n*\" -json \"*) [ -f '{0}' ] || sleep {2} ;;\nesac\n\
          exec '{1}' \"$@\"",
         built.display(),
-        real.trim()
+        real.trim(),
+        common::FLAKY_RUN_SECONDS + 5
     );
     let bin = repo.stub("go", &script);
     repo.git(&["add", "-A"]);

@@ -40,15 +40,17 @@ Map stageMinutes() {
     ]
 }
 
-// The timeout in minutes that stageMinutes() gives the stage named stage; every stage reads its own here. Fails the
-// build with an error naming stage when stageMinutes() has none for it, as after a renamed stage or a mistyped name,
-// where a bare lookup would hand timeout a null that only a build reaching that stage would show.
-int minutesOf(String stage) {
+// The timeout in minutes that stageMinutes() gives the stage called name; every stage reads its own here. Fails the
+// build with an error naming name when stageMinutes() has none for it, as after a renamed stage or a mistyped name,
+// where a bare lookup would hand timeout a null. It fails no sooner than that lookup did: when a build evaluates it. A
+// stage's options are entered before its when (declarative's default), so a pull request build evaluates the six that
+// sit there, Release's included; Judged at PR reads its own in its steps, which only a build of main runs (TODO.md).
+int minutesOf(String name) {
     Map bounds = stageMinutes()
-    if (!bounds.containsKey(stage)) {
-        error("stageMinutes() has no timeout for the stage '${stage}'")
+    if (!bounds.containsKey(name)) {
+        error("stageMinutes() has no timeout for the stage '${name}'")
     }
-    return bounds[stage]
+    return bounds[name]
 }
 
 // The whole build's timeout in minutes: every stage's (stageMinutes()) and 15 more, so that it never ends a stage

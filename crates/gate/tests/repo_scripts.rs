@@ -56,10 +56,38 @@ fn fetching() -> String {
     )
 }
 
-/// A repository whose working tree holds scripts/gate, and whose branch main holds f.py alone.
+/// The lines of a ci/image/Containerfile that pin the Go tools scripts/gate checks, shaped as the real one's are.
+const CONTAINERFILE: &str = "    && go install gotest.tools/gotestsum@v1.13.0 \\\n\
+                             && go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0 \\\n\
+                             https://github.com/golangci/golangci-lint/releases/download/v2.15.0/\
+                             golangci-lint-2.15.0-linux-amd64.tar.gz \\\n";
+
+/// A stub of `go` that answers `go version -m <executable>` as go does for a build of a module at the version the
+/// executable's line `# module version <version>` names, and as for a file of no Go build where it has none.
+const GO_STUB: &str = r#"[ "$1 $2" = "version -m" ] || exit 1
+version=$(sed -n 's/^# module version //p' "$3")
+if [ -z "$version" ]; then
+    echo "$3: could not read Go build info from $3: unrecognized file format" >&2
+    exit 1
+fi
+printf '%s: go1.27.4\n\tpath\tmodule/cmd\n\tmod\tmodule\t%s\th1:x=\n\tdep\tother\tv9.9.9\th1:y=\n' "$3" "$version""#;
+
+/// The text of a stub of a Go tool that [`GO_STUB`] reads as a build of `version`.
+fn go_build(version: &str) -> String {
+    format!("# module version {version}")
+}
+
+/// A repository whose working tree holds scripts/gate and [`CONTAINERFILE`], and whose branch main holds f.py alone;
+/// outside it, the stubs that [`run_gate`] puts first on PATH hold [`GO_STUB`] and the Go tools at the versions
+/// [`CONTAINERFILE`] pins, which a test may replace or remove before it runs scripts/gate.
 fn script_repo() -> Repo {
     let repo = Repo::with(&[("f.py", b"x = 1\n")]);
     repo.put("scripts/gate", &std::fs::read(script("scripts/gate")).unwrap());
+    repo.put("ci/image/Containerfile", CONTAINERFILE.as_bytes());
+    repo.stub("go", GO_STUB);
+    for (tool, version) in [("gotestsum", "v1.13.0"), ("gremlins", "v0.6.0"), ("golangci-lint", "v2.15.0")] {
+        repo.stub(tool, &go_build(version));
+    }
     repo
 }
 
@@ -87,7 +115,8 @@ struct Judged {
 }
 
 /// Runs `repo`'s scripts/gate as outside a Jenkins build, with stubs first on PATH for the tools it asks for before
-/// it judges, uv among them, which runs what it is given, and the released gate exiting `gate_exit`.
+/// it judges, uv among them, which runs what it is given, those [`script_repo`] left, and the released gate exiting
+/// `gate_exit`.
 fn run_gate(repo: &Repo, gate_exit: i32) -> Judged {
     run_gate_with(repo, gate_exit, &[])
 }
@@ -97,7 +126,16 @@ fn run_gate_with(repo: &Repo, gate_exit: i32, env: &[(&str, &Path)]) -> Judged {
     let uv = "[ \"$1\" = sync ] && exit 0\nshift\nwhile [ \"${1#--}\" != \"$1\" ]; do shift; done\nexec \"$@\"";
     let mut bin = repo.stub("uv", uv);
     let installed = "echo clippy-x\necho llvm-tools-x\necho rustfmt-x";
-    for (tool, script) in [("rustup", installed), ("cargo-llvm-cov", ""), ("cargo-nextest", ""), ("cargo-mutants", "")] {
+    let tools = [
+        ("rustup", installed),
+        ("cargo-llvm-cov", ""),
+        ("cargo-nextest", ""),
+        ("cargo-mutants", ""),
+        ("cargo-machete", ""),
+        ("osv-scanner", ""),
+        ("gitleaks", ""),
+    ];
+    for (tool, script) in tools {
         bin = repo.stub(tool, script);
     }
     let (gate_args, settings) = (repo.outside.join("gate.args"), repo.outside.join("gate.settings"));
@@ -286,6 +324,99 @@ fn a_judge_that_pins_a_release_without_gate_is_refused_before_anything_is_instal
     let refused = "gate: octoflow-gate 0.6.0, the release refs/heads/main's ci/gate.pin pins, ships no gate; \
                    0.7.0 is the first that does\n";
     assert_eq!((judged.status, judged.stderr.as_str()), (Some(2), refused));
+}
+
+/// A PATH of the stubs [`script_repo`] and [`run_gate`] leave and the system's directories alone, so that a tool a
+/// test removes from the stubs is not found in a directory of the host's own.
+fn stubs_and_system(repo: &Repo) -> PathBuf {
+    PathBuf::from(format!("{}:/usr/bin:/bin", repo.outside.join("bin").display()))
+}
+
+#[test]
+fn a_go_tool_at_another_version_than_the_containerfile_pins_is_refused_naming_both() {
+    let repo = script_repo();
+    commit_judge(&repo, "0.7.0", &fetching());
+    for (tool, found, pinned) in
+        [("gotestsum", "v1.12.0", "v1.13.0"), ("gremlins", "v0.5.1", "v0.6.0"), ("golangci-lint", "v2.14.0", "v2.15.0")]
+    {
+        let path = repo.stub(tool, &go_build(found)).join(tool);
+        let judged = run_gate(&repo, 0);
+        assert_eq!(judged.status, Some(2), "{}", judged.stderr);
+        let refused =
+            format!("gate: {tool} on PATH, {}, is {found}, but ci/image/Containerfile pins {pinned}\n", path.display());
+        assert!(judged.stderr.ends_with(&refused), "{}", judged.stderr);
+        assert_eq!(judged.gate_args, None);
+        repo.stub(tool, &go_build(pinned));
+    }
+    let judged = run_gate(&repo, 0);
+    assert_eq!(judged.status, Some(0), "{}", judged.stderr);
+}
+
+#[test]
+fn a_go_tool_whose_version_go_cannot_read_is_refused() {
+    // As gremlins' own `--version` cannot be asked: a go-installed build calls itself `dev`.
+    let repo = script_repo();
+    commit_judge(&repo, "0.7.0", &fetching());
+    let gremlins = repo.stub("gremlins", "").join("gremlins");
+    let judged = run_gate(&repo, 0);
+    assert_eq!(judged.status, Some(2), "{}", judged.stderr);
+    let path = gremlins.display();
+    let refused = format!(
+        "gate: go cannot read the version of gremlins on PATH, {path}, which ci/image/Containerfile pins at v0.6.0: \
+         {path}: could not read Go build info from {path}: unrecognized file format\n"
+    );
+    assert!(judged.stderr.ends_with(&refused), "{}", judged.stderr);
+}
+
+#[test]
+fn a_go_tool_or_go_missing_from_path_is_refused() {
+    let repo = script_repo();
+    commit_judge(&repo, "0.7.0", &fetching());
+    let path = stubs_and_system(&repo);
+    let judged = run_gate_with(&repo, 0, &[("PATH", &path)]);
+    assert_eq!(judged.status, Some(0), "{}", judged.stderr);
+    std::fs::remove_file(repo.outside.join("bin/golangci-lint")).unwrap();
+    let judged = run_gate_with(&repo, 0, &[("PATH", &path)]);
+    assert_eq!(judged.status, Some(2), "{}", judged.stderr);
+    let refused = "gate: golangci-lint is not on PATH; ci/image/Containerfile pins v2.15.0\n";
+    assert!(judged.stderr.ends_with(refused), "{}", judged.stderr);
+    std::fs::remove_file(repo.outside.join("bin/go")).unwrap();
+    let judged = run_gate_with(&repo, 0, &[("PATH", &path)]);
+    assert_eq!(judged.status, Some(2), "{}", judged.stderr);
+    let refused = "gate: go is not on PATH, to read the Go tools' versions with\n";
+    assert!(judged.stderr.ends_with(refused), "{}", judged.stderr);
+}
+
+#[test]
+fn the_go_tools_pins_are_the_change_s_not_the_judge_s() {
+    // A change that raises a pin, with the Jenkins agent raised in step, is judged with the tools it raises them to.
+    let repo = script_repo();
+    commit_judge(&repo, "0.7.0", &fetching());
+    repo.put("ci/image/Containerfile", CONTAINERFILE.replace("gotestsum@v1.13.0", "gotestsum@v1.14.0").as_bytes());
+    repo.stub("gotestsum", &go_build("v1.14.0"));
+    let judged = run_gate(&repo, 0);
+    assert_eq!(judged.status, Some(0), "{}", judged.stderr);
+}
+
+#[test]
+fn a_containerfile_that_pins_no_one_version_of_a_go_tool_is_refused() {
+    let repo = script_repo();
+    commit_judge(&repo, "0.7.0", &fetching());
+    let twice = format!("{CONTAINERFILE}    && go install gotest.tools/gotestsum@v1.14.0\n");
+    let none = CONTAINERFILE.replace("golangci-lint/releases/download", "golangci-lint/archive");
+    for (containerfile, tool) in [(twice.as_str(), "gotestsum"), (none.as_str(), "golangci-lint")] {
+        repo.put("ci/image/Containerfile", containerfile.as_bytes());
+        let judged = run_gate(&repo, 0);
+        assert_eq!(judged.status, Some(2), "{}", judged.stderr);
+        let refused =
+            format!("gate: ci/image/Containerfile pins no one version of {tool}, to check the one on PATH against\n");
+        assert!(judged.stderr.ends_with(&refused), "{}", judged.stderr);
+    }
+    std::fs::remove_file(repo.repo.join("ci/image/Containerfile")).unwrap();
+    let judged = run_gate(&repo, 0);
+    assert_eq!(judged.status, Some(2), "{}", judged.stderr);
+    let refused = "gate: could not read ci/image/Containerfile for the version of gotestsum it pins\n";
+    assert!(judged.stderr.ends_with(refused), "{}", judged.stderr);
 }
 
 /// ci/fetch-gate.sh's world: a tarball to serve, and a curl that serves it.

@@ -59,10 +59,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   covers `@generated` Python and Rust, not only Go (gate-findings-1's merge of gate-additions/22 with 27). Documented
   (docs/quality-gate.md, "What doc-names reads of each file"); only weighed. Closes with the definitions read from
   generated files too, their docs still left out.
-- **gremlins' version is not pinned for a local run.** `ci/install-tools.sh` leaves Go's tools to the agent image
-  (its header), and `ci/image/Containerfile` pins gremlins at v0.6.0, but a host that runs the tests or `scripts/gate`
-  takes whatever gremlins is on `PATH`, so the Go mutants tests can judge differently there than in CI. Closes with
-  gremlins pinned in `ci/install-tools.sh` beside cargo-mutants, or `scripts/gate` checking its version.
 - **A pull request's pass can rest on build state an earlier commit of it left, which the head's tree does not
   show.** The Jenkinsfile's cleanup keeps `target/` and `.cargo-home/registry/cache` between a pull request's builds
   (cross-review 04, S1): "a commit A of the pull request can, in a build.rs or a test, ... forge fingerprints and

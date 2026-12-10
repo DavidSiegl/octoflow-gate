@@ -11,7 +11,7 @@ use regex::Regex;
 
 use crate::diff::ChangedLines;
 use crate::linters::Linter;
-use crate::sources::{marks_generated, MARKED_LINES};
+use crate::sources::{marks_generated, MARKED_LINES, PYTHON_COMMENTS, RUST_COMMENTS};
 use crate::Unjudged;
 
 /// How one kind of file silences something the gate runs, a linter or a coverage or mutation tool, which the quality
@@ -92,8 +92,11 @@ pub fn added_suppressions(root: &Path, changed: &ChangedLines) -> Result<Vec<(Os
         } else {
             BTreeSet::new()
         };
-        if python || path.as_bytes().ends_with(b".rs") {
-            let marking = |n: &&u32| **n as usize <= MARKED_LINES && marks_generated(&lines[**n as usize - 1]);
+        let comments =
+            if python { Some(PYTHON_COMMENTS) } else { path.as_bytes().ends_with(b".rs").then_some(RUST_COMMENTS) };
+        if let Some(comments) = comments {
+            let marking =
+                |n: &&u32| **n as usize <= MARKED_LINES && marks_generated(&lines[**n as usize - 1], comments);
             suppressing.extend(added.iter().filter(marking));
         }
         let allowing = |n: &u32| lines.get(*n as usize - 1).is_some_and(|l| contains(l, GITLEAKS_ALLOW));

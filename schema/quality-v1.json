@@ -115,12 +115,12 @@
               "properties": {
                 "name": {"type": "string"},
                 "base": {
-                  "description": "The versions the base locks and the working tree does not, one fetched from git or a URL followed by its source in parentheses; empty for a package the change adds.",
+                  "description": "The versions the base locks and the working tree does not, one fetched from git or a URL followed by its source in parentheses, and a go.mod module a `replace` swaps by what replaces it, after `=>`, as `v1.0.0 (=> example.com/fork v1.2.0)` or `v1.0.0 (=> ../fork)`; empty for a package the change adds.",
                   "type": "array",
                   "items": {"type": "string"}
                 },
                 "head": {
-                  "description": "The versions the working tree locks and the base does not, one fetched from git or a URL followed by its source in parentheses; empty for a package the change removes.",
+                  "description": "The versions the working tree locks and the base does not, one fetched from git or a URL followed by its source in parentheses, and a go.mod module a `replace` swaps by what replaces it, after `=>`, as `v1.0.0 (=> example.com/fork v1.2.0)` or `v1.0.0 (=> ../fork)`; empty for a package the change removes.",
                   "type": "array",
                   "items": {"type": "string"}
                 }

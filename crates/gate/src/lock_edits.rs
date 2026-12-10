@@ -53,8 +53,8 @@ pub struct PackageEdit {
 /// module's go.mod, whose `require` directives have listed every module of its build since Go 1.17.
 const LOCK_FILES: [&str; 3] = ["Cargo.lock", "uv.lock", "go.mod"];
 
-/// The versions of each package a lock file locks, by name, as [`version_from`] writes them; a package may be locked at
-/// several.
+/// The versions of each package a lock file locks, by name, as [`version_from`] writes a crate's or a uv package's and
+/// [`go_requires`] a go.mod module's; a package may be locked at several.
 type Locked = BTreeMap<String, BTreeSet<String>>;
 
 /// The packages one side of a lock file locks.
@@ -232,9 +232,9 @@ fn version_from(version: String, source: &toml::Value) -> Option<String> {
 
 /// The modules a go.mod requires, from its `require` lines and blocks, each at the version it names, followed, for one
 /// a `replace` swaps for other code, by what replaces it in parentheses after `=>`, as `v1.0.0 (=> example.com/fork
-/// v1.2.0)` or `v1.0.0 (=> ../fork)`: so adding, retargeting or removing a replace moves the module, as a swap of
-/// source does a crate ([`version_from`]). As the go tool does, a replace naming the required version wins over one
-/// naming none, and one naming another version, or a module not required, is not read.
+/// v1.2.0)` or `v1.0.0 (=> ../fork)` ([`go_replacement`] reads it back): so adding, retargeting or removing a replace
+/// moves the module, as a swap of source does a crate ([`version_from`]). As the go tool does, a replace naming the
+/// required version wins over one naming none, and one naming another version, or a module not required, is not read.
 fn go_requires(go_mod: &[u8]) -> Locked {
     let text = String::from_utf8_lossy(go_mod);
     let replaces = go_replaces(&text);
@@ -255,17 +255,20 @@ fn go_requires(go_mod: &[u8]) -> Locked {
     out
 }
 
-/// The modules `go_mod`, a go.mod, replaces with another, by the module that replaces each, from its `replace` lines
-/// and blocks: `old [version] => new [version]`. A module replaced by a directory, as `=> ../fork`, is among them.
-pub fn go_replaced(go_mod: &[u8]) -> BTreeMap<String, String> {
-    go_replaces(&String::from_utf8_lossy(go_mod))
-        .into_iter()
-        .map(|r| (r.new[0].to_string(), r.old.to_string()))
-        .collect()
+/// What replaces a go.mod module whose version [`LockEdit::packages`] lists as `listed`: the module, or the directory
+/// as the go.mod writes it, and the module's version, None for a directory; None when `listed` names no replacement,
+/// as a crate's or a uv package's version never does.
+pub fn go_replacement(listed: &str) -> Option<(&str, Option<&str>)> {
+    let (_, new) = listed.strip_suffix(')')?.split_once(" (=> ")?;
+    Some(match new.split_once(' ') {
+        Some((module, version)) => (module, Some(version)),
+        None => (new, None),
+    })
 }
 
 /// One entry of a go.mod's `replace` directives: `old [old_version] => new`.
 struct GoReplace<'a> {
+    /// The module it replaces.
     old: &'a str,
     /// The one version of `old` it replaces; None for every version.
     old_version: Option<&'a str>,
@@ -273,8 +276,8 @@ struct GoReplace<'a> {
     new: Vec<&'a str>,
 }
 
-/// The entries of `go_mod`'s `replace` lines and blocks, in order, leaving out one with nothing on either side of its
-/// `=>`, or none.
+/// The entries of `go_mod`'s `replace` lines and blocks, in order, leaving out one that is not `old [version] => new`
+/// with something after the `=>`, as go would refuse it.
 fn go_replaces<'a>(go_mod: &'a str) -> Vec<GoReplace<'a>> {
     go_directives(go_mod, "replace")
         .into_iter()
@@ -586,23 +589,39 @@ mod tests {
     }
 
     #[test]
-    fn go_mod_s_replaces_are_read_by_the_module_that_replaces_each() {
+    fn go_mod_s_replaces_are_read_single_or_in_a_block_and_their_replacement_read_back() {
         let go_mod = concat!(
             "module m\n\n",
             "replace example.com/a => example.com/a-fork v1.2.0 // pinned\n",
             "replace (\n\texample.com/b v1.0.0 => \"example.com/b-fork\" v1.0.1\n\texample.com/c => ../c\n)\n",
-            "require example.com/d v1.0.0\n",
+            "require (\n\texample.com/a v0.1.0\n\texample.com/b v1.0.0\n",
+            "\texample.com/c v0.2.0\n\texample.com/d v1.0.0\n)\n",
         );
-        let replaced: Vec<(String, String)> = go_replaced(go_mod.as_bytes()).into_iter().collect();
-        let pair = |new: &str, old: &str| (new.to_string(), old.to_string());
+        let listed: Vec<(String, String)> = (packages("go.mod", go_mod.as_bytes(), "").unwrap().fetched)
+            .into_iter()
+            .flat_map(|(name, versions)| versions.into_iter().map(move |v| (name.clone(), v)))
+            .collect();
+        let pair = |name: &str, version: &str| (name.to_string(), version.to_string());
         assert_eq!(
-            replaced,
+            listed,
             [
-                pair("../c", "example.com/c"),
-                pair("example.com/a-fork", "example.com/a"),
-                pair("example.com/b-fork", "example.com/b"),
+                pair("example.com/a", "v0.1.0 (=> example.com/a-fork v1.2.0)"),
+                pair("example.com/b", "v1.0.0 (=> example.com/b-fork v1.0.1)"),
+                pair("example.com/c", "v0.2.0 (=> ../c)"),
+                pair("example.com/d", "v1.0.0"),
             ]
         );
+        let replacements: Vec<_> = listed.iter().map(|(_, v)| go_replacement(v)).collect();
+        assert_eq!(
+            replacements,
+            [
+                Some(("example.com/a-fork", Some("v1.2.0"))),
+                Some(("example.com/b-fork", Some("v1.0.1"))),
+                Some(("../c", None)),
+                None,
+            ]
+        );
+        assert_eq!(go_replacement("1.0.1 (git+https://example.com/fork#abc)"), None);
     }
 
     #[test]

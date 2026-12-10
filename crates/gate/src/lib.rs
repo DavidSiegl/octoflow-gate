@@ -5,6 +5,11 @@
 //! The re-exports below and [`Unjudged`] are the crate's whole interface, what main.rs and the integration tests
 //! under tests/ use; every module is private. The library is not published: a release's contract is the binary's
 //! (docs/quality-gate.md, "The report as a contract").
+//!
+//! The binary also reads environment variables named `GATE_TEST_*`, which only this crate's tests set, so that their
+//! runs hold on a loaded host: flaky_tests' `RUN_TIMEOUT_VARIABLE` and surviving_mutants::python's
+//! `BUDGET_AT_MUTMUT_VARIABLE`. They are neither flags nor gate.toml keys, docs/quality-gate.md does not name them,
+//! and no release promises them.
 
 mod advisories;
 mod budget;

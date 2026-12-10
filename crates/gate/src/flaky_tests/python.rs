@@ -11,7 +11,7 @@ use crate::report::Finding;
 use crate::sources::PythonChange;
 use crate::Unjudged;
 
-use super::{stopped_not_rerun, unread_not_rerun, Reruns, RUN_TIMEOUT};
+use super::{run_timeout, stopped_not_rerun, unread_not_rerun, Reruns};
 
 /// The check's findings on `python`, in no order: those on its changed test files that cannot be read, and the run on
 /// the copy that gives the others, None when there is no test to rerun.
@@ -30,10 +30,10 @@ use super::{stopped_not_rerun, unread_not_rerun, Reruns, RUN_TIMEOUT};
 ///
 /// pytest decides which of those defs are tests, so a helper named `test_*` that it does not collect is not rerun.
 /// pytest and pytest-randomly must be importable by the judged project's Python (change::Change::python). A pytest run
-/// that cannot start, takes longer than [`RUN_TIMEOUT`], ends in a usage or collection error or writes no readable
+/// that cannot start, takes longer than [`run_timeout`], ends in a usage or collection error or writes no readable
 /// report ends the reruns of the tests under its configuration (pytest::groups) with a `not-rerun` finding saying
 /// so, after what the runs before it showed, and the tests under other configurations are rerun still; a changed
-/// test file that cannot be read or parsed is a `not-rerun` finding too. Each run has [`RUN_TIMEOUT`] of its own, so
+/// test file that cannot be read or parsed is a `not-rerun` finding too. Each run has [`run_timeout`] of its own, so
 /// each configuration the changed tests fall under adds its runs to the check's time.
 pub(super) fn python_findings<'a>(python: &'a PythonChange) -> (Vec<Finding>, Option<OnCopy<'a>>) {
     let (tests, unreadable) = changed_tests(python);
@@ -109,7 +109,7 @@ fn collect(setup: &Setup, tests: &Tests) -> Result<Vec<OsString>, String> {
     let mut args: Vec<OsString> = ["-p", "no:randomly", "--collect-only"].map(OsString::from).into();
     args.extend(files.into_iter().map(|file| setup.argument(file)));
     // Exit status 5: pytest collected no test from the files, as for a file of helpers named test_*.
-    let collected = pytest::run(setup, doing, &args, RUN_TIMEOUT, &[0, 5], &[]).map_err(|problem| problem.clause)?;
+    let collected = pytest::run(setup, doing, &args, run_timeout(), &[0, 5], &[]).map_err(|problem| problem.clause)?;
     listed_tests(&collected, doing, tests)
 }
 
@@ -128,7 +128,7 @@ fn rerun<'a>(
     junit.push(report);
     let mut args: Vec<OsString> = vec!["-p".into(), "randomly".into(), format!("--randomly-seed={seed}").into(), junit];
     args.extend(ids.iter().map(|id| setup.argument(id)));
-    let ran = pytest::run(setup, &doing, &args, RUN_TIMEOUT, &[0, 1], &[]).map_err(|problem| problem.clause)?;
+    let ran = pytest::run(setup, &doing, &args, run_timeout(), &[0, 1], &[]).map_err(|problem| problem.clause)?;
     if !report.is_file() {
         return Err(format!("pytest, {doing}, wrote no test report: {}", ran.said()));
     }

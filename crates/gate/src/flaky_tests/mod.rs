@@ -25,8 +25,20 @@ use python::python_findings;
 /// The seeds the changed tests are rerun under, once each, in this order: pytest-randomly's, and `go test -shuffle`'s.
 const SEEDS: [u32; 5] = [1, 2, 3, 4, 5];
 
-/// How long one pytest or go test run of the check may take: pytest's collection, and each rerun.
-const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+/// The environment variable by which the gate's own tests give [`run_timeout`] in whole seconds, so that their runs
+/// hold on a loaded host, where pytest met 30 seconds (Jenkins' PR-171 build 1 and main's build 65, load averages of
+/// 25 to 40). Only tests set it (lib.rs).
+const RUN_TIMEOUT_VARIABLE: &str = "GATE_TEST_FLAKY_RUN_SECONDS";
+
+/// How long one pytest or go test run of the check may take: pytest's collection, and each rerun. 30 seconds, or what
+/// [`RUN_TIMEOUT_VARIABLE`] gives.
+///
+/// Panics when that variable is set to anything but a whole number of seconds, which only a test can do.
+fn run_timeout() -> Duration {
+    let Some(seconds) = std::env::var_os(RUN_TIMEOUT_VARIABLE) else { return Duration::from_secs(30) };
+    let seconds = seconds.to_str().and_then(|text| text.parse().ok());
+    Duration::from_secs(seconds.unwrap_or_else(|| panic!("{RUN_TIMEOUT_VARIABLE} must be a whole number of seconds")))
+}
 
 /// The flaky-tests check's findings on the Python and Go tests of `sources`, by path and line, a finding on no path or
 /// line first; each rule is the check's own, without its name, and each severity "warning". Python's are as

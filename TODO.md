@@ -155,8 +155,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   only by the module path the front ends derive from a file's path or package clause, so a doc that names code by a
   path the gate does not derive, as another crate's `other::Type`, is never weighed. Closes, the first, by reading
   definitions from every file that holds a language's source; the second, by a module resolver per language, as
-  lang_rust::imports has for Rust. A name a file binds other than by a definition, as a re-export (`pub use`, `from
-  .render import markdown`), is not taken to keep a name alive either; it closes with the front ends listing those.
+  lang_rust::imports has for Rust.
 - **doc-names tells a rename apart less well in Python and Go than in Rust** (cross-review 72 F8). Python's digests
   keep the docstring (`crates/lang-python/src/docs.rs`), so a rename that also edits the docstring is reported as
   removed with no new name; Rust's and Go's doc comments stay out of their digests. A Go method's digest includes its

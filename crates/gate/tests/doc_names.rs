@@ -224,3 +224,44 @@ fn a_removed_definition_whose_code_another_removed_one_shares_is_named_by_no_new
     assert_eq!(places(&found), [("README.md", 1)]);
     assert!(found[0].2.starts_with("`errors.ParseError` names code the change removed. "), "{found:?}");
 }
+
+/// A repo of `rust_repo`'s crate and a Python package pkg with report.py `REPORT_PY`, whose README.md names Python's
+/// `report.markdown` and Rust's `calc::sum`; the change moves each function to a module of its own, pkg/render.py and
+/// crates/calc/src/ops.rs, and binds it again at its old path when `re_export`.
+fn moved_functions(re_export: bool) -> Repo {
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("README.md", b"# calc\n\nRender with `report.markdown`, sum with `calc::sum`.\n"),
+        ("crates/calc/Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("crates/calc/src/lib.rs", CALC_RS.as_bytes()),
+        ("pkg/__init__.py", b""),
+        ("pkg/report.py", REPORT_PY.as_bytes()),
+    ]);
+    let markdown = "def markdown():\n    # `report.markdown` in an ordinary comment\n    return \"md\"\n";
+    edit(&repo, "pkg/report.py", markdown, "");
+    repo.put("pkg/render.py", markdown.as_bytes());
+    let sum = "pub fn sum(a: u32) -> u32 {\n    // `Calc::add` in an ordinary comment.\n    Calc.twice(a)\n}\n";
+    edit(&repo, "crates/calc/src/lib.rs", sum, "");
+    repo.put("crates/calc/src/ops.rs", format!("use crate::Calc;\n\n{sum}").as_bytes());
+    let (python, rust) = if re_export {
+        ("from .render import markdown\n", "mod ops;\n\npub use ops::sum;\n")
+    } else {
+        ("", "mod ops;\n")
+    };
+    edit(&repo, "pkg/report.py", "class Report:", &format!("{python}\n\nclass Report:"));
+    edit(&repo, "crates/calc/src/lib.rs", "/// A calculator.", &format!("{rust}\n/// A calculator."));
+    repo
+}
+
+#[test]
+fn a_python_and_a_rust_function_moved_and_re_exported_at_their_old_path_are_no_finding() {
+    assert_eq!(findings(&moved_functions(true)), []);
+}
+
+#[test]
+fn a_python_and_a_rust_function_moved_without_a_re_export_are_found() {
+    let found = findings(&moved_functions(false));
+    let in_readme: Vec<&str> =
+        found.iter().filter(|(path, _, _)| path == "README.md").filter_map(|(_, _, m)| m.split('`').nth(1)).collect();
+    assert_eq!(in_readme, ["report.markdown", "calc::sum"], "{found:?}");
+}

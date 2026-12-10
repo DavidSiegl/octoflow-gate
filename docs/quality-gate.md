@@ -1168,10 +1168,14 @@ as one list, issues first, at most 50 in all, then a count:
   package fetched from outside the tree counts: a crate with a `source`, a uv package from a registry, git or a URL, and
   every module a go.mod requires, which since Go 1.17 is every module of its build; the tree's own crates and projects,
   whose version a release raises, do not. A version fetched from git or a URL is followed by its source, so a swap of
-  source at one version, as to a fork, shows as a move; a swap from one registry to another does not. A lock file whose
-  packages keep their versions is not listed, and one whose packages could not be listed, as one that does not parse or
-  is a symlink on either side, is named with why. A rename from one of those names to another, as from `Cargo.lock` to
-  `uv.lock`, is listed as the one deleted and the other added.
+  source at one version, as to a fork, shows as a move; a swap from one registry to another does not. So is a go.mod
+  module's version followed by what a `replace` swaps it for, after `=>`, as `v1.0.0 (=> example.com/fork v1.2.0)` or
+  `v1.0.0 (=> ../fork)`, so adding, retargeting or removing a `replace` moves the module it replaces; as for the go
+  tool, a `replace` naming the required version wins over one naming none, and one naming another version, or a module
+  the go.mod does not require, moves nothing. A lock file whose packages keep their versions is not listed, and one
+  whose packages could not be listed, as one that does not parse or is a symlink on either side, is named with why. A
+  rename from one of those names to another, as from `Cargo.lock` to `uv.lock`, is listed as the one deleted and the
+  other added.
 
 ### Generated edit
 
@@ -1271,15 +1275,16 @@ needs the network on every run, and is off by default. The list holds SPDX licen
 `Apache-2.0`; a package whose license is an SPDX expression is taken when the list satisfies it, so `Apache-2.0 OR MIT`
 passes a list of `MIT`. A package whose license deps.dev does not know, or knows by no SPDX id (`non-standard`), is
 weighed too. A module a go.mod replaces with another, by a `replace` directive, is judged by the license of the module
-that replaces it, which is what the build fetches; a `replace` the change adds for a module whose required version it
-leaves alone moves no version, and is not weighed.
+that replaces it, which is what the build fetches; since the quality file lists the module with what replaces it, a
+`replace` the change adds, retargets or removes moves it, whether or not its required version moves, and what the build
+then fetches is weighed.
 
 Each is a finding to weigh, `licenses`, on the lock file, with no line, naming the package, its version as the quality
-file lists it, the module that replaces it, if any, and each of its licenses the list does not take, or that deps.dev
-does not know it. A lock file whose packages could not be listed, as one that does not parse, is a finding to weigh
-too, `licenses not-run`, saying why, as its licenses were not weighed. osv-scanner missing, failing, as it does without
-the network or for an id on the list that is not SPDX's, or printing a report the gate cannot read is a failed
-condition; it is not run for a change that moves no package into a version.
+file lists it, which names the module that replaces it, if any, and each of its licenses the list does not take, or
+that deps.dev does not know it. A lock file whose packages could not be listed, as one that does not parse, is a
+finding to weigh too, `licenses not-run`, saying why, as its licenses were not weighed. osv-scanner missing, failing,
+as it does without the network or for an id on the list that is not SPDX's, or printing a report the gate cannot
+read is a failed condition; it is not run for a change that moves no package into a version.
 
 ### Declared dependencies
 

@@ -101,10 +101,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   linter says of the first is the second's, at an older line, and only counted. The formatters refuse such a file
   (`Formatter::refusal`, cross-review 64 S4, round 8); the fix for the others is the same check before each run, or a
   `name_of` that knows whether its tool prints U+FFFD.
-- **A go.mod `replace` edit lists no lock edit.** `go_requires` (`crates/gate/src/lock_edits.rs`) reads only
-  `require` directives, so retargeting `replace example.com/a => ...` to a fork changes what the build fetches while
-  build_config shows no package entry (cross-review 64 R1-8). Report-only. Closes with replace targets listed as the
-  module's source, or the docs saying they are not.
 - **Budget tests fail on a loaded host; each passes alone.**
   - At a load average of 25 to 28 (2026-12-04, the gate-additions batch's full run),
     `a_go_test_run_the_budget_stops_is_a_finding_and_judges_nothing` (`crates/gate/tests/go_passes_at_base.rs`) saw
@@ -219,20 +215,15 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   ignored there comes back as a finding on every change to that lock file, since the check passes `--config /dev/null`
   (`crates/gate/src/advisories.rs`), so that a change cannot ignore its own advisories unseen. Closes by reading the
   base's file beside each lock file, or by a gate.toml key of ignored ids.
-- **The licenses check does not weigh a `replace` alone.** A change that adds `replace example.com/lib =>
-  example.com/gpl-fork v1.0.0` to a go.mod and leaves `example.com/lib`'s required version alone moves no version in
-  lock_edits, so the fork's license is never looked up (`crates/gate/src/licenses.rs`; cross-review 75 F1 judges a
-  replaced module only where its require moves). Closes by listing a replace's target as the module's source in
-  lock_edits, as a git source is for a crate, which also shows the swap in quality.json's packages.
 - **The licenses check does not weigh a module replaced by one the change also adds.** `off_the_list`
-  (`crates/gate/src/licenses.rs:153-162`) looks a reported module up as replacing another only when it is not itself
+  (`crates/gate/src/licenses.rs:154-163`) looks a reported module up as replacing another only when it is not itself
   among the modules the change adds (`else if`), so for `replace a => a v1.5.0`, or a replacement the go.mod also
   requires at another version, the reported name is found in `added`, its version is not the one listed there, and
   nothing is weighed. docs/quality-gate.md's "judged by the license of the module that replaces it" ("Licenses") is
   then false for it (`.scratch/reviews/75-gate-additions-24.md`, round 2, "Raised and not recorded", a should-fix).
   Closes by trying the replace lookup also when the `added` one finds no matching version.
 - **Of two go.mod modules replaced by the same one, the licenses check weighs only the last.** `go_replaced`
-  (`crates/gate/src/lock_edits.rs:244-255`) maps each replacing module to the one it replaces, so a second `replace`
+  (`crates/gate/src/lock_edits.rs:258-264`) maps each replacing module to the one it replaces, so a second `replace`
   naming the same replacement overwrites the first, and the first module is never weighed
   (`.scratch/reviews/75-gate-additions-24.md`, round 2, "Raised and not recorded", a should-fix). Closes by keeping
   every module a replacement stands for.

@@ -230,12 +230,26 @@ fn version_from(version: String, source: &toml::Value) -> Option<String> {
     }
 }
 
-/// The modules a go.mod requires, each at the version it names, from its `require` lines and blocks.
+/// The modules a go.mod requires, from its `require` lines and blocks, each at the version it names, followed, for one
+/// a `replace` swaps for other code, by what replaces it in parentheses after `=>`, as `v1.0.0 (=> example.com/fork
+/// v1.2.0)` or `v1.0.0 (=> ../fork)`: so adding, retargeting or removing a replace moves the module, as a swap of
+/// source does a crate ([`version_from`]). As the go tool does, a replace naming the required version wins over one
+/// naming none, and one naming another version, or a module not required, is not read.
 fn go_requires(go_mod: &[u8]) -> Locked {
+    let text = String::from_utf8_lossy(go_mod);
+    let replaces = go_replaces(&text);
+    let replacement = |module: &str, version: &str| {
+        let of = |v: Option<&str>| replaces.iter().find(|r| r.old == module && r.old_version == v);
+        of(Some(version)).or_else(|| of(None)).map(|r| r.new.join(" "))
+    };
     let mut out = Locked::new();
-    for entry in go_directives(&String::from_utf8_lossy(go_mod), "require") {
+    for entry in go_directives(&text, "require") {
         if let [module, version] = entry[..] {
-            out.entry(module.into()).or_default().insert(version.into());
+            let listed = match replacement(module, version) {
+                Some(new) => format!("{version} (=> {new})"),
+                None => version.into(),
+            };
+            out.entry(module.into()).or_default().insert(listed);
         }
     }
     out
@@ -244,16 +258,41 @@ fn go_requires(go_mod: &[u8]) -> Locked {
 /// The modules `go_mod`, a go.mod, replaces with another, by the module that replaces each, from its `replace` lines
 /// and blocks: `old [version] => new [version]`. A module replaced by a directory, as `=> ../fork`, is among them.
 pub fn go_replaced(go_mod: &[u8]) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for entry in go_directives(&String::from_utf8_lossy(go_mod), "replace") {
-        let Some(arrow) = entry.iter().position(|&field| field == "=>") else {
-            continue;
-        };
-        if let (Some(old), Some(new)) = (entry.first(), entry.get(arrow + 1)) {
-            out.insert(new.to_string(), old.to_string());
-        }
-    }
-    out
+    go_replaces(&String::from_utf8_lossy(go_mod))
+        .into_iter()
+        .map(|r| (r.new[0].to_string(), r.old.to_string()))
+        .collect()
+}
+
+/// One entry of a go.mod's `replace` directives: `old [old_version] => new`.
+struct GoReplace<'a> {
+    old: &'a str,
+    /// The one version of `old` it replaces; None for every version.
+    old_version: Option<&'a str>,
+    /// What replaces it, never empty: a module and its version, or a directory alone.
+    new: Vec<&'a str>,
+}
+
+/// The entries of `go_mod`'s `replace` lines and blocks, in order, leaving out one with nothing on either side of its
+/// `=>`, or none.
+fn go_replaces<'a>(go_mod: &'a str) -> Vec<GoReplace<'a>> {
+    go_directives(go_mod, "replace")
+        .into_iter()
+        .filter_map(|entry| {
+            let arrow = entry.iter().position(|&field| field == "=>")?;
+            let (old, new) = (&entry[..arrow], &entry[arrow + 1..]);
+            let (old, old_version) = match *old {
+                [old] => (old, None),
+                [old, version] => (old, Some(version)),
+                _ => return None,
+            };
+            (!new.is_empty()).then(|| GoReplace {
+                old,
+                old_version,
+                new: new.to_vec(),
+            })
+        })
+        .collect()
 }
 
 /// The fields of each entry of the `keyword` directives of `go_mod`, a go.mod's text, lines and blocks alike, in
@@ -441,7 +480,7 @@ mod tests {
         assert_eq!(
             edits("go.mod", base, head),
             [
-                edit("example.com/a", &["v1.0.0"], &["v1.1.0"]),
+                edit("example.com/a", &["v1.0.0"], &["v1.1.0 (=> ../a)"]),
                 edit("example.com/b", &["v1.2.0"], &[]),
                 edit("example.com/c", &[], &["v0.1.0"]),
             ]
@@ -489,6 +528,60 @@ mod tests {
                 edit("example.com/a", &["v1.0.0"], &["v1.1.0"]),
                 edit("example.com/b", &["v0.1.0"], &["v0.2.0"]),
             ]
+        );
+    }
+
+    /// A go.mod that requires `example.com/a` at v1.0.0, with `replace`, a directive or none, after it.
+    fn go_mod_replacing(replace: &str) -> String {
+        format!("module m\n\ngo 1.22\n\nrequire example.com/a v1.0.0\n{replace}")
+    }
+
+    #[test]
+    fn a_replace_added_to_a_module_go_mod_requires_moves_it_to_the_replacement() {
+        let head = go_mod_replacing("replace example.com/a => example.com/a-fork v1.2.0\n");
+        assert_eq!(
+            edits("go.mod", &go_mod_replacing(""), &head),
+            [edit("example.com/a", &["v1.0.0"], &["v1.0.0 (=> example.com/a-fork v1.2.0)"])]
+        );
+    }
+
+    #[test]
+    fn a_replace_retargeted_moves_the_module_it_replaces() {
+        let base = go_mod_replacing("replace example.com/a v1.0.0 => example.com/a-fork v1.2.0\n");
+        let head = go_mod_replacing("replace (\n\texample.com/a => ../a\n)\n");
+        assert_eq!(
+            edits("go.mod", &base, &head),
+            [edit("example.com/a", &["v1.0.0 (=> example.com/a-fork v1.2.0)"], &["v1.0.0 (=> ../a)"])]
+        );
+    }
+
+    #[test]
+    fn a_replace_removed_moves_the_module_back_to_its_required_version() {
+        let base = go_mod_replacing("replace example.com/a => ../a\n");
+        assert_eq!(
+            edits("go.mod", &base, &go_mod_replacing("")),
+            [edit("example.com/a", &["v1.0.0 (=> ../a)"], &["v1.0.0"])]
+        );
+    }
+
+    #[test]
+    fn a_replace_of_another_version_or_module_moves_nothing() {
+        let head = go_mod_replacing(concat!(
+            "replace example.com/a v0.9.0 => ../a\n",
+            "replace example.com/unrequired => ../b\n",
+        ));
+        assert_eq!(edits("go.mod", &go_mod_replacing(""), &head), []);
+    }
+
+    #[test]
+    fn a_replace_of_the_required_version_wins_over_one_of_every_version() {
+        let head = go_mod_replacing(concat!(
+            "replace example.com/a v1.0.0 => ../pinned\n",
+            "replace example.com/a => ../any\n",
+        ));
+        assert_eq!(
+            edits("go.mod", &go_mod_replacing(""), &head),
+            [edit("example.com/a", &["v1.0.0"], &["v1.0.0 (=> ../pinned)"])]
         );
     }
 

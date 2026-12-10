@@ -25,9 +25,10 @@ use crate::text::series;
 /// the working tree's side of each lock file with such a version and looks each package it locks up at deps.dev, over
 /// the network; a license that is an SPDX expression is taken when the list satisfies it, so `Apache-2.0 OR MIT` is
 /// taken by `MIT`. A package deps.dev knows no license of, or none by an SPDX id, is a finding too. A module a go.mod
-/// replaces with another is judged by the license of the one that replaces it. Each finding, of severity "warning",
-/// is on the lock file, with no line; its message names the package, its version as the quality file lists it, the
-/// module that replaces it, and each of its licenses the list does not take. A lock file whose packages could not be
+/// replaces with another is judged by the license of the one that replaces it, and adding, retargeting or removing
+/// that `replace` moves its version (lock_edits::lock_edits). Each finding, of severity "warning", is on the lock file,
+/// with no line; its message names the package, its version as the quality file lists it, which names the module that
+/// replaces it, if any, and each of its licenses the list does not take. A lock file whose packages could not be
 /// listed (lock_edits::LockEdit::packages) is a finding too, `not-run`, saying why. They come in the order of
 /// `edits`, the files' findings by package and version.
 ///
@@ -140,9 +141,9 @@ fn options(allowed: &[String]) -> [String; 3] {
     ]
 }
 
-/// A package at a version the change added, under a license off the list: (name, version as listed, the module that
-/// replaces it and that module's version as osv-scanner reports it, the licenses off the list).
-type OffTheList<'a> = (&'a str, &'a str, Option<(&'a str, &'a str)>, &'a [String]);
+/// A package at a version the change added, under a license off the list: (name, version as listed, the licenses off
+/// the list).
+type OffTheList<'a> = (&'a str, &'a str, &'a [String]);
 
 /// The findings on `lock` of `packages`, what osv-scanner reported on it, for each at a version the change added
 /// under a license off the list, by package and version.
@@ -152,29 +153,28 @@ fn off_the_list<'a>(lock: &'a Scanned, packages: impl Iterator<Item = &'a Licens
         let (reported, violations) = (p.package.name.as_str(), p.license_violations.as_slice());
         if let Some((name, listed)) = lock.added.get_key_value(reported) {
             let same = listed.iter().find(|v| same_version(v, &p.package.version));
-            found.extend(same.map(|version| (*name, *version, None, violations)));
+            found.extend(same.map(|version| (*name, *version, violations)));
         } else if let Some((name, listed)) = (lock.replaced.get(reported))
             .and_then(|old| lock.added.get_key_value(old.as_str()))
         {
-            // osv-scanner reports the module that replaces it at that module's version, not at one the go.mod requires.
-            let replacement = Some((reported, p.package.version.as_str()));
-            found.extend(listed.iter().map(|version| (*name, *version, replacement, violations)));
+            // osv-scanner reports the module that replaces it at that module's version, not at one the go.mod requires;
+            // the version as listed names that module (lock_edits::go_requires).
+            found.extend(listed.iter().map(|version| (*name, *version, violations)));
         }
     }
     found.sort();
     found.dedup();
     found
         .into_iter()
-        .map(|(name, version, replacement, licenses)| {
+        .map(|(name, version, licenses)| {
             let named: Vec<String> = licenses.iter().map(|l| license_named(l)).collect();
-            let replaced = replacement.map_or(String::new(), |(by, at)| format!(", replaced by `{by}` {at},"));
             Finding {
                 path: Some(lock.path.clone()),
                 line: None,
                 severity: "warning".into(),
                 rule: String::new(),
                 message: format!(
-                    "`{name}` {version}{replaced} is under {}, which `licenses.allow` does not take",
+                    "`{name}` {version} is under {}, which `licenses.allow` does not take",
                     series(&named, None)
                 ),
             }
@@ -333,7 +333,10 @@ mod tests {
 
     #[test]
     fn a_module_go_mod_replaces_is_judged_by_the_one_that_replaces_it() {
-        let added: &[(&str, &[&str])] = &[("example.com/lib", &["v1.0.0"]), ("example.com/kept", &["v2.0.0"])];
+        let added: &[(&str, &[&str])] = &[
+            ("example.com/lib", &["v1.0.0 (=> example.com/gpl-fork v1.3.0)"]),
+            ("example.com/kept", &["v2.0.0"]),
+        ];
         // `example.com/kept` is required at v2.0.0 and replaced; the change only adds the replace of `example.com/old`.
         let replaced = [("example.com/lib", "example.com/gpl-fork"), ("example.com/old", "example.com/other-fork")];
         let reported: &[(&str, &str, &[&str])] = &[
@@ -342,8 +345,32 @@ mod tests {
         ];
         assert_eq!(
             messages_replaced(added, &replaced, reported),
-            ["`example.com/lib` v1.0.0, replaced by `example.com/gpl-fork` 1.3.0, is under `GPL-3.0`, which \
-              `licenses.allow` does not take"]
+            ["`example.com/lib` v1.0.0 (=> example.com/gpl-fork v1.3.0) is under `GPL-3.0`, which `licenses.allow` \
+              does not take"]
+        );
+    }
+
+    #[test]
+    fn a_replace_alone_to_a_module_off_the_list_is_a_finding_naming_it() {
+        let go_mod = |replace: &str| format!("module m\n\nrequire example.com/lib v1.0.0\n{replace}").into_bytes();
+        let head = go_mod("replace example.com/lib => example.com/gpl-fork v1.3.0\n");
+        let lock = LockFile {
+            path: "go.mod".into(),
+            base_path: "go.mod".into(),
+            base: Ok(Some(go_mod(""))),
+            head: Ok(Some(head.clone())),
+        };
+        let edits = crate::lock_edits::lock_edits(&[lock]);
+        let packages = edits[0].packages.as_ref().unwrap();
+        let heads: Vec<Vec<&str>> = packages.iter().map(|p| p.head.iter().map(String::as_str).collect()).collect();
+        let added: Vec<(&str, &[&str])> = packages.iter().zip(&heads).map(|(p, h)| (p.name.as_str(), &h[..])).collect();
+        let replaced: Vec<(String, String)> = go_replaced(&head).into_iter().map(|(new, old)| (old, new)).collect();
+        let replaced: Vec<(&str, &str)> = replaced.iter().map(|(old, new)| (old.as_str(), new.as_str())).collect();
+        let reported: &[(&str, &str, &[&str])] = &[("example.com/gpl-fork", "1.3.0", &["GPL-3.0"])];
+        assert_eq!(
+            messages_replaced(&added, &replaced, reported),
+            ["`example.com/lib` v1.0.0 (=> example.com/gpl-fork v1.3.0) is under `GPL-3.0`, which `licenses.allow` \
+              does not take"]
         );
     }
 

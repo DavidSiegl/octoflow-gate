@@ -346,7 +346,8 @@ struct BasePool<'a> {
     left: BTreeMap<usize, Vec<Scored<'a>>>,
     /// (file, body) of each body that the working tree's file holds fewer times than its base did: moved out of it,
     /// edited or deleted, so that its base functions with that body may lend to functions of other files. The count
-    /// does not ask where the working tree's copies came from (TODO.md: "A body moved into a file ...").
+    /// does not ask where the working tree's copies came from, so a body moved into a file hides a function with that
+    /// body moved out of it, which is then judged as new: two over-limit functions trading one body is rare.
     gone: HashSet<(usize, &'a str)>,
     /// Whether the file at each index exempts its base functions, by gate.toml's `complexity.exempt`.
     exempt_file: Vec<bool>,

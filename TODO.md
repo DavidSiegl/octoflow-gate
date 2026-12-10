@@ -172,22 +172,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   gets a finding to weigh for each. Its `gate.toml` cannot raise `[budgets] changed-test` before the pin does, as the
   pinned release refuses the key. Closes with the pin raised to 0.21.0 or later and the key set in `gate.toml` in one
   change.
-- **A changed Rust test can take a namesake's time in slow-tests, and its run in never-ran.** A Rust case is matched
-  to a changed test by its package's name and the end of its path, never by its Cargo project or its target
-  (`rust_cases` in `crates/gate/src/changed_cases.rs`). `TestCases::shared` catches a namesake only when the test's
-  own cases are there too and name another target or path. As cross-review 55 put it (R2-2, 2026-12-03):
-  "`tests/a.rs` and `tests/b.rs` both define `adds`; the change edits a.rs's; the command runs
-  `cargo nextest run --test b` (or a.rs is under `autotests = false` with no `[[test]]`); the only case is
-  `calc::b.adds`, 30 s; slow-tests reports '`adds` ran for 30 seconds' at tests/a.rs." never-ran likewise takes the
-  a.rs test for run. And (R3-1): "two Cargo projects of one tree that are not one workspace may share a
-  `[package] name`. Concrete: `a/Cargo.toml` and `b/Cargo.toml` both `name = \"calc\"`, each with `tests/t.rs`
-  `fn adds`; two `[[test]]` commands each write a report; a's case `calc::t.adds` 0.1 s, b's `calc::t.adds` 30 s; the
-  change edits a's `adds`. Both cases match, `names_two` is false (one name), and slow-tests reports '`adds` ran for
-  30 seconds' at a/tests/t.rs." Closes by matching a case to the test's own project (by the report of the `[[test]]`
-  command run in its directory, or by refusing a package name two projects share), to its target by the binary id
-  (`tests/<stem>.rs` is `<pkg>::<stem>`, a `src/` file the library or its bin target, a `[[test]]` `path` its
-  `name`), and by the test's whole module path in that target equal to the case's path, not ending it: `src/lib.rs`'s
-  `tests::adds` and `src/calc.rs`'s `calc::tests::adds` are of one binary id (R3-3).
 - **Whether a JUnit case is pytest's is guessed from file names, not from pytest's own collection rules.** A case
   counts as pytest's when it opens with the module path of a `test_*.py` or `*_test.py` file or of a changed test's
   file (`module_ends` in `crates/gate/src/changed_cases.rs`), and Python tests are judged only when some case is.
@@ -431,7 +415,7 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   Cross-review 81 R1-2: "The same `Path::is_file` lookup still passes over a configuration or manifest whose stat
   fails other than for not-found at `crates/gate/src/golangci.rs:138` (nearest golangci config, the same shape as
   `rustfmt_config`), and in the `project_dir` predicates at `surviving_mutants/rust.rs:130`,
-  `surviving_mutants/go.rs:143`, `passes_at_base/rust.rs:336`, `changed_cases.rs:233`, `:277`, `coverage.rs:471`,
+  `surviving_mutants/go.rs:143`, `passes_at_base/rust.rs:336`, `changed_cases.rs:302`, `:315`, `coverage.rs:471`,
   `config_edits.rs:56` and `sources.rs:738`. … Failure: a `.golangci.yml` that is a symlink loop is passed over and
   the config one up, or none, decides golangci-lint's rules, with no failed condition." Ticket todo/54 fixed it for
   rustfmt alone (`file_at` in `crates/gate/src/formatters.rs`). Closes with each of those lookups telling a file that

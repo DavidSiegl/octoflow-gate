@@ -211,7 +211,7 @@ fn judge_checks(
     issues: &mut Vec<Finding>,
     steps: &mut Vec<Step>,
 ) -> Result<(Vec<Finding>, Metrics), Unjudged> {
-    let changed = cases.map(|cases| changed_cases(sources, cases));
+    let changed = cases.map(|cases| changed_cases(sources, cases)).transpose()?;
     let mut found = vec![];
     let mut laps = Laps::start();
     // Each check's findings, kept until all have run, and its step (timings::Step::seconds says what its time holds):

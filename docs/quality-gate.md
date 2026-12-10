@@ -656,15 +656,16 @@ A parametrized test or a Go test with subtests counts as run when any of its cas
 of a project's tests, as `cargo nextest run --lib` or `pytest tests/unit`, has the changed tests of the rest reported.
 A test is matched to its cases by name: Python's by its module path dotted and its qualified name, as pytest's JUnit
 classname ends, among the tests pytest collects by its default names (`test*` functions, `test*` methods of `Test*`
-classes), a module skipped or not collected whole counting for its tests; Rust's by its package's name, which
-cargo-nextest's binary id starts with, and its path in its file, which the case's name ends with; Go's by its
+classes), a module skipped or not collected whole counting for its tests; Rust's by cargo-nextest's binary id of each
+target that builds its file, read from its package's Cargo.toml as Cargo finds targets, and its whole path in that
+target, the modules above its file included, as `calc::tests::adds` of `src/calc.rs` in the library; Go's by its
 package's import path and its name, as gotestsum writes them. A case is of the tree's Python tests when it opens with
 the module path of a `test_*.py` or `*_test.py` file or of a changed test's file, of a Go module when its package
 lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
 `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test
-runs one only with an output comment. Two Python test files that share a name, or two Rust tests of one package that
-share a path in their files, or of two Cargo projects whose packages share a name, can be taken for each other, which
-can let a test pass unreported but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that
+runs one only with an output comment. Two Python test files that share a name, or two Rust tests of one path and
+target in two Cargo projects whose packages share a name, can be taken for each other, which can let a test pass
+unreported but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that
 cannot be read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at
 the manifest.
 
@@ -675,12 +676,10 @@ finding names it. A slow test slows every run after it, the gate's own among the
 passes-at-base runs it at the base, and mutation testing runs it against each mutant. A test is judged by its longest
 case, not by their sum: a Go test's case already holds the time of its subtests, and each parameter set of a pytest
 test is a test of its own. A case whose report gives no time counts for nothing. A test whose cases may be another's
-is not judged, as the time could be the other's: a Rust test with cases of another target of its package beside its
-own, for a test of the same path in its file there, or of another path its own ends, as `tests::adds` ends
-`calc::tests::adds`; or a Python test whose case names a module that two test files could be, as pytest names
-`a/test_calc.py` and `b/test_calc.py` both `test_calc` when it roots each in its own directory. A Rust test that did
-not run while such a namesake did takes the namesake's time, and so does one of a package whose name another Cargo
-project of the tree gives its own, which the gate takes for one package. A test the change leaves alone is not judged
+is not judged, as the time could be the other's: a Python test whose case names a module that two test files could
+be, as pytest names `a/test_calc.py` and `b/test_calc.py` both `test_calc` when it roots each in its own directory. A
+Rust test of a package whose name another Cargo project of the tree gives its own, which the gate takes for one
+package, can take the time of the other's test of the same path and target. A test the change leaves alone is not judged
 however slow; with no report of the base's run, the gate cannot tell a test the change made slower.
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of

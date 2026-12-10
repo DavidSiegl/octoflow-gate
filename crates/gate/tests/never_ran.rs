@@ -194,16 +194,62 @@ fn mixed_repo(cases: &str) -> Repo {
     ]);
     repo.put("tests/check_calc.py", b"from calc import add\n\n\ndef test_unseen():\n    assert add(1, 2) == 3\n");
     repo.put("sub/calc_test.go", b"package calc\n\nimport \"testing\"\n\nfunc TestUnseen(t *testing.T) {\n\tt.Log(1)\n}\n");
+    write_report(&repo, cases.lines());
+    repo
+}
+
+/// Writes the JUnit report `junit.xml` outside `repo`, holding `cases`, `classname.name` each, and returns its path.
+fn write_report<'c>(repo: &Repo, cases: impl Iterator<Item = &'c str>) -> std::path::PathBuf {
     let cases: String = cases
-        .lines()
         .map(|case| {
             let (class, name) = case.rsplit_once('.').unwrap();
             format!("<testcase classname=\"{class}\" name=\"{name}\"/>")
         })
         .collect();
-    let report = format!("<testsuites><testsuite>{cases}</testsuite></testsuites>");
-    std::fs::write(repo.outside.join("junit.xml"), report).unwrap();
-    repo
+    let report = repo.outside.join("junit.xml");
+    std::fs::write(&report, format!("<testsuites><testsuite>{cases}</testsuite></testsuites>")).unwrap();
+    report
+}
+
+/// The findings on a change to a Cargo package `calc` of the files `files` beside its Cargo.toml, that puts each of
+/// `changed` in its working tree, judged by a JUnit report of `cases`, cargo-nextest's `binary.path` each.
+fn rust_findings(files: &[(&str, &str)], changed: &[(&str, &str)], cases: &[&str]) -> (Vec<Found>, String) {
+    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let mut all = vec![("gate.toml", &b"[linters]\nclippy = []\n"[..]), ("Cargo.toml", manifest.as_bytes())];
+    all.extend(files.iter().map(|(path, text)| (*path, text.as_bytes())));
+    let repo = Repo::with(&all);
+    for (path, text) in changed {
+        repo.put(path, text.as_bytes());
+    }
+    let report = write_report(&repo, cases.iter().copied());
+    findings_given(&repo, &["--tests", report.to_str().unwrap()])
+}
+
+#[test]
+fn a_rust_test_whose_namesake_in_another_target_ran_is_unreported() {
+    let adds = "#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
+    let lib = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+    let changed = [("tests/a.rs", "#[test]\nfn adds() {\n    assert_eq!(2 + 2, 4);\n}\n")];
+    // As `cargo nextest run --test b` reports it.
+    let files = [("src/lib.rs", lib), ("tests/a.rs", adds), ("tests/b.rs", adds)];
+    let (found, said) = rust_findings(&files, &changed, &["calc::b.adds"]);
+    assert_eq!(found, [at("tests/a.rs", 2, "unreported", "error")], "{said}");
+}
+
+#[test]
+fn a_rust_test_is_run_by_the_case_of_its_whole_path_in_its_target() {
+    let test = |body: &str| {
+        format!("\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn adds() {{\n        {body}\n    }}\n}}\n")
+    };
+    let (before, after) = (test("assert!(true);"), test("assert!(1 < 2);"));
+    let (lib_before, lib_after) = (format!("mod calc;\n{before}"), format!("mod calc;\n{after}"));
+    let files = [("src/lib.rs", lib_before.as_str()), ("src/calc.rs", before.as_str())];
+    let changed = [("src/lib.rs", lib_after.as_str()), ("src/calc.rs", after.as_str())];
+    // src/lib.rs's `tests::adds` ends src/calc.rs's `calc::tests::adds`, which did not run.
+    let (found, said) = rust_findings(&files, &changed, &["calc.tests::adds"]);
+    assert_eq!(found, [at("src/calc.rs", 5, "unreported", "error")], "{said}");
+    let (found, said) = rust_findings(&files, &changed, &["calc.tests::adds", "calc.calc::tests::adds"]);
+    assert_eq!(found, [], "{said}");
 }
 
 #[test]

@@ -38,3 +38,14 @@ fn doc_comments_are_the_comments_right_above_a_declaration_without_their_markers
         (10, "Push pushes.\n\n\tindented".to_string()),
     ]);
 }
+
+#[test]
+fn one_method_on_two_receiver_types_has_one_body_but_two_declaration_digests() {
+    let source = "package calc\n\nfunc (s *Stack[T]) Push(v T) { s.n++ }\n\nfunc (s Pile) Push(v T) { s.n++ }\n";
+    let bodies: Vec<String> = definitions(source.as_bytes()).into_iter().map(|d| d.body).collect();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0], bodies[1]);
+    // The declaration digests other checks read keep the receiver: a method moved to another type is edited there.
+    let declared = lang_go::declarations(source.as_bytes()).unwrap();
+    assert_ne!(declared[0].1, declared[1].1, "{declared:?}");
+}

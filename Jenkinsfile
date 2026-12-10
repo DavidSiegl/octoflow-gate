@@ -40,6 +40,17 @@ Map stageMinutes() {
     ]
 }
 
+// The timeout in minutes that stageMinutes() gives the stage named stage; every stage reads its own here. Fails the
+// build with an error naming stage when stageMinutes() has none for it, as after a renamed stage or a mistyped name,
+// where a bare lookup would hand timeout a null that only a build reaching that stage would show.
+int minutesOf(String stage) {
+    Map bounds = stageMinutes()
+    if (!bounds.containsKey(stage)) {
+        error("stageMinutes() has no timeout for the stage '${stage}'")
+    }
+    return bounds[stage]
+}
+
 // The whole build's timeout in minutes: every stage's (stageMinutes()) and 15 more, so that it never ends a stage
 // within its own bound. It is the only bound on the checkout and the post steps, which get whatever the stages leave of
 // it: nearly all of it when they end fast.
@@ -76,7 +87,7 @@ pipeline {
         // runs cargo, since that build's cleanup can have failed partway and left the rest (review 04, S4).
         stage('Kept state') {
             when { changeRequest() }
-            options { timeout(time: stageMinutes()['Kept state'], unit: 'MINUTES') }
+            options { timeout(time: minutesOf('Kept state'), unit: 'MINUTES') }
             steps {
                 script {
                     sweepKeptCargoState()
@@ -93,7 +104,7 @@ pipeline {
             steps {
                 withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
                     script {
-                        def limit = stageMinutes()['Judged at PR']
+                        def limit = minutesOf('Judged at PR')
                         if (sh(returnStatus: true, script: "timeout --kill-after=30s ${limit}m ci/judged-at-pr.sh") == 0) {
                             env.JUDGED_AT_PR = 'true'
                         }
@@ -106,7 +117,7 @@ pipeline {
         // of it to run.
         stage('Change') {
             when { expression { return env.JUDGED_AT_PR != 'true' } }
-            options { timeout(time: stageMinutes()['Change'], unit: 'MINUTES') }
+            options { timeout(time: minutesOf('Change'), unit: 'MINUTES') }
             steps {
                 script {
                     def base
@@ -141,7 +152,7 @@ pipeline {
 
         stage('Gate') {
             when { expression { return env.JUDGED_AT_PR != 'true' } }
-            options { timeout(time: stageMinutes()['Gate'], unit: 'MINUTES') }
+            options { timeout(time: minutesOf('Gate'), unit: 'MINUTES') }
             steps {
                 script {
                     def status = sh(returnStatus: true, script: 'scripts/gate "$GATE_BASE"')
@@ -162,7 +173,7 @@ pipeline {
         // of that tarball, built and smoke-checked inside itself by the BuildKit daemon beside the agent
         // (ci/image.sh build), and pushed by no build but Release's.
         stage('Package') {
-            options { timeout(time: stageMinutes()['Package'], unit: 'MINUTES') }
+            options { timeout(time: minutesOf('Package'), unit: 'MINUTES') }
             environment {
                 CARGO_HOME = "${env.WORKSPACE}/.cargo-home"
                 TMPDIR = "${env.WORKSPACE_TMP}/tmp"
@@ -189,7 +200,7 @@ pipeline {
         // counted that wait, and cut off PR-146's second build after 23 minutes of it. This stage's timeout bounds
         // the wait too, so it allows for it (stageMinutes()).
         stage('octoflow') {
-            options { timeout(time: stageMinutes()['octoflow'], unit: 'MINUTES') }
+            options { timeout(time: minutesOf('octoflow'), unit: 'MINUTES') }
             environment {
                 CARGO_HOME = "${env.WORKSPACE}/.cargo-home"
                 TMPDIR = "${env.WORKSPACE_TMP}/tmp"
@@ -209,7 +220,7 @@ pipeline {
         // on octoflow-ai's Release stage.
         stage('Release') {
             when { branch 'main' }
-            options { timeout(time: stageMinutes()['Release'], unit: 'MINUTES') }
+            options { timeout(time: minutesOf('Release'), unit: 'MINUTES') }
             steps {
                 withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN'),
                                  usernamePassword(credentialsId: 'GitHub-CR', usernameVariable: 'REGISTRY_USER',

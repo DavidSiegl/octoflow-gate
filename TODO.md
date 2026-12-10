@@ -74,11 +74,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `target/` or `registry/cache` (cargo extracts a cached .crate without checking it against Cargo.lock, review 04
   S3), or a main build that judges a tree itself unless its pull request's pass came from a cold build. A pull request
   whose own Jenkinsfile Jenkins builds can also drop the cleanup and leave anything (review 04, round 2).
-- **The Jenkinsfile names each stage twice: in its `stage` and as the key of its bound in `stageMinutes()`.** As
-  cross-review 77 put it (R1-2, 2026-12-09): "Nothing ties the two: a renamed stage or a mistyped key passes `time:
-  null` to `timeout`, and only a build that reaches that stage shows it, for Release (main only) the first main build
-  after the merge." Closes with a lookup that fails naming the missing key, or one home for the name, checked by a
-  build that reaches every stage.
 - **The release image's tool versions and the Jenkins agent's are kept in step by hand.** `ci/image/Containerfile`
   pins Rust, Go, shellcheck, actionlint, golangci-lint, gotestsum, gremlins and uv at the versions Homelab's
   `jenkins/Dockerfile.agent` has, so that the gate judges alike in both, and Renovate bumps only the agent's. A bump

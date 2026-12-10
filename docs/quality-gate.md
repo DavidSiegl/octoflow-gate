@@ -142,8 +142,11 @@ linter does. gofmt leaves out what the go tool leaves out of a module's packages
 directory, or one whose name starts with `.` or `_`, where a project keeps Go that need not parse. A file the formatter
 cannot read, as one that does not parse, is a failed condition quoting what it said, and so is a run that says it would
 rewrite something and prints nothing the gate can read; a project that tracks a file that does not parse on purpose
-leaves it out of the formatter's files in its settings. A warning, as rustfmt's for an option of its configuration only
-nightly takes, is not one.
+leaves it out of the formatter's files in its settings. So is each `.rustfmt.toml`, `rustfmt.toml` or `Cargo.toml` that
+could decide a file's settings above and cannot be stat'ed, for a reason other than not being there (a loop of links, an
+I/O error, a directory without search permission), naming it and the error: rustfmt is then run on no file, since which
+settings judge them cannot be told. One that is not there, a dangling link included, is passed over as described above.
+A warning, as rustfmt's for an option of its configuration only nightly takes, is not one.
 
 What a change leaves unfinished, a stub or a debugging leftover, has no check of the gate's own: the linters have the
 lints, and a linter's finding on a line the change adds fails the gate. A project switches them on in its own rules,

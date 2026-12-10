@@ -30,7 +30,7 @@ pub enum Formatter {
 }
 
 /// The runs of a formatter, each its options and the files it is given.
-type Commands<'a> = Vec<(Vec<OsString>, Vec<&'a OsString>)>;
+type Runs<'a> = Vec<(Vec<OsString>, Vec<&'a OsString>)>;
 
 /// One rewrite a formatter would make, a hunk of its diff, or a line it says it cannot format.
 struct Hunk {
@@ -72,11 +72,11 @@ pub fn run(
     if !broken.is_empty() {
         return (vec![], broken);
     }
-    let runs = match formatter.commands(root, rules, files) {
+    let runs = match formatter.runs(root, rules, files) {
         Ok(runs) => runs,
-        Err(unknown) => {
-            let why = |why| format!("`{name}` cannot be run, since its settings depend on {why}");
-            return (vec![], unknown.into_iter().map(why).collect());
+        Err(unstatable) => {
+            let said = format!("`{name}` cannot be run, since its settings may depend on a file it cannot stat");
+            return (vec![], unstatable.into_iter().map(|e| format!("{said}: {e}")).collect());
         }
     };
     let mut found = vec![];
@@ -174,12 +174,12 @@ impl Formatter {
     /// it is given: rustfmt one for each pair of edition ([`edition`]) and configuration ([`rustfmt_config`]) among
     /// the files, the others one for all. Err with each file, once, that may decide a file's edition or configuration
     /// and cannot be stat'ed, as those functions say.
-    fn commands<'a>(
+    fn runs<'a>(
         self,
         root: &Path,
         rules: Option<&Path>,
         files: &'a [OsString],
-    ) -> Result<Commands<'a>, BTreeSet<String>> {
+    ) -> Result<Runs<'a>, BTreeSet<String>> {
         let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
         match self {
             Formatter::Rustfmt => {
@@ -256,7 +256,8 @@ fn rustfmt_config(root: &Path, file: &Path) -> Result<OsString, String> {
 /// be read, which clippy then reports. Err as [`file_at`] says for a Cargo.toml it looks for whose stat fails other
 /// than for not being there.
 fn edition(root: &Path, file: &Path) -> Result<String, String> {
-    // None for a directory without a Cargo.toml, Some(None) for one whose Cargo.toml cannot be read.
+    // Ok(None) for a directory with no file named Cargo.toml (a dangling link or a directory by that name counting as
+    // none), Ok(Some(None)) for one whose Cargo.toml cannot be read or parsed, Err for one whose stat fails otherwise.
     let manifest = |dir: &Path| -> Result<Option<Option<toml::Table>>, String> {
         let at = file_at(root, &dir.join("Cargo.toml"))?;
         Ok(at.then(|| std::fs::read_to_string(root.join(dir).join("Cargo.toml")).ok()?.parse().ok()))
@@ -292,13 +293,14 @@ fn edition(root: &Path, file: &Path) -> Result<String, String> {
 }
 
 /// Whether a file is at `path`, relative to `root`, following symbolic links: false when nothing is there, a dangling
-/// link included, or something other than a file is. Err naming `path` and the error when its stat fails otherwise,
-/// as for a loop of links (ELOOP), an I/O error, or a directory above it without search permission.
+/// link included, or something other than a file is. Err "`path`: error", the path as the report shows it, when its
+/// stat fails otherwise, as for a loop of links (ELOOP), an I/O error, or a directory above it without search
+/// permission.
 fn file_at(root: &Path, path: &Path) -> Result<bool, String> {
     match std::fs::metadata(root.join(path)) {
         Ok(found) => Ok(found.is_file()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("`{}`, which cannot be stat'ed: {e}", crate::text::shown_path(path.as_os_str()))),
+        Err(e) => Err(format!("`{}`: {e}", crate::text::shown_path(path.as_os_str()))),
     }
 }
 
@@ -551,8 +553,9 @@ mod tests {
     }
 
     /// The conditions of rustfmt over `a/b.rs`, a file it would reformat, in a tree whose `[package]` is at the top and
-    /// where `looped`, a path from the top, is a link to itself.
-    fn rustfmt_with_a_loop_at(looped: &str) -> (Vec<Finding>, Vec<String>) {
+    /// where `looped`, a path from the top, is a link to itself; and the error stat'ing `looped` gives, as this OS
+    /// words it.
+    fn rustfmt_with_a_loop_at(looped: &str) -> (Vec<Finding>, Vec<String>, String) {
         let root = ScratchDir::new();
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"p\"\nedition = \"2021\"\n").unwrap();
@@ -560,25 +563,24 @@ mod tests {
         std::os::unix::fs::symlink(Path::new(looped).file_name().unwrap(), root.join(looped)).unwrap();
         let files = [OsString::from("a/b.rs")];
         let judged = JudgedFiles::new(files.to_vec());
-        run(Formatter::Rustfmt, "rustfmt", &root, None, &files, &judged, &ChangedLines::new())
+        let (found, failed) = run(Formatter::Rustfmt, "rustfmt", &root, None, &files, &judged, &ChangedLines::new());
+        (found, failed, std::fs::metadata(root.join(looped)).unwrap_err().to_string())
     }
 
     #[test]
     fn a_rustfmt_toml_that_cannot_be_stat_ed_is_a_failed_condition_and_rustfmt_is_not_run() {
-        let (found, failed) = rustfmt_with_a_loop_at("a/rustfmt.toml");
+        let (found, failed, eloop) = rustfmt_with_a_loop_at("a/rustfmt.toml");
         assert!(found.is_empty());
-        let [failed] = &failed[..] else { panic!("{failed:?}") };
-        let said = "`rustfmt` cannot be run, since its settings depend on `a/rustfmt.toml`, which cannot be stat'ed: ";
-        assert!(failed.starts_with(said) && failed.contains("(os error 40)"), "{failed}");
+        let said = "`rustfmt` cannot be run, since its settings may depend on a file it cannot stat";
+        assert_eq!(failed, [format!("{said}: `a/rustfmt.toml`: {eloop}")]);
     }
 
     #[test]
     fn a_cargo_toml_that_cannot_be_stat_ed_is_a_failed_condition_and_rustfmt_is_not_run() {
-        let (found, failed) = rustfmt_with_a_loop_at("a/Cargo.toml");
+        let (found, failed, eloop) = rustfmt_with_a_loop_at("a/Cargo.toml");
         assert!(found.is_empty());
-        let [failed] = &failed[..] else { panic!("{failed:?}") };
-        let said = "`rustfmt` cannot be run, since its settings depend on `a/Cargo.toml`, which cannot be stat'ed: ";
-        assert!(failed.starts_with(said) && failed.contains("(os error 40)"), "{failed}");
+        let said = "`rustfmt` cannot be run, since its settings may depend on a file it cannot stat";
+        assert_eq!(failed, [format!("{said}: `a/Cargo.toml`: {eloop}")]);
     }
 
     #[test]

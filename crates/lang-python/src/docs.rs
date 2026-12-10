@@ -7,6 +7,7 @@ use model::{dedented, Definition, Doc};
 use tree_sitter::Node;
 
 use crate::syntax::{children, declaration_digest, digest_of, fields, line, named, Text};
+use crate::imports::type_checking;
 use crate::{decode, docstring, parse, STATEMENT_HOLDERS};
 
 /// The functions, methods and classes the Python source `source`, the file at `path` from the tree's top level,
@@ -48,12 +49,12 @@ pub fn definitions(path: &Path, source: &[u8]) -> Vec<Definition> {
 
 /// The names the Python source `source`, the file at `path` from the tree's top level, binds by an import at module
 /// level, so that code reaches them by the module's path though it defines them nowhere: each `import` and `from …
-/// import` outside every def and class, under a module-level statement such as an `if` or a `try` too, in the order
-/// written. A name's parts are the module's, as [`definitions`] names them, then the name bound: its `as` name, the
-/// first part of a dotted `import a.b`, or the name a `from … import` brings in, as `["pkg", "report", "markdown"]`
-/// for `from .render import markdown` in pkg/report.py. A name bound twice is listed twice; a `*` import binds none
-/// here, since which names it brings in depends on the module it reads. None where `source` cannot be read as Python
-/// ([`crate::read`]).
+/// import` outside every def and class, under a module-level statement such as an `if` or a `try` too, but in the body
+/// of an `if TYPE_CHECKING:`, which never runs, in the order written. A name's parts are the module's, as
+/// [`definitions`] names them, then the name bound: its `as` name, the first part of a dotted `import a.b`, or the name
+/// a `from … import` brings in, as `["pkg", "report", "markdown"]` for `from .render import markdown` in pkg/report.py.
+/// A name bound twice is listed twice; a `*` import binds none here, since which names it brings in depends on the
+/// module it reads. None where `source` cannot be read as Python ([`crate::read`]).
 pub fn re_exports(path: &Path, source: &[u8]) -> Vec<Vec<String>> {
     let Ok(decoded) = decode::decode(source) else { return vec![] };
     let Ok(tree) = parse(&decoded) else { return vec![] };
@@ -68,6 +69,7 @@ pub fn re_exports(path: &Path, source: &[u8]) -> Vec<Vec<String>> {
                     let bound = |n: Node| (n.start_byte(), [module.clone(), vec![bound_by_import(n, text)]].concat());
                     out.extend(fields(child, "name").into_iter().map(bound));
                 }
+                "if_statement" if type_checking(child, text) => todo.extend(fields(child, "alternative")),
                 kind if STATEMENT_HOLDERS.contains(&kind) => todo.push(child),
                 _ => {}
             }

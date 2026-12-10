@@ -76,6 +76,8 @@ pub use serde;
 pub use glob::*;
 pub use std::fmt::Write as _;
 use private::Hidden;
+pub(self) use private::Own;
+pub( in self ) use private::AlsoOwn;
 
 mod inner {
     pub use super::markdown as md;

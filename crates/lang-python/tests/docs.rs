@@ -59,6 +59,10 @@ try:
     from fast import Parser
 except ImportError:
     from slow import Parser
+if TYPE_CHECKING:
+    from typing import Never
+else:
+    from typing_extensions import Never
 
 
 def f():
@@ -79,9 +83,10 @@ class C:
         "pkg.report.sys",
         "pkg.report.Parser",
         "pkg.report.Parser",
+        "pkg.report.Never",
     ]);
-    let package: Vec<String> =
-        re_exports(Path::new("pkg/__init__.py"), b"from .report import markdown\n").iter().map(|n| n.join(".")).collect();
+    let package = re_exports(Path::new("pkg/__init__.py"), b"from .report import markdown\n");
+    let package: Vec<String> = package.iter().map(|n| n.join(".")).collect();
     assert_eq!(package, ["pkg.markdown"]);
     assert!(re_exports(Path::new("pkg/bad.py"), b"from .report import (\n").is_empty());
 }

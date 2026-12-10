@@ -130,7 +130,8 @@ fn changed_definitions(sources: &Sources) -> Result<(Vec<Definition>, Vec<Defini
 }
 
 /// Every name the definitions and re-exports of the working tree's source files answer to ([`answers_to`]), and the
-/// docs of the tree, each with its file's path, as [`doc_names`] takes them. Errs when a file of the working tree cannot be read.
+/// docs of the tree, each with its file's path, as [`doc_names`] takes them. Errs when a file of the working tree
+/// cannot be read.
 fn tree_names_and_docs(sources: &Sources) -> Result<(HashSet<Vec<String>>, Docs), Unjudged> {
     let change = sources.change;
     let exempt = |path: &OsStr| change.settings.doc_references_exempt.matches(path);

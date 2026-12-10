@@ -156,6 +156,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   path the gate does not derive, as another crate's `other::Type`, is never weighed. Closes, the first, by reading
   definitions from every file that holds a language's source; the second, by a module resolver per language, as
   lang_rust::imports has for Rust.
+- **doc-names takes some bindings as keeping a name alive, and misses others** (cross-review 89 R1-2, R1-4). A glob
+  (`pub use ops::*;`, `from .render import *`), a Python assignment (`markdown = render.markdown`) and a Rust
+  `pub extern crate` still do not keep a name alive: moving `fn sum` to ops.rs behind `pub use ops::*;` still reports
+  `calc::sum`. And every module-level Python import counts, a library's too: pkg/report.py deleting `def markdown()`
+  while keeping `import markdown` (the library) leaves README's `report.markdown` unreported
+  (`lang_python::re_exports`, `lang_rust::re_exports`). Closes, the globs, by resolving the module a glob reads and
+  listing its names; the library import, by counting only imports the tree resolves, as lang_python::imports does.
 - **doc-names tells a rename apart less well in Python and Go than in Rust** (cross-review 72 F8). Python's digests
   keep the docstring (`crates/lang-python/src/docs.rs`), so a rename that also edits the docstring is reported as
   removed with no new name; Rust's and Go's doc comments stay out of their digests. A Go method's digest includes its
@@ -163,8 +170,10 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   new names. Closes by leaving the docstring and the receiver out of the digests.
 - **doc-names reads more than it needs whenever a change removes a definition** (cross-review 72 F10). Every
   definition of the whole tree is digested though only its name is used there, and the change's Python and Go files
-  are read from disk again though `Sources` holds their bytes (`crates/gate/src/doc_names.rs`). Cost only. Closes by
-  a front-end call that lists names without digests, and the language changes giving their working-tree bytes.
+  are read from disk again though `Sources` holds their bytes (`crates/gate/src/doc_names.rs`). And `re_exports`
+  decodes and parses every Python and Rust file of the tree once more, after `definitions` and `doc_comments`
+  (cross-review 89 R1-6). Cost only. Closes by a front-end call that lists names without digests, parsing each file
+  once, and the language changes giving their working-tree bytes.
 - **This repo's release notes are judged by doc-references and doc-names.** `docs/releases/*.md` name the files and the
   code of their release, so the first change that renames a file one names fails on a note it should leave alone, and
   one that renames code a note names (v0.24.0.md names `Calc::add`) is weighed on it. gate.toml cannot exempt them while

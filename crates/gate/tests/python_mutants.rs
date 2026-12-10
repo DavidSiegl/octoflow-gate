@@ -1028,16 +1028,20 @@ const LISTS_WITHOUT_CALC_META: &str = "[ ! -e mutants/calc.py.meta ]";
 /// A fake `mutmut run` that leaves mutants/calc.py.meta cut off.
 const CUTS_OFF_CALC_META: &str = "mkdir -p mutants; printf '{\"exit' > mutants/calc.py.meta";
 
-/// The findings on a change to checked of a fake mutmut that the budget, 20 seconds, stops, having run the sh `run`
-/// after [`CUTS_OFF_CALC_META`], and that lists its results by the sh `listing`.
+/// The `--mutation-budget`, in seconds, of the tests whose fake mutmut cuts its save off and then waits for the budget
+/// to stop it. The budget runs from the check's start, so readying the copy spends it before the fake writes anything:
+/// a 1 second one ran out there on agentbox0 under load (todo/57). 20 is the figure passes_at_base's budget test took
+/// for the same race in 0b8fd13, and has held there since; it is a margin, not a bound. Each such test waits it out.
+const CUT_OFF_BUDGET: u64 = 20;
+
+/// The findings on a change to checked of a fake mutmut that [`CUT_OFF_BUDGET`] stops, having run the sh `run` after
+/// [`CUTS_OFF_CALC_META`], and that lists its results by the sh `listing`.
 fn stopped_with_a_cut_off_save(repo: &Repo, run: &str, listing: &str) -> Vec<Found> {
     change_the_functions(repo, &["checked"]);
-    // The budget runs from before the gate starts mutmut. A budget of 1 second ran out in PR-207's build 1
-    // (2026-12-10, agentbox0) before the fake had cut off its save, so the run was only budget-reached (todo/57).
-    // The fake outlasts the budget, so a stop the gate misses fails in two minutes.
+    // Past the budget, so that a gate that never stops mutmut fails the test after two minutes rather than hanging.
     let run = format!("{CUTS_OFF_CALC_META}; {run} exec sleep 120");
     let python = fake_mutmut(repo, &run, Listing::Runs(listing), "");
-    findings(repo, Gate { budget: Some(20), ..Gate::with_python(python) })
+    findings(repo, Gate { budget: Some(CUT_OFF_BUDGET), ..Gate::with_python(python) })
 }
 
 #[test]
@@ -1077,9 +1081,11 @@ fn a_cut_off_save_after_a_stop_is_dropped_and_the_rest_listed() {
     assert_eq!(places(&found), [whole("budget-reached")]);
     assert_eq!(
         found[0].3,
-        "budget reached with none of the mutants mutmut made left to list: mutmut was stopped at 20 seconds \
-         (`--mutation-budget`), so the mutants it did not try may survive too; the stop cut off mutmut's save of its \
-         results for `checked` in calc.py, so they count as not reached."
+        format!(
+            "budget reached with none of the mutants mutmut made left to list: mutmut was stopped at {CUT_OFF_BUDGET} \
+             seconds (`--mutation-budget`), so the mutants it did not try may survive too; the stop cut off mutmut's \
+             save of its results for `checked` in calc.py, so they count as not reached."
+        )
     );
 }
 

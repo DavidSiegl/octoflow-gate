@@ -488,8 +488,8 @@ pub(crate) struct Language {
     /// language whose files are read wherever they are.
     project: Option<&'static str>,
     /// Whether a file that holds the language's source, `source` being all its bytes, is generated, as its generator
-    /// marks it, and so not read as the language's: a generator's output is not code written to be judged. What it
-    /// defines is still there for the code that names it (doc_names).
+    /// marks it: a generator's output, not code written to be judged. What a check reads of such a file is the
+    /// check's to say.
     pub(crate) generated: fn(source: &[u8]) -> bool,
     /// Whether a file that holds the language's source in the working tree has its base read as the language's too,
     /// whatever the base's name and first line say, so that a file is compared with its base under any name.

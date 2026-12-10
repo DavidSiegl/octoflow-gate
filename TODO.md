@@ -32,6 +32,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   (`surviving_mutants/python.rs`, `Narrowed::ToNothing` and `untested_by_contexts`), so no mutant is made and none can
   be counted; the functions are reported `untested` as findings. Closes by having mutmut make the mutants without
   running them, as it does before its first test run, and counting them `untested`.
+- **A string or docstring line that reads like the `@generated` marker marks a hand-written file.**
+  `marks_generated` (`crates/gate/src/sources.rs`) reads a line without telling a string from a comment, so a
+  docstring line `# @generated` or a string `"// @generated"` among a Python or Rust file's first 5 lines takes the
+  file out of the linters, parser checks and coverage. The marker is listed among the suppressions only where the change
+  adds it, so one already at the base stays unseen (cross-review 82, F2). Kept by ticket todo/48, which narrowed the
+  marker to a comment's start but left strings alone. Closes with the marker read from the comment tokens of each
+  language's parser.
 - **With `[layers]` set, every run reads and parses every `.py` and `.rs` file of the tree again.** `import_layers`
   (`crates/gate/src/parser_checks.rs`) reads both trees through `Sources::trees`, `lang_rust::could_import` and
   `import_graphs` right after dependency-cycles did the same and kept nothing (`Sources::trees` has no cache), and even

@@ -1,0 +1,59 @@
+<!doctype html>
+<!-- The source of docs/social-preview.png, the 1280×640 card uploaded as the repository's social preview
+     (Settings › General › Social preview). GitHub crops up to 40 px at each edge, so everything sits inside that.
+     Rebuild the PNG after a change here, from the repo root:
+
+       chromium --headless=new --hide-scrollbars --window-size=1280,640 --virtual-time-budget=5000 \
+         --screenshot="$PWD/docs/social-preview.png" "file://$PWD/docs/social-preview.html"
+
+     The fonts come from Google Fonts, so the render needs the network.
+     The languages repeat README.md's languages badge: its comment names every copy.
+     The terminal panel is a GATE: OK quality file as crates/gate/src/report.rs's QualityReport::markdown writes
+     it, with the two commits elided: a change to that format changes the panel. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>octoflow-gate social preview</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&amp;family=Space+Grotesk:wght@500;700&amp;display=swap">
+<style>
+body { margin: 0; font-variant-ligatures: none; }
+.chip { padding: 8px 14px; border: 1px solid #2b323c; border-radius: 6px; background: #151a20; }
+.dot { width: 12px; height: 12px; border-radius: 6px; background: #3a424d; }
+</style>
+</head>
+<body>
+<div style="width: 1280px; height: 640px; box-sizing: border-box; padding: 72px 80px; background: #0f1216; color: #e6e9ee; font-family: 'Space Grotesk', system-ui, sans-serif; display: flex; gap: 56px; align-items: center; position: relative; overflow: hidden">
+  <div style="position: absolute; inset: 0; background-image: linear-gradient(#1a1f26 1px, transparent 1px), linear-gradient(90deg, #1a1f26 1px, transparent 1px); background-size: 40px 40px; opacity: 0.6" aria-hidden="true"></div>
+
+  <div style="position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 28px">
+    <div style="display: flex; align-items: center; gap: 16px">
+      <img src="logo.svg" alt="" width="72" height="72">
+      <span style="font-family: 'JetBrains Mono', monospace; font-size: 20px; color: #9aa4b2">DavidSiegl /</span>
+    </div>
+    <h1 style="margin: 0; font-size: 80px; line-height: 1; font-weight: 700; letter-spacing: -2px">octoflow-gate</h1>
+    <p style="margin: 0; font-size: 30px; line-height: 1.3; color: #c3cad4; max-width: 560px">A quality gate that judges the change, not the codebase.</p>
+    <div style="display: flex; flex-wrap: wrap; gap: 12px; font-family: 'JetBrains Mono', monospace; font-size: 18px">
+      <span class="chip">Python</span>
+      <span class="chip">Rust</span>
+      <span class="chip">Go</span>
+      <span style="padding: 8px 14px; color: #9aa4b2">· one binary</span>
+    </div>
+  </div>
+
+  <div style="position: relative; flex: 0 0 480px; border: 1px solid #2b323c; border-radius: 12px; background: #12161b; box-shadow: 0 24px 60px rgba(0,0,0,0.45); font-family: 'JetBrains Mono', monospace; overflow: hidden">
+    <div style="display: flex; align-items: center; gap: 8px; padding: 14px 18px; border-bottom: 1px solid #2b323c; background: #171c22">
+      <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+      <span style="margin-left: 10px; font-size: 15px; color: #9aa4b2">terminal</span>
+    </div>
+    <div style="padding: 24px 26px; display: flex; flex-direction: column; gap: 14px; font-size: 16px; line-height: 1.45">
+      <div style="color: #9aa4b2">$ gate --base main --out quality.md</div>
+      <div style="color: #9aa4b2">$ cat quality.md</div>
+      <div style="font-size: 30px; font-weight: 700; color: #3cc7b4">GATE: OK</div>
+      <div style="color: #c3cad4">`gate` judged the working tree at `e438944…` against the base `30dcd22…`.</div>
+      <div style="color: #c3cad4">## Issues on changed lines</div>
+      <div style="color: #9aa4b2">None.</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

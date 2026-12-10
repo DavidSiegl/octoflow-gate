@@ -10,9 +10,9 @@
 # a missing test or mutation tool would only be a warning, and the fixture's one test command runs none of them, nor
 # does the fixture turn on the advisories or licenses check, which run osv-scanner, hence the PATH check. The crate
 # depends on a path crate of the fixture that its code uses, which cargo-machete judges offline, and quality.json must
-# hold no declared-dependencies finding but the Python side's on pyproject.toml: a cargo-machete that fails, or whose
-# report the gate cannot read, is only a `not-run` warning, which GATE: OK does not catch. That Python one is the
-# `not-run` of deptry, which the fixture's Python lacks, so smoke never runs the image's deptry (TODO.md). Then it
+# hold no declared-dependencies finding but the `not-run` on pyproject.toml: a cargo-machete that fails, or whose
+# report the gate cannot read, is only a `not-run` warning, which GATE: OK does not catch. The one on pyproject.toml
+# is deptry's, which the fixture's Python lacks, so smoke never runs the image's deptry (TODO.md). Then it
 # writes PASSED, an empty file; otherwise it exits non-zero, saying what does not hold on standard error, with the
 # quality file when the gate wrote one.
 set -euo pipefail
@@ -149,14 +149,19 @@ if [ "$status" -ne 0 ]; then
     [ ! -f quality.md ] || cat quality.md >&2
     exit 1
 fi
-# Each declared-dependencies finding of quality.json but deptry's `not-run` on pyproject.toml, a line of its own.
+# Each declared-dependencies finding of quality.json, a line of its own, but the `not-run` on pyproject.toml, which
+# the fixture's Python, lacking deptry, always draws; an `unused` or `undeclared` there is printed too.
 found=$(python3 -I -c '
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     report = json.load(f)
 for finding in report["findings"]:
-    if finding["check"] == "declared-dependencies" and finding["path"] != "pyproject.toml":
-        print(f"{finding["path"]}: {finding["rule"]}: {finding["message"]}")
+    if finding["check"] != "declared-dependencies":
+        continue
+    if finding["path"] == "pyproject.toml" and finding["rule"] == "declared-dependencies not-run":
+        continue
+    place = finding["path"] or "the change as a whole"
+    print(f"{place}: {finding["rule"]}: {finding["message"]}")
 ' quality.json) || { echo "smoke.sh: quality.json could not be read" >&2; exit 1; }
 if [ -n "$found" ]; then
     echo "smoke.sh: the fixture project came out GATE: OK, but quality.json holds a declared-dependencies finding:" >&2

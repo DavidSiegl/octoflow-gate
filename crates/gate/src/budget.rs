@@ -231,20 +231,31 @@ mod tests {
     }
 
     #[test]
-    fn a_restarted_share_has_its_whole_length_and_the_shares_after_it_what_they_would_have_had() {
-        // A third of a 1-second budget names 0 seconds, rounded, but has a third of a second: a restart gives it that,
-        // not none (cross-review 91 F2).
-        let budget = Budget::ending_in(1, Duration::from_secs(1));
+    fn a_restarted_share_has_its_whole_length_and_moves_the_budget_it_is_a_share_of() {
+        // Seconds are only a budget's name: a restart gives its length, so a share named 0 seconds, as a third of a
+        // 1-second budget is once rounded, still runs (cross-review 91 F2).
+        let named_none = Budget::ending_in(0, Duration::from_secs(300));
+        named_none.restart_now();
+        assert!(named_none.left() > Duration::from_secs(200), "{:?}", named_none.left());
+        // The bounds below come from Instants read around each step, so a pause on a loaded host widens them rather
+        // than failing the test.
+        let passed = Duration::from_millis(200);
+        let made = Instant::now();
+        let budget = Budget::ending_in(300, Duration::from_secs(300));
         let third = budget.share(3);
-        assert_eq!(third.seconds(), 0);
-        std::thread::sleep(Duration::from_millis(400));
-        assert!(third.left().is_zero());
+        let shared = Instant::now();
+        std::thread::sleep(passed);
+        let restarted = Instant::now();
         third.restart_now();
-        assert!(third.left() > Duration::from_millis(300), "{:?}", third.left());
-        // The 400 ms the third spent before its restart are not taken from what the budget leaves the others.
-        assert!(budget.left() > Duration::from_millis(900), "{:?}", budget.left());
-        let half = budget.share(2);
-        assert!(half.left() > Duration::from_millis(450) && half.left() <= Duration::from_millis(500));
+        let (third_left, budget_left) = (third.left(), budget.left());
+        let read = Instant::now();
+        // The third has its whole length again, a third of what the budget had left when it was made.
+        assert!(third_left <= Duration::from_secs(100), "{third_left:?}");
+        let length = (Duration::from_secs(300) - (shared - made)) / 3;
+        assert!(third_left + (read - restarted) >= length, "{third_left:?}");
+        // The budget runs out later by the time the third had spent, at least `passed`, so what it leaves the shares
+        // after the third does not lose that time.
+        assert!(budget_left + (read - made) >= Duration::from_secs(300) + passed, "{budget_left:?}");
     }
 
     #[test]

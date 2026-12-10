@@ -16,13 +16,14 @@ pub const FLAKY_RUN_SECONDS_VARIABLE: &str = "GATE_TEST_FLAKY_RUN_SECONDS";
 
 /// The variable that has mutmut's share of `--mutation-budget` count from mutmut's start rather than the check's, so
 /// that how long readying its run takes on a loaded host does not decide what a short budget lets mutmut do.
-pub const MUTMUT_BUDGET_AT_START: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
+pub const MUTMUT_BUDGET_AT_START_VARIABLE: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
 
 /// Gives `command`, a run of the gate, the bounds the gate reads only from its tests (src/lib.rs): each flaky-tests
-/// run [`FLAKY_RUN_SECONDS`], and mutmut's budget counted from its start ([`MUTMUT_BUDGET_AT_START`]). A test of the
-/// budget as the gate's users have it removes that variable.
+/// run [`FLAKY_RUN_SECONDS`], and mutmut's budget counted from its start ([`MUTMUT_BUDGET_AT_START_VARIABLE`]). A
+/// test of the budget as the gate's users have it removes that variable.
 pub fn hold_under_load(command: &mut Command) {
-    command.env(FLAKY_RUN_SECONDS_VARIABLE, FLAKY_RUN_SECONDS.to_string()).env(MUTMUT_BUDGET_AT_START, "1");
+    command.env(FLAKY_RUN_SECONDS_VARIABLE, FLAKY_RUN_SECONDS.to_string());
+    command.env(MUTMUT_BUDGET_AT_START_VARIABLE, "1");
 }
 
 /// A git repository on branch main in a fresh directory, beside an empty directory outside it; both are removed when

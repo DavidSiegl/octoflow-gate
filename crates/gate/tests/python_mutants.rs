@@ -111,8 +111,9 @@ struct Gate {
     /// `--test-contexts`.
     test_contexts: Option<PathBuf>,
     /// Whether the budget counts from the check's start, as the gate's users have it, so that readying mutmut's run
-    /// takes from it. False, the default, has it count from mutmut's start (common::MUTMUT_BUDGET_AT_START), so that
-    /// a fake mutmut runs for all of a short budget however long readying took on a loaded host (src/lib.rs).
+    /// takes from it. False, the default, has it count from mutmut's start
+    /// (common::MUTMUT_BUDGET_AT_START_VARIABLE), so that a fake mutmut runs for all of a short budget however long
+    /// readying took on a loaded host (src/lib.rs).
     budget_from_check_start: bool,
     /// Variables of the gate's environment.
     env: Vec<(&'static str, OsString)>,
@@ -160,7 +161,7 @@ fn quality_json(repo: &Repo, how: Gate) -> serde_json::Value {
         command.arg("--test-contexts").arg(test_contexts);
     }
     if how.budget_from_check_start {
-        command.env_remove(common::MUTMUT_BUDGET_AT_START);
+        command.env_remove(common::MUTMUT_BUDGET_AT_START_VARIABLE);
     }
     let done = command.envs(how.env).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));

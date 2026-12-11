@@ -86,7 +86,7 @@ fn items(root: Node, text: Text) -> Vec<Item> {
     statements
         .map(|node| Item {
             lines: Lines { first: line(node), last: end_line(node) },
-            digest: digest(node, text),
+            digest: syntax::digest_leaving_out(&[node], text, &|n| docstring(n, text)),
             preamble: matches!(node.kind(), "import_statement" | "import_from_statement" | "future_import_statement"),
         })
         .collect()

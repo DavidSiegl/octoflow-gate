@@ -255,6 +255,53 @@ fn an_import_that_goes_with_a_move_beside_an_edit_is_found_as_code_added() {
 }
 
 #[test]
+fn a_method_moved_inside_its_class_leaves_a_method_of_its_name_deleted_elsewhere_found() {
+    let class = "class A:\n    def m(self):\n        return 1\n";
+    let other = "class A:\n    def m(self):\n        return 1\n\n    def n(self):\n        return 2\n";
+    let rest = "def one():\n    return 1\n\n\ndef two():\n    return 2\n\n\ndef three():\n    return 3\n";
+    let repo = python(&[("a.py", &format!("{class}\n\n{rest}")), ("b.py", other)]);
+    repo.put("a.py", rest.as_bytes());
+    repo.put("c.py", class.as_bytes());
+    repo.put("b.py", b"class A:\n    def n(self):\n        return 2\n");
+    assert_eq!(found(&repo), at("b.py", None));
+}
+
+#[test]
+fn an_import_moved_alone_is_found() {
+    let repo = python(&[("other.py", "import plugins\n\n\ndef one():\n    return 1\n")]);
+    edit(&repo, "other.py", "import plugins\n\n\n", "");
+    edit(&repo, "calc.py", "\"\"\"Arithmetic.\"\"\"\n", "\"\"\"Arithmetic.\"\"\"\nimport plugins\n");
+    assert_eq!(found(&repo), at("calc.py", Some(2)));
+}
+
+#[test]
+fn a_test_moved_beside_an_import_added_to_code_leaves_the_import_found() {
+    let other = "pub fn two() -> i32 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    \
+                 fn twos() {\n        assert_eq!(two(), 2);\n    }\n}\n";
+    let lib = format!("mod other;\n\n{LIB}");
+    let repo = Repo::with(&[
+        ("crate/Cargo.toml", MANIFEST.as_bytes()),
+        ("crate/src/lib.rs", lib.as_bytes()),
+        ("crate/src/other.rs", other.as_bytes()),
+    ]);
+    let adds = "\n    #[test]\n    fn adds() {\n        assert_eq!(add(1, 2), 3);\n    }\n";
+    let without = LIB.replace(adds, "");
+    repo.put("crate/src/lib.rs", format!("mod other;\nuse std::fmt;\n\n{without}").as_bytes());
+    let twos = "\n    #[test]\n    fn twos";
+    repo.put("crate/src/other.rs", other.replace(twos, &format!("{adds}{twos}")).as_bytes());
+    assert_eq!(found(&repo), at("crate/src/lib.rs", Some(2)));
+}
+
+#[test]
+fn a_python_class_moved_with_only_its_docstring_reworded_is_not_found() {
+    let shapes = "class Box:\n    \"\"\"A box.\"\"\"\n\n    size = 1\n\n\ndef area(w, h):\n    return w * h\n";
+    let repo = python(&[("shapes.py", shapes)]);
+    repo.put("shapes.py", b"def area(w, h):\n    return w * h\n");
+    repo.put("boxes.py", b"class Box:\n    \"\"\"A box of things.\"\"\"\n\n    size = 1\n");
+    assert_eq!(found(&repo), []);
+}
+
+#[test]
 fn a_test_moved_unchanged_is_no_test_touched() {
     let repo = python(&[("tests/test_other.py", "from calc import add\n")]);
     edit(&repo, "calc.py", "a - b", "b - a");

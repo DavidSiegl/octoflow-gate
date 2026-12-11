@@ -71,8 +71,8 @@ impl Lines {
 pub struct Item {
     /// Its lines, from its first doc comment, decorator or attribute to its end.
     pub lines: Lines,
-    /// A digest of its code, its name, attributes and decorators included but not its comments or layout: equal for
-    /// an item moved unchanged and its old self, and changed by an edit to any of its code.
+    /// A digest of its code, its name, attributes and decorators included but not its comments, Python docstrings or
+    /// layout: equal for an item moved unchanged and its old self, and changed by an edit to any of its code.
     pub digest: String,
     /// Whether it says only which package the file's code belongs to or which other code it uses: a Go `package`
     /// clause or `import`, a Python `import` or `from ... import`, a Rust `use`, `extern crate` or `mod` without a

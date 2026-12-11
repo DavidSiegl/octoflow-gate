@@ -376,6 +376,106 @@ fn an_added_test_with_no_assertion_or_one_that_cannot_fail_is_found() {
     assert_eq!(wheres(&check(&[edited(IT_PATH, IT, &it)])), vec![at(IT_PATH, Some(6), "tautology")]);
 }
 
+// Added tests that check by a `#[should_panic]` naming the panic's message or by a `?` that returns from the test,
+// beside ones that only look as if they did: a `Result` returned with no `?`, a `?` returning from a closure, and a
+// bare `#[should_panic]`.
+const CHECKS_WITHOUT_MACROS: &str = "\
+use tiny::{add, parse};
+
+#[test]
+#[should_panic(expected = \"overflow\")]
+fn overflows() {
+    add(i32::MAX, 1);
+}
+
+#[test]
+#[should_panic = \"overflow\"]
+fn overflows_too() {
+    add(i32::MAX, 1);
+}
+
+#[test]
+fn parses() -> Result<(), String> {
+    parse(\"3\")?;
+    Ok(())
+}
+
+#[test]
+fn returns_ok() -> Result<(), String> {
+    add(1, 2);
+    Ok(())
+}
+
+#[test]
+fn parses_in_a_closure() -> Result<(), String> {
+    let _parsed: Result<i32, String> = (|| Ok(parse(\"3\")?))();
+    Ok(())
+}
+
+#[test]
+#[should_panic]
+fn panics_anyhow() {
+    add(i32::MAX, 1);
+}
+";
+
+#[test]
+fn an_added_test_that_checks_by_an_expected_panic_or_by_a_question_mark_has_assertions() {
+    let path = "crate/tests/checks.rs";
+    let found = check(&[added(path, CHECKS_WITHOUT_MACROS)]);
+    assert_eq!(
+        wheres(&found),
+        vec![
+            at(path, Some(22), "no-assertions"),
+            at(path, Some(28), "no-assertions"),
+            at(path, Some(34), "swallowed-error"),
+            at(path, Some(35), "no-assertions"),
+        ]
+    );
+    assert!(found[0].message.starts_with("`returns_ok` holds no assertion"), "{}", found[0].message);
+    let bare = "`#[should_panic]` without `expected` added on `panics_anyhow`";
+    assert!(found[2].message.contains(bare), "{}", found[2].message);
+}
+
+#[test]
+fn a_test_s_expected_panic_and_question_marks_are_its_assertions_in_the_order_written() {
+    let file = lang_rust::read(CHECKS_WITHOUT_MACROS.as_bytes(), true).expect("it parses");
+    let assertions = |name: &str| -> Vec<(u32, String, Vec<String>)> {
+        let test = file.tests.iter().find(|t| t.name == name).expect("the test");
+        test.assertions.iter().map(|a| (a.line, a.text.clone(), a.literals.clone())).collect()
+    };
+    let panic = "#[should_panic(expected = \"overflow\")]";
+    assert_eq!(assertions("overflows"), vec![(4, panic.into(), vec!["\"overflow\"".into()])]);
+    let panic = "#[should_panic = \"overflow\"]";
+    assert_eq!(assertions("overflows_too"), vec![(10, panic.into(), vec!["\"overflow\"".into()])]);
+    assert_eq!(assertions("parses"), vec![(17, "parse(\"3\")?".into(), vec![])]);
+    assert_eq!(assertions("returns_ok"), vec![]);
+    assert_eq!(assertions("parses_in_a_closure"), vec![]);
+    assert_eq!(assertions("panics_anyhow"), vec![]);
+    let mixed = "#[test]\n#[should_panic(expected = \"x\")]\nfn mixed() -> Result<(), String> {\n    \
+                 let n = parse(\"3\")?;\n    assert_eq!(n, 3);\n    helper(n)?.check()?;\n    \
+                 fn helper(n: i32) -> Result<i32, String> {\n        parse(\"4\")?;\n        Ok(n)\n    }\n    \
+                 Ok(())\n}\n";
+    let file = lang_rust::read(mixed.as_bytes(), true).expect("it parses");
+    let lines: Vec<u32> = file.tests[0].assertions.iter().map(|a| a.line).collect();
+    assert_eq!(lines, vec![2, 4, 5, 6, 6]);
+}
+
+#[test]
+fn a_kept_test_s_question_marks_and_expected_panic_count_as_its_assertions() {
+    let base = "use tiny::{add, parse};\n\n#[test]\nfn parses() -> Result<(), String> {\n    parse(\"3\")?;\n    \
+                parse(\"4\")?;\n    Ok(())\n}\n\n#[test]\n#[should_panic(expected = \"overflow\")]\n\
+                fn overflows() {\n    add(i32::MAX, 1);\n}\n";
+    let it = edit(base, "    parse(\"4\")?;\n", "    parse(\"4\").unwrap();\n");
+    assert_eq!(wheres(&check(&[edited(IT_PATH, base, &it)])), vec![at(IT_PATH, Some(4), "fewer-assertions")]);
+    let it = edit(base, "expected = \"overflow\"", "expected = \"attempt to add\"");
+    let lib = edit(LIB, "    a + b\n", "    a.wrapping_add(b)\n");
+    let found = check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, base, &it)]);
+    assert_eq!(wheres(&found), vec![at(IT_PATH, Some(11), "expected-value-changed")]);
+    let it = edit(base, "    parse(\"3\")?;\n", "    parse(\"5\")?;\n");
+    assert_eq!(check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, base, &it)]), vec![]);
+}
+
 #[test]
 fn fewer_assertions_are_found_at_the_test() {
     let found = check(&[edited(LIB_PATH, LIB, &edit(LIB, "        assert_eq!(add(0, 0), 0);\n", ""))]);

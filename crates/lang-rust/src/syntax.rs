@@ -133,6 +133,13 @@ pub struct Fn {
     pub body_attrs: Vec<Attr>,
     /// The assertion macros its body calls, those of the closures it holds included and of the fns it holds not.
     pub asserts: Vec<Assertion>,
+    /// Each `?` that returns from it, as an assertion of its expression: one inside a closure or an async block it
+    /// holds returns from that instead, and one of a fn it holds is that fn's. Its literals are none, a `?` checking
+    /// no expected value, only that its operand is no `Err` or `None`; its reads are none.
+    pub tries: Vec<Assertion>,
+    /// Its `#[should_panic]` that names the message the panic must hold, by `expected = "..."` in its parentheses or
+    /// by `= "..."`, as an assertion whose one literal is that message; None when it has no such attribute.
+    pub expected_panic: Option<Assertion>,
     pub discards: Vec<Discard>,
     /// The assertion macros among `asserts` that hold whatever the code under test does ([`cannot_fail`]), as the
     /// weakenings they are.
@@ -189,7 +196,8 @@ pub struct Items {
 /// What `tree`, parsed from `text`, the whole file whose line numbers `lines` gives, holds; `parser` parses macro
 /// arguments.
 pub fn collect(tree: &Tree, text: Text, lines: &Lines, parser: &mut Parser) -> Items {
-    let mut walk = Walk { lines, parser, items: Items::default(), holders: vec![], current_fn: None, consts: vec![] };
+    let items = Items::default();
+    let mut walk = Walk { lines, parser, items, holders: vec![], current_fn: None, try_owner: None, consts: vec![] };
     walk.node(tree.root_node(), text, false);
     let once = |name: &str| walk.consts.iter().filter(|(n, _)| n == name).count() == 1;
     let constants = walk.consts.iter().filter(|(name, _)| once(name)).filter_map(|(_, c)| c.clone()).collect();
@@ -205,6 +213,9 @@ struct Walk<'a> {
     holders: Vec<Holder>,
     /// The index in `items.fns` of the innermost `fn` the walk is inside, which owns the assertions and discards met.
     current_fn: Option<usize>,
+    /// The index in `items.fns` of the fn a `?` met returns from ([`Fn::tries`]): `current_fn`, but None inside a
+    /// closure or an async block that fn holds.
+    try_owner: Option<usize>,
     /// The name of each `const` and `static` met that only inline modules hold, if any, with the constant it is when
     /// its name proves to be bound by no other ([`Items::constants`]); None for one whose value calls.
     consts: Vec<(String, Option<Constant>)>,
@@ -271,6 +282,11 @@ impl Walk<'_> {
             }
             "closure_expression" => {
                 self.bind_closure_parameters(node, text);
+                self.returning_elsewhere(|w| w.children(node, text));
+            }
+            "async_block" => self.returning_elsewhere(|w| w.children(node, text)),
+            "try_expression" => {
+                self.try_expression(node, text);
                 self.children(node, text);
             }
             "let_condition" => {
@@ -295,6 +311,22 @@ impl Walk<'_> {
             let lines = model::Lines { first: self.line(text, node), last };
             self.items.sleeps.push(Sleep { lines, call: text.of(node).into() });
         }
+    }
+
+    /// Records the `?` expression `node` among the [`Fn::tries`] of the fn it returns from, if any.
+    fn try_expression(&mut self, node: Node, text: Text) {
+        if let Some(owner) = self.try_owner {
+            let (line, shape) = (self.line(text, node), tokens(node, text).join(" "));
+            let assertion = Assertion { line, text: text.of(node).into(), shape, literals: vec![], reads: vec![] };
+            self.items.fns[owner].tries.push(assertion);
+        }
+    }
+
+    /// Walks by `walk` the body of a closure or an async block, from which the `?`s in it return.
+    fn returning_elsewhere(&mut self, walk: impl FnOnce(&mut Self)) {
+        let owner = self.try_owner.take();
+        walk(self);
+        self.try_owner = owner;
     }
 
     /// Records `node`'s lines in [`Items::test_code`] when it is an item compiled only under `cfg(test)`.
@@ -433,6 +465,7 @@ impl Walk<'_> {
             preceding_attributes(node).into_iter().chain(unnamed).flat_map(|n| tokens(n, text)).collect();
         let top = !self.holders.iter().any(|h| matches!(h, Holder::Fn(_)));
         let flow = body.filter(|_| top).map(|b| flow(b, text, self.parser));
+        let expected_panic = preceding_attributes(node).into_iter().find_map(|a| expected_panic(a, text, self.lines));
         let fixed = self.trait_fixes_names();
         let name = self.bind_name(node, text, fixed);
         if let Some(params) = node.child_by_field_name("parameters") {
@@ -451,6 +484,8 @@ impl Walk<'_> {
             attrs,
             body_attrs: vec![],
             asserts: vec![],
+            tries: vec![],
+            expected_panic,
             discards: vec![],
             tautologies: vec![],
             body: body.map(|b| parse_tree::digest(&tokens(b, text).join(" "))),
@@ -458,10 +493,11 @@ impl Walk<'_> {
             flow,
         });
         let outer = self.current_fn.replace(self.items.fns.len() - 1);
+        let outer_try = self.try_owner.replace(self.items.fns.len() - 1);
         if let Some(body) = body {
             self.inside(Holder::Fn(name), |w| w.node(body, text, false));
         }
-        self.current_fn = outer;
+        (self.current_fn, self.try_owner) = (outer, outer_try);
     }
 
     fn module(&mut self, node: Node, text: Text) {
@@ -1024,6 +1060,37 @@ fn attribute(item: Node, text: Text, lines: &Lines) -> Option<Attr> {
     let attribute = named(item).into_iter().find(|c| c.kind() == "attribute")?;
     let path = path_segments(attribute.named_child(0)?, text).join("::");
     (path != "doc").then(|| Attr { path, text: text.of(item).into(), line: lines.line(text.start(item)) })
+}
+
+/// The attribute item `item` as the assertion [`Fn::expected_panic`] says, when it is a `#[should_panic]` naming the
+/// message the panic must hold; None for any other attribute, a bare `#[should_panic]` included.
+fn expected_panic(item: Node, text: Text, lines: &Lines) -> Option<Assertion> {
+    let attribute = named(item).into_iter().find(|c| c.kind() == "attribute")?;
+    if attribute.named_child(0).map(|p| text.of(p)) != Some("should_panic") {
+        return None;
+    }
+    let message = match (attribute.child_by_field_name("value"), attribute.child_by_field_name("arguments")) {
+        (Some(value), _) => Some(value),
+        // `(` `expected` `=` message `)`, other arguments around it or none.
+        (None, Some(arguments)) => {
+            let tokens: Vec<Node> = children(arguments).into_iter().filter(|t| !t.is_extra()).collect();
+            tokens.windows(3).find_map(|w| match w {
+                [name, eq, message] if text.of(*name) == "expected" && text.of(*eq) == "=" => Some(*message),
+                _ => None,
+            })
+        }
+        (None, None) => None,
+    }
+    .filter(|m| is_literal(*m))?;
+    let written = text.of(item);
+    let shape = model::without_whitespace(&written.replacen(text.of(message), "$lit", 1));
+    Some(Assertion {
+        line: lines.line(text.start(item)),
+        text: written.into(),
+        shape,
+        literals: vec![text.of(message).into()],
+        reads: vec![],
+    })
 }
 
 /// The segments of the path `node`, unraw, outermost first.

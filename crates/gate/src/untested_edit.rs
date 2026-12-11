@@ -129,42 +129,43 @@ fn moved(files: &[ChangedFile]) -> Vec<(BTreeSet<u32>, BTreeSet<u32>)> {
 }
 
 /// Adds to `moved`, for each of `files` (working tree, base), the lines of each piece of code `pieces` gives of a side
-/// that the change moves: one it adds every line of code of, at least one, and that matches by its key one it removes
-/// every line of code of, in any of `files`; neither lying in code `moved` already holds. Each removed piece is paired
-/// with at most one added one.
+/// that the change moves: one it adds whole ([`whole`]) that matches by its key one it removes whole, in any of
+/// `files`. Each removed piece is paired with at most one added one.
 fn paired<'a, K: Hash + Eq>(
     files: &'a [ChangedFile],
     moved: &mut [(BTreeSet<u32>, BTreeSet<u32>)],
     pieces: impl Fn(&'a SourceFile) -> Vec<(K, Lines)>,
 ) {
-    fn source(side: &Option<Side>) -> Option<&SourceFile> {
-        side.as_ref().and_then(|s| s.source.as_ref().ok())
-    }
-    let whole = |lines: Lines, source: &SourceFile, changed: Option<&BTreeSet<u32>>| {
-        let mut code = source.code_lines.range(lines.first..=lines.last).peekable();
-        code.peek().is_some() && code.all(|n| changed.is_none_or(|changed| changed.contains(n)))
-    };
     let mut gone: HashMap<K, Vec<(usize, Lines)>> = HashMap::new();
     for (i, file) in files.iter().enumerate() {
-        let Some(base) = source(&file.before) else { continue };
         let removed = file.after.as_ref().map(|_| &file.removed);
-        for (key, lines) in pieces(base) {
-            if whole(lines, base, removed) && !moved[i].1.contains(&lines.first) {
-                gone.entry(key).or_default().push((i, lines));
-            }
+        for (key, lines) in whole(&file.before, removed, &moved[i].1, &pieces) {
+            gone.entry(key).or_default().push((i, lines));
         }
     }
     for (i, file) in files.iter().enumerate() {
-        let Some(now) = source(&file.after) else { continue };
-        for (key, lines) in pieces(now) {
-            if !whole(lines, now, Some(&file.added)) || moved[i].0.contains(&lines.first) {
-                continue;
-            }
+        for (key, lines) in whole(&file.after, Some(&file.added), &moved[i].0, &pieces) {
             let Some((j, old)) = gone.get_mut(&key).and_then(Vec::pop) else { continue };
             moved[i].0.extend(lines.first..=lines.last);
             moved[j].1.extend(old.first..=old.last);
         }
     }
+}
+
+/// The pieces of code `pieces` gives of `side`, none where its front end could not read it, whose every line of code,
+/// at least one, is among `changed`, None meaning all of them, and that lie in none of the code `moved` holds.
+fn whole<'a, K>(
+    side: &'a Option<Side>,
+    changed: Option<&BTreeSet<u32>>,
+    moved: &BTreeSet<u32>,
+    pieces: &impl Fn(&'a SourceFile) -> Vec<(K, Lines)>,
+) -> Vec<(K, Lines)> {
+    let Some(source) = side.as_ref().and_then(|s| s.source.as_ref().ok()) else { return vec![] };
+    let all_changed = |lines: Lines| {
+        let mut code = source.code_lines.range(lines.first..=lines.last).peekable();
+        code.peek().is_some() && code.all(|n| changed.is_none_or(|changed| changed.contains(n)))
+    };
+    pieces(source).into_iter().filter(|&(_, lines)| all_changed(lines) && !moved.contains(&lines.first)).collect()
 }
 
 /// What the lines a change adds to or removes from one side of a file are.

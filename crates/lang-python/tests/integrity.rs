@@ -170,6 +170,21 @@ fn added_skips_are_found_at_their_lines() {
 }
 
 #[test]
+fn an_xfail_or_expected_failure_is_told_from_a_skip_and_a_case_marked_with_both_is_skipped() {
+    use model::WeakeningKind::{ExpectedFailure, Skip};
+    let tests = "import unittest\n\nimport pytest\n\n\n@pytest.mark.xfail\ndef test_a():\n    assert False\n\n\n\
+                 @pytest.mark.parametrize('n', [pytest.param(1, marks=[pytest.mark.xfail, pytest.mark.skip]), \
+                 pytest.param(2, marks=pytest.mark.xfail(reason='y'))])\ndef test_b(n):\n    assert n\n\n\n\
+                 class TestC(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_c(self):\n        \
+                 assert False\n\n    @unittest.skip('later')\n    def test_d(self):\n        assert run()\n";
+    let source = lang_python::read(tests.as_bytes(), std::path::Path::new(OTHER_PATH), true).unwrap();
+    let kinds: Vec<_> = source.weakenings.iter().map(|w| (w.lines.first, w.kind)).collect();
+    assert_eq!(kinds, [(6, ExpectedFailure), (11, Skip), (11, ExpectedFailure), (17, ExpectedFailure), (21, Skip)]);
+    // test-integrity names an xfail's finding as a skip's.
+    assert!(source.weakenings.iter().all(|w| w.kind.rule() == "skip"));
+}
+
+#[test]
 fn a_type_parameter_named_as_a_skip_is_no_skip_but_its_bound_is_read() {
     let generic = "def test_a[skip]():\n    assert run()\n\n\nclass TestB[xfail, *skipIf, **skipTest]:\n    pass\n\n\n\
                    type Skipped[SkipTest] = list[SkipTest]\n\n\ndef test_c[T: skipif]():\n    assert run()\n";

@@ -13,9 +13,11 @@ use crate::syntax::{
     unparenthesized, Text, Token,
 };
 
-/// The last part of a name that skips a test or expects it to fail, in unittest and pytest.
-const SKIP_NAMES: [&str; 8] =
-    ["skip", "skipIf", "skipUnless", "skipif", "skipTest", "SkipTest", "xfail", "expectedFailure"];
+/// The last part of a name that skips a test, in unittest and pytest.
+const SKIP_NAMES: [&str; 6] = ["skip", "skipIf", "skipUnless", "skipif", "skipTest", "SkipTest"];
+
+/// The last part of a name that expects a test to fail, in pytest and unittest.
+const XFAIL_NAMES: [&str; 2] = ["xfail", "expectedFailure"];
 
 /// The tests of the module `root`, and the classes that can hold tests: a module-level def named `test*`; a method
 /// named `test*` directly in a module-level class, as `Class.test_x`; and as groups, every module-level class.
@@ -387,29 +389,47 @@ fn alike(x: Node, y: Node, text: Text) -> bool {
     !holds_call(x) && !holds_call(y) && digest(x, text) == digest(y, text)
 }
 
-/// What weakens a test in the test module `root`: each name or attribute that skips a test or expects it to fail
-/// ([`SKIP_NAMES`]), once per code it is written in ([`written_whole`]), so that each parametrized case's marks are
-/// one however they are wrapped; each `except` that swallows what it catches ([`swallows`]), its lines those of
-/// its head, up to the colon; and each assertion that [`cannot_fail`].
+/// What weakens a test in the test module `root`: each name or attribute that skips a test ([`SKIP_NAMES`]) or
+/// expects it to fail ([`XFAIL_NAMES`]), once per code it is written in ([`written_whole`]), so that each parametrized
+/// case's marks are one however they are wrapped, and a skip when any of them skips; each `except` that swallows what
+/// it catches ([`swallows`]), its lines those of its head, up to the colon; and each assertion that [`cannot_fail`].
 pub fn weakenings(root: Node, text: Text) -> Vec<Weakening> {
-    let mut out = vec![];
-    // The ids of the nodes `written_whole` gave for the skips read so far.
-    let mut seen: HashSet<usize> = HashSet::new();
+    let mut out: Vec<Weakening> = vec![];
+    // By the id of each node `written_whole` gave for the skips and xfails read so far, the index in `out` of the
+    // weakening it made.
+    let mut seen: HashMap<usize, usize> = HashMap::new();
     let mut todo = vec![root];
     while let Some(node) = todo.pop() {
-        let skip = match node.kind() {
+        let last = match node.kind() {
             "identifier" if is_expression(node) => Some(text.of(node)),
             "attribute" => node.child_by_field_name("attribute").map(|a| text.of(a)),
             _ => None,
         };
-        let whole = skip.filter(|name| SKIP_NAMES.contains(name)).map(|_| written_whole(node));
-        if let Some(whole) = whole.filter(|whole| seen.insert(whole.id())) {
-            out.push(Weakening {
-                lines: Lines { first: line(whole), last: end_line(whole) },
-                kind: WeakeningKind::Skip,
-                code: digest(whole, text),
-                message: format!("`{}` added: it skips a test or expects it to fail.", first_line(text.of(node))),
-            });
+        let kind = last.and_then(|last| {
+            if SKIP_NAMES.contains(&last) {
+                Some(WeakeningKind::Skip)
+            } else {
+                XFAIL_NAMES.contains(&last).then_some(WeakeningKind::ExpectedFailure)
+            }
+        });
+        if let Some(kind) = kind {
+            let whole = written_whole(node);
+            match seen.get(&whole.id()) {
+                // A case both skipped and expected to fail, as by `marks=[pytest.mark.xfail, pytest.mark.skip]`, does
+                // not run.
+                Some(&i) if kind == WeakeningKind::Skip => out[i].kind = kind,
+                Some(_) => {}
+                None => {
+                    seen.insert(whole.id(), out.len());
+                    let written = first_line(text.of(node));
+                    out.push(Weakening {
+                        lines: Lines { first: line(whole), last: end_line(whole) },
+                        kind,
+                        code: digest(whole, text),
+                        message: format!("`{written}` added: it skips a test or expects it to fail."),
+                    });
+                }
+            }
         }
         if matches!(node.kind(), "except_clause" | "except_group_clause") && swallows(node, text) {
             // The clause up to the colon that opens its body.

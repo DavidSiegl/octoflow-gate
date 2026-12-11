@@ -225,8 +225,12 @@ pub struct Weakening {
 /// What a [`Weakening`] does to a test, the rule of the test-integrity finding it makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeakeningKind {
-    /// It skips a test, turns it off, or expects it to fail.
+    /// It skips a test or turns it off.
     Skip,
+    /// It expects a test to fail, as pytest's `xfail` or unittest's `expectedFailure`: the test still runs, so
+    /// never-ran does not take it for a skip. test-integrity names its finding as a [`WeakeningKind::Skip`]'s, so
+    /// quality.json's rules are those of a front end that does not tell the two apart.
+    ExpectedFailure,
     /// It turns a test off on the platforms whose code is not built, which a spec can ask for.
     PlatformOnly,
     /// It throws away the failure that would fail the test.
@@ -242,7 +246,7 @@ impl WeakeningKind {
     /// The rule of the finding it makes, without the check's name.
     pub fn rule(self) -> &'static str {
         match self {
-            WeakeningKind::Skip => "skip",
+            WeakeningKind::Skip | WeakeningKind::ExpectedFailure => "skip",
             WeakeningKind::PlatformOnly => "platform-only",
             WeakeningKind::SwallowedError => "swallowed-error",
             WeakeningKind::Tautology => "tautology",

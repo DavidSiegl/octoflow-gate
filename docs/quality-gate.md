@@ -649,8 +649,9 @@ these is a finding:
   its file turns it off: a skip, `#[ignore]`, a platform-only `#[cfg]` or Go build constraint (the code
   `test-integrity` reads as such: in the test; outside every test and function, on or in the class or module that
   holds it most closely, as a class's skip decorator or a module's `#[cfg]`; or outside every class and module too,
-  as a `pytestmark` or a `//go:build`; but not a skip in a helper or fixture), or a Go file name's platform suffix.
-  It is one to weigh: a test that needs a network or another platform can be meant to skip here.
+  as a `pytestmark` or a `//go:build`; but not a skip in a helper or fixture, nor an `xfail` or `expectedFailure`,
+  which runs the test), or a Go file name's platform suffix. It is one to weigh: a test that needs a network or
+  another platform can be meant to skip here.
 
 A parametrized test or a Go test with subtests counts as run when any of its cases ran; an xfail ran. The scope of
 `unreported` is the project, not the target or package a command selects: a `[[test]]` command that runs only some

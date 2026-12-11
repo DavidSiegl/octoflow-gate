@@ -266,13 +266,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   case matches a changed test of that package. Each one gets an extra `unreported` error that blames the platform or
   the test command, beside the failing `[build failed]` test." The gate fails either way. Closes by reading the
   package from that case's `FAIL <package> [build failed]` text and leaving that package's tests unjudged.
-- **never-ran takes an `xfail`, and a mark bound to a module-level name, for skips.** As cross-review 50 put it
-  (round 4, raised and not recorded, 2026-12-02): "lang-python gives `xfail` and `expectedFailure`
-  WeakeningKind::Skip, so an `@pytest.mark.xfail` test in a file pytest does not collect gets a `skipped` warning
-  instead of the gate-failing `unreported` error, although an xfail test runs", and "a module-level
-  `requires_db = pytest.mark.skipif(...)` assignment, held by no group, counts as the whole file's skip until a test
-  uses it. Same cause as the above: weakenings do not say what they apply to." Closes with weakenings saying what
-  they apply to, and lang-python telling an `xfail` from a skip.
 - **A `tautology` finding says an identity check of two fresh objects always holds, though it never does.** As
   cross-review 52 put it (F9, 2026-12-02): "`assert [] is []` or `assert.Same(t, &T{}, &T{})` gets a `tautology`
   saying it 'holds whatever the code under test does'; it builds two objects and always fails. The gate fails such a

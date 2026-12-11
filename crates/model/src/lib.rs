@@ -213,8 +213,9 @@ pub enum WeakeningKind {
     PlatformOnly {
         /// Whether the platform the gate runs on is one it keeps the test on, so that the test runs there: the
         /// platform the gate binary was built for (`std::env::consts`), its Go `GOOS` and `GOARCH` or its Rust
-        /// `target_os`, and for a Go toolchain tag the go tool's default compiler, `gc`, with cgo and without. False
-        /// where the front end cannot tell, as for a platform it does not know.
+        /// `target_os`; a Go constraint naming a toolchain or release tag holds only where it holds for the go tool's
+        /// default compiler, `gc`, with cgo and without and whatever its release. False where the front end cannot
+        /// tell, as for a platform it does not know.
         holds_here: bool,
     },
     /// It throws away the failure that would fail the test.

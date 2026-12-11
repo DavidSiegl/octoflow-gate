@@ -324,6 +324,9 @@ struct Build<'a> {
     /// One of [`COMPILERS`].
     compiler: &'a str,
     cgo: bool,
+    /// Whether it sets every release tag ([`release_tag`]), as the newest toolchain does; false for a build that sets
+    /// none, the oldest a constraint can be judged against.
+    releases: bool,
 }
 
 /// A build constraint's expression.
@@ -361,22 +364,25 @@ impl Expr {
     /// cgo or without.
     fn holds_on_some_build(&self) -> bool {
         let toolchains: Vec<(&str, bool)> = COMPILERS.iter().flat_map(|c| [(*c, false), (*c, true)]).collect();
-        let holds = |os, arch, (compiler, cgo)| self.holds(&Build { os, arch, compiler, cgo });
+        let holds = |os, arch, (compiler, cgo)| self.holds(&Build { os, arch, compiler, cgo, releases: true });
         let on_platform = |os, arch| toolchains.iter().any(|&toolchain| holds(os, arch, toolchain));
         GOOSES.iter().any(|os| GOARCHES.iter().any(|arch| on_platform(os, arch)))
     }
 
     /// Whether it holds on the platform the gate runs on ([`here`]) with the go tool's default compiler, `gc`, both
-    /// with cgo and without, since whether cgo is on depends on the toolchain's setup; false on a platform go does not
-    /// know.
+    /// with cgo and without and with every release tag set and none, since whether cgo is on depends on the
+    /// toolchain's setup and which releases it sets on its version, neither of which the gate knows: so
+    /// `linux && go1.26` does not hold here, as an older toolchain leaves the file out; false on a platform go does
+    /// not know.
     fn holds_here(&self) -> bool {
         let Some((os, arch)) = here() else { return false };
-        [false, true].into_iter().all(|cgo| self.holds(&Build { os, arch, compiler: "gc", cgo }))
+        let toolchains = [(false, false), (false, true), (true, false), (true, true)];
+        toolchains.into_iter().all(|(cgo, releases)| self.holds(&Build { os, arch, compiler: "gc", cgo, releases }))
     }
 
     /// Whether it holds in `build`, with the tags go sets for it: its `GOOS` and `GOARCH`, `unix` on [`UNIX`], and
     /// `linux` on android, `darwin` on ios and `solaris` on illumos; its compiler's name and `cgo` where it has cgo;
-    /// and every release tag ([`release_tag`]).
+    /// and every release tag ([`release_tag`]) where it sets them.
     fn holds(&self, build: &Build) -> bool {
         match self {
             Expr::Tag(tag) => {
@@ -387,7 +393,7 @@ impl Expr {
                     || (tag == "unix" && UNIX.contains(&os))
                     || tag == build.compiler
                     || (tag == "cgo" && build.cgo)
-                    || release_tag(tag)
+                    || (build.releases && release_tag(tag))
             }
             Expr::Unset => false,
             Expr::Not(e) => !e.holds(build),
@@ -518,18 +524,22 @@ mod tests {
     }
 
     #[test]
-    fn a_platform_only_constraint_holds_here_where_the_gate_s_platform_meets_it_with_cgo_and_without() {
-        let (os, arch) = here().unwrap();
-        let other = if os == "windows" { "linux" } else { "windows" };
+    fn a_platform_only_constraint_holds_here_where_the_gate_s_platform_meets_it_whatever_the_toolchain() {
         let holds_here = |comment: &str| match kind(comment) {
             Some(WeakeningKind::PlatformOnly { holds_here }) => holds_here,
             kind => panic!("{comment}: {kind:?}"),
         };
+        let Some((os, arch)) = here() else {
+            assert!(!holds_here("//go:build !plan9"), "nothing holds on a platform the gate does not know");
+            return;
+        };
+        let other = if os == "windows" { "linux" } else { "windows" };
         for (comment, holds) in [
             (format!("//go:build {os}"), true),
             (format!("//go:build {os} && {arch}"), true),
             (format!("//go:build !{other}"), true),
-            (format!("//go:build {os} && go1.21"), true),
+            (format!("//go:build {os} || go1.21"), true),
+            (format!("//go:build {os} && go1.21"), false),
             (format!("//go:build {other}"), false),
             (format!("//go:build {os} && !{arch}"), false),
             (format!("//go:build {os} && cgo"), false),
@@ -542,7 +552,11 @@ mod tests {
 
     #[test]
     fn a_file_name_builds_here_unless_its_suffix_names_another_platform() {
-        let (os, arch) = here().unwrap();
+        let Some((os, arch)) = here() else {
+            assert!(name_builds_here(b"sub/calc_test.go"));
+            assert!(!name_builds_here(b"sub/calc_linux_test.go"), "no suffix builds on a platform go does not know");
+            return;
+        };
         let other = if os == "windows" { "linux" } else { "windows" };
         for (path, builds) in [
             ("sub/calc_test.go".to_string(), true),

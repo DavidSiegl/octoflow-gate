@@ -389,6 +389,10 @@ fn go_repo_of_platform_tests() -> (Repo, [String; 4]) {
 
 #[test]
 fn a_go_platform_constraint_the_gate_s_platform_meets_turns_off_no_test_its_own_commands_run() {
+    // On an arch lang-go does not map to a GOARCH, nothing holds here, which its own unit tests check.
+    if !matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+        return;
+    }
     let (repo, [name_here, name_there, tag_here, tag_there]) = go_repo_of_platform_tests();
     let (mut found, said) = findings(&repo);
     found.sort();
@@ -417,4 +421,36 @@ fn under_tests_any_go_platform_constraint_turns_a_test_off() {
         files.iter().map(|f| at(f, line_of(&repo, f, "func Test"), "skipped", "warning")).collect();
     expected.sort();
     assert_eq!(found, expected, "{said}");
+}
+
+#[test]
+fn a_rust_platform_cfg_the_gate_s_platform_meets_turns_off_no_test_its_own_commands_run_and_under_tests_any_does() {
+    let host = std::env::consts::OS;
+    let other = if host == "windows" { "linux" } else { "windows" };
+    // A nextest-shaped report of the library calc's test `adds`, so that calc's other tests are judged.
+    let report = r#"<testsuites><testsuite><testcase classname="calc" name="adds"/></testsuite></testsuites>"#;
+    let gate_toml = format!(
+        "[linters]\nclippy = []\nrustfmt = []\n\n[[test]]\nname = \"nextest\"\n\
+         command = [\"sh\", \"-c\", \"printf '{}' > junit.xml\"]\njunit = [\"junit.xml\"]\n",
+        report.replace('"', "\\\"")
+    );
+    let repo = Repo::with(&[
+        ("gate.toml", gate_toml.as_bytes()),
+        (".gitignore", b"junit.xml\ntarget/\n"),
+        ("Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", b"pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n"),
+    ]);
+    let tests = format!(
+        "#[cfg(target_os = \"{host}\")]\n#[test]\nfn here() {{\n    assert_eq!(calc::add(1, 2), 3);\n}}\n\n\
+         #[cfg(target_os = \"{other}\")]\n#[test]\nfn there() {{\n    assert_eq!(calc::add(2, 2), 4);\n}}\n"
+    );
+    let path = "tests/platform.rs";
+    repo.put(path, tests.as_bytes());
+    let (here, there) = (line_of(&repo, path, "fn here"), line_of(&repo, path, "fn there"));
+    let (found, said) = findings(&repo);
+    assert_eq!(found, [at(path, here, "unreported", "error"), at(path, there, "skipped", "warning")], "{said}");
+    let given = repo.outside.join("junit.xml");
+    std::fs::write(&given, report).unwrap();
+    let (found, said) = findings_given(&repo, &["--tests", given.to_str().unwrap()]);
+    assert_eq!(found, [at(path, here, "skipped", "warning"), at(path, there, "skipped", "warning")], "{said}");
 }

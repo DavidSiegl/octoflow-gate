@@ -252,6 +252,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   the working tree and the base (`crates/gate/src/copies.rs`) always copy byte by byte, wherever they are. Both make
   them under `std::env::temp_dir()`, and `scripts/gate` and Jenkins put TMPDIR in the workspace. Closes with one place
   for them on the tree's filesystem, as under the git directory, taken by all of them together.
+- **never-ran judges a platform constraint against the platform the gate binary was built for, not the one its
+  `[[test]]` commands built the tests for.** As cross-review 97 put it (R1-2, 2026-12-11): "They differ for a command
+  that cross-builds (`GOARCH=386 gotestsum …`, `GOOS=…`, `cargo test --target …`), for tests run in a container of
+  another OS, and for an x86_64 gate under Rosetta on arm64 (ci/package.sh builds the host's target only). Then e.g. a
+  new test in `calc_amd64_test.go` under `GOARCH=386` on a linux/amd64 agent is `unreported` (error) for a test that
+  was not meant to run" (`here` in `crates/lang-go/src/constraint.rs` and `crates/lang-rust/src/skips.rs`, read
+  through model::WeakeningKind::PlatformOnly's `holds_here`). Closes by judging against each command's own platform,
+  as its environment and arguments set it, or by a gate.toml key a `[[test]]` command names its platform with.
 - **A Go package that does not build adds `unreported` errors to its `[build failed]` failure.** As cross-review 50
   put it (R1-11, 2026-12-02): "gotestsum reports a build failure as a case `TestMain` with an empty classname, so no
   case matches a changed test of that package. Each one gets an extra `unreported` error that blames the platform or

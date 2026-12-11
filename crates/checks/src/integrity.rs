@@ -243,9 +243,7 @@ fn carried_weakenings<'f>(files: &'f [ChangedFile], matching: &Matching) -> Vec<
         let (added, kept): (Vec<&Weakening>, Vec<&Weakening>) =
             on(file.now(), now.test).partition(|w| first_added(file, w).is_some());
         for w in kept.into_iter().chain(added) {
-            // By rule, not kind: a platform-only kind also says whether it holds on the gate's platform, which the
-            // file's other constraint lines can change while this one stays as it was.
-            if let Some(k) = had.iter().position(|h| h.kind.rule() == w.kind.rule() && h.code == w.code) {
+            if let Some(k) = had.iter().position(|h| h.kind == w.kind && h.code == w.code) {
                 had.swap_remove(k);
                 if first_added(file, w).is_some() {
                     out.push(w);

@@ -652,11 +652,11 @@ these is a finding:
   as a `pytestmark` or a `//go:build`; but not a skip in a helper or fixture), or a Go file name's platform suffix.
   It is one to weigh: a test that needs a network or another platform can be meant to skip here. A platform-only
   `#[cfg]`, build constraint or file name that the gate's own platform meets turns nothing off when the gate ran the
-  tests through its `[[test]]` commands, on that platform, so such a test no case is is `unreported`: as a new `TestX`
-  in `calc_linux_test.go` on a Linux agent. The platform is the one the gate was built for, its `target_os`, or its
-  `GOOS` and `GOARCH`, and a Go constraint naming a toolchain tag is met only where it holds for `gc` with cgo and
-  without. The reports `--tests` names can come from a run on another platform, so there any of them turns the test
-  off.
+  tests through its `[[test]]` commands, on that platform, so a test of it that no case is is `unreported`: as a new
+  `TestX` in `calc_linux_test.go` on a Linux agent. The platform is the one the gate was built for, its `target_os`,
+  or its `GOOS` and `GOARCH`, and a Go constraint naming a toolchain or release tag is met only where it holds for
+  `gc` with cgo and without, whatever the release: `linux && go1.26` is not, as an older toolchain leaves the file
+  out. The reports `--tests` names can come from a run on another platform, so there any of them turns the test off.
 
 A parametrized test or a Go test with subtests counts as run when any of its cases ran; an xfail ran. The scope of
 `unreported` is the project, not the target or package a command selects: a `[[test]]` command that runs only some

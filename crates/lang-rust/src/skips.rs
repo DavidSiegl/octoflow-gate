@@ -180,7 +180,7 @@ fn string_len(text: &str) -> Option<usize> {
     None
 }
 
-/// The cfg predicate starting at `tokens[i]`, read as [`platform_only`] says, `outermost` when it is the cfg's own
+/// The cfg predicate starting at `tokens[i]`, read as [`platform_oses`] says, `outermost` when it is the cfg's own
 /// rather than an argument of another, `depth` deep in others: the oses it holds on, and the index of the token after
 /// it. None when it is anything but platforms, names an os or family [`TARGET_OSES`] lacks, or the tokens end inside
 /// it.

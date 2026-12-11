@@ -244,6 +244,18 @@ fn a_rust_test_in_a_file_a_macro_declares_counts_as_run_by_its_path() {
 }
 
 #[test]
+fn a_rust_test_in_a_test_file_cargo_does_not_build_is_unreported() {
+    let adds = "#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
+    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\nautotests = false\n\n\
+                    [[test]]\nname = \"b\"\n";
+    let changed = [("tests/a.rs", "#[test]\nfn adds() {\n    assert_eq!(2 + 2, 4);\n}\n")];
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", ""), ("tests/a.rs", adds), ("tests/b.rs", adds)];
+    // tests/a.rs is its own crate root, and no target is built from it: b's case is a namesake's.
+    let (found, said) = rust_findings(&files, &changed, &["calc::b.adds"]);
+    assert_eq!(found, [at("tests/a.rs", 2, "unreported", "error")], "{said}");
+}
+
+#[test]
 fn a_test_file_another_declares_as_a_module_is_its_own_target_too() {
     let common = |body: &str| format!("#[test]\nfn adds() {{\n    {body}\n}}\n");
     let (before, after) = (common("assert!(true);"), common("assert!(1 < 2);"));

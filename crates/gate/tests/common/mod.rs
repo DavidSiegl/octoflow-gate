@@ -39,7 +39,8 @@ impl Repo {
     }
 
     /// A Cargo package `calc` of edition 2021, the files `files` beside its Cargo.toml and a gate.toml that turns
-    /// clippy off, committed as "base", whose working tree then holds each of `changed`.
+    /// clippy off, committed as "base", whose working tree then holds each of `changed`. A `Cargo.toml` among `files`
+    /// replaces the package's manifest.
     pub fn calc_package(files: &[(&str, &str)], changed: &[(&str, &str)]) -> Repo {
         let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
         let mut all = vec![("gate.toml", &b"[linters]\nclippy = []\n"[..]), ("Cargo.toml", manifest.as_bytes())];

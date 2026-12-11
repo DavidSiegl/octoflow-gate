@@ -68,6 +68,23 @@ impl PackageManifest {
         })
     }
 
+    /// Whether Cargo takes the file at `file`, a path from the package's directory, for a target's crate root whether
+    /// or not it builds one from it: `src/lib.rs`, `src/main.rs`, a file at a place [`PackageManifest::binary_id`]
+    /// says Cargo finds targets in, or one the manifest names as a target's `path`. False means only a `mod`
+    /// declaring the file can bring it into a build.
+    pub fn looks_for_target_at(&self, file: &Path) -> bool {
+        let file = normal(file);
+        let named = |target: &toml::Value| {
+            target.get("path").and_then(|p| p.as_str()).is_some_and(|path| normal(Path::new(path)) == file)
+        };
+        file == Path::new("src/lib.rs")
+            || file == Path::new("src/main.rs")
+            || self.table.get("lib").is_some_and(named)
+            || TARGET_KINDS.iter().any(|kind| {
+                found_name(&file, Path::new(kind.dir)).is_some() || self.listed(kind).iter().any(named)
+            })
+    }
+
     /// Whether `file`, a path from the package's directory with no `.` component, is the library's crate root.
     fn is_library(&self, file: &Path) -> bool {
         let lib = self.table.get("lib");
@@ -200,6 +217,16 @@ mod tests {
     fn cargo_finds_no_target_whose_name_a_listed_one_of_its_kind_has() {
         let m = manifest("edition = \"2021\"", "[[test]]\nname = \"cli\"\npath = \"tests/a.rs\"\n");
         assert_eq!(ids(&m, &["tests/a.rs", "tests/cli.rs", "tests/b.rs"]), ["calc::cli", "-", "calc::b"]);
+    }
+
+    #[test]
+    fn cargo_looks_for_targets_at_their_kinds_places_and_listed_paths_built_or_not() {
+        let tables = "[lib]\npath = \"lib/calc.rs\"\n\n[[test]]\nname = \"cli\"\npath = \"check/cli.rs\"\n";
+        let m = manifest("edition = \"2021\"\nautotests = false\nautobins = false", tables);
+        let looked = ["src/lib.rs", "src/main.rs", "lib/calc.rs", "check/cli.rs", "tests/a.rs", "src/bin/x/main.rs"];
+        assert!(looked.iter().all(|f| m.looks_for_target_at(Path::new(f))), "{looked:?}");
+        let not = ["src/unix.rs", "tests/a/helper.rs", "build.rs", "check/other.rs"];
+        assert!(!not.iter().any(|f| m.looks_for_target_at(Path::new(f))), "{not:?}");
     }
 
     #[test]

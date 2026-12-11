@@ -50,7 +50,8 @@ fn python_tests_that_pytest_skips_or_never_collects_are_found() {
     let python = common::python();
     let gate_toml = format!(
         "[linters]\nruff = []\nmypy = []\n\n[[test]]\nname = \"pytest\"\ncommand = [\"{}\", \"-m\", \"pytest\", \
-         \"-p\", \"no:randomly\", \"-p\", \"no:cacheprovider\", \"--junitxml=junit.xml\"]\njunit = [\"junit.xml\"]\n",
+         \"-p\", \"no:randomly\", \"-p\", \"no:cacheprovider\", \"--junitxml=junit.xml\"]\njunit = [\"junit.xml\"]\n\
+         pytest = true\n",
         python.display()
     );
     let repo = Repo::with(&[
@@ -230,6 +231,7 @@ fn a_command_whose_tests_were_not_judged_leaves_the_check_out() {
 name = "one"
 command = ["sh", "-c", "printf '<testsuites><testsuite><testcase classname=\"tests.test_calc\" name=\"test_add\"/></testsuite></testsuites>' > junit.xml"]
 junit = ["junit.xml"]
+pytest = true
 "#;
     let repo = mixed_repo("");
     repo.put(".gitignore", b"junit.xml\n");
@@ -284,4 +286,43 @@ fn a_cargo_toml_that_cannot_be_parsed_leaves_its_package_unjudged() {
     let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
     assert!(found.contains(&("crates/x/Cargo.toml".into(), 0, "not-run".into(), "warning".into())), "{found:?}\n{said}");
     assert!(said.contains("cannot parse crates/x/Cargo.toml: "), "{said}");
+}
+
+#[test]
+fn a_pytest_command_s_cases_judge_python_tests_whatever_its_files_are_named() {
+    let python = common::python();
+    // pytest runs only the unchanged file, so the changed one, which its python_files collects, never ran.
+    let gate_toml = format!(
+        "[linters]\nruff = []\nmypy = []\n\n[[test]]\nname = \"pytest\"\ncommand = [\"{}\", \"-m\", \"pytest\", \
+         \"-p\", \"no:randomly\", \"-p\", \"no:cacheprovider\", \"--junitxml=junit.xml\", \"tests/check_old.py\"]\n\
+         junit = [\"junit.xml\"]\npytest = true\n",
+        python.display()
+    );
+    let repo = Repo::with(&[
+        ("gate.toml", gate_toml.as_bytes()),
+        (".gitignore", b"junit.xml\n__pycache__/\n"),
+        ("pytest.ini", b"[pytest]\npython_files = check_*.py\n"),
+        ("tests/check_old.py", b"def test_old():\n    assert True\n"),
+    ]);
+    repo.put("tests/check_new.py", b"def test_new():\n    assert True\n");
+    let (found, said) = findings(&repo);
+    assert_eq!(found, [at("tests/check_new.py", 1, "unreported", "error")], "{said}");
+}
+
+#[test]
+fn cases_of_a_command_not_marked_pytest_s_judge_no_python_test() {
+    // A nextest-shaped report of the library calc's test `adds`, beside a changed helper whose module is calc too.
+    let report = r#"<testsuites><testsuite><testcase classname=\"calc\" name=\"adds\"/></testsuite></testsuites>"#;
+    let gate_toml = format!(
+        "[linters]\nruff = []\nmypy = []\n\n[[test]]\nname = \"nextest\"\n\
+         command = [\"sh\", \"-c\", \"printf '{report}' > junit.xml\"]\njunit = [\"junit.xml\"]\n"
+    );
+    let repo = Repo::with(&[
+        ("gate.toml", gate_toml.as_bytes()),
+        (".gitignore", b"junit.xml\n"),
+        ("tests/calc.py", b"def helper():\n    return 1\n"),
+    ]);
+    repo.put("tests/calc.py", b"def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper() == 1\n");
+    let (found, said) = findings(&repo);
+    assert_eq!(found, [], "{said}");
 }

@@ -29,9 +29,20 @@ pub struct Case {
     /// How long the case ran, its `time` attribute; None when the report gives none, or one that is no number of
     /// seconds at least 0.
     pub time: Option<Duration>,
+    /// What wrote the report that held it.
+    pub writer: Writer,
 }
 
-/// Each test case of the JUnit report at `report`, in the report's order.
+/// What the gate knows of what wrote a JUnit report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    /// Nothing: a report `--tests` names, or one of the gate's own runs.
+    Unknown,
+    /// The gate.toml `[[test]]` command that names it; `pytest` is that command's `pytest` key.
+    Command { pytest: bool },
+}
+
+/// Each test case of the JUnit report at `report`, in the report's order, its writer [`Writer::Unknown`].
 ///
 /// What failed is a failure's or an error's message, else, when the message is blank, its text. A message that the
 /// text opens with gives way to the text, which says more: cargo-nextest's message is only a panic's first line,
@@ -61,7 +72,7 @@ pub fn junit_outcomes(report: &Path) -> Result<Vec<Case>, Unjudged> {
         } else {
             (Outcome::Passed, String::new())
         };
-        out.push(Case { name, outcome, detail, time });
+        out.push(Case { name, outcome, detail, time, writer: Writer::Unknown });
     }
     Ok(out)
 }

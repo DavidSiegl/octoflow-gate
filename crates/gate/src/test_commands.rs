@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::junit::{junit_outcomes, Case, Outcome};
+use crate::junit::{junit_outcomes, Case, Outcome, Writer};
 use crate::process;
 use crate::settings::TestCommand;
 use crate::timings::Step;
@@ -14,7 +14,7 @@ use crate::Unjudged;
 /// What the gate judges of a tree's tests.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct TestResults {
-    /// Each test case of the JUnit reports read, report by report; None when none was read.
+    /// Each test case of the JUnit reports read, report by report, each with its [`Writer`]; None when none was read.
     pub cases: Option<Vec<Case>>,
     /// The Cobertura or LCOV reports to read, absolute paths.
     pub coverage: Vec<PathBuf>,
@@ -104,8 +104,8 @@ pub fn run_test_commands(root: &Path, commands: &[TestCommand]) -> Result<TestRe
     Ok(results)
 }
 
-/// Runs `command` as [`run_test_commands`] says: the test cases of its JUnit reports, or why its tests could not be
-/// judged, a clause after "The test command `name`".
+/// Runs `command` as [`run_test_commands`] says: the test cases of its JUnit reports, `command` their writer, or why
+/// its tests could not be judged, a clause after "The test command `name`".
 fn run_test_command(root: &Path, command: &TestCommand) -> Result<Vec<Case>, String> {
     let argv: Vec<&OsStr> = command.command.iter().map(OsStr::new).collect();
     let status = process::run_to_stderr(&argv, root).map_err(|e| format!("could not start: {}", strerror(&e)))?;
@@ -114,11 +114,12 @@ fn run_test_command(root: &Path, command: &TestCommand) -> Result<Vec<Case>, Str
             return Err(format!("wrote no `{report}`, which gate.toml names as its report"));
         }
     }
+    let writer = Writer::Command { pytest: command.pytest };
     let mut found = vec![];
     for report in &command.junit {
-        found.extend(junit_outcomes(&root.join(report)).map_err(|_| {
-            format!("left `{report}`, which gate.toml names as its report, unreadable as JUnit")
-        })?);
+        let cases = junit_outcomes(&root.join(report))
+            .map_err(|_| format!("left `{report}`, which gate.toml names as its report, unreadable as JUnit"))?;
+        found.extend(cases.into_iter().map(|case| Case { writer, ..case }));
     }
     if status != 0 && !found.iter().any(|case| case.outcome == Outcome::Failed) {
         return Err(format!("exited {status}, but its JUnit reports list no failing test"));
@@ -147,6 +148,7 @@ mod tests {
             command: ["sh", "-c", script].map(String::from).to_vec(),
             junit: junit.iter().map(|s| s.to_string()).collect(),
             coverage: coverage.iter().map(|s| s.to_string()).collect(),
+            pytest: false,
         }
     }
 
@@ -181,5 +183,20 @@ mod tests {
                 "The test command `missing` could not start: No such file or directory, so its tests were not judged.",
             ]
         );
+    }
+
+    #[test]
+    fn each_case_carries_the_command_that_wrote_its_report() {
+        let root = ScratchDir::new();
+        let case = |class: &str| format!("echo '<testsuite><testcase classname=\"{class}\" name=\"x\"/></testsuite>'");
+        let pytest = command("pytest", &format!("{} > p.xml", case("tests.test_a")), &["p.xml"], &[]);
+        let nextest = command("nextest", &format!("{} > n.xml", case("calc")), &["n.xml"], &[]);
+        let commands = [TestCommand { pytest: true, ..pytest }, nextest];
+        let results = run_test_commands(&root, &commands).unwrap();
+        let writers: Vec<(&str, Writer)> =
+            results.cases.iter().flatten().map(|case| (case.name.as_str(), case.writer)).collect();
+        let expected =
+            [("tests.test_a.x", Writer::Command { pytest: true }), ("calc.x", Writer::Command { pytest: false })];
+        assert_eq!(writers, expected);
     }
 }

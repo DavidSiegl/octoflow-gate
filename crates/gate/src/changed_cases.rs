@@ -10,7 +10,7 @@ use checks::ChangedFile;
 use model::{SourceFile, Test};
 
 use crate::changed_tests::{changed_tests, ChangedTest};
-use crate::junit::{nextest_case, Case};
+use crate::junit::{nextest_case, Case, Writer};
 use crate::pytest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
 
@@ -152,28 +152,39 @@ struct PytestCase<'c> {
     name: &'c str,
     /// The report's case: never-ran counts it as a run of its test, slow-tests weighs its time.
     case: &'c Case,
-    /// True when the module path that made the case pytest's ([`ModuleEnd`]) is the last parts of two test files'
-    /// module paths, as `test_calc` is of `a/test_calc.py` and `b/test_calc.py`: the case can be either file's.
+    /// True when the longest module path of a test file the case opens with ([`ModuleEnd`]) is the last parts of two
+    /// test files' module paths, as `test_calc` is of `a/test_calc.py` and `b/test_calc.py`: the case can be either
+    /// file's.
     of_two_files: bool,
 }
 
-/// The cases of `cases` that are pytest's: those that hold no Rust or Go path and open with the last parts of the
-/// module path of a test file of `sources`' tree that pytest collects ([`module_ends`]). Not of any Python file, nor
-/// of any file `test-files.python` names, as a helper under `tests/`: cargo-nextest's `calc.adds` would pass for a
-/// case of a `calc.py`. `changed_files` are the paths of the changed tests' files.
+/// The cases of `cases` that are pytest's, by what wrote their report ([`Writer`]): every case of a `[[test]]` command
+/// gate.toml marks as pytest's, none of another command's, and of a report whose writer is unknown, as one `--tests`
+/// names, those that hold no Rust or Go path and open with the last parts of the module path of a test file of
+/// `sources`' tree that pytest collects by its default names ([`module_ends`]). That guess takes no Python file, nor
+/// any file `test-files.python` names, as a helper under `tests/`: cargo-nextest's `calc.adds` would pass for a case
+/// of a `calc.py`. `changed_files` are the paths of the changed tests' files.
 fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &'c [Case]) -> Vec<PytestCase<'c>> {
     let module_ends = module_ends(sources, changed_files);
     let mut out = vec![];
     for case in cases {
         let name = case.name.split('[').next().unwrap_or("");
-        if name.contains("::") || name.contains('/') {
-            continue;
-        }
-        // The longest module path of a collected file the name opens with, the whole name for a module's own case.
+        let guessed = match case.writer {
+            Writer::Command { pytest } if !pytest => continue,
+            Writer::Command { .. } => false,
+            Writer::Unknown if name.contains("::") || name.contains('/') => continue,
+            Writer::Unknown => true,
+        };
+        // The longest module path of a test file the name opens with, the whole name for a module's own case; for a
+        // guess, of a file pytest collects, without which the case is not pytest's.
         let starts = name.match_indices('.').map(|(k, _)| &name[..k]).chain([name]);
-        let mut ends = starts.filter_map(|start| module_ends.get(start).filter(|end| end.of_collected));
-        let Some(end) = ends.next_back() else { continue };
-        out.push(PytestCase { name, case, of_two_files: end.files > 1 });
+        let mut ends = starts.filter_map(|start| module_ends.get(start).filter(|end| !guessed || end.of_collected));
+        let of_two_files = match ends.next_back() {
+            Some(end) => end.files > 1,
+            None if guessed => continue,
+            None => false,
+        };
+        out.push(PytestCase { name, case, of_two_files });
     }
     out
 }
@@ -183,7 +194,7 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
 #[derive(Default)]
 struct ModuleEnd {
     /// True when the module path of a file pytest collects ends with it: one of its default names, `test_*.py` or
-    /// `*_test.py`, or a changed test's. A case that opens with it is pytest's.
+    /// `*_test.py`, or a changed test's. A case of an unknown writer's report that opens with it is pytest's.
     of_collected: bool,
     /// How many test files' module paths end with it, those `test-files.python` names that pytest may not collect
     /// among them.

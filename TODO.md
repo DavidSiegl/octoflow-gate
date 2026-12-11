@@ -186,15 +186,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   (`tests/<stem>.rs` is `<pkg>::<stem>`, a `src/` file the library or its bin target, a `[[test]]` `path` its
   `name`), and by the test's whole module path in that target equal to the case's path, not ending it: `src/lib.rs`'s
   `tests::adds` and `src/calc.rs`'s `calc::tests::adds` are of one binary id (R3-3).
-- **Whether a JUnit case is pytest's is guessed from file names, not from pytest's own collection rules.** A case
-  counts as pytest's when it opens with the module path of a `test_*.py` or `*_test.py` file or of a changed test's
-  file (`module_ends` in `crates/gate/src/changed_cases.rs`), and Python tests are judged only when some case is.
-  As cross-review 55 put it (round 5, raised and not recorded, 2026-12-03): "with pytest's `python_files =
-  check_*.py`, a changed `check_*.py` test that never ran is not reported when the reports hold only other, unchanged
-  `check_*.py` files' cases", and "a changed `tests/calc.py` helper holding a `test`-named function enters
-  `changed_files`, so nextest's `calc.adds` counts as pytest's again and its test is `unreported`". Both hold at
-  170b4f6 too. Closes by reading `python_files` from the project's pytest configuration, or by telling the runners'
-  reports apart by the `[[test]]` command that wrote them.
+- **Whether a case of a report `--tests` names is pytest's is guessed from file names.** Such a report says nothing
+  of what wrote it, so a case of it counts as pytest's when it opens with the module path of a `test_*.py` or
+  `*_test.py` file or of a changed test's file (`module_ends` in `crates/gate/src/changed_cases.rs`); a `[[test]]`
+  command's are pytest's by its `pytest` key (todo/62). So, with `--tests` only, a changed test under a `python_files`
+  such as `check_*.py` that never ran is not reported when the reports hold only other `check_*.py` files' cases, and
+  a changed `tests/calc.py` helper holding a `test`-named function makes nextest's `calc.adds` pytest's and the
+  function `unreported`. Closes with a way to say which `--tests` report is pytest's, as `--pytest-tests`, or by
+  reading the report's own `<testsuite name="pytest">`, which pytest's `junit_suite_name` can rename.
 - **untested-edit takes a move of anything but a whole function for an edit of code.** A class, struct, type or
   constant moved unchanged, and the `package` clause of a new Go file a function moves into, are lines of code the
   change adds, so splitting a file gives the finding (`moved` in `crates/gate/src/untested_edit.rs`). As cross-review

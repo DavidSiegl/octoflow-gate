@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use model::{first_line, zero, Function, Lines, SourceFile, Sleep, Unreadable};
+use model::{first_line, zero, Function, Item, Lines, SourceFile, Sleep, Unreadable};
 use tree_sitter::{Node, Parser};
 
 mod code_tokens;
@@ -63,7 +63,9 @@ pub fn among_tests(path: &[u8]) -> bool {
 /// - a binding is one of those binds.rs's `bindings` lists;
 /// - there are no test groups, as Go has no item that holds tests;
 /// - the constants are those testing.rs's `constants` gives;
-/// - a sleep is a call of `time.Sleep` by that name, but for one whose argument is a number literal that is zero.
+/// - a sleep is a call of `time.Sleep` by that name, but for one whose argument is a number literal that is zero;
+/// - an [`Item`] is a top-level declaration or the `package` clause, its lines starting at its doc comment as a
+///   function's do; the clause and each `import` declaration are preamble.
 ///
 /// Errs when `source` is not UTF-8, or does not parse as Go, at the line of the first token tree-sitter could not
 /// place.
@@ -82,7 +84,20 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
         sleeps: sleeps(root, text),
         bindings: binds::bindings(root, text),
         constants: testing::constants(root, text),
+        items: items(root, text),
     })
+}
+
+/// The items at the top of the file `root`, as [`read`] says, in the order they start.
+fn items(root: Node, text: Text) -> Vec<Item> {
+    let declared = named(root).into_iter().filter(|n| n.kind() != "comment");
+    declared
+        .map(|node| Item {
+            lines: Lines { first: doc_line(node).unwrap_or(line(node)), last: end_line(node) },
+            digest: syntax::digest(node, text),
+            preamble: matches!(node.kind(), "package_clause" | "import_declaration"),
+        })
+        .collect()
 }
 
 /// The calls of `time.Sleep` under `root` that wait, as [`read`] says, in the order they start.

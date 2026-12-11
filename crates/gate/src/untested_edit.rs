@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 
 use checks::{ChangedFile, Side};
-use model::{Function, SourceFile};
+use model::{Lines, SourceFile};
 
 use crate::report::Finding;
 use crate::sources::{in_testdata, Sources};
@@ -17,11 +17,12 @@ use crate::sources::{in_testdata, Sources};
 /// (PythonChange::is_code, RustChange::is_code, GoChange::is_code) that its front end reads as code
 /// (model::SourceFile::code_lines) outside test code (model::SourceFile::test_lines), or any line of such a side it
 /// could not read. So a change to comments, blank lines or Python docstrings alone, or a rename alone, edits no code.
-/// Neither does a function the change moves: one it adds whole that matches, by its name and the rest of its code
-/// (model::Function::declaration), one it removes whole from a file of the same language. Any other code moved, as a
-/// class, a struct or the `package` clause of a Go file a function moves into, counts as edited.
+/// Neither does code the change moves ([`moved`]): a function or a top-level item it adds whole that matches one it
+/// removes whole from a file of the same language. Nor does a `package` clause or import ([`model::Item::preamble`])
+/// it adds or removes when all the other code it edits in that language's code under test is moved, and some is: a
+/// clause or import that goes only with moved code, as a new Go file's or a re-exporting `use` the split needs.
 ///
-/// A line of a test is one of test code that holds code, in the working tree, but for a function moved as above; or
+/// A line of a test is one of test code that holds code, in the working tree, but for code moved as above; or
 /// any line of a working tree side among the tests whole that its front end could not read. Any file the change leaves
 /// in the working tree that no front end read, as a fixture's data, that gate.toml places with the tests
 /// (`test-files.support`) or among the golden files, or that lies in a `testdata` directory, counts as one. A test the
@@ -79,52 +80,78 @@ struct Judged<'a> {
 /// is code under test.
 fn judged<'a>(files: &'a [ChangedFile], is_code: &dyn Fn(&OsStr) -> bool) -> Vec<Judged<'a>> {
     let code = |side: &Option<Side>| side.as_ref().is_some_and(|s| is_code(&s.path));
-    files
-        .iter()
-        .zip(moved(files))
+    let moved = moved(files);
+    let sides: Vec<(Edited, Edited)> = (files.iter().zip(&moved))
         .map(|(file, (moved_in, moved_out))| {
-            let after = file.after.as_ref().map(|side| edited(side, Some(&file.added), &moved_in));
+            let after = file.after.as_ref().map(|side| edited(side, Some(&file.added), moved_in));
             // A deleted file removes every line of its base, which `removed` leaves out (diff::removed_lines).
             let removed = file.after.as_ref().map(|_| &file.removed);
-            let before = file.before.as_ref().map(|side| edited(side, removed, &moved_out));
-            let (after, before) = (after.unwrap_or_default(), before.unwrap_or_default());
-            Judged {
-                file,
-                first_added_code: after.first_code.filter(|_| code(&file.after)),
-                adds_tests: after.tests,
-                removes_code: before.code && code(&file.before),
-            }
+            let before = file.before.as_ref().map(|side| edited(side, removed, moved_out));
+            (after.unwrap_or_default(), before.unwrap_or_default())
+        })
+        .collect();
+    // The package clauses and imports edited go with the code moved when that is all the other code edited.
+    let moves = (files.iter().zip(&moved)).any(|(file, (moved_in, moved_out))| {
+        (code(&file.after) && !moved_in.is_empty()) || (code(&file.before) && !moved_out.is_empty())
+    });
+    let only_moves = moves
+        && (files.iter().zip(&sides)).all(|(file, (after, before))| {
+            !((code(&file.after) && after.beyond_preamble) || (code(&file.before) && before.beyond_preamble))
+        });
+    (files.iter().zip(sides))
+        .map(|(file, (after, before))| Judged {
+            file,
+            first_added_code: after.first_code.filter(|_| code(&file.after) && !only_moves),
+            adds_tests: after.tests,
+            removes_code: before.code && code(&file.before) && !only_moves,
         })
         .collect()
 }
 
-/// For each of `files`, one language's, in their order, (working tree, base): the lines of that side that a function
-/// the change moves spans. A function moves when the change adds every line of code it spans, and removes every line
-/// of code of one of the same name and declaration ([`Function::declaration`]) in any of `files`; each removed function is paired
-/// with at most one added one.
+/// What of `source` a change can move whole to another file, each with its lines: its functions, keyed by name and
+/// declaration ([`model::Function::declaration`]), so that a method moved to another class or impl pairs; and its
+/// top-level items, keyed by digest ([`model::Item::digest`]), so that a class, a type or a constant pairs. A
+/// top-level function is both, and pairs either way alike.
+fn movables(source: &SourceFile) -> impl Iterator<Item = (Movable<'_>, Lines)> {
+    let functions = (source.functions.iter())
+        .map(|f| (Movable::Function { name: &f.name, declaration: &f.declaration }, f.lines));
+    functions.chain(source.items.iter().map(|item| (Movable::Item(&item.digest), item.lines)))
+}
+
+/// What pairs a piece of code added whole with one removed whole, as [`movables`] keys them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Movable<'a> {
+    Function { name: &'a str, declaration: &'a str },
+    Item(&'a str),
+}
+
+/// For each of `files`, one language's, in their order, (working tree, base): the lines of that side that code the
+/// change moves spans. A piece of code ([`movables`]) moves when the change adds every line of code it spans, at least
+/// one, and removes every line of code of one with the same key in any of `files`; each removed piece is paired with
+/// at most one added one.
 fn moved(files: &[ChangedFile]) -> Vec<(BTreeSet<u32>, BTreeSet<u32>)> {
     fn source(side: &Option<Side>) -> Option<&SourceFile> {
         side.as_ref().and_then(|s| s.source.as_ref().ok())
     }
-    let whole = |f: &Function, source: &SourceFile, changed: Option<&BTreeSet<u32>>| {
-        let mut code = source.code_lines.range(f.lines.first..=f.lines.last);
-        code.all(|n| changed.is_none_or(|lines| lines.contains(n)))
+    let whole = |lines: Lines, source: &SourceFile, changed: Option<&BTreeSet<u32>>| {
+        let mut code = source.code_lines.range(lines.first..=lines.last).peekable();
+        code.peek().is_some() && code.all(|n| changed.is_none_or(|changed| changed.contains(n)))
     };
-    let mut gone: HashMap<(&str, &str), Vec<(usize, &Function)>> = HashMap::new();
+    let mut gone: HashMap<Movable, Vec<(usize, Lines)>> = HashMap::new();
     for (i, file) in files.iter().enumerate() {
         let Some(base) = source(&file.before) else { continue };
         let removed = file.after.as_ref().map(|_| &file.removed);
-        for f in base.functions.iter().filter(|f| whole(f, base, removed)) {
-            gone.entry((&f.name, &f.declaration)).or_default().push((i, f));
+        for (key, lines) in movables(base).filter(|&(_, lines)| whole(lines, base, removed)) {
+            gone.entry(key).or_default().push((i, lines));
         }
     }
     let mut out = vec![(BTreeSet::new(), BTreeSet::new()); files.len()];
     for (i, file) in files.iter().enumerate() {
         let Some(now) = source(&file.after) else { continue };
-        for f in now.functions.iter().filter(|f| whole(f, now, Some(&file.added))) {
-            let Some((j, old)) = gone.get_mut(&(f.name.as_str(), f.declaration.as_str())).and_then(Vec::pop) else { continue };
-            out[i].0.extend(f.lines.first..=f.lines.last);
-            out[j].1.extend(old.lines.first..=old.lines.last);
+        for (key, lines) in movables(now).filter(|&(_, lines)| whole(lines, now, Some(&file.added))) {
+            let Some((j, old)) = gone.get_mut(&key).and_then(Vec::pop) else { continue };
+            out[i].0.extend(lines.first..=lines.last);
+            out[j].1.extend(old.first..=old.last);
         }
     }
     out
@@ -140,6 +167,10 @@ struct Edited {
     first_code: Option<u32>,
     /// Whether one of them is a test's code.
     tests: bool,
+    /// Whether one of them is code outside test code and outside every package clause and import
+    /// ([`model::Item::preamble`]); true where they are lines of a side its front end could not read, outside the
+    /// tests.
+    beyond_preamble: bool,
 }
 
 /// What the lines `changed` of `side` are, None meaning all of them, but for those in `moved`, as [`untested_edit`]
@@ -151,10 +182,13 @@ fn edited(side: &Side, changed: Option<&BTreeSet<u32>>, moved: &BTreeSet<u32>) -
         if side.among_tests {
             return Edited { tests: some, ..Edited::default() };
         }
-        return Edited { code: some, first_code: changed.and_then(|lines| lines.first().copied()), tests: false };
+        let first_code = changed.and_then(|lines| lines.first().copied());
+        return Edited { code: some, first_code, tests: false, beyond_preamble: some };
     };
     let test_line = |n: u32| source.test_lines.iter().any(|l| l.holds(n));
+    let preamble = |n: u32| source.items.iter().any(|item| item.preamble && item.lines.holds(n));
     let mut code = source.code_lines.iter().copied().filter(|&n| among(n));
     let first_code = code.clone().find(|&n| !test_line(n));
-    Edited { code: first_code.is_some(), first_code, tests: code.any(test_line) }
+    let beyond_preamble = code.clone().any(|n| !test_line(n) && !preamble(n));
+    Edited { code: first_code.is_some(), first_code, tests: code.any(test_line), beyond_preamble }
 }

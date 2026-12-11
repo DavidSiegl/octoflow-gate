@@ -971,6 +971,33 @@ pub fn preceding_attributes(node: Node) -> Vec<Node> {
     out
 }
 
+/// The items at the top of the file `root`, parsed from the whole file `text` whose line numbers `lines` gives, as
+/// [`crate::read`] says, in the order they start.
+pub fn top_items(root: Node, text: Text, lines: &Lines) -> Vec<model::Item> {
+    let part_of_next = |n: &Node| matches!(n.kind(), "line_comment" | "block_comment" | "attribute_item");
+    let items = named(root).into_iter().filter(|n| !part_of_next(n));
+    items
+        .map(|node| {
+            let (attrs_line, _) = outer_attributes(node, text, lines);
+            let code: Vec<&str> =
+                preceding_attributes(node).into_iter().chain([node]).flat_map(|n| tokens(n, text)).collect();
+            let preamble = match node.kind() {
+                "use_declaration" | "extern_crate_declaration" => true,
+                "mod_item" => node.child_by_field_name("body").is_none(),
+                _ => false,
+            };
+            model::Item {
+                lines: model::Lines {
+                    first: attrs_line.unwrap_or(lines.line(text.start(node))),
+                    last: lines.line(text.end(node).saturating_sub(1)),
+                },
+                digest: parse_tree::digest(&code.join(" ")),
+                preamble,
+            }
+        })
+        .collect()
+}
+
 /// The line of the first of the item `node`'s outer attributes, doc comments included, None when it has none; and
 /// those attributes but the doc comments.
 fn outer_attributes(node: Node, text: Text, lines: &Lines) -> (Option<u32>, Vec<Attr>) {

@@ -1043,12 +1043,16 @@ or edits no line of a test, whatever its size: coverage is judged only from 20 n
 not touch may run a line it changed without checking what the line does. A line of code is one of a Python, Rust or Go
 file that is code under test as **Passes at base** counts it, outside its test code, that holds a token other than a
 comment's or, in Python, a docstring's ([reading the source](#reading-the-source)); so a change to comments, docstrings
-or blank lines alone, or a rename alone, edits no code, and deleting a file edits its lines of code. A function the
-change moves edits none either: one it adds whole that has the name and the rest of the code, decorators or attributes,
+or blank lines alone, or a rename alone, edits no code, and deleting a file edits its lines of code. Code the change
+moves edits none either: a function it adds whole that has the name and the rest of the code, decorators or attributes,
 signature and body, layout and comments aside, of one it removes whole from a file of the same language, so that one
-whose parameters, result type or decorators change as it moves counts as edited. Any other code moved, as a class, a
-struct or a constant, counts as edited, and so does the `package` clause of a new Go file a function moves into. Every
-line of a file of code that cannot be read counts. A line of a test is one of a file's test code that holds code, in
+whose parameters, result type or decorators change as it moves counts as edited; and, the same way, any item at a
+file's top level, a class, a struct, a type or a constant, its name and code compared. Nor does a `package` clause or an
+import (Python's `import` and `from ... import`, Rust's `use`, `extern crate` and `mod name;`) the change adds or
+removes when all the other code it edits in that language is moved, and some is: so splitting a file, its new file's
+clause and imports, the imports the old one drops and a `mod` or re-exporting import the split needs, edits nothing.
+An item moved out of a group, as one constant of a Go `const (...)` block, is no item moved whole. Every line of a file
+of code that cannot be read counts. A line of a test is one of a file's test code that holds code, in
 the working tree, as **Rust tests** and **Go tests** under test integrity and gate.toml's test files say, a Rust
 `#[cfg(test)]` module's included, but for a test moved as above; a test the change only removes, or whose comments
 alone it edits, is no test added or edited. A doctest, in a Rust doc comment or a Python docstring, is neither code nor

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use model::{zero, Binding, Function, Lines, SourceFile, Sleep, Unreadable};
+use model::{zero, Binding, Function, Item, Lines, SourceFile, Sleep, Unreadable};
 use tree_sitter::{Node, Parser, Tree};
 
 mod code_tokens;
@@ -48,7 +48,9 @@ use syntax::{children, declaration_digest, decorated, digest, end_line, fields, 
 /// - a constant is a name one module-level assignment binds to an expression that calls nothing;
 /// - a sleep is a call of `sleep` by that name alone, as `from time import sleep` binds it, or as an attribute of
 ///   `time`, `asyncio`, `trio`, `anyio` or `gevent` by those names, but for one whose first argument, by position or
-///   by keyword, is a number literal that is zero, as `asyncio.sleep(0)`, which yields to other tasks without waiting.
+///   by keyword, is a number literal that is zero, as `asyncio.sleep(0)`, which yields to other tasks without waiting;
+/// - an [`Item`] is a module-level statement, a def or class with its decorators, the module's docstring included;
+///   each `import`, `from ... import` and `from __future__ import` is preamble.
 ///
 /// Errs when `source` cannot be decoded as its byte order mark, its coding cookie or UTF-8 says, about the whole
 /// file; or when it does not parse as Python, at the line of the first token tree-sitter could not place.
@@ -60,6 +62,7 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
         functions: functions(root, text),
         bindings: bindings(root, text),
         sleeps: sleeps(root, text),
+        items: items(root, text),
         // tree-sitter-python keeps the text between a string's escapes in no node, so a string is one token.
         code_lines: parse_tree::code_lines(root, |n| n.kind() == "comment" || docstring(n, text), |n| {
             n.kind() == "string"
@@ -75,6 +78,18 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
         file.constants = testing::constants(root, text);
     }
     Ok(file)
+}
+
+/// The statements of the module `root`, as [`read`] says, in the order they start.
+fn items(root: Node, text: Text) -> Vec<Item> {
+    let statements = named(root).into_iter().filter(|n| n.kind() != "comment");
+    statements
+        .map(|node| Item {
+            lines: Lines { first: line(node), last: end_line(node) },
+            digest: digest(node, text),
+            preamble: matches!(node.kind(), "import_statement" | "import_from_statement" | "future_import_statement"),
+        })
+        .collect()
 }
 
 /// The calls of the module `root` that wait a fixed time, as [`read`] says, in the order they start.

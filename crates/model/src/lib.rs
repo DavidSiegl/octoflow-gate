@@ -35,6 +35,8 @@ pub struct SourceFile {
     /// The constants whose values the file spells out, which a test's assertions can name ([`Assertion::reads`]), in
     /// the order they are written; none in a language whose front end follows none.
     pub constants: Vec<Constant>,
+    /// Each item at the file's top level, in the order they start; see [`Item`].
+    pub items: Vec<Item>,
 }
 
 /// A file the front end could not read as its language, with where and why.
@@ -60,6 +62,22 @@ impl Lines {
     pub fn holds(&self, line: u32) -> bool {
         self.first <= line && line <= self.last
     }
+}
+
+/// What a file holds at its top level, outside any other item: a declaration, a statement, or a `package` clause or
+/// import. Each language's front end says which nodes are items; comments are none, and the attributes, decorators
+/// and doc comments before an item are part of it. A change that splits a file moves its items whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// Its lines, from its first doc comment, decorator or attribute to its end.
+    pub lines: Lines,
+    /// A digest of its code, its name, attributes and decorators included but not its comments or layout: equal for
+    /// an item moved unchanged and its old self, and changed by an edit to any of its code.
+    pub digest: String,
+    /// Whether it says only which package the file's code belongs to or which other code it uses: a Go `package`
+    /// clause or `import`, a Python `import` or `from ... import`, a Rust `use`, `extern crate` or `mod` without a
+    /// body. Such an item goes with the code of its file rather than doing anything of its own.
+    pub preamble: bool,
 }
 
 /// A function the cognitive-complexity check judges as one ([`SourceFile::functions`]).

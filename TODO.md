@@ -207,13 +207,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   (`crates/gate/src/changed_cases.rs`) do not read `junit::Writer`, so a `pytest = true` command's case can count for
   a Rust or Go test whose names it happens to match, as pytest's `calc.test_x.test_y` for a root Go module `calc`
   (cross-review 95, raised and not recorded). Closes with both leaving out the cases of a command marked pytest's.
-- **untested-edit takes a move of anything but a whole function for an edit of code.** A class, struct, type or
-  constant moved unchanged, and the `package` clause of a new Go file a function moves into, are lines of code the
-  change adds, so splitting a file gives the finding (`moved` in `crates/gate/src/untested_edit.rs`). As cross-review
-  57 put it (R2-2, 2026-12-03): "a Go move into a new file, the usual way of splitting a file, is always found". The
-  finding is only weighed. Closes by pairing every top-level item added whole with one removed whole, by a digest of
-  its code as model::Function::declaration pairs functions, and by leaving out a `package` clause or import that only
-  goes with code moved.
+- **untested-edit takes an item moved out of a group for an edit of code.** Items pair whole (`moved` in
+  `crates/gate/src/untested_edit.rs`), so one constant of a Go `const (...)` or `var (...)` block, or one name of a
+  Python `from m import a, b`, moved to another file leaves its block edited on both sides, and the split is found.
+  Only weighed. Closes by pairing a group's specs, or a block's lines, as items of their own.
+- **untested-edit lets any import ride along with a move.** A `package` clause or import edited in a change whose other
+  code is all moved counts as moved (todo/63), whichever file it is in, so `import side_effects` added to a third
+  Python module beside a pure move is not found. Only weighed. Closes, if it matters, by keeping an import to the files
+  the move touches or by resolving the names the moved code uses.
 - **The lock-file check leaves out every Go module of a `go.work` workspace.** `go mod tidy -diff` ignores go.work, so
   in a workspace where one module requires an unpublished sibling, resolved only through go.work, it fails though the
   tree builds; as cross-review 58 put it (R1-2, 2026-12-03): "every `.go` edit in that module yields '`b/go.mod` could

@@ -38,7 +38,9 @@ use syntax::{Fn, Holder, Items, Text};
 ///   `catch_unwind`, or an assertion macro there that cannot fail, as `assert_eq!(x, x)`;
 /// - a binding is a name a `fn`, a parameter, a pattern, an item or a `use ... as` binds; the name and parameters of a
 ///   `fn`, and the name of a `type` or a `const`, that an `impl Trait for T` holds are fixed by the trait;
-/// - a sleep is a call whose path ends in `sleep`, as [`syntax::Items::sleeps`] says.
+/// - a sleep is a call whose path ends in `sleep`, as [`syntax::Items::sleeps`] says;
+/// - an [`model::Item`] is an item, a macro call or an inner attribute at the file's top, its outer attributes and doc
+///   comments included; each `use`, `extern crate` and `mod` without a body, as `mod parse;`, is preamble.
 ///
 /// Errs when `source` is not UTF-8, or does not parse as Rust, at the line of the first token tree-sitter could not
 /// place.
@@ -64,11 +66,12 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
     let items = syntax::collect(&tree, Text::of_file(source), &lines, &mut parser);
     let comment = |n: Node| matches!(n.kind(), "line_comment" | "block_comment");
     let code_lines = parse_tree::code_lines(tree.root_node(), comment, |_| false);
-    Ok(model(&items, among_tests, lines.count(), code_lines))
+    let top = syntax::top_items(tree.root_node(), Text::of_file(source), &lines);
+    Ok(model(&items, top, among_tests, lines.count(), code_lines))
 }
 
-/// The model of a file of `n` lines whose items are `items` and whose code is on `code_lines`.
-fn model(items: &Items, among_tests: bool, n: u32, code_lines: BTreeSet<u32>) -> SourceFile {
+/// The model of a file of `n` lines whose items are `items`, those at its top `top`, and whose code is on `code_lines`.
+fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_lines: BTreeSet<u32>) -> SourceFile {
     let test_lines: Vec<Lines> = if among_tests {
         vec![Lines { first: 1, last: n }]
     } else {
@@ -124,6 +127,7 @@ fn model(items: &Items, among_tests: bool, n: u32, code_lines: BTreeSet<u32>) ->
         sleeps: items.sleeps.clone(),
         bindings: items.bindings.clone(),
         constants: items.constants.clone(),
+        items: top,
     }
 }
 

@@ -192,8 +192,9 @@ mod tests {
         assert!(!at(&dir, &path).unwrap());
     }
 
-    /// Set, in the environment of the process [`a_scratch_directory_is_removed_when_the_gate_stops`] starts, to have
-    /// it sweep there.
+    /// Set, in the environment of the process [`a_scratch_directory_is_removed_when_the_gate_stops`] starts, to the
+    /// starting process's id, to have it sweep there: a value naming no parent, as one exported by hand, sweeps
+    /// nowhere but in another such child.
     const SWEEPS_HERE: &str = "GATE_TEST_SWEEPS_HERE";
 
     #[test]
@@ -201,13 +202,14 @@ mod tests {
         // remove_scratch_directories removes every ScratchDirectory of the process, and cargo test runs this binary's
         // tests on threads of one, those of git::tests, linters and others among them; so the sweep runs in a process
         // of its own: this test binary again, running this test alone.
-        if std::env::var_os(SWEEPS_HERE).is_none() {
+        let parent_id = std::os::unix::process::parent_id().to_string();
+        if std::env::var_os(SWEEPS_HERE).is_none_or(|set| set != *parent_id) {
             let path = concat!(module_path!(), "::a_scratch_directory_is_removed_when_the_gate_stops");
             // libtest names a test by its path without the crate's name.
             let (_crate, name) = path.split_once("::").unwrap();
             let ran = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", name, "--test-threads=1"])
-                .env(SWEEPS_HERE, "1")
+                .env(SWEEPS_HERE, std::process::id().to_string())
                 .output()
                 .unwrap();
             let said = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));

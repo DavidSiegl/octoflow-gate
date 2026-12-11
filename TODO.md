@@ -8,6 +8,15 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **Two unit tests fit nextest's one process per test, not plain `cargo test`.**
+  `a_scratch_directory_passes_over_those_an_earlier_gate_of_the_process_id_left`
+  (`crates/gate/src/scratch_directory.rs`) pre-makes `gate-<pid>-0` to `-7` on the assumption that the process's
+  scratch directories are numbered from 0; under `cargo test` other tests' threads have advanced the count past 8, so
+  it passes without reaching the `AlreadyExists` branch it is for. And
+  `objects_are_read_in_the_order_asked_and_a_missing_one_is_an_error` (`crates/gate/src/git.rs`) makes
+  `gate-git-objects-<pid>` in the temporary directory by hand, and leaves it when an assertion before its removal
+  fails. Closes with the first pre-making names from the count's current value, and the second taking
+  `scratch::ScratchDir` (cross-review 98, raised and not recorded).
 - **declared-dependencies does not judge a crate's `[target.*.dependencies]`.** A dependency a change adds under
   `[target.'cfg(...)'.dependencies]` that no code uses draws no `unused` finding: cargo-machete 0.10.1, the check's
   source for Rust (gate-additions/25, Decisions, Source), does not report target-table dependencies, so

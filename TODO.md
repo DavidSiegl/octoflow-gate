@@ -252,14 +252,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   the working tree and the base (`crates/gate/src/copies.rs`) always copy byte by byte, wherever they are. Both make
   them under `std::env::temp_dir()`, and `scripts/gate` and Jenkins put TMPDIR in the workspace. Closes with one place
   for them on the tree's filesystem, as under the git directory, taken by all of them together.
-- **never-ran weighs a test that a platform suffix, cfg or build constraint turns off, even for the platform the
-  gate runs on.** As cross-review 50 put it (R1-6, 2026-12-02): "`narrowing_platform_suffix(None, path)` returns
-  `_linux` for `sub/calc_linux_test.go` whatever the host is. A `//go:build linux` or `#[cfg(unix)]` PlatformOnly
-  weakening is treated the same way. On a Linux agent where no `[[test]]` command runs `sub/`, a new `TestX` in
-  `calc_linux_test.go` should have run there, yet it gets a `skipped` warning" (`never_ran` and `turned_off` in
-  `crates/gate/src/never_ran.rs`). Kept for now because reports `--tests` names can come from another platform, where
-  an `unreported` error would fail a test that was never meant to run. Closes by judging the constraint against the
-  platform of the gate's own `[[test]]` commands, and keeping the warning for `--tests`.
 - **A Go package that does not build adds `unreported` errors to its `[build failed]` failure.** As cross-review 50
   put it (R1-11, 2026-12-02): "gotestsum reports a build failure as a case `TestMain` with an empty classname, so no
   case matches a changed test of that package. Each one gets an extra `unreported` error that blames the platform or

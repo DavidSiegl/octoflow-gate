@@ -11,7 +11,7 @@ use crate::syntax::{Attr, Fn, Mod};
 /// `tests`, its own (syntax::Fn::attrs, those opening its body included) or another written in its body; an outer
 /// attribute of a module of `holding`, the inline modules that hold a test; or one of `inner`, the file's inner
 /// attributes, `#![...]`, inside such a module, or anywhere in the file when `among_tests` places it among the tests.
-/// A cfg naming only platforms ([`platform_only`]) is a platform-only weakening instead, but never on a statement,
+/// A cfg naming only platforms ([`platform_oses`]) is a platform-only weakening instead, but never on a statement,
 /// block or item in a test's body: there it turns an assertion off on a platform where the test still runs. A line
 /// with any other skip on it is a skip.
 pub fn skips(tests: &[&Fn], holding: &[&Mod], inner: &[Attr], among_tests: bool) -> Vec<Weakening> {
@@ -32,13 +32,16 @@ pub fn skips(tests: &[&Fn], holding: &[&Mod], inner: &[Attr], among_tests: bool)
 }
 
 /// The weakening starting at line `n` whose skipping attributes are `attributes`: platform-only when `weighed` and each
-/// is [`platform_only`], else a skip naming the first that is not.
+/// is a platform-only cfg ([`platform_oses`]), holding here when each holds on the gate's own `target_os`; else a skip
+/// naming the first that is not.
 fn skip(n: u32, attributes: &[&Attr], weighed: bool) -> Weakening {
     let code = model::without_whitespace(&attributes.iter().map(|a| a.text.as_str()).collect::<String>());
     let wraps = |a: &&Attr| u32::try_from(a.text.matches('\n').count()).unwrap_or(u32::MAX);
     let lines = Lines { first: n, last: n.saturating_add(attributes.iter().map(wraps).max().unwrap_or(0)) };
-    match attributes.iter().find(|a| !(weighed && platform_only(&a.text))) {
-        Some(failing) => Weakening {
+    // Each attribute's oses, None for one that is not a platform-only cfg weighed here.
+    let each: Vec<Option<Oses>> = attributes.iter().map(|a| platform_oses(&a.text).filter(|_| weighed)).collect();
+    match attributes.iter().zip(&each).find(|(_, oses)| oses.is_none()) {
+        Some((failing, _)) => Weakening {
             lines,
             kind: WeakeningKind::Skip,
             code,
@@ -46,7 +49,9 @@ fn skip(n: u32, attributes: &[&Attr], weighed: bool) -> Weakening {
         },
         None => Weakening {
             lines,
-            kind: WeakeningKind::PlatformOnly,
+            kind: WeakeningKind::PlatformOnly {
+                holds_here: each.iter().flatten().fold(here(), |k, oses| k & oses) != 0,
+            },
             code,
             message: format!("`{}` added: it turns a test off on the other platforms.", first_line(&attributes[0].text)),
         },
@@ -119,23 +124,26 @@ const EVERYWHERE: Oses = (1 << TARGET_OSES.len()) - 1;
 /// platform-only, which only a change written to break the gate has.
 const MAX_DEPTH: usize = 64;
 
-/// Whether `attribute`, an attribute's whole text from its `#` (`#[...]` or `#![...]`, anything after its `]`
-/// ignored), is a `cfg` whose predicate names only platforms and holds on one: `unix`, `windows`, `target_os = "..."`
-/// or `target_family = "..."` of an os or family [`TARGET_OSES`] knows, alone or in `any(...)`, `all(...)` and
-/// `not(...)` of them, with `test` also allowed as an argument of an outermost `all`. Such a cfg leaves a test out only
-/// on platforms where what it tests is not built. False for any other attribute; for a predicate naming no platform,
-/// holding on none of [`TARGET_OSES`] (as `all(unix, windows)`), or with an empty `any()` or `all()`; and for text
-/// this reads no closing `]` in.
-pub fn platform_only(attribute: &str) -> bool {
+/// The oses of [`TARGET_OSES`] that `attribute`, an attribute's whole text from its `#` (`#[...]` or `#![...]`,
+/// anything after its `]` ignored), keeps a test on, when it is a `cfg` whose predicate names only platforms and holds
+/// on one: `unix`, `windows`, `target_os = "..."` or `target_family = "..."` of an os or family [`TARGET_OSES`] knows,
+/// alone or in `any(...)`, `all(...)` and `not(...)` of them, with `test` also allowed as an argument of an outermost
+/// `all`. Such a cfg leaves a test out only on platforms where what it tests is not built. None for any other
+/// attribute; for a predicate naming no platform, holding on none of [`TARGET_OSES`] (as `all(unix, windows)`), or with
+/// an empty `any()` or `all()`; and for text this reads no closing `]` in.
+fn platform_oses(attribute: &str) -> Option<Oses> {
     let tokens = cfg_tokens(attribute);
     let opening: &[&str] = if attribute.starts_with("#!") { &["#", "!", "[", "cfg", "("] } else { &["#", "[", "cfg", "("] };
     if tokens.len() < opening.len() || tokens[..opening.len()] != *opening {
-        return false;
+        return None;
     }
-    match cfg_oses(&tokens, opening.len(), true, 0) {
-        Some((oses, i)) => oses != 0 && tokens.get(i..i + 2) == Some(&[")", "]"][..]),
-        None => false,
-    }
+    let (oses, i) = cfg_oses(&tokens, opening.len(), true, 0)?;
+    (oses != 0 && tokens.get(i..i + 2) == Some(&[")", "]"][..])).then_some(oses)
+}
+
+/// The gate's own `target_os` among [`TARGET_OSES`], as the gate binary was built for; none when it is not there.
+fn here() -> Oses {
+    TARGET_OSES.iter().position(|(os, _)| *os == std::env::consts::OS).map_or(0, |k| 1 << k)
 }
 
 /// The tokens of `attribute`, each after any whitespace: a name, a string literal with its quotes, or any other
@@ -280,9 +288,9 @@ mod tests {
             ("#[cfg(unix)", false),
             ("#[ignore]", false),
         ] {
-            assert_eq!(platform_only(attribute), only, "{attribute}");
+            assert_eq!(platform_oses(attribute).is_some(), only, "{attribute}");
         }
         let deep = format!("#[cfg({}unix{})]", "not(".repeat(200), ")".repeat(200));
-        assert!(!platform_only(&deep));
+        assert_eq!(platform_oses(&deep), None);
     }
 }

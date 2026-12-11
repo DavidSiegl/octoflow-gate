@@ -343,3 +343,78 @@ fn a_pytest_command_s_cases_of_a_rust_or_go_path_are_not_pytest_s() {
     let (found, said) = findings(&repo);
     assert_eq!(found, [], "{said}");
 }
+
+/// The gate's own `GOOS`, as go names the platform the gate was built for.
+fn host_goos() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    }
+}
+
+/// A Go module whose `[[test]]` command writes a report of a test of its package `other` alone, changed by four tests
+/// of `sub/` that never ran: one in a file named for the gate's own `GOOS`, one in a file named for windows, and one
+/// in a file of each of them by a `//go:build` line. Returns the repository and those files, in that order.
+fn go_repo_of_platform_tests() -> (Repo, [String; 4]) {
+    let host = host_goos();
+    let report = concat!(
+        r#"<testsuites><testsuite><testcase classname=\"example.com/calc/other\" name=\"TestOther\"/>"#,
+        "</testsuite></testsuites>"
+    );
+    let gate_toml = format!(
+        "[linters]\ngolangci-lint = []\n\n[[test]]\nname = \"go\"\n\
+         command = [\"sh\", \"-c\", \"printf '{report}' > junit.xml\"]\njunit = [\"junit.xml\"]\n"
+    );
+    let repo = Repo::with(&[
+        ("gate.toml", gate_toml.as_bytes()),
+        (".gitignore", b"junit.xml\n"),
+        ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
+        ("sub/calc.go", b"package calc\n"),
+        ("other/other.go", b"package other\n"),
+    ]);
+    let test = |header: &str, name: &str| {
+        format!("{header}package calc\n\nimport \"testing\"\n\nfunc {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n")
+    };
+    let files = [
+        (format!("sub/calc_{host}_test.go"), test("", "TestHere")),
+        ("sub/calc_windows_test.go".to_string(), test("", "TestThere")),
+        ("sub/tagged_here_test.go".to_string(), test(&format!("//go:build {host}\n\n"), "TestTaggedHere")),
+        ("sub/tagged_there_test.go".to_string(), test("//go:build windows\n\n", "TestTaggedThere")),
+    ];
+    for (path, text) in &files {
+        repo.put(path, text.as_bytes());
+    }
+    (repo, files.map(|(path, _)| path))
+}
+
+#[test]
+fn a_go_platform_constraint_the_gate_s_platform_meets_turns_off_no_test_its_own_commands_run() {
+    let (repo, [name_here, name_there, tag_here, tag_there]) = go_repo_of_platform_tests();
+    let (mut found, said) = findings(&repo);
+    found.sort();
+    let line = |path: &str| line_of(&repo, path, "func Test");
+    let mut expected = vec![
+        at(&name_here, line(&name_here), "unreported", "error"),
+        at(&name_there, line(&name_there), "skipped", "warning"),
+        at(&tag_here, line(&tag_here), "unreported", "error"),
+        at(&tag_there, line(&tag_there), "skipped", "warning"),
+    ];
+    expected.sort();
+    assert_eq!(found, expected, "{said}");
+    assert!(said.contains("which its name's `_windows_test.go` turns off"), "{said}");
+    assert!(said.contains("which the platform-only cfg or build constraint on line 1 turns off"), "{said}");
+}
+
+#[test]
+fn under_tests_any_go_platform_constraint_turns_a_test_off() {
+    let (repo, files) = go_repo_of_platform_tests();
+    let report = "<testsuites><testsuite><testcase classname=\"example.com/calc/other\" name=\"TestOther\"/>\
+                  </testsuite></testsuites>";
+    let path = repo.outside.join("junit.xml");
+    std::fs::write(&path, report).unwrap();
+    let (found, said) = findings_given(&repo, &["--tests", path.to_str().unwrap()]);
+    let mut expected: Vec<Found> =
+        files.iter().map(|f| at(f, line_of(&repo, f, "func Test"), "skipped", "warning")).collect();
+    expected.sort();
+    assert_eq!(found, expected, "{said}");
+}

@@ -210,7 +210,13 @@ pub enum WeakeningKind {
     /// It skips a test, turns it off, or expects it to fail.
     Skip,
     /// It turns a test off on the platforms whose code is not built, which a spec can ask for.
-    PlatformOnly,
+    PlatformOnly {
+        /// Whether the platform the gate runs on is one it keeps the test on, so that the test runs there: the
+        /// platform the gate binary was built for (`std::env::consts`), its Go `GOOS` and `GOARCH` or its Rust
+        /// `target_os`, and for a Go toolchain tag the go tool's default compiler, `gc`, with cgo and without. False
+        /// where the front end cannot tell, as for a platform it does not know.
+        holds_here: bool,
+    },
     /// It throws away the failure that would fail the test.
     SwallowedError,
     /// An assertion that holds whatever the code under test does: its condition a literal that is true, or a
@@ -225,7 +231,7 @@ impl WeakeningKind {
     pub fn rule(self) -> &'static str {
         match self {
             WeakeningKind::Skip => "skip",
-            WeakeningKind::PlatformOnly => "platform-only",
+            WeakeningKind::PlatformOnly { .. } => "platform-only",
             WeakeningKind::SwallowedError => "swallowed-error",
             WeakeningKind::Tautology => "tautology",
         }

@@ -26,6 +26,9 @@ pub struct ChangedCases<'s, 'c> {
     /// parsed, by its path from the tree's top, with why, a clause such as "cannot read …": the tests of its project
     /// are left out.
     pub unread_manifests: Vec<(PathBuf, String)>,
+    /// Whether the gate's own gate.toml `[[test]]` commands wrote the reports, so that the tests ran on the platform
+    /// the gate runs on; false for reports `--tests` names, which another platform's run may have written.
+    pub ran_here: bool,
 }
 
 /// One changed test and the cases that ran it.
@@ -69,6 +72,7 @@ pub fn changed_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Changed
         rust: rust_cases(sources, cases, &mut unread_manifests),
         go: go_cases(sources, cases, &mut unread_manifests),
         unread_manifests,
+        ran_here: cases.iter().any(|c| matches!(c.writer, Writer::Command { .. })),
     }
 }
 

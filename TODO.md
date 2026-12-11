@@ -132,14 +132,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `a_run_stopped_by_the_budget_says_so_with_what_it_found`, passes_at_base's `a_run_stopped_by_the_budget_is_a_finding`
   and python_mutants' default budget of 600 s got; or with less load, as ci/nextest.toml's `threads-required` for the
   binaries that run tools gives CI, once builds show these no longer fail there.
-- **Under `cargo test`, a unit test removes the scratch directories of the tests beside it.**
-  `a_scratch_directory_is_removed_when_the_gate_stops` (`crates/gate/src/scratch_directory.rs`) calls
-  `remove_scratch_directories`, which removes every `ScratchDirectory` the process holds, the `git::tests` ones in the
-  system's temporary directory among them: `cargo test -p gate --lib` failed `untracked_files_are_judged_…` and
-  `an_untracked_file_outside_a_sparse_checkout_…` with git's "could not read commit message" (2026-12-04, at the
-  gate-additions batch's head; main's code alike). nextest, which CI and `scripts/gate` run, gives each test a
-  process, so they do not meet there. Closes with that test run in a process of its own, or removing only the
-  directories under the parent it was given.
 - **doc-references sees only Markdown links and code spans that hold one path.** Left out by gate-additions/09
   as noisier (`crates/gate/src/doc_references.rs`): `path:line` references, whose line can move without the file going;
   paths cited in code comments, as `crates/gate/src/foo.rs` in a Rust comment; `#anchors`
@@ -230,21 +222,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   (`crates/gate/src/advisories.rs`) matches against no side of the lock files, so an advisory on an indirect
   dependency such a go.mod does not list is never a finding, on either side (cross-review 63 round 6, R6-1). Closes
   by keeping go.sum's results with its go.mod's side, at the base from its bytes too, so that both sides read it.
-- **Under `cargo test`, a scratch_directory test deletes the git tests' directories.**
-  `a_scratch_directory_is_removed_when_the_gate_stops` in `crates/gate/src/scratch_directory.rs` calls
-  `remove_scratch_directories()`, which removes every ScratchDirectory the process holds. `cargo test` runs a crate's
-  unit tests on threads of one process, so two git.rs tests sometimes fail with "cannot change to '/tmp/gate-<pid>-<n>':
-  No such file or directory" (seen 2026-12-03). nextest, which the gate and CI run, gives each test a process of its
-  own and never shows it. Closes by having the test remove only its own directory, or by running the unit tests under
-  nextest alone, as CLAUDE.md would then say.
-- **Two git tests fail under `cargo test`, which runs a binary's tests as threads of one process.**
-  `scratch_directory::tests::a_scratch_directory_is_removed_when_the_gate_stops` calls `remove_scratch_directories`,
-  which removes every `ScratchDirectory` the process holds, so the directories of
-  `git::tests::untracked_files_are_judged_and_diffed_as_added_but_for_ignored_ones_and_a_repository_of_their_own` and
-  `git::tests::an_untracked_file_outside_a_sparse_checkout_s_cone_is_diffed_as_added`, running beside it, vanish
-  (seen 2026-12-02). cargo-nextest, which `gate.toml` and Jenkins run, gives each test a process of its own, so neither
-  sees it. Closes with the git tests taking the tests' `scratch::ScratchDir`, which the sweep leaves alone, or the
-  sweep's test running in a child process.
 - **The copies the gate's checks run in are full copies when the temporary directory is on another filesystem.** As
   cross-review 53 put it (R1-7, 2026-12-02): "`hard_link` fails across filesystems (EXDEV), and the fallback `fs::copy`
   then duplicates the whole judged tree … A repo with large tracked assets can fill it, and the ENOSPC becomes 'could

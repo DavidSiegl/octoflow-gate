@@ -42,9 +42,10 @@ Map stageMinutes() {
 
 // The timeout in minutes that stageMinutes() gives the stage called name; every stage reads its own here. Fails the
 // build with an error naming name when stageMinutes() has none for it, as after a renamed stage or a mistyped name,
-// where a bare lookup would hand timeout a null. It fails no sooner than that lookup did: when a build evaluates it. A
-// stage's options are entered before its when (declarative's default), so a pull request build evaluates the six that
-// sit there, Release's included; Judged at PR reads its own in its steps, which only a build of main runs (TODO.md).
+// where a bare lookup would hand timeout a null. Jenkins evaluates every stage's options when a build starts, before
+// any stage runs and whatever its when says, so a lookup there fails every build, a pull request's included (main #74,
+// a replay with 'Kept state' left out). Judged at PR reads its own in its steps, which only a build of main runs
+// (TODO.md).
 int minutesOf(String name) {
     Map bounds = stageMinutes()
     if (!bounds.containsKey(name)) {

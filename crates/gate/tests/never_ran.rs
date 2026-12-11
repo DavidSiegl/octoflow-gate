@@ -270,6 +270,26 @@ fn a_go_package_that_did_not_build_or_load_leaves_its_tests_unjudged() {
 }
 
 #[test]
+fn another_runner_s_case_does_not_count_as_a_run_of_an_unbuilt_go_package() {
+    // Go takes a module path without a dot, whose root package's import path is then `calc`, as is the binary id
+    // that opens cargo-nextest's case `calc.tests::add`.
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\ngolangci-lint = []\n"),
+        ("go.mod", b"module calc\n\ngo 1.22\n"),
+        ("calc.go", b"package calc\n"),
+    ]);
+    repo.put("calc_test.go", b"package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Log(1)\n}\n");
+    let report = "<testsuites><testsuite>\
+                  <testcase classname=\"\" name=\"TestMain\"><failure message=\"Failed\" type=\"\">\
+                  FAIL&#x9;calc [build failed]&#xA;</failure></testcase>\
+                  <testcase classname=\"calc\" name=\"tests::add\"/></testsuite></testsuites>";
+    let path = repo.outside.join("junit.xml");
+    std::fs::write(&path, report).unwrap();
+    let (found, said) = findings_given(&repo, &["--tests", path.to_str().unwrap()]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
 fn a_command_whose_tests_were_not_judged_leaves_the_check_out() {
     let linters = "[linters]\nruff = []\nmypy = []\ngolangci-lint = []\n";
     let one = r#"[[test]]

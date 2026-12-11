@@ -672,12 +672,13 @@ case's package ends at the first dot a `Test`, `Fuzz` or `Example` follows. `Tes
 a test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests did not build
 has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one an import of
 which could not be found, with `[setup failed]`, under go 1.24 and later. That failure is the finding, and the package's
-changed tests are not judged, unless a case of the package ran in another report, as of a command with other build tags.
-Under an older go, a package an import of which could not be found gets no case, so its changed tests are `unreported`
-(TODO.md). Two Python test files that share a name, or two Rust tests of one package that share a path in their files,
-or of two Cargo projects whose packages share a name, can be taken for each other, which can let a test pass unreported
-but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml
-parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at the manifest.
+changed tests are not judged, unless a case of one of the package's tests ran in another report, as of a command with
+other build tags. Under an older go, a package an import of which could not be found gets no case, so never-ran cannot
+tell that it did not load (TODO.md). Two Python test files that share a name, or two Rust tests of one package that
+share a path in their files, or of two Cargo projects whose packages share a name, can be taken for each other, which
+can let a test pass unreported but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that
+cannot be read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at the
+manifest.
 
 **Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran
 does not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5

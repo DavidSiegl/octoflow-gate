@@ -347,24 +347,28 @@ fn go_cases<'s, 'c>(
     out
 }
 
-/// The import paths of the Go packages among `cases` whose tests did not build or load, and of which no case ran,
-/// as when another `[[test]]` command built the package with other build tags: none of their tests can have a case.
-/// Such a package's one case is gotestsum's failing `TestMain`, without a classname, whose detail is go test's line
-/// that gotest::unbuilt_package reads.
+/// The import paths of the Go packages whose tests did not build or load by a case of `cases`, leaving out each of
+/// which some case of a test ran, as one of another `[[test]]` command that built the package with other build tags:
+/// no test of a package in the set can have a case. Such a package's case is gotestsum's failing `TestMain`, without a
+/// classname, whose detail is go test's line that gotest::unbuilt_package reads.
 fn unbuilt_packages(cases: &[Case]) -> HashSet<&str> {
-    let ran: HashSet<&str> = cases.iter().map(|case| go_case_package(&case.name)).collect();
+    let ran: HashSet<&str> = cases.iter().filter_map(|case| go_test_case_package(&case.name)).collect();
     let unbuilt = cases.iter().filter(|case| case.name == "TestMain" && case.outcome == Outcome::Failed);
     let packages = unbuilt.flat_map(|case| case.detail.lines().filter_map(unbuilt_package));
     packages.filter(|package| !ran.contains(package)).collect()
 }
 
-/// What precedes the test's name in `rest`, the name of a gotestsum case or what follows a module's path and `/` in
-/// it: the package's import path, or its directory from the module's (`sub/x.y.TestAdd/one` → `sub/x.y`). It ends at
-/// the first `.` that a `Test`, `Fuzz` or `Example` follows, as a test's name opens, else at the first `.`. A directory
-/// a dot and one of those open, as `x.Testdata`, is cut there.
+/// The package directory, from its module's, of `rest`, what follows a module's path and `/` in a gotestsum case
+/// (`sub/x.y.TestAdd/one` → `sub/x.y`): as [`go_test_case_package`] gives it, else up to the first `.`.
 fn go_case_package(rest: &str) -> &str {
-    let opens_test = |k: usize| ["Test", "Fuzz", "Example"].iter().any(|p| rest[k + 1..].starts_with(p));
-    let k = rest.match_indices('.').map(|(k, _)| k).find(|&k| opens_test(k));
-    let k = k.or_else(|| rest.find('.'));
-    k.map_or(rest, |k| &rest[..k])
+    go_test_case_package(rest).unwrap_or_else(|| rest.find('.').map_or(rest, |k| &rest[..k]))
+}
+
+/// What precedes the test's name in `name`, a gotestsum case's name or what follows a module's path and `/` in one:
+/// up to the first `.` that a `Test`, `Fuzz` or `Example` follows, as a test's name opens, so the package's import
+/// path or its directory from the module's. None when no such `.` is there, as in another runner's case such as
+/// cargo-nextest's `calc.tests::add`. A directory a dot and one of those open, as `x.Testdata`, is cut there.
+fn go_test_case_package(name: &str) -> Option<&str> {
+    let opens_test = |k: usize| ["Test", "Fuzz", "Example"].iter().any(|p| name[k + 1..].starts_with(p));
+    name.match_indices('.').map(|(k, _)| k).find(|&k| opens_test(k)).map(|k| &name[..k])
 }

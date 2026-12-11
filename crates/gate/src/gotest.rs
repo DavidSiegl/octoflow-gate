@@ -80,16 +80,22 @@ struct Event {
 
 /// Whether go test's standard output, `stdout`, of which `events` are the JSON lines, tells that the package's tests
 /// did not build or load: by an event's `FailedBuild`, or, from a go before 1.24, which has no such field, by the
-/// package's `FAIL\t<package> [build failed]` line, as an event's output, or `FAIL\t<package> [setup failed]`, as a
-/// plain line outside the JSON, when an import cannot be found.
+/// package's line that [`unbuilt_package`] reads, as an event's output, or, for `[setup failed]`, as a plain line
+/// outside the JSON.
 fn unbuilt(stdout: &[u8], events: &[Event]) -> bool {
-    let says_unbuilt = |line: &str| {
-        let line = line.trim_end();
-        line.starts_with("FAIL\t") && (line.ends_with(" [build failed]") || line.ends_with(" [setup failed]"))
-    };
+    let says_unbuilt = |line: &str| unbuilt_package(line).is_some();
     let plain = stdout.split(|&b| b == b'\n').filter_map(|line| std::str::from_utf8(line).ok());
     let package_output = events.iter().filter(|e| e.test.is_none()).filter_map(|e| e.output.as_deref());
     events.iter().any(|e| e.failed_build.is_some()) || plain.chain(package_output).any(says_unbuilt)
+}
+
+/// The package whose tests did not build or load, by its import path, when `line`, trailing whitespace aside, is go
+/// test's line saying so: `FAIL\t<package> [build failed]`, or `FAIL\t<package> [setup failed]` when an import cannot
+/// be found. gotestsum's JUnit report gives it as the detail of the package's one case, `TestMain`. None for any other
+/// line.
+pub fn unbuilt_package(line: &str) -> Option<&str> {
+    let rest = line.trim_end().strip_prefix("FAIL\t")?;
+    rest.strip_suffix(" [build failed]").or_else(|| rest.strip_suffix(" [setup failed]"))
 }
 
 /// Builds the tests of the Go package in `dir` into `binary`, a path that does not exist yet, as `go test -c -o

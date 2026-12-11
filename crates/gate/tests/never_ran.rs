@@ -225,6 +225,41 @@ fn cases_of_another_runner_or_of_a_nested_go_module_do_not_make_a_test_unreporte
 }
 
 #[test]
+fn a_go_package_that_did_not_build_or_load_leaves_its_tests_unjudged() {
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\ngolangci-lint = []\n"),
+        ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
+        ("sub/calc.go", b"package calc\n"),
+        ("setup/setup.go", b"package setup\n"),
+        ("third/third.go", b"package third\n"),
+    ]);
+    let test = |package: &str, name: &str| {
+        format!("package {package}\n\nimport \"testing\"\n\nfunc {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n")
+    };
+    repo.put("sub/calc_test.go", test("calc", "TestUnbuilt").as_bytes());
+    repo.put("setup/setup_test.go", test("setup", "TestUnloaded").as_bytes());
+    repo.put("third/third_test.go", test("third", "TestUnseen").as_bytes());
+    // gotestsum's cases of a package that did not build, of one an import of which could not be found, and of a
+    // package that ran, so that the module's tests are judged.
+    let unbuilt = |package: &str, stage: &str| {
+        format!(
+            "<testcase classname=\"\" name=\"TestMain\"><failure message=\"Failed\" type=\"\">\
+             FAIL&#x9;{package} [{stage} failed]&#xA;</failure></testcase>"
+        )
+    };
+    let report = format!(
+        "<testsuites><testsuite>{}{}<testcase classname=\"example.com/calc/other\" name=\"TestOther\"/>\
+         </testsuite></testsuites>",
+        unbuilt("example.com/calc/sub", "build"),
+        unbuilt("example.com/calc/setup", "setup"),
+    );
+    let path = repo.outside.join("junit.xml");
+    std::fs::write(&path, report).unwrap();
+    let (found, said) = findings_given(&repo, &["--tests", path.to_str().unwrap()]);
+    assert_eq!(found, [at("third/third_test.go", 5, "unreported", "error")], "{said}");
+}
+
+#[test]
 fn a_command_whose_tests_were_not_judged_leaves_the_check_out() {
     let linters = "[linters]\nruff = []\nmypy = []\ngolangci-lint = []\n";
     let one = r#"[[test]]

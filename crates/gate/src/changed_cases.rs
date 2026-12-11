@@ -10,7 +10,8 @@ use checks::ChangedFile;
 use model::{SourceFile, Test};
 
 use crate::changed_tests::{changed_tests, ChangedTest};
-use crate::junit::{nextest_case, Case, Writer};
+use crate::gotest::unbuilt_package;
+use crate::junit::{nextest_case, Case, Outcome, Writer};
 use crate::pytest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
 
@@ -61,7 +62,8 @@ pub struct TestCases<'s, 'c> {
 /// Go's as changed_tests::changed_tests does, Go's `TestX` and `FuzzX` (an `ExampleX` runs only with an output
 /// comment). A test of a project none of whose tests of its language any case runs is left out: a Python test when no
 /// case is pytest's, a Rust one when none is of its Cargo package, a Go one when none is of its module. So is one
-/// whose project's manifest cannot be read, which `unread_manifests` names.
+/// whose project's manifest cannot be read, which `unread_manifests` names, and a Go one whose package's tests did not
+/// build or load, which no case can be: gotestsum reports that as the package's one failing case, `TestMain`.
 pub fn changed_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> ChangedCases<'s, 'c> {
     let mut unread_manifests = vec![];
     ChangedCases {
@@ -294,6 +296,13 @@ fn go_cases<'s, 'c>(
     let (tests, _) = changed_tests(sources.change, &sources.go.files, |t| {
         !t.name.contains('/') && ["Test", "Fuzz"].iter().any(|prefix| t.name.starts_with(prefix))
     });
+    // gotestsum names its case of a package that did not build or load `TestMain`, with no classname, and gives it go
+    // test's line saying so as its detail.
+    let unbuilt: HashSet<&str> = cases
+        .iter()
+        .filter(|case| case.name == "TestMain" && case.outcome == Outcome::Failed)
+        .flat_map(|case| case.detail.lines().filter_map(unbuilt_package))
+        .collect();
     let mut out = vec![];
     for t in tests.into_iter().filter(|t| lang_go::among_tests(t.path.as_bytes())) {
         let Some(dir) = project_dir(&t.path, GO_MANIFEST, holds_go_mod) else { continue };
@@ -329,6 +338,9 @@ fn go_cases<'s, 'c>(
             true => module,
             false => format!("{module}/{}", crate::text::shown_path(within.as_os_str())),
         };
+        if unbuilt.contains(import.as_str()) {
+            continue;
+        }
         let test = format!("{import}.{}", t.name);
         let of_it = of_module
             .into_iter()

@@ -669,11 +669,13 @@ apart from pytest's, so nextest's `calc.test_add`, a library's root test, would 
 module path of a `test_*.py` or `*_test.py` file or of a changed test's file, which can take either of those wrongly
 (TODO.md). A case is of a Go module when its package lies in the module's directory and in no module nested there; a
 case's package ends at the first dot a `Test`, `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not
-a test, and `ExampleX` is left out: go test runs one only with an output comment. Two Python test files that share a
-name, or two Rust tests of one package that share a path in their files, or of two Cargo projects whose packages share
-a name, can be taken for each other, which can let a test pass unreported but never fails one that ran. A Cargo.toml
-or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that project's tests
-unjudged, and is a `not-run` finding to weigh at the manifest.
+a test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests did not
+build, or an import of which could not be found, has no case of its tests but gotestsum's one failing `TestMain`, its
+detail `FAIL <package> [build failed]` or `[setup failed]`: that failure is the finding, and the package's changed tests
+are not judged. Two Python test files that share a name, or two Rust tests of one package that share a path in their
+files, or of two Cargo projects whose packages share a name, can be taken for each other, which can let a test pass
+unreported but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that cannot be read, or a
+Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at the manifest.
 
 **Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran
 does not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5

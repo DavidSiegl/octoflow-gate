@@ -1257,8 +1257,9 @@ nothing of the project's packages. `database = "local"` matches against the copy
 the network (`--offline`), for a CI that keeps one: osv-scanner looks for it in `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`,
 else in the user's cache directory, at `osv-scalibr/<ecosystem>/all.zip` below it, the ecosystems being `crates.io`,
 `PyPI` and `Go`. osv-scanner missing, failing, as it does for an ecosystem it has no database of, or printing a report
-the gate cannot read is a failed condition, as is a copy of the working tree or of a base's side that cannot be made;
-files that lock no package, which osv-scanner exits 128 for, hold no advisory.
+the gate cannot read is a failed condition, as is a copy of the working tree or of a base's side that cannot be made,
+and a base `osv-scanner.toml` (below) git cannot show or that cannot be written for osv-scanner to judge; files that
+lock no package, which osv-scanner exits 128 for, hold no advisory.
 
 osv-scanner reads the working tree's side of each lock file in a copy of the working tree, so that its call analysis
 for Go (`--call-analysis=go`) can read the module's code there: an advisory brought in is left out when the module
@@ -1271,12 +1272,13 @@ or not, so a change that starts calling its code, with no version moved, brings 
 An advisory the project has weighed and ignored in an
 [`osv-scanner.toml`](https://google.github.io/osv-scanner/configuration/) beside a lock file is not found, on either
 side, but only as the base has the file: for both sides of each lock file osv-scanner reads the base's
-`osv-scanner.toml` in the directory the lock file has at the base, never the working tree's. So only a change already merged can silence an advisory. A change that adds an ignore together with the
-dependency it ignores, or edits the file to ignore what it brings in, still gets the finding, for its reviewer to weigh;
-the ignore takes effect for the changes after it. Reading the working tree's file would let any change hide what it
-brings in. A base file osv-scanner would not read, as TOML that does not parse or a key it does not know, is not read
-at all, so nothing it ignores is ignored, and is a finding to weigh on that file, `advisories config-not-read`, saying
-why; the change that repairs it still sees those findings. Where the working tree puts two lock files into one
+`osv-scanner.toml` in the directory the lock file has at the base, never the working tree's. So only a change already
+merged can silence an advisory. A change that adds an ignore together with the dependency it ignores, or edits the file
+to ignore what it brings in, still gets the finding, for its reviewer to weigh; the ignore takes effect for the changes
+after it. Reading the working tree's file would let any change hide what it brings in. A base file beside a lock file
+the working tree still has that osv-scanner would not read, as TOML that does not parse or a key it does not know, is
+not read at all, so nothing it ignores is ignored, and is a finding to weigh on that file, `advisories config-not-read`,
+saying why; the change that repairs it still sees those findings. Where the working tree puts two lock files into one
 directory whose base files differ, as a change that moves `a/Cargo.lock` and `b/uv.lock` into `c/`, neither is read
 there, so the advisories either ignored come back as findings: osv-scanner reads one file beside a lock file.
 

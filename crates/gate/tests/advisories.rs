@@ -584,12 +584,17 @@ fn a_read_only_lock_file_is_scanned() {
 
 /// An `osv-scanner.toml` that tells osv-scanner to ignore each advisory of `ids`.
 fn ignoring(ids: &[&str]) -> String {
-    ids.iter().map(|id| format!("[[IgnoredVulns]]\nid = \"{id}\"\nreason = \"weighed\"\n\n")).collect()
+    ids.iter()
+        .map(|id| format!("[[IgnoredVulns]]\nid = \"{id}\"\nreason = \"weighed\"\n\n"))
+        .collect()
 }
 
 /// The rules of the advisories check's findings in `report`, with their paths.
 fn rules(report: &serde_json::Value) -> Vec<(String, String)> {
-    advisories(report).into_iter().map(|(path, rule, _, _)| (path, rule)).collect()
+    advisories(report)
+        .into_iter()
+        .map(|(path, rule, _, _)| (path, rule))
+        .collect()
 }
 
 /// A repository whose base has `sub/Cargo.lock` lock a fixed smallvec, with `base_config` as `sub/osv-scanner.toml`
@@ -603,10 +608,15 @@ fn smallvec_moved(base_config: Option<&str>, head_config: Option<&str>) -> (Repo
         files.push(("sub/osv-scanner.toml", config.as_bytes()));
     }
     let repo = Repo::with(&files);
-    repo.put("sub/Cargo.lock", cargo_lock(&[("smallvec", "1.6.0")]).as_bytes());
+    repo.put(
+        "sub/Cargo.lock",
+        cargo_lock(&[("smallvec", "1.6.0")]).as_bytes(),
+    );
     match head_config {
         Some(config) => repo.put("sub/osv-scanner.toml", config.as_bytes()),
-        None if base_config.is_some() => std::fs::remove_file(repo.repo.join("sub/osv-scanner.toml")).unwrap(),
+        None if base_config.is_some() => {
+            std::fs::remove_file(repo.repo.join("sub/osv-scanner.toml")).unwrap()
+        }
         None => {}
     }
     let db = database(&repo, &RECORDS[..1]);
@@ -625,11 +635,20 @@ fn an_advisory_the_base_s_osv_scanner_toml_ignores_is_not_brought_in() {
 
 #[test]
 fn an_advisory_only_the_change_s_edit_to_osv_scanner_toml_ignores_is_brought_in() {
-    let (repo, db) = smallvec_moved(Some(&ignoring(&["RUSTSEC-2000-0000"])), Some(&ignoring(&["RUSTSEC-2099-0001"])));
+    let (repo, db) = smallvec_moved(
+        Some(&ignoring(&["RUSTSEC-2000-0000"])),
+        Some(&ignoring(&["RUSTSEC-2099-0001"])),
+    );
 
     let report = report(&repo, None, &db);
     assert_eq!(failed_conditions(&report), Vec::<String>::new());
-    assert_eq!(rules(&report), [("sub/Cargo.lock".to_string(), "advisories RUSTSEC-2099-0001".to_string())]);
+    assert_eq!(
+        rules(&report),
+        [(
+            "sub/Cargo.lock".to_string(),
+            "advisories RUSTSEC-2099-0001".to_string()
+        )]
+    );
 }
 
 #[test]
@@ -638,27 +657,71 @@ fn an_advisory_an_osv_scanner_toml_the_change_adds_ignores_is_brought_in() {
 
     let report = report(&repo, None, &db);
     assert_eq!(failed_conditions(&report), Vec::<String>::new());
-    assert_eq!(rules(&report), [("sub/Cargo.lock".to_string(), "advisories RUSTSEC-2099-0001".to_string())]);
+    assert_eq!(
+        rules(&report),
+        [(
+            "sub/Cargo.lock".to_string(),
+            "advisories RUSTSEC-2099-0001".to_string()
+        )]
+    );
 }
 
 #[test]
 fn a_base_osv_scanner_toml_osv_scanner_would_not_read_ignores_nothing_and_says_why() {
-    // A key osv-scanner does not know makes it refuse the whole file, the ignore in it too.
+    // TOML that does not parse, and a key osv-scanner does not know, each make it refuse the whole file, the ignore in
+    // it too; each case its own repository, with what its note says osv-scanner said, which starts with that.
+    let cases = [
+        (
+            "garbage[\n\n",
+            "toml: line 1: expected '.' or '=', but got '[' instead",
+        ),
+        ("Unknown = 1\n\n", "unknown keys in config file: Unknown"),
+    ];
+    for (start, why) in cases {
+        let config = format!("{start}{}", ignoring(&["RUSTSEC-2099-0001"]));
+        let (repo, db) = smallvec_moved(Some(&config), Some(&config));
+
+        let report = report(&repo, None, &db);
+        assert_eq!(
+            failed_conditions(&report),
+            Vec::<String>::new(),
+            "{start:?}"
+        );
+        let found = advisories(&report);
+        assert_eq!(
+            found
+                .iter()
+                .map(|(path, rule, _, _)| (path.as_str(), rule.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("sub/osv-scanner.toml", "advisories config-not-read"),
+                ("sub/Cargo.lock", "advisories RUSTSEC-2099-0001")
+            ],
+            "{start:?}"
+        );
+        let said = "the base's file is not read, so no advisory it ignores is ignored: osv-scanner would not read it: ";
+        assert_eq!(found[0].2, format!("{said}{why}"));
+    }
+}
+
+#[test]
+fn a_base_osv_scanner_toml_beside_a_lock_file_the_change_deletes_is_not_judged() {
+    // Nothing the deleted file locked can be brought in, so what osv-scanner makes of the file beside it says nothing.
     let config = format!("Unknown = 1\n\n{}", ignoring(&["RUSTSEC-2099-0001"]));
-    let (repo, db) = smallvec_moved(Some(&config), Some(&config));
+    let repo = Repo::with(&[
+        ADVISORIES_ON,
+        (
+            "sub/Cargo.lock",
+            cargo_lock(&[("smallvec", "1.6.0")]).as_bytes(),
+        ),
+        ("sub/osv-scanner.toml", config.as_bytes()),
+    ]);
+    std::fs::remove_file(repo.repo.join("sub/Cargo.lock")).unwrap();
+    let db = database(&repo, &RECORDS[..1]);
 
     let report = report(&repo, None, &db);
     assert_eq!(failed_conditions(&report), Vec::<String>::new());
-    let found = advisories(&report);
-    assert_eq!(
-        found.iter().map(|(path, rule, _, _)| (path.as_str(), rule.as_str())).collect::<Vec<_>>(),
-        [("sub/osv-scanner.toml", "advisories config-not-read"), ("sub/Cargo.lock", "advisories RUSTSEC-2099-0001")]
-    );
-    assert_eq!(
-        found[0].2,
-        "the base's file is not read, so no advisory it ignores is ignored: osv-scanner would not read it: unknown \
-         keys in config file: Unknown"
-    );
+    assert_eq!(advisories(&report), []);
 }
 
 #[test]
@@ -666,11 +729,17 @@ fn a_moved_lock_file_reads_the_base_s_osv_scanner_toml_beside_its_base_path() {
     let config = ignoring(&["RUSTSEC-2099-0001"]);
     let repo = Repo::with(&[
         ADVISORIES_ON,
-        ("old/Cargo.lock", cargo_lock(&[("smallvec", "1.6.1")]).as_bytes()),
+        (
+            "old/Cargo.lock",
+            cargo_lock(&[("smallvec", "1.6.1")]).as_bytes(),
+        ),
         ("old/osv-scanner.toml", config.as_bytes()),
     ]);
     repo.git(&["mv", "old", "new"]);
-    repo.put("new/Cargo.lock", cargo_lock(&[("smallvec", "1.6.0")]).as_bytes());
+    repo.put(
+        "new/Cargo.lock",
+        cargo_lock(&[("smallvec", "1.6.0")]).as_bytes(),
+    );
     let db = database(&repo, &RECORDS[..1]);
 
     let report = report(&repo, None, &db);
@@ -685,15 +754,27 @@ fn two_lock_files_moved_into_one_directory_with_different_base_files_read_none()
     // which read them, did not see the advisories the working tree's do.
     let repo = Repo::with(&[
         ADVISORIES_ON,
-        ("rust/Cargo.lock", cargo_lock(&[("smallvec", "1.6.0")]).as_bytes()),
-        ("rust/osv-scanner.toml", ignoring(&["RUSTSEC-2099-0001"]).as_bytes()),
+        (
+            "rust/Cargo.lock",
+            cargo_lock(&[("smallvec", "1.6.0")]).as_bytes(),
+        ),
+        (
+            "rust/osv-scanner.toml",
+            ignoring(&["RUSTSEC-2099-0001"]).as_bytes(),
+        ),
         ("py/uv.lock", uv_lock(&[("requests", "2.31.0")]).as_bytes()),
-        ("py/osv-scanner.toml", ignoring(&["PYSEC-2099-1"]).as_bytes()),
+        (
+            "py/osv-scanner.toml",
+            ignoring(&["PYSEC-2099-1"]).as_bytes(),
+        ),
     ]);
     std::fs::create_dir(repo.repo.join("both")).unwrap();
     repo.git(&["mv", "rust/Cargo.lock", "both/Cargo.lock"]);
     repo.git(&["mv", "py/uv.lock", "both/uv.lock"]);
-    repo.put("both/osv-scanner.toml", ignoring(&["RUSTSEC-2099-0001", "PYSEC-2099-1"]).as_bytes());
+    repo.put(
+        "both/osv-scanner.toml",
+        ignoring(&["RUSTSEC-2099-0001", "PYSEC-2099-1"]).as_bytes(),
+    );
     let db = database(&repo, &RECORDS[..2]);
 
     let report = report(&repo, None, &db);
@@ -701,7 +782,10 @@ fn two_lock_files_moved_into_one_directory_with_different_base_files_read_none()
     assert_eq!(
         rules(&report),
         [
-            ("both/Cargo.lock".to_string(), "advisories RUSTSEC-2099-0001".to_string()),
+            (
+                "both/Cargo.lock".to_string(),
+                "advisories RUSTSEC-2099-0001".to_string()
+            ),
             ("both/uv.lock".into(), "advisories PYSEC-2099-1".into()),
         ]
     );

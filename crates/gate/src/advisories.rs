@@ -42,7 +42,8 @@ use crate::tool::tool_process;
 /// Each finding, of severity "warning", is on the lock file, with no line; its rule is the advisory's id, and its
 /// message names the package, the version, the advisory's summary as the record gives it, where it has one, and its
 /// other ids. They come in the order of `locks`, then by package, version and id, after a finding of the rule
-/// `config-not-read` on each base `osv-scanner.toml` osv-scanner would not read, saying why, by path.
+/// `config-not-read` on each base `osv-scanner.toml` osv-scanner would not read beside a working tree's side, saying
+/// why, by path.
 ///
 /// osv-scanner missing, failing, not finishing within process::TOOL_TIMEOUT seconds or printing no report the gate
 /// can read is a failed condition, as is a base `osv-scanner.toml` git cannot show, and a copy of the working tree or
@@ -94,25 +95,22 @@ const CONFIG: &str = "osv-scanner.toml";
 type Config = Option<Vec<u8>>;
 
 /// The `osv-scanner.toml` osv-scanner is to read beside each of `locks`, in their order: the base's regular file in
-/// the directory of the lock file's base path, None where the base has none there or osv-scanner would not read it, as
-/// for TOML that does not parse or a key it does not know, and for a lock file with no side to scan. With them, for
-/// each base file it would not read, by path, a finding to weigh on that file, of the rule `config-not-read`, saying
-/// why. osv-scanner judges the files in `dir`. Err with the failed condition when git cannot show the base's files,
-/// one cannot be written to judge, or osv-scanner could not say.
+/// the directory of the lock file's base path, None where the base has none there or osv-scanner would not read it,
+/// as for TOML that does not parse or a key it does not know, and for a lock file with no working tree's side to
+/// scan, which brings no advisory in whatever the base's scan ignores. With them, for each base file it would not
+/// read, by path, a finding to weigh on that file, of the rule `config-not-read`, saying why. osv-scanner judges
+/// the files in `dir`. Err with the failed condition when git cannot show the base's files, one cannot be written
+/// to judge, or osv-scanner could not say.
 fn base_configs(
     dir: &Path,
     change: &Change,
     locks: &[LockFile],
 ) -> Result<(Vec<Config>, Vec<Finding>), String> {
-    let scanned = |lock: &LockFile| {
-        [&lock.base, &lock.head]
-            .iter()
-            .any(|side| matches!(side, Ok(Some(_))))
-    };
     let paths: Vec<Option<OsString>> = (locks.iter())
         .map(|lock| {
             let dir = Path::new(&lock.base_path).parent().unwrap_or(Path::new(""));
-            scanned(lock).then(|| dir.join(CONFIG).into_os_string())
+            let brings_in = matches!(lock.head, Ok(Some(_)));
+            brings_in.then(|| dir.join(CONFIG).into_os_string())
         })
         .collect();
     let mut wanted: Vec<OsString> = paths.iter().flatten().cloned().collect();

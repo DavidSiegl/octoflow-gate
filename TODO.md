@@ -221,10 +221,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `crates/gate/src/lock_files.rs` now skips such modules (those a `go.work` uses), so a stale go.mod
   or go.sum in a workspace passes. Closes by checking a workspace module some other way, as `GOFLAGS=-mod=mod go list
   -m all` diffed against go.mod, or `go work sync` in a copy.
-- **The advisories check does not read a project's `osv-scanner.toml`.** An advisory the project has weighed and
-  ignored there comes back as a finding on every change to that lock file, since the check passes `--config /dev/null`
-  (`crates/gate/src/advisories.rs`), so that a change cannot ignore its own advisories unseen. Closes by reading the
-  base's file beside each lock file, or by a gate.toml key of ignored ids.
 - **The advisories check never weighs a module only a go.sum names.** For a go.mod whose `go` directive is below 1.17,
   osv-scanner also reads the go.sum beside it and reports those modules under go.sum's path, which `scan`
   (`crates/gate/src/advisories.rs`) matches against no side of the lock files, so an advisory on an indirect

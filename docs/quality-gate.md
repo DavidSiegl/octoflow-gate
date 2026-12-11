@@ -1266,9 +1266,19 @@ never calls a function any of its records names. So a change that moves a requir
 code the module never calls brings nothing in. The analysis runs `go`, which needs the module's dependencies in its
 module cache or from its proxy; when it cannot run, osv-scanner says nothing of what the module calls, and the advisory
 stays. The base's side is read from its bytes alone, without the analysis: an advisory the base had stays known, called
-or not, so a change that starts calling its code, with no version moved, brings nothing in. An `osv-scanner.toml`
-beside a lock file, which would ignore an advisory, is not read (`--config /dev/null`): the reviewer weighs the finding
-instead.
+or not, so a change that starts calling its code, with no version moved, brings nothing in.
+
+An advisory the project has weighed and ignored in an
+[`osv-scanner.toml`](https://google.github.io/osv-scanner/configuration/) beside a lock file is not found, on either
+side, but only as the base has the file: for both sides of each lock file osv-scanner reads the base's
+`osv-scanner.toml` in the directory the lock file has at the base, never the working tree's. So only a change already merged can silence an advisory. A change that adds an ignore together with the
+dependency it ignores, or edits the file to ignore what it brings in, still gets the finding, for its reviewer to weigh;
+the ignore takes effect for the changes after it. Reading the working tree's file would let any change hide what it
+brings in. A base file osv-scanner would not read, as TOML that does not parse or a key it does not know, is not read
+at all, so nothing it ignores is ignored, and is a finding to weigh on that file, `advisories config-not-read`, saying
+why; the change that repairs it still sees those findings. Where the working tree puts two lock files into one
+directory whose base files differ, as a change that moves `a/Cargo.lock` and `b/uv.lock` into `c/`, neither is read
+there, so the advisories either ignored come back as findings: osv-scanner reads one file beside a lock file.
 
 ### Licenses
 

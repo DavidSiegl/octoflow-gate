@@ -2,6 +2,7 @@
 //! swallowed errors written in it, and the module-level constants its assertions can name.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 
 use model::{first_line, on_one_line, Assertion, Constant, Lines, Test, TestGroup, Weakening, WeakeningKind};
@@ -292,16 +293,40 @@ fn names_bound_in<'t>(node: Node, text: Text<'t>) -> HashSet<&'t str> {
     out
 }
 
+/// What the name `node`, whose last part is `last`, does to a test: [`WeakeningKind::Skip`] for one of [`SKIP_NAMES`];
+/// for one of [`XFAIL_NAMES`], [`WeakeningKind::ExpectedFailure`] where the test still runs, and a skip where it does
+/// not: a call written as a statement, as `pytest.xfail("no db")` in a test's body, which ends the test there as
+/// `pytest.skip` would, or a mark given `run=False`. None for any other name.
+fn weakening_kind(node: Node, last: &str, text: Text) -> Option<WeakeningKind> {
+    if SKIP_NAMES.contains(&last) {
+        return Some(WeakeningKind::Skip);
+    }
+    if !XFAIL_NAMES.contains(&last) {
+        return None;
+    }
+    let Some(call) = named_call(node) else { return Some(WeakeningKind::ExpectedFailure) };
+    let statement = call.parent().is_some_and(|p| p.kind() == "expression_statement");
+    let arguments = call.child_by_field_name("arguments").map(named).unwrap_or_default();
+    let not_run = arguments.into_iter().any(|a| {
+        a.kind() == "keyword_argument"
+            && a.child_by_field_name("name").is_some_and(|n| text.of(n) == "run")
+            && a.child_by_field_name("value").is_some_and(|v| v.kind() == "false")
+    });
+    Some(if statement || not_run { WeakeningKind::Skip } else { WeakeningKind::ExpectedFailure })
+}
+
+/// The call `node` names, as `pytest.mark.xfail` names `pytest.mark.xfail(reason="y")`; None where `node` is not
+/// called.
+fn named_call(node: Node) -> Option<Node> {
+    node.parent().filter(|p| p.kind() == "call" && p.child_by_field_name("function") == Some(node))
+}
+
 /// The code that `node`, the name of a skip, is written in, whole: the decorator or call it names, with its
 /// arguments, or `node` itself where it is neither's; and where that is passed in a call's arguments, as a mark in
 /// `pytest.param(2, marks=[pytest.mark.xfail])`, that call, which tells the parametrized case it marks.
 fn written_whole(node: Node) -> Node {
     let mut whole = node;
-    while let Some(parent) = whole.parent() {
-        let named_call = parent.kind() == "call" && parent.child_by_field_name("function") == Some(whole);
-        if !(named_call || parent.kind() == "decorator") {
-            break;
-        }
+    while let Some(parent) = named_call(whole).or_else(|| whole.parent().filter(|p| p.kind() == "decorator")) {
         whole = parent;
     }
     let mut passed = whole;
@@ -398,6 +423,9 @@ pub fn weakenings(root: Node, text: Text) -> Vec<Weakening> {
     // By the id of each node `written_whole` gave for the skips and xfails read so far, the index in `out` of the
     // weakening it made.
     let mut seen: HashMap<usize, usize> = HashMap::new();
+    // The bytes of the arguments of each skip or xfail call read so far: a name passed in them, as `SkipTest` in
+    // `xfail(raises=unittest.SkipTest)`, is what that call takes, not a weakening of its own.
+    let mut passed: Vec<Range<usize>> = vec![];
     let mut todo = vec![root];
     while let Some(node) = todo.pop() {
         let last = match node.kind() {
@@ -405,29 +433,22 @@ pub fn weakenings(root: Node, text: Text) -> Vec<Weakening> {
             "attribute" => node.child_by_field_name("attribute").map(|a| text.of(a)),
             _ => None,
         };
-        let kind = last.and_then(|last| {
-            if SKIP_NAMES.contains(&last) {
-                Some(WeakeningKind::Skip)
-            } else {
-                XFAIL_NAMES.contains(&last).then_some(WeakeningKind::ExpectedFailure)
+        let kind = last.and_then(|last| weakening_kind(node, last, text));
+        if let Some(kind) = kind.filter(|_| !passed.iter().any(|bytes| bytes.contains(&node.start_byte()))) {
+            if let Some(arguments) = named_call(node).and_then(|call| call.child_by_field_name("arguments")) {
+                passed.push(arguments.byte_range());
             }
-        });
-        if let Some(kind) = kind {
             let whole = written_whole(node);
+            let message = format!("`{}` added: it skips a test or expects it to fail.", first_line(text.of(node)));
             match seen.get(&whole.id()) {
                 // A case both skipped and expected to fail, as by `marks=[pytest.mark.xfail, pytest.mark.skip]`, does
-                // not run.
-                Some(&i) if kind == WeakeningKind::Skip => out[i].kind = kind,
+                // not run, and its finding names the skip.
+                Some(&i) if kind == WeakeningKind::Skip => out[i] = Weakening { kind, message, ..out[i].clone() },
                 Some(_) => {}
                 None => {
                     seen.insert(whole.id(), out.len());
-                    let written = first_line(text.of(node));
-                    out.push(Weakening {
-                        lines: Lines { first: line(whole), last: end_line(whole) },
-                        kind,
-                        code: digest(whole, text),
-                        message: format!("`{written}` added: it skips a test or expects it to fail."),
-                    });
+                    let lines = Lines { first: line(whole), last: end_line(whole) };
+                    out.push(Weakening { lines, kind, code: digest(whole, text), message });
                 }
             }
         }

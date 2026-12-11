@@ -217,8 +217,8 @@ fn a_go_method_whose_type_the_change_renamed_is_found_naming_its_new_name() {
         ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
         ("calc.go", CALC_GO.as_bytes()),
     ]);
-    let renamed = CALC_GO.replace("type Stack struct", "type Pile struct").replace("(s *Stack)", "(s *Pile)");
-    repo.put("calc.go", renamed.as_bytes());
+    edit(&repo, "calc.go", "type Stack struct", "type Pile struct");
+    edit(&repo, "calc.go", "(s *Stack)", "(s *Pile)");
     let found = findings(&repo);
     assert_eq!(places(&found), [("calc.go", 1), ("calc.go", 4)]);
     assert!(found[0].2.starts_with("`Stack.Push` names code the change removed; `Pile.Push`, "), "{found:?}");

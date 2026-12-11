@@ -1,6 +1,6 @@
 # Merges a pull request into main, with a merge commit, once the quality gate has passed
 # on its head commit, so a pull request lands without a human. Any file may change, as in
-# octoflow-ai's auto-merge (decided by the owner on 2026-11-05). So an agent's pull request
+# octoflow-ai's auto-merge (decided by agent-estate's owner on 2026-11-05). So an agent's pull request
 # is trusted not to loosen its own check, which CI runs from the pull request's own copy of
 # every file that configures it but the four scripts/gate takes from main (its judge_paths:
 # gate.toml, pyproject.toml with the linters' rules, ci/gate.pin and ci/fetch-gate.sh), such
@@ -9,6 +9,13 @@
 # main. Held for a human: drafts, and pull requests labelled no-automerge, from forks, or
 # into another branch.
 #
+# A pull request behind main is brought up to date instead (GitHub's update-branch merges
+# main into it), and CI's check of its new head decides, as for any push. The ci-cd ruleset
+# requires that check on a head up to date with main (init/github-rules.py), so of two pull
+# requests that passed at the same moment GitHub merges only the first and refuses the
+# second, which auto-merge then updates. A pull
+# request that conflicts with main fails the run and waits for a human.
+#
 # GitHub runs this from main's copy for status events, so a pull request cannot change
 # these rules for itself. It trusts a success only from Jenkins's GitHub App
 # (davidsiegl-jenkins[bot]), which the agents' own token cannot post as.
@@ -16,7 +23,8 @@
 # It acts with AUTOMERGE_TOKEN, a fine-grained personal access token of the repository's
 # owner limited to this repository, with contents, pull requests and workflows read and
 # write. Not github.token: GitHub refuses that token a merge that changes .github/workflows/,
-# and starts no workflow for the push to main that a merge made with it makes. When the
+# and starts no workflow for a push made with it: neither the merge's to main nor an
+# update's to a pull request's branch. When the
 # secret is missing or the token has expired, every run fails at its first gh call and
 # pull requests wait for a human until it is replaced.
 name: Auto-merge
@@ -42,8 +50,26 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SHA: ${{ github.event.sha }}
         run: |
-          # 1 when a pull request may have passed but was not merged: a merge or a lookup failed.
+          # 1 when a pull request may have passed but was neither merged nor updated: a call failed.
           failed=0
+          # The number of commits on main that $SHA does not contain.
+          behind_main() {
+            gh api "repos/$GH_REPO/compare/main...$SHA" --jq .behind_by
+          }
+          # Succeeds, saying why, when pull request $1 no longer needs this run: another run
+          # merged it, someone closed it, or a run updated it so its head is no longer $SHA.
+          # Fails when it still does, or cannot be read.
+          settled() {
+            local now
+            now=$(gh pr view "$1" --json state,headRefOid --jq '[.state, .headRefOid] | @tsv') || return 1
+            case $now in
+              MERGED*) echo "#$1: already merged" ;;
+              CLOSED*) echo "#$1: closed" ;;
+              *$'\t'"$SHA") return 1 ;;
+              *) echo "#$1: its head moved on from $SHA; that commit's own checks decide" ;;
+            esac
+          }
+
           # Every open pull request whose head is the commit that passed.
           if ! prs=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" --jq '.[] | select(.state == "open") | .number'); then
             echo "::error::could not list the pull requests at $SHA"
@@ -60,19 +86,39 @@ jobs:
             fi
             IFS=$'\t' read -r head branch base draft fork held <<<"$fields"
             if [ "$head" != "$SHA" ]; then
-              echo "#$pr: its head moved on from $SHA; that commit's own check decides"
+              echo "#$pr: its head moved on from $SHA; that commit's own checks decide"
               continue
             elif [ "$base" != main ] || [ "$draft" = true ] || [ "$fork" = true ] || [ "$held" = true ]; then
               echo "#$pr: held (base $base, draft $draft, fork $fork, no-automerge $held)"
               continue
             fi
-            if ! gh pr merge "$pr" --merge --match-head-commit "$SHA"; then
-              echo "::error::#$pr: merge failed"
+            if ! behind=$(behind_main); then
+              echo "::error::#$pr: could not compare $SHA with main"
               failed=1
-            else
-              echo "#$pr: merged"
-              gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$branch" ||
-                echo "::warning::#$pr: merged, but its branch $branch was not deleted"
+              continue
+            fi
+            if [ "$behind" = 0 ]; then
+              if gh pr merge "$pr" --merge --match-head-commit "$SHA"; then
+                echo "#$pr: merged"
+                gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$branch" ||
+                  echo "::warning::#$pr: merged, but its branch $branch was not deleted"
+                continue
+              fi
+              settled "$pr" && continue
+              # The ruleset refuses a merge once main has moved on, as when another pull
+              # request merged since the comparison above: then it needs the update below.
+              if ! behind=$(behind_main) || [ "$behind" = 0 ]; then
+                echo "::error::#$pr: merge failed"
+                failed=1
+                continue
+              fi
+            fi
+            if gh api --method PUT "repos/$GH_REPO/pulls/$pr/update-branch" \
+                 -f expected_head_sha="$SHA" >/dev/null; then
+              echo "#$pr: $behind commits behind main; updated, and the checks of its new head decide"
+            elif ! settled "$pr"; then
+              echo "::error::#$pr: $behind commits behind main, and updating it failed (a conflict waits for a human)"
+              failed=1
             fi
           done
           exit "$failed"

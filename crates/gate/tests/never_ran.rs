@@ -326,3 +326,20 @@ fn cases_of_a_command_not_marked_pytest_s_judge_no_python_test() {
     let (found, said) = findings(&repo);
     assert_eq!(found, [], "{said}");
 }
+
+#[test]
+fn a_pytest_command_s_cases_of_a_rust_or_go_path_are_not_pytest_s() {
+    // A script marked pytest's writes nextest's and gotestsum's cases too, and no pytest case: the Python test is not
+    // judged, as no case of pytest's says the tree's Python tests ran.
+    let cases = "<testcase classname=\\\"calc::cli\\\" name=\\\"adds\\\"/>\
+                 <testcase classname=\\\"example.com/calc\\\" name=\\\"TestAdd\\\"/>";
+    let gate_toml = format!(
+        "[linters]\nruff = []\nmypy = []\n\n[[test]]\nname = \"all\"\n\
+         command = [\"sh\", \"-c\", \"printf '<testsuites><testsuite>{cases}</testsuite></testsuites>' > junit.xml\"]\n\
+         junit = [\"junit.xml\"]\npytest = true\n"
+    );
+    let repo = Repo::with(&[("gate.toml", gate_toml.as_bytes()), (".gitignore", b"junit.xml\n")]);
+    repo.put("tests/check_calc.py", b"def test_unseen():\n    assert True\n");
+    let (found, said) = findings(&repo);
+    assert_eq!(found, [], "{said}");
+}

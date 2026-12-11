@@ -114,7 +114,7 @@ fn run_test_command(root: &Path, command: &TestCommand) -> Result<Vec<Case>, Str
             return Err(format!("wrote no `{report}`, which gate.toml names as its report"));
         }
     }
-    let writer = Writer::Command { pytest: command.pytest };
+    let writer = Writer::Command { runs_pytest: command.runs_pytest };
     let mut found = vec![];
     for report in &command.junit {
         let cases = junit_outcomes(&root.join(report))
@@ -148,7 +148,7 @@ mod tests {
             command: ["sh", "-c", script].map(String::from).to_vec(),
             junit: junit.iter().map(|s| s.to_string()).collect(),
             coverage: coverage.iter().map(|s| s.to_string()).collect(),
-            pytest: false,
+            runs_pytest: false,
         }
     }
 
@@ -191,12 +191,12 @@ mod tests {
         let case = |class: &str| format!("echo '<testsuite><testcase classname=\"{class}\" name=\"x\"/></testsuite>'");
         let pytest = command("pytest", &format!("{} > p.xml", case("tests.test_a")), &["p.xml"], &[]);
         let nextest = command("nextest", &format!("{} > n.xml", case("calc")), &["n.xml"], &[]);
-        let commands = [TestCommand { pytest: true, ..pytest }, nextest];
+        let commands = [TestCommand { runs_pytest: true, ..pytest }, nextest];
         let results = run_test_commands(&root, &commands).unwrap();
         let writers: Vec<(&str, Writer)> =
             results.cases.iter().flatten().map(|case| (case.name.as_str(), case.writer)).collect();
-        let expected =
-            [("tests.test_a.x", Writer::Command { pytest: true }), ("calc.x", Writer::Command { pytest: false })];
+        let (marked, unmarked) = (Writer::Command { runs_pytest: true }, Writer::Command { runs_pytest: false });
+        let expected = [("tests.test_a.x", marked), ("calc.x", unmarked)];
         assert_eq!(writers, expected);
     }
 }

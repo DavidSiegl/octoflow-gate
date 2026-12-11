@@ -38,8 +38,9 @@ pub struct Case {
 pub enum Writer {
     /// Nothing: a report `--tests` names, or one of the gate's own runs.
     Unknown,
-    /// The gate.toml `[[test]]` command that names it; `pytest` is that command's `pytest` key.
-    Command { pytest: bool },
+    /// The gate.toml `[[test]]` command that names it; `runs_pytest` is that command's
+    /// settings::TestCommand::runs_pytest.
+    Command { runs_pytest: bool },
 }
 
 /// Each test case of the JUnit report at `report`, in the report's order, its writer [`Writer::Unknown`].

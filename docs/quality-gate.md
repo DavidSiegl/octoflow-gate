@@ -659,19 +659,21 @@ A test is matched to its cases by name: Python's by its module path dotted and i
 classname ends, among the tests pytest collects by its default names (`test*` functions, `test*` methods of `Test*`
 classes), a module skipped or not collected whole counting for its tests; Rust's by its package's name, which
 cargo-nextest's binary id starts with, and its path in its file, which the case's name ends with; Go's by its
-package's import path and its name, as gotestsum writes them. A case is of the tree's Python tests when the
-`[[test]]` command that wrote its report says `pytest = true`, and never when another command wrote it, whatever its
-name: so a `python_files` of pytest's own, such as `check_*.py`, has its tests judged, and nextest's `calc.adds` is
-not taken for a case of a `tests/calc.py`. A report `--tests` names says nothing of what wrote it, so its case is
-Python's when it opens with the module path of a `test_*.py` or `*_test.py` file or of a changed test's file, which
-can take either of those wrongly (TODO.md). A case is of a Go module when its package lies in the module's directory
-and in no module nested there; a case's package ends at the first dot a `Test`,
-`Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test
-runs one only with an output comment. Two Python test files that share a name, or two Rust tests of one package that
-share a path in their files, or of two Cargo projects whose packages share a name, can be taken for each other, which
-can let a test pass unreported but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that
-cannot be read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at
-the manifest.
+package's import path and its name, as gotestsum writes them. A case is of the tree's Python tests when the `[[test]]`
+command that wrote its report says `pytest = true`, and never when another command wrote it, whatever its name: so a
+`python_files` of pytest's own, such as `check_*.py`, has its tests judged, and nextest's `calc.adds` is not taken for
+a case of a `tests/calc.py`. The key marks every report of the command, so a script that runs pytest and another
+runner is two commands, one for each runner's report: within one command only a `::` or `/` in a case's name sets it
+apart from pytest's, so nextest's `calc.test_add`, a library's root test, would be taken for a `tests/calc.py`'s
+`test_add`. A report `--tests` names says nothing of what wrote it, so its case is Python's when it opens with the
+module path of a `test_*.py` or `*_test.py` file or of a changed test's file, which can take either of those wrongly
+(TODO.md). A case is of a Go module when its package lies in the module's directory and in no module nested there; a
+case's package ends at the first dot a `Test`, `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not
+a test, and `ExampleX` is left out: go test runs one only with an output comment. Two Python test files that share a
+name, or two Rust tests of one package that share a path in their files, or of two Cargo projects whose packages share
+a name, can be taken for each other, which can let a test pass unreported but never fails one that ran. A Cargo.toml
+or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that project's tests
+unjudged, and is a `not-run` finding to weigh at the manifest.
 
 **Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran
 does not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5
@@ -1533,7 +1535,7 @@ trailing `/**` for all below.
 | `budgets.changed-test` | 5 | seconds a test the change adds or edits may run before slow-tests weighs it, a whole number, at least 1 |
 | `licenses.allow` | none, the check off | the SPDX ids of the licenses [the licenses check](#licenses) takes, at least one, as `["MIT", "Apache-2.0"]` |
 | `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |
-| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), and `pytest`, `true` when its JUnit reports are pytest's, `false` by default: only such a command's cases judge the Python tests never-ran and slow-tests weigh, so a command that runs pytest, through a script or not, must say so. The gate runs them, as [running the tests](#running-the-tests) says |
+| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), and `pytest`, `true` when its JUnit reports are all pytest's, `false` by default: of the commands' cases, only such a command's judge the Python tests never-ran and slow-tests weigh, so a command that runs pytest, through a script or not, must say so, and one that runs another runner too is split in two. A report `--tests` names is judged by the file-name guess the never-ran passage under [The gate](#the-gate) describes. The gate runs them, as [running the tests](#running-the-tests) says |
 
 The linters' rules stay in their own files, as below. A CI that passes `main`'s `gate.toml` with `--config`, with
 `main`'s `pyproject.toml` beside it when `main` has one, judges a change by the settings and the rules of `main`, so a

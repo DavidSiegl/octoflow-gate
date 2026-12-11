@@ -194,6 +194,19 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   a changed `tests/calc.py` helper holding a `test`-named function makes nextest's `calc.adds` pytest's and the
   function `unreported`. Closes with a way to say which `--tests` report is pytest's, as `--pytest-tests`, or by
   reading the report's own `<testsuite name="pytest">`, which pytest's `junit_suite_name` can rename.
+- **A pytest `[[test]]` command without `pytest = true` leaves Python tests silently unjudged.** Since todo/62 only a
+  marked command's cases judge Python tests (`pytest_cases` in `crates/gate/src/changed_cases.rs`), so never-ran and
+  slow-tests say nothing of them, no finding and no not-run. As cross-review 95 put it (R1-1, 2026-12-11):
+  "octoflow-ai's `starter_settings` (octoflow-ai `engine/src/local_gate.rs:563-567`) writes `[[test]] name =
+  "pytest"`, `command = ["uv", "run", "pytest", "--junitxml=junit.xml"]` (or `python3 -m pytest …`) with no `pytest`
+  key, and cannot add one until it pins a gate release that reads it". A tree `octoflow doctor --setup-gate` set up that
+  adds a test pytest never collects passed `unreported` before and passes with nothing said now. Closes with
+  octoflow-ai's starter writing `pytest = true` once its pin reads it, and with the gate saying so itself, e.g. a
+  not-run note when Python tests changed and no `[[test]]` is marked pytest's.
+- **Rust's and Go's changed tests take a case of any writer by its name.** `rust_cases` and `go_cases`
+  (`crates/gate/src/changed_cases.rs`) do not read `junit::Writer`, so a `pytest = true` command's case can count for
+  a Rust or Go test whose names it happens to match, as pytest's `calc.test_x.test_y` for a root Go module `calc`
+  (cross-review 95, raised and not recorded). Closes with both leaving out the cases of a command marked pytest's.
 - **untested-edit takes a move of anything but a whole function for an edit of code.** A class, struct, type or
   constant moved unchanged, and the `package` clause of a new Go file a function moves into, are lines of code the
   change adds, so splitting a file gives the finding (`moved` in `crates/gate/src/untested_edit.rs`). As cross-review

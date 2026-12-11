@@ -52,9 +52,11 @@ impl PackageManifest {
     /// A target is one the manifest lists, as `[[test]]`, at its `path` or, with none, at `<name>.rs` or
     /// `<name>/main.rs` in its kind's directory (a binary also at `src/main.rs` when it takes the package's name);
     /// else one Cargo finds in that directory, by its file's stem or its own directory's name, unless the kind's
-    /// `auto…` key is false or, not given in a package of edition 2015, the manifest lists targets of that kind
+    /// `auto…` key is false or, not given in a package of edition 2015, the manifest lists targets of that kind, and
+    /// unless a listed target of the kind has its name
     /// (<https://doc.rust-lang.org/cargo/reference/cargo-targets.html#target-auto-discovery>). The library is at
-    /// `[lib] path`, else at `src/lib.rs` unless `autolib` is false; `src/main.rs` is the binary of the package's name.
+    /// `[lib] path`, else at `src/lib.rs` when the manifest has a `[lib]` table or `autolib` is not false;
+    /// `src/main.rs` is the binary of the package's name.
     pub fn binary_id(&self, file: &Path) -> Option<String> {
         let file = normal(file);
         if self.is_library(&file) {
@@ -68,9 +70,11 @@ impl PackageManifest {
 
     /// Whether `file`, a path from the package's directory with no `.` component, is the library's crate root.
     fn is_library(&self, file: &Path) -> bool {
-        match self.table.get("lib").and_then(|l| l.get("path")).and_then(|p| p.as_str()) {
+        let lib = self.table.get("lib");
+        match lib.and_then(|l| l.get("path")).and_then(|p| p.as_str()) {
             Some(path) => normal(Path::new(path)) == file,
-            None => self.auto("autolib") != Some(false) && file == Path::new("src/lib.rs"),
+            // `autolib` only stops Cargo finding a library the manifest does not declare.
+            None => (lib.is_some() || self.auto("autolib") != Some(false)) && file == Path::new("src/lib.rs"),
         }
     }
 
@@ -111,10 +115,13 @@ impl PackageManifest {
         if !self.auto(kind.auto_key).unwrap_or(!(edition_2015 && !self.listed(kind).is_empty())) {
             return None;
         }
-        if kind.array == "bin" && file == Path::new("src/main.rs") {
-            return Some(self.name.clone());
-        }
-        found_name(file, Path::new(kind.dir)).map(String::from)
+        let name = if kind.array == "bin" && file == Path::new("src/main.rs") {
+            &self.name[..]
+        } else {
+            found_name(file, Path::new(kind.dir))?
+        };
+        let listed = self.listed(kind).iter().any(|target| target.get("name").and_then(|n| n.as_str()) == Some(name));
+        (!listed).then(|| name.to_string())
     }
 }
 
@@ -187,5 +194,17 @@ mod tests {
         assert_eq!(ids(&manifest("", listed), &files), ["calc::built", "-", "calc", "calc::bin/calc"]);
         let on = manifest("autotests = true", listed);
         assert_eq!(ids(&on, &files), ["calc::built", "calc::unbuilt", "calc", "calc::bin/calc"]);
+    }
+
+    #[test]
+    fn cargo_finds_no_target_whose_name_a_listed_one_of_its_kind_has() {
+        let m = manifest("edition = \"2021\"", "[[test]]\nname = \"cli\"\npath = \"tests/a.rs\"\n");
+        assert_eq!(ids(&m, &["tests/a.rs", "tests/cli.rs", "tests/b.rs"]), ["calc::cli", "-", "calc::b"]);
+    }
+
+    #[test]
+    fn a_lib_table_with_no_path_is_at_src_lib_rs_whatever_autolib_says() {
+        let m = manifest("edition = \"2021\"\nautolib = false", "[lib]\ncrate-type = [\"rlib\"]\n");
+        assert_eq!(ids(&m, &["src/lib.rs"]), ["calc"]);
     }
 }

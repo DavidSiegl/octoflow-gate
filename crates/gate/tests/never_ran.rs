@@ -211,16 +211,10 @@ fn write_report<'c>(repo: &Repo, cases: impl Iterator<Item = &'c str>) -> std::p
     report
 }
 
-/// The findings on a change to a Cargo package `calc` of the files `files` beside its Cargo.toml, that puts each of
-/// `changed` in its working tree, judged by a JUnit report of `cases`, cargo-nextest's `binary.path` each.
+/// The findings on the change of `Repo::calc_package(files, changed)`, judged by a JUnit report of `cases`,
+/// cargo-nextest's `binary.path` each.
 fn rust_findings(files: &[(&str, &str)], changed: &[(&str, &str)], cases: &[&str]) -> (Vec<Found>, String) {
-    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
-    let mut all = vec![("gate.toml", &b"[linters]\nclippy = []\n"[..]), ("Cargo.toml", manifest.as_bytes())];
-    all.extend(files.iter().map(|(path, text)| (*path, text.as_bytes())));
-    let repo = Repo::with(&all);
-    for (path, text) in changed {
-        repo.put(path, text.as_bytes());
-    }
+    let repo = Repo::calc_package(files, changed);
     let report = write_report(&repo, cases.iter().copied());
     findings_given(&repo, &["--tests", report.to_str().unwrap()])
 }
@@ -234,6 +228,29 @@ fn a_rust_test_whose_namesake_in_another_target_ran_is_unreported() {
     let files = [("src/lib.rs", lib), ("tests/a.rs", adds), ("tests/b.rs", adds)];
     let (found, said) = rust_findings(&files, &changed, &["calc::b.adds"]);
     assert_eq!(found, [at("tests/a.rs", 2, "unreported", "error")], "{said}");
+}
+
+#[test]
+fn a_rust_test_in_a_file_a_macro_declares_counts_as_run_by_its_path() {
+    // The module tree reads no `mod` inside a macro's arguments, so it places src/unix.rs in no target.
+    let lib = "macro_rules! items {\n    ($($i:item)*) => { $($i)* };\n}\n\nitems! {\n    mod unix;\n}\n";
+    let test = |body: &str| {
+        format!("#[cfg(test)]\nmod tests {{\n    #[test]\n    fn adds() {{\n        {body}\n    }}\n}}\n")
+    };
+    let (before, after) = (test("assert!(true);"), test("assert!(1 < 2);"));
+    let files = [("src/lib.rs", lib), ("src/unix.rs", before.as_str())];
+    let (found, said) = rust_findings(&files, &[("src/unix.rs", after.as_str())], &["calc.unix::tests::adds"]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_test_file_another_declares_as_a_module_is_its_own_target_too() {
+    let common = |body: &str| format!("#[test]\nfn adds() {{\n    {body}\n}}\n");
+    let (before, after) = (common("assert!(true);"), common("assert!(1 < 2);"));
+    let files = [("src/lib.rs", ""), ("tests/a.rs", "mod common;\n"), ("tests/common.rs", before.as_str())];
+    // As `cargo nextest run --test common` reports it.
+    let (found, said) = rust_findings(&files, &[("tests/common.rs", after.as_str())], &["calc::common.adds"]);
+    assert_eq!(found, [], "{said}");
 }
 
 #[test]

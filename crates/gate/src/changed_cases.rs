@@ -42,10 +42,11 @@ pub struct TestCases<'s, 'c> {
     pub cases: Vec<&'c Case>,
     /// True when some of `cases` may not be the test's own: they are of more than one Python test by their names,
     /// parameter sets aside, as a module's case beside the test's, or a Python case names a module two test files of
-    /// the tree could be, as `test_calc` of `a/test_calc.py` and `b/test_calc.py`. Always false for Rust, whose cases
-    /// name the test's target and its whole path there, and for Go, whose cases name the test's package by its import
-    /// path. Unseen: the cases of a Rust test of the same path and target in another Cargo project of the tree whose
-    /// package has the same name.
+    /// the tree could be, as `test_calc` of `a/test_calc.py` and `b/test_calc.py`; or the test is Rust's, in a file
+    /// placed in no target, whose cases are matched by the end of their path alone ([`changed_cases`]). False for
+    /// another Rust test, whose cases name its target and its whole path there, and for Go, whose cases name the
+    /// test's package by its import path. Unseen: the cases of a Rust test of the same path and target in another
+    /// Cargo project of the tree whose package has the same name.
     pub shared: bool,
     /// The working tree's model of the test's file and of the test in it, when its front end could read the file.
     pub model: Option<(&'s SourceFile, &'s Test)>,
@@ -57,8 +58,13 @@ pub struct TestCases<'s, 'c> {
 /// and a module skipped whole by its module; Rust's by the binary id of each target that builds its file
 /// (cargo_manifest::PackageManifest::binary_id) and its whole path in that target, its file's module path and its path
 /// in the file, as the case's name; Go's by its package's import path and its name, a subtest counting for its test.
-/// Two tests whose files share a name in Python, or two Rust tests of one path and target in two Cargo projects of the
-/// tree whose packages share a name, can be taken for each other.
+/// A Rust file builds in the targets of the crate roots the module tree reaches it from (lang_rust::modules), and in
+/// its own when it is a target's crate root too, as a `tests/<stem>.rs` another test declares. One the module tree
+/// places in no target, as a file a macro declares or one below a file that does not parse, may still be built: its
+/// tests are matched by their package and the end of their path, as `tests::adds` ends `calc::tests::adds`, and are
+/// [`TestCases::shared`]. Two tests whose files share a name in Python, two Rust tests of one path and target in two
+/// Cargo projects of the tree whose packages share a name, or one Rust test placed in no target and another whose path
+/// ends as its own, can be taken for each other.
 ///
 /// The changed tests are those flaky-tests and passes-at-base run: Python's as pytest::changed_tests gives them, of
 /// those pytest collects by its default names (`test*` functions, `test*` methods of `Test*` classes); Rust's and
@@ -237,7 +243,7 @@ fn rust_cases<'s, 'c>(
     if tests.is_empty() {
         return Ok(vec![]);
     }
-    let (_, now) = sources.trees(b".rs")?;
+    let now = sources.tree_now(b".rs")?;
     let modules = lang_rust::modules(&now);
     let mut packages = Packages { root: &sources.change.root, read_in: HashMap::new() };
     let mut out = vec![];
@@ -251,33 +257,43 @@ fn rust_cases<'s, 'c>(
             continue;
         }
         let places = modules.get(&t.path).map_or(&[][..], |p| &p[..]);
-        let names = rust_case_names(&t, places, &mut packages, unread);
-        let of_it = cases.iter().filter(|case| names.contains(&case.name)).collect();
+        let (of_it, shared) = match rust_case_names(&t, places, &mut packages, unread) {
+            Some(names) => (cases.iter().filter(|case| names.contains(&case.name)).collect(), false),
+            None => (cases.iter().filter(|case| of_package(case) && path_ends_with(case, &t.name)).collect(), true),
+        };
         let model = model_of(&sources.rust.files, &t.path, |m| m.line == t.line);
-        out.push(TestCases { test: t, cases: of_it, shared: false, model });
+        out.push(TestCases { test: t, cases: of_it, shared, model });
     }
     Ok(out)
 }
 
+/// Whether the Rust `case`'s path in its target is `name`, a test's path in its file, or ends with it after `::`.
+fn path_ends_with(case: &Case, name: &str) -> bool {
+    nextest_case(&case.name).is_some_and(|(_, path)| path == name || path.ends_with(&format!("::{name}")))
+}
+
 /// The names cargo-nextest gives the cases of the Rust test `t` in the targets that build its file, `places` being the
-/// file's crate roots and its module path from each (lang_rust::modules): the target's binary id, `.`, and the test's
-/// whole path in the target. A crate root no target of its package is built from gives none; one whose package's
+/// file's crate roots and its module path from each (lang_rust::modules), the file itself added as a crate root of
+/// its own: the target's binary id, `.`, and the test's whole path in the target. None when no target builds the file
+/// as far as these tell. A crate root no target of its package is built from gives no name; one whose package's
 /// Cargo.toml cannot be read gives none and is pushed to `unread`, once.
 fn rust_case_names(
     t: &ChangedTest,
     places: &[(OsString, Vec<String>)],
     packages: &mut Packages,
     unread: &mut Vec<(PathBuf, String)>,
-) -> HashSet<String> {
+) -> Option<HashSet<String>> {
     let mut out = HashSet::new();
-    for (crate_root, module) in places {
+    // Cargo builds a target's crate root as its own whatever `mod` declares it elsewhere, as a `tests/<stem>.rs`.
+    let own = (t.path.clone(), vec![]);
+    for (crate_root, module) in places.iter().chain([&own]) {
         let Some((dir, owner)) = packages.of(crate_root, unread) else { continue };
         let within = Path::new(crate_root).strip_prefix(dir).unwrap_or(Path::new(""));
         let Some(binary) = owner.binary_id(within) else { continue };
         let path: Vec<&str> = module.iter().map(String::as_str).chain([&t.name[..]]).collect();
         out.insert(format!("{binary}.{}", path.join("::")));
     }
-    out
+    (!out.is_empty()).then_some(out)
 }
 
 /// The Cargo packages of a tree's files, each manifest read once.

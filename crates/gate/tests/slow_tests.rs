@@ -100,25 +100,13 @@ fn a_time_over_the_limit_by_less_than_its_rounding_is_not_over_it() {
     assert_eq!(found, [], "{said}");
 }
 
-/// A Cargo package `calc` of the files `files` beside its Cargo.toml, whose change puts each of `changed` in its
-/// working tree.
-fn rust_repo(files: &[(&str, &str)], changed: &[(&str, &str)]) -> Repo {
-    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
-    let mut all = vec![("gate.toml", &b"[linters]\nclippy = []\n"[..]), ("Cargo.toml", manifest.as_bytes())];
-    all.extend(files.iter().map(|(path, text)| (*path, text.as_bytes())));
-    let repo = Repo::with(&all);
-    for (path, text) in changed {
-        repo.put(path, text.as_bytes());
-    }
-    repo
-}
-
 #[test]
 fn a_rust_test_takes_no_time_from_a_namesake_in_another_target() {
     let adds = "#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
     let lib = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
     let tests = "#[test]\nfn adds() {\n    assert_eq!(2 + 2, 4);\n}\n\n#[test]\nfn slow() {\n    assert_eq!(1, 1);\n}\n";
-    let repo = rust_repo(&[("src/lib.rs", lib), ("tests/a.rs", adds), ("tests/b.rs", adds)], &[("tests/a.rs", tests)]);
+    let files = [("src/lib.rs", lib), ("tests/a.rs", adds), ("tests/b.rs", adds)];
+    let repo = Repo::calc_package(&files, &[("tests/a.rs", tests)]);
     // Only tests/b.rs's `adds` ran, the slow one; its path in its target is tests/a.rs's.
     let (found, said) = findings(&repo, &[("calc::b.adds", Some("30")), ("calc::a.slow", Some("8"))]);
     assert_eq!(found, [("tests/a.rs".into(), 7, "warning".into())], "{said}");
@@ -132,7 +120,8 @@ fn a_rust_test_is_judged_by_the_case_of_its_whole_path_in_its_target() {
     let (before, after) = (test("assert!(true);"), test("assert!(1 < 2);"));
     let (lib_before, lib_after) = (format!("mod calc;\n{before}"), format!("mod calc;\n{after}"));
     let files = [("src/lib.rs", lib_before.as_str()), ("src/calc.rs", before.as_str())];
-    let repo = rust_repo(&files, &[("src/lib.rs", lib_after.as_str()), ("src/calc.rs", after.as_str())]);
+    let changed = [("src/lib.rs", lib_after.as_str()), ("src/calc.rs", after.as_str())];
+    let repo = Repo::calc_package(&files, &changed);
     // src/lib.rs's `tests::adds` ends src/calc.rs's `calc::tests::adds`; only the second is slow.
     let (found, said) = findings(&repo, &[("calc.tests::adds", Some("0.1")), ("calc.calc::tests::adds", Some("30"))]);
     assert_eq!(found, [("src/calc.rs".into(), 5, "warning".into())], "{said}");

@@ -38,6 +38,19 @@ impl Repo {
         made
     }
 
+    /// A Cargo package `calc` of edition 2021, the files `files` beside its Cargo.toml and a gate.toml that turns
+    /// clippy off, committed as "base", whose working tree then holds each of `changed`.
+    pub fn calc_package(files: &[(&str, &str)], changed: &[(&str, &str)]) -> Repo {
+        let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+        let mut all = vec![("gate.toml", &b"[linters]\nclippy = []\n"[..]), ("Cargo.toml", manifest.as_bytes())];
+        all.extend(files.iter().map(|(path, text)| (*path, text.as_bytes())));
+        let repo = Repo::with(&all);
+        for (path, text) in changed {
+            repo.put(path, text.as_bytes());
+        }
+        repo
+    }
+
     /// git's standard output for `args` run in the repository; panics when git fails.
     pub fn git<S: AsRef<OsStr>>(&self, args: &[S]) -> String {
         std::fs::create_dir_all(&self.repo).unwrap();

@@ -62,8 +62,8 @@ pub struct TestCases<'s, 'c> {
 /// Go's as changed_tests::changed_tests does, Go's `TestX` and `FuzzX` (an `ExampleX` runs only with an output
 /// comment). A test of a project none of whose tests of its language any case runs is left out: a Python test when no
 /// case is pytest's, a Rust one when none is of its Cargo package, a Go one when none is of its module. So is one
-/// whose project's manifest cannot be read, which `unread_manifests` names, and a Go one whose package's tests did not
-/// build or load, which no case can be: gotestsum reports that as the package's one failing case, `TestMain`.
+/// whose project's manifest cannot be read, which `unread_manifests` names, and a Go one of a package that no case
+/// ran because its tests did not build or load ([`unbuilt_packages`]).
 pub fn changed_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> ChangedCases<'s, 'c> {
     let mut unread_manifests = vec![];
     ChangedCases {
@@ -296,13 +296,7 @@ fn go_cases<'s, 'c>(
     let (tests, _) = changed_tests(sources.change, &sources.go.files, |t| {
         !t.name.contains('/') && ["Test", "Fuzz"].iter().any(|prefix| t.name.starts_with(prefix))
     });
-    // gotestsum names its case of a package that did not build or load `TestMain`, with no classname, and gives it go
-    // test's line saying so as its detail.
-    let unbuilt: HashSet<&str> = cases
-        .iter()
-        .filter(|case| case.name == "TestMain" && case.outcome == Outcome::Failed)
-        .flat_map(|case| case.detail.lines().filter_map(unbuilt_package))
-        .collect();
+    let unbuilt = unbuilt_packages(cases);
     let mut out = vec![];
     for t in tests.into_iter().filter(|t| lang_go::among_tests(t.path.as_bytes())) {
         let Some(dir) = project_dir(&t.path, GO_MANIFEST, holds_go_mod) else { continue };
@@ -353,9 +347,21 @@ fn go_cases<'s, 'c>(
     out
 }
 
-/// The package directory, from its module's, of `rest`, what follows a module's path and `/` in a gotestsum case
-/// (`sub/x.y.TestAdd/one` → `sub/x.y`): up to the first `.` that a `Test`, `Fuzz` or `Example` follows, as a test's
-/// name opens, else to the first `.`. A directory a dot and one of those open, as `x.Testdata`, is cut there.
+/// The import paths of the Go packages among `cases` whose tests did not build or load, and of which no case ran,
+/// as when another `[[test]]` command built the package with other build tags: none of their tests can have a case.
+/// Such a package's one case is gotestsum's failing `TestMain`, without a classname, whose detail is go test's line
+/// that gotest::unbuilt_package reads.
+fn unbuilt_packages(cases: &[Case]) -> HashSet<&str> {
+    let ran: HashSet<&str> = cases.iter().map(|case| go_case_package(&case.name)).collect();
+    let unbuilt = cases.iter().filter(|case| case.name == "TestMain" && case.outcome == Outcome::Failed);
+    let packages = unbuilt.flat_map(|case| case.detail.lines().filter_map(unbuilt_package));
+    packages.filter(|package| !ran.contains(package)).collect()
+}
+
+/// What precedes the test's name in `rest`, the name of a gotestsum case or what follows a module's path and `/` in
+/// it: the package's import path, or its directory from the module's (`sub/x.y.TestAdd/one` → `sub/x.y`). It ends at
+/// the first `.` that a `Test`, `Fuzz` or `Example` follows, as a test's name opens, else at the first `.`. A directory
+/// a dot and one of those open, as `x.Testdata`, is cut there.
 fn go_case_package(rest: &str) -> &str {
     let opens_test = |k: usize| ["Test", "Fuzz", "Example"].iter().any(|p| rest[k + 1..].starts_with(p));
     let k = rest.match_indices('.').map(|(k, _)| k).find(|&k| opens_test(k));

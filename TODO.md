@@ -261,6 +261,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `crates/gate/src/never_ran.rs`). Kept for now because reports `--tests` names can come from another platform, where
   an `unreported` error would fail a test that was never meant to run. Closes by judging the constraint against the
   platform of the gate's own `[[test]]` commands, and keeping the warning for `--tests`.
+- **A Go package an import of which cannot be found gets `unreported` errors under a go before 1.24.** Such a go
+  prints the package's `FAIL <package> [setup failed]` as a plain line outside go test's JSON, and gotestsum 1.13
+  writes no JUnit case for it, where it writes the failing `TestMain` for `[build failed]` under any go, and for both
+  from go 1.24 (checked under go 1.23.4 and 1.27.4, cross-review 101 R1-2, 2026-12-11). So never-ran
+  (`unbuilt_packages` in `crates/gate/src/changed_cases.rs`) cannot tell the package did not load, and each changed
+  test of it gets an `unreported` error; the gate fails by gotestsum's exit status either way. Closes by reading the
+  line from the `[[test]]` command's output, which `run_test_command` (`crates/gate/src/test_commands.rs`) does not
+  keep, or when go before 1.24 is no longer supported.
 - **never-ran takes an `xfail`, and a mark bound to a module-level name, for skips.** As cross-review 50 put it
   (round 4, raised and not recorded, 2026-12-02): "lang-python gives `xfail` and `expectedFailure`
   WeakeningKind::Skip, so an `@pytest.mark.xfail` test in a file pytest does not collect gets a `skipped` warning

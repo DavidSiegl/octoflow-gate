@@ -239,8 +239,8 @@ fn a_go_package_that_did_not_build_or_load_leaves_its_tests_unjudged() {
     repo.put("sub/calc_test.go", test("calc", "TestUnbuilt").as_bytes());
     repo.put("setup/setup_test.go", test("setup", "TestUnloaded").as_bytes());
     repo.put("third/third_test.go", test("third", "TestUnseen").as_bytes());
-    // gotestsum's cases of a package that did not build, of one an import of which could not be found, and of a
-    // package that ran, so that the module's tests are judged.
+    // gotestsum's cases of a package that did not build, of one an import of which could not be found (go 1.24 and
+    // later), and of a package that ran, so that the module's tests are judged.
     let unbuilt = |package: &str, stage: &str| {
         format!(
             "<testcase classname=\"\" name=\"TestMain\"><failure message=\"Failed\" type=\"\">\
@@ -257,6 +257,16 @@ fn a_go_package_that_did_not_build_or_load_leaves_its_tests_unjudged() {
     std::fs::write(&path, report).unwrap();
     let (found, said) = findings_given(&repo, &["--tests", path.to_str().unwrap()]);
     assert_eq!(found, [at("third/third_test.go", 5, "unreported", "error")], "{said}");
+    // A second report, as of a command that builds `sub` with other build tags, ran another of its tests: the changed
+    // one went unrun there.
+    let ran = "<testsuites><testsuite><testcase classname=\"example.com/calc/sub\" name=\"TestOther\"/>\
+               </testsuite></testsuites>";
+    let other = repo.outside.join("other.xml");
+    std::fs::write(&other, ran).unwrap();
+    let (found, said) =
+        findings_given(&repo, &["--tests", path.to_str().unwrap(), "--tests", other.to_str().unwrap()]);
+    let unreported = [at("sub/calc_test.go", 5, "unreported", "error"), at("third/third_test.go", 5, "unreported", "error")];
+    assert_eq!(found, unreported, "{said}");
 }
 
 #[test]

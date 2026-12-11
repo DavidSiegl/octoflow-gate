@@ -91,8 +91,9 @@ fn unbuilt(stdout: &[u8], events: &[Event]) -> bool {
 
 /// The package whose tests did not build or load, by its import path, when `line`, trailing whitespace aside, is go
 /// test's line saying so: `FAIL\t<package> [build failed]`, or `FAIL\t<package> [setup failed]` when an import cannot
-/// be found. gotestsum's JUnit report gives it as the detail of the package's one case, `TestMain`. None for any other
-/// line.
+/// be found. gotestsum's JUnit report gives it as the detail of the package's one case, `TestMain`, a failure without
+/// a classname; under a go before 1.24 for `[build failed]` alone, `[setup failed]` getting no case. None for any
+/// other line.
 pub fn unbuilt_package(line: &str) -> Option<&str> {
     let rest = line.trim_end().strip_prefix("FAIL\t")?;
     rest.strip_suffix(" [build failed]").or_else(|| rest.strip_suffix(" [setup failed]"))

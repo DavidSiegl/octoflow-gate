@@ -160,7 +160,7 @@ fn from_import(node: Node, text: Text, resolver: &Resolver, deferred: bool, out:
 }
 
 /// Whether `if_statement` `node` tests `TYPE_CHECKING` or `typing.TYPE_CHECKING`, alone.
-fn type_checking(node: Node, text: Text) -> bool {
+pub(crate) fn type_checking(node: Node, text: Text) -> bool {
     node.child_by_field_name("condition")
         .is_some_and(|c| matches!(text.of(c), "TYPE_CHECKING" | "typing.TYPE_CHECKING"))
 }

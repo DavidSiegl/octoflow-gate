@@ -92,3 +92,10 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   rustfmt alone (`file_at` in `crates/gate/src/formatters.rs`). Closes with each of those lookups telling a file that
   is not there from one whose stat fails, and the check that uses it making the second a failed condition, as
   `formatters::run` does.
+- **doc-names takes some bindings as keeping a name alive, and misses others** (cross-review 89 R1-2, R1-4). A glob
+  (`pub use ops::*;`, `from .render import *`), a Python assignment (`markdown = render.markdown`) and a Rust
+  `pub extern crate` still do not keep a name alive: moving `fn sum` to ops.rs behind `pub use ops::*;` still reports
+  `calc::sum`. And every module-level Python import counts, a library's too: pkg/report.py deleting `def markdown()`
+  while keeping `import markdown` (the library) leaves README's `report.markdown` unreported
+  (`lang_python::re_exports`, `lang_rust::re_exports`). Closes, the globs, by resolving the module a glob reads and
+  listing its names; the library import, by counting only imports the tree resolves, as lang_python::imports does.

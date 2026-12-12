@@ -1,9 +1,10 @@
-//! What lang_rust lists for the doc-names check: a file's definitions by their qualified names, and its doc comments.
+//! What lang_rust lists for the doc-names check: a file's definitions and re-exports by their qualified names, and its
+//! doc comments.
 //! What the check decides with them is crates/gate/tests/doc_names.rs's.
 
 use std::path::Path;
 
-use lang_rust::{definitions, doc_comments};
+use lang_rust::{definitions, doc_comments, re_exports};
 
 const SOURCE: &str = "\
 //! The crate's doc,
@@ -62,4 +63,44 @@ fn doc_comments_are_runs_of_line_docs_and_block_docs_with_their_markers_removed(
         (4, "A point.".to_string()),
         (15, "Its area. ".to_string()),
     ]);
+}
+
+#[test]
+fn pub_uses_are_listed_by_the_name_they_bind_in_the_module_a_glob_a_private_or_an_underscore_one_by_none() {
+    let source = "\
+pub use render::markdown;
+pub use render::{html as page, self, text::{plain, self as texts}};
+pub(crate) use crate::other::Thing;
+pub use r#async::r#type;
+pub use serde;
+pub use glob::*;
+pub use std::fmt::Write as _;
+use private::Hidden;
+pub(self) use private::Own;
+pub( in self ) use private::AlsoOwn;
+
+mod inner {
+    pub use super::markdown as md;
+}
+
+fn f() {
+    pub use x::Nested;
+}
+";
+    let names: Vec<String> = re_exports(Path::new("crates/geo-lib/src/shapes.rs"), source.as_bytes())
+        .iter()
+        .map(|n| n.join("::"))
+        .collect();
+    assert_eq!(names, [
+        "geo_lib::shapes::markdown",
+        "geo_lib::shapes::page",
+        "geo_lib::shapes::render",
+        "geo_lib::shapes::plain",
+        "geo_lib::shapes::texts",
+        "geo_lib::shapes::Thing",
+        "geo_lib::shapes::type",
+        "geo_lib::shapes::serde",
+        "geo_lib::shapes::inner::md",
+    ]);
+    assert!(re_exports(Path::new("src/lib.rs"), b"pub use \xff::x;\n").is_empty());
 }

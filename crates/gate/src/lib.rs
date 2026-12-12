@@ -19,6 +19,7 @@
 
 mod advisories;
 mod budget;
+mod cargo_manifest;
 mod change;
 mod changed_cases;
 mod changed_tests;

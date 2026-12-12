@@ -77,6 +77,12 @@ impl<'a> Sources<'a> {
         trees(self.change, &self.at_base, suffix)
     }
 
+    /// The working tree's side of [`Sources::trees`]: (path, bytes) of each of its judged regular files outside
+    /// mutmut's state whose path ends in `suffix`. Errs when one cannot be read.
+    pub(crate) fn tree_now(&self, suffix: &[u8]) -> Result<TreeFiles, Unjudged> {
+        working_tree_files(self.change, |path| path.as_bytes().ends_with(suffix))
+    }
+
     /// The bytes at the base of the change's file at `base_path`, its path there; None where the change has no file
     /// there that was a regular file at the base.
     pub(crate) fn at_base(&self, base_path: &OsStr) -> Option<&[u8]> {

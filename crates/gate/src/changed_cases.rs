@@ -2,18 +2,21 @@
 //! never-ran and slow-tests checks judge.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use checks::ChangedFile;
 use model::{SourceFile, Test};
 
+use crate::cargo_manifest::PackageManifest;
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
 use crate::junit::{nextest_case, Case, Outcome, Writer};
 use crate::pytest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
+use crate::Unjudged;
 
 /// The changed tests of a change by language, as [`changed_cases`] gives them.
 pub struct ChangedCases<'s, 'c> {
@@ -34,16 +37,18 @@ pub struct TestCases<'s, 'c> {
     /// The test, where it is in the working tree and its name.
     pub test: ChangedTest,
     /// The cases of it, in the reports' order; empty when none is. A parametrized Python test has one per parameter
-    /// set, and a Go test one for itself and one per subtest; a Python module pytest skipped or could not collect
-    /// whole has one, the module's, which counts for each of its tests.
+    /// set, a Rust test one per target that builds its file, and a Go test one for itself and one per subtest; a
+    /// Python module pytest skipped or could not collect whole has one, the module's, which counts for each of its
+    /// tests.
     pub cases: Vec<&'c Case>,
-    /// True when some of `cases` may not be the test's own: they are of more than one test by their names, parameter
-    /// sets and subtests aside, as a module's case beside the test's, or a Rust test's of the same path in another
-    /// target of its package; or a Python case names a module two test files of the tree could be, as `test_calc` of
-    /// `a/test_calc.py` and `b/test_calc.py`. Unseen: a Rust namesake's cases in place of the test's own (todo/61),
-    /// and those of a test of the same path and target in another Cargo project of the tree whose package has the same
-    /// name, too rare to tell apart.
-    /// Always false for Go, whose cases name the test's package by its import path.
+    /// True when some of `cases` may not be the test's own: they are of more than one Python test by their names,
+    /// parameter sets aside, as a module's case beside the test's, or a Python case names a module two test files of
+    /// the tree could be, as `test_calc` of `a/test_calc.py` and `b/test_calc.py`; or the test is Rust's, in a file
+    /// whose crate roots are all at places Cargo never looks for targets, whose cases are matched by the end of their
+    /// path alone ([`changed_cases`]). False for another Rust test, whose cases name its target and its whole path
+    /// there, and for Go, whose cases name the test's package by its import path. Unseen: the cases of a Rust test of
+    /// the same path and target in another Cargo project of the tree whose package has the same name, too rare to tell
+    /// apart.
     pub shared: bool,
     /// The working tree's model of the test's file and of the test in it, when its front end could read the file.
     pub model: Option<(&'s SourceFile, &'s Test)>,
@@ -52,10 +57,18 @@ pub struct TestCases<'s, 'c> {
 /// The tests `sources` adds or edits, each with the cases of `cases`, every case of the JUnit reports the gate read,
 /// that are its runs. A test is matched to a case by its names alone: Python's by its module path dotted and its
 /// qualified name, as the last parts of pytest's classname and name, a parametrized test by each of its parameter sets
-/// and a module skipped whole by its module; Rust's by its package's name as the binary id's first part and its path
-/// in its file as the last parts of the case's name; Go's by its package's import path and its name, a subtest
-/// counting for its test. Two tests whose files share a name in Python, or that share a path in their files in one
-/// Rust package, can be taken for each other.
+/// and a module skipped whole by its module; Rust's by the binary id of each target that builds its file
+/// (cargo_manifest::PackageManifest::binary_id) and its whole path in that target, its file's module path and its path
+/// in the file, as the case's name; Go's by its package's import path and its name, a subtest counting for its test. A
+/// Rust file builds in the targets of the crate roots the module tree reaches it from (lang_rust::modules), and in its
+/// own when it is a target's crate root too, as a `tests/<stem>.rs` another test declares; a crate root at a place
+/// Cargo looks for targets that its manifest builds nothing from, as a `tests/<stem>.rs` under `autotests = false`,
+/// builds it in none. One whose crate roots are all at places Cargo never looks for targets, as a file a macro declares
+/// or one below a file that does not parse, is one the module tree missed a `mod` to, and may still be built: its tests
+/// are matched by their package and the end of their path, as `tests::adds` ends `calc::tests::adds`, and are
+/// [`TestCases::shared`]. Two tests whose files share a name in Python, two Rust tests of one path and target in two
+/// Cargo projects of the tree whose packages share a name, or one Rust test in such a file and another whose path ends
+/// as its own, can be taken for each other.
 ///
 /// The changed tests are those flaky-tests and passes-at-base run: Python's as pytest::changed_tests gives them, of
 /// those pytest collects by its default names (`test*` functions, `test*` methods of `Test*` classes); Rust's and
@@ -64,36 +77,39 @@ pub struct TestCases<'s, 'c> {
 /// case is pytest's, a Rust one when none is of its Cargo package, a Go one when none is of its module. So is one
 /// whose project's manifest cannot be read, which `unread_manifests` names, and a Go one of a package that no case
 /// ran because its tests did not build or load ([`unbuilt_packages`]).
-pub fn changed_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> ChangedCases<'s, 'c> {
+///
+/// Errs when a Rust test is changed and one of the working tree's `.rs` files, whose module tree places it in its
+/// targets, cannot be read.
+pub fn changed_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<ChangedCases<'s, 'c>, Unjudged> {
     let mut unread_manifests = vec![];
-    ChangedCases {
+    Ok(ChangedCases {
         python: python_cases(sources, cases),
-        rust: rust_cases(sources, cases, &mut unread_manifests),
+        rust: rust_cases(sources, cases, &mut unread_manifests)?,
         go: go_cases(sources, cases, &mut unread_manifests),
         unread_manifests,
-    }
+    })
 }
 
-/// The name of the project in the directory `dir`, from the tree's top, as `read` gives it from its manifest
-/// `manifest`, None when it names none; kept in `names`, so `read` runs once per directory. When `read` errs, with a
-/// clause such as "cannot read …", the project is not judged: None, and the manifest and the clause pushed to
-/// `unread`, once.
-fn project_name(
-    names: &mut HashMap<PathBuf, Option<String>>,
+/// The project in the directory `dir`, from the tree's top, as `read` gives it from its manifest `manifest`, None
+/// when it is none, as a workspace's own Cargo.toml; kept in `read_in`, so `read` runs once per directory. When `read`
+/// errs, with a clause such as "cannot read …", the project is not judged: None, and the manifest and the clause
+/// pushed to `unread`, once.
+fn project<T: Clone>(
+    read_in: &mut HashMap<PathBuf, Option<T>>,
     dir: &Path,
     manifest: &str,
-    read: impl FnOnce() -> Result<Option<String>, String>,
+    read: impl FnOnce() -> Result<Option<T>, String>,
     unread: &mut Vec<(PathBuf, String)>,
-) -> Option<String> {
-    if let Some(name) = names.get(dir) {
-        return name.clone();
+) -> Option<T> {
+    if let Some(project) = read_in.get(dir) {
+        return project.clone();
     }
-    let name = read().unwrap_or_else(|e| {
+    let project = read().unwrap_or_else(|e| {
         unread.push((dir.join(manifest), e));
         None
     });
-    names.insert(dir.to_path_buf(), name.clone());
-    name
+    read_in.insert(dir.to_path_buf(), project.clone());
+    project
 }
 
 /// The model of the working tree's side of the file at `path` among `files`, when its front end could read it, and
@@ -236,52 +252,97 @@ fn module_ends(sources: &Sources, changed_files: &HashSet<&OsStr>) -> HashMap<St
     ends
 }
 
-/// [`changed_cases`]'s Rust tests, pushing to `unread` each Cargo.toml that cannot be read or parsed.
+/// [`changed_cases`]'s Rust tests, pushing to `unread` each Cargo.toml that cannot be read or parsed. Errs when one of
+/// the working tree's `.rs` files cannot be read.
 fn rust_cases<'s, 'c>(
     sources: &'s Sources,
     cases: &'c [Case],
     unread: &mut Vec<(PathBuf, String)>,
-) -> Vec<TestCases<'s, 'c>> {
+) -> Result<Vec<TestCases<'s, 'c>>, Unjudged> {
     let (tests, _) = changed_tests(sources.change, &sources.rust.files, |_| true);
-    let root = &sources.change.root;
-    let mut packages: HashMap<PathBuf, Option<String>> = HashMap::new();
+    if tests.is_empty() {
+        return Ok(vec![]);
+    }
+    let now = sources.tree_now(b".rs")?;
+    let modules = lang_rust::modules(&now);
+    let mut packages = Packages { root: &sources.change.root, read_in: HashMap::new() };
     let mut out = vec![];
     for t in tests {
-        let Some(dir) = project_dir(&t.path, "Cargo.toml", |manifest| root.join(manifest).is_file()) else { continue };
-        let read = || package_name(root, dir);
-        let Some(package) = project_name(&mut packages, dir, "Cargo.toml", read, unread) else { continue };
-        // A binary id is the package's name, then `::<target>` for a target but the library.
-        let of_package: Vec<(&str, &Case)> = cases
-            .iter()
-            .filter_map(|case| nextest_case(&case.name).map(|(binary, test)| (binary, test, case)))
-            .filter(|(binary, _, _)| binary.split("::").next() == Some(package.as_str()))
-            .map(|(_, test, case)| (test, case))
-            .collect();
-        if of_package.is_empty() {
+        let Some((_, package)) = packages.of(&t.path, unread) else { continue };
+        // A binary id is the package's name, then `::` and more for a target but the library.
+        let of_package = |case: &Case| {
+            nextest_case(&case.name).is_some_and(|(binary, _)| binary.split("::").next() == Some(&package.name[..]))
+        };
+        if !cases.iter().any(of_package) {
             continue;
         }
-        // The test's path in its file ends its path in its target, which names the modules above the file.
-        let of_it: Vec<&Case> = of_package
-            .into_iter()
-            .filter(|(test, _)| *test == t.name || test.ends_with(&format!("::{}", t.name)))
-            .map(|(_, case)| case)
-            .collect();
-        let shared = names_two(of_it.iter().map(|case| case.name.as_str()));
+        let places = modules.get(&t.path).map_or(&[][..], |p| &p[..]);
+        let (of_it, shared) = match rust_case_names(&t, places, &mut packages, unread) {
+            Some(names) => (cases.iter().filter(|case| names.contains(&case.name)).collect(), false),
+            None => (cases.iter().filter(|case| of_package(case) && path_ends_with(case, &t.name)).collect(), true),
+        };
         let model = model_of(&sources.rust.files, &t.path, |m| m.line == t.line);
         out.push(TestCases { test: t, cases: of_it, shared, model });
     }
-    out
+    Ok(out)
 }
 
-/// The `[package]` name of the Cargo.toml in the directory `dir`, from the top of the tree at `root`; None when it has
-/// none, as a workspace's own manifest. Errs, "cannot read …" or "cannot parse …" and its path from the top, when it
-/// cannot be read or parsed.
-fn package_name(root: &Path, dir: &Path) -> Result<Option<String>, String> {
-    let path = dir.join("Cargo.toml");
-    let shown = || crate::text::shown_path(path.as_os_str());
-    let read = std::fs::read_to_string(root.join(&path)).map_err(|e| format!("cannot read {}: {e}", shown()))?;
-    let manifest: toml::Table = read.parse().map_err(|e| format!("cannot parse {}: {e}", shown()))?;
-    Ok(manifest.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()).map(String::from))
+/// Whether the Rust `case`'s path in its target is `name`, a test's path in its file, or ends with it after `::`.
+fn path_ends_with(case: &Case, name: &str) -> bool {
+    nextest_case(&case.name).is_some_and(|(_, path)| path == name || path.ends_with(&format!("::{name}")))
+}
+
+/// The names cargo-nextest gives the cases of the Rust test `t` in the targets that build its file, `places` being the
+/// file's crate roots and its module path from each (lang_rust::modules), the file itself added as a crate root of
+/// its own: the target's binary id, `.`, and the test's whole path in the target. A crate root no target of its
+/// package is built from gives no name; one whose package's Cargo.toml cannot be read gives none and is pushed to
+/// `unread`, once. Empty when a crate root is at a place Cargo looks for targets
+/// (cargo_manifest::PackageManifest::looks_for_target_at) and none gives a name: Cargo builds the file in no target.
+/// None when no crate root is at such a place, so the module tree may have missed the `mod` that builds the file.
+fn rust_case_names(
+    t: &ChangedTest,
+    places: &[(OsString, Vec<String>)],
+    packages: &mut Packages,
+    unread: &mut Vec<(PathBuf, String)>,
+) -> Option<HashSet<String>> {
+    let mut out = HashSet::new();
+    let mut looked_for = false;
+    // Cargo builds a target's crate root as its own whatever `mod` declares it elsewhere, as a `tests/<stem>.rs`.
+    let own = (t.path.clone(), vec![]);
+    for (crate_root, module) in places.iter().chain([&own]) {
+        let Some((dir, owner)) = packages.of(crate_root, unread) else { continue };
+        let within = Path::new(crate_root).strip_prefix(dir).unwrap_or(Path::new(""));
+        looked_for |= owner.looks_for_target_at(within);
+        let Some(binary) = owner.binary_id(within) else { continue };
+        let path: Vec<&str> = module.iter().map(String::as_str).chain([&t.name[..]]).collect();
+        out.insert(format!("{binary}.{}", path.join("::")));
+    }
+    (looked_for || !out.is_empty()).then_some(out)
+}
+
+/// The Cargo packages of a tree's files, each manifest read once.
+struct Packages<'r> {
+    /// The tree's top.
+    root: &'r Path,
+    /// The package of each directory holding a Cargo.toml read so far, by its path from the top; None for one that
+    /// names no package or cannot be read.
+    read_in: HashMap<PathBuf, Option<Rc<PackageManifest>>>,
+}
+
+impl Packages<'_> {
+    /// The package of the file at `file`, from the tree's top, with its directory: the nearest Cargo.toml above the
+    /// file's. None when no Cargo.toml lies above it, or the nearest names no package or cannot be read or parsed,
+    /// which is pushed to `unread`, once, as [`project`] says.
+    fn of<'f>(
+        &mut self,
+        file: &'f OsStr,
+        unread: &mut Vec<(PathBuf, String)>,
+    ) -> Option<(&'f Path, Rc<PackageManifest>)> {
+        let root = self.root;
+        let dir = project_dir(file, "Cargo.toml", |manifest| root.join(manifest).is_file())?;
+        let read = || Ok(PackageManifest::read(root, dir)?.map(Rc::new));
+        Some((dir, project(&mut self.read_in, dir, "Cargo.toml", read, unread)?))
+    }
 }
 
 /// [`changed_cases`]'s Go tests, pushing to `unread` each go.mod that cannot be read.
@@ -306,7 +367,7 @@ fn go_cases<'s, 'c>(
                 .map_err(|e| format!("cannot read {}: {e}", crate::text::shown_path(go_mod.as_os_str())))?;
             Ok(go_module_path(&read).map(|m| String::from_utf8_lossy(&m).into_owned()))
         };
-        let Some(module) = project_name(&mut modules, dir, GO_MANIFEST, read, unread) else { continue };
+        let Some(module) = project(&mut modules, dir, GO_MANIFEST, read, unread) else { continue };
         // gotestsum names a case by its package's import path, a dot and the test's name, `/` and a subtest's after.
         // A package below the module's directory is the module's unless a go.mod nearer it makes it another's.
         let of_module_dir = |within: &str| {

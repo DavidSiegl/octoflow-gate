@@ -661,47 +661,50 @@ these is a finding:
   It is one to weigh: a test that needs a network or another platform can be meant to skip here.
 
 A parametrized test or a Go test with subtests counts as run when any of its cases ran; an xfail ran. The scope of
-`unreported` is the project, not the target or package a command selects: a `[[test]]` command that runs only some
-of a project's tests, as `cargo nextest run --lib` or `pytest tests/unit`, has the changed tests of the rest reported.
-A test is matched to its cases by name: Python's by its module path dotted and its qualified name, as pytest's JUnit
-classname ends, among the tests pytest collects by its default names (`test*` functions, `test*` methods of `Test*`
-classes), a module skipped or not collected whole counting for its tests; Rust's by its package's name, which
-cargo-nextest's binary id starts with, and its path in its file, which the case's name ends with; Go's by its
-package's import path and its name, as gotestsum writes them. A case is of the tree's Python tests when the `[[test]]`
-command that wrote its report says `pytest = true`, and never when another command wrote it, whatever its name: so a
-`python_files` of pytest's own, such as `check_*.py`, has its tests judged, and nextest's `calc.adds` is not taken for
-a case of a `tests/calc.py`. The key marks every report of the command, so a script that runs pytest and another
-runner is two commands, one for each runner's report: within one command only a `::` or `/` in a case's name sets it
-apart from pytest's, so nextest's `calc.test_add`, a library's root test, would be taken for a `tests/calc.py`'s
-`test_add`. A report `--tests` names says nothing of what wrote it, so its case is Python's when it opens with the
-module path of a `test_*.py` or `*_test.py` file or of a changed test's file, which can take either of those wrongly
-(TODO.md). A case is of a Go module when its package lies in the module's directory and in no module nested there; a
-case's package ends at the first dot a `Test`, `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not
-a test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests did not build
-has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one an import of
-which could not be found, with `[setup failed]`, under go 1.24 and later. That failure is the finding, and the package's
-changed tests are not judged, unless a case of one of the package's tests ran in another report, as of a command with
-other build tags. Under an older go, a package an import of which could not be found gets no case, so never-ran cannot
-tell that it did not load (TODO.md). Two Python test files that share a name, or two Rust tests of one package that
-share a path in their files, or of two Cargo projects whose packages share a name, can be taken for each other, which
-can let a test pass unreported but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that
-cannot be read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at the
-manifest.
+`unreported` is the project, not the target or package a command selects: a `[[test]]` command that runs only some of a
+project's tests, as `cargo nextest run --lib` or `pytest tests/unit`, has the changed tests of the rest reported. A test
+is matched to its cases by name: Python's by its module path dotted and its qualified name, as pytest's JUnit classname
+ends, among the tests pytest collects by its default names (`test*` functions, `test*` methods of `Test*` classes), a
+module skipped or not collected whole counting for its tests; Rust's by cargo-nextest's binary id of each target that
+builds its file, read from its package's Cargo.toml as Cargo finds targets, and its whole path in that target, the
+modules above its file included, as `calc::tests::adds` of `src/calc.rs` in the library, a file being in the targets of
+the crate roots its `mod` declarations reach it from and in its own when it is one, and in none from a crate root where
+Cargo looks for a target but its Cargo.toml builds none, as a `tests/<stem>.rs` under `autotests = false`; a Rust file
+whose crate roots, as the gate finds them, are all where Cargo never looks for a target, as one a macro declares, by its
+package's name and the end of its path, as `tests::adds` ends `calc::tests::adds`; Go's by its package's import path and
+its name, as gotestsum writes them. A case is of the tree's Python tests when the `[[test]]` command that wrote its
+report says `pytest = true`, and never when another command wrote it, whatever its name: so a `python_files` of pytest's
+own, such as `check_*.py`, has its tests judged, and nextest's `calc.adds` is not taken for a case of a `tests/calc.py`.
+The key marks every report of the command, so a script that runs pytest and another runner is two commands, one for each
+runner's report: within one command only a `::` or `/` in a case's name sets it apart from pytest's, so nextest's
+`calc.test_add`, a library's root test, would be taken for a `tests/calc.py`'s `test_add`. A report `--tests` names says
+nothing of what wrote it, so its case is Python's when it opens with the module path of a `test_*.py` or `*_test.py`
+file or of a changed test's file, which can take either of those wrongly (TODO.md). A case is of a Go module when its
+package lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
+`Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test runs
+one only with an output comment. A Go package whose tests did not build has no case but gotestsum's one failing
+`TestMain`, its detail `FAIL <package> [build failed]`; so has one an import of which could not be found, with `[setup
+failed]`, under go 1.24 and later. That failure is the finding, and the package's changed tests are not judged, unless a
+case of one of the package's tests ran in another report, as of a command with other build tags. Under an older go, a
+package an import of which could not be found gets no case, so never-ran cannot tell that it did not load (TODO.md). Two
+Python test files that share a name, two Rust tests of one path and target in two Cargo projects whose packages share a
+name, or a Rust test in such a file and one whose path ends as its own, can be taken for each other, which can let a
+test pass unreported but never fails one that ran. A Cargo.toml or go.mod of a changed test's project that cannot be
+read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at the manifest.
 
-**Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran
-does not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5
-seconds unless it says otherwise: the time, rounded to hundredths of a second, must be over the limit, and the
-finding names it. A slow test slows every run after it, the gate's own among them: flaky-tests reruns it,
-passes-at-base runs it at the base, and mutation testing runs it against each mutant. A test is judged by its longest
-case, not by their sum: a Go test's case already holds the time of its subtests, and each parameter set of a pytest
-test is a test of its own. A case whose report gives no time counts for nothing. A test whose cases may be another's
-is not judged, as the time could be the other's: a Rust test with cases of another target of its package beside its
-own, for a test of the same path in its file there, or of another path its own ends, as `tests::adds` ends
-`calc::tests::adds`; or a Python test whose case names a module that two test files could be, as pytest names
-`a/test_calc.py` and `b/test_calc.py` both `test_calc` when it roots each in its own directory. A Rust test that did
-not run while such a namesake did takes the namesake's time, and so does one of a package whose name another Cargo
-project of the tree gives its own, which the gate takes for one package. A test the change leaves alone is not judged
-however slow; with no report of the base's run, the gate cannot tell a test the change made slower.
+**Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran does
+not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5 seconds
+unless it says otherwise: the time, rounded to hundredths of a second, must be over the limit, and the finding names it.
+A slow test slows every run after it, the gate's own among them: flaky-tests reruns it, passes-at-base runs it at the
+base, and mutation testing runs it against each mutant. A test is judged by its longest case, not by their sum: a Go
+test's case already holds the time of its subtests, and each parameter set of a pytest test is a test of its own. A case
+whose report gives no time counts for nothing. A test whose cases may be another's is not judged, as the time could be
+the other's: a Python test whose case names a module that two test files could be, as pytest names `a/test_calc.py` and
+`b/test_calc.py` both `test_calc` when it roots each in its own directory, or a Rust test in a file whose crate roots
+are all where Cargo never looks for a target, matched by the end of its path. A Rust test of a package whose name
+another Cargo project of the tree gives its own, which the gate takes for one package, can take the time of the other's
+test of the same path and target. A test the change leaves alone is not judged however slow; with no report of the
+base's run, the gate cannot tell a test the change made slower.
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of
 the order is caught. A test counts when the change adds or removes a line of it in a test file outside `mutants/`, as

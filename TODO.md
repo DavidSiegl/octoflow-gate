@@ -83,7 +83,7 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   Cross-review 81 R1-2: "The same `Path::is_file` lookup still passes over a configuration or manifest whose stat
   fails other than for not-found at `crates/gate/src/golangci.rs:138` (nearest golangci config, the same shape as
   `rustfmt_config`), and in the `project_dir` predicates at `surviving_mutants/rust.rs:130`,
-  `surviving_mutants/go.rs:143`, `passes_at_base/rust.rs:336`, `changed_cases.rs:233`, `:277`, `coverage.rs:471`,
+  `surviving_mutants/go.rs:143`, `passes_at_base/rust.rs:336`, `changed_cases.rs:302`, `:315`, `coverage.rs:471`,
   `config_edits.rs:56` and `sources.rs:738`. … Failure: a `.golangci.yml` that is a symlink loop is passed over and
   the config one up, or none, decides golangci-lint's rules, with no failed condition." Ticket todo/54 fixed it for
   rustfmt alone (`file_at` in `crates/gate/src/formatters.rs`). Closes with each of those lookups telling a file that

@@ -258,7 +258,8 @@ change cannot weaken its tests unseen. Each of these is a finding:
   unchanged. So raising every value of a sequence by one is a finding at each, even where the new values repeat old
   ones, and an assertion added or removed, of any shape, as a case appended to a table, leaves the others paired with
   themselves. Where two pairings tie, the earlier assertions are paired first, so an edit beside an added assertion of
-  its shape is reported against whichever of the two comes first. An expected value held in a constant counts too: when
+  its shape is reported against whichever of the two comes first. An assertion without literals takes no part in the
+  pairing. An expected value held in a constant counts too: when
   a kept test's assertions name a constant of its own file at the base and still name it, bare or as `module.NAME` (the
   module by its dotted name or a module-level import alias of it), and the constant's expression changed other than in
   layout, or it is no longer a constant, that is one finding per constant and test, at the test's first assertion naming
@@ -332,16 +333,20 @@ order. The findings are Python's, read of Rust:
   their families (`TARGET_OSES` in `crates/lang-rust/src/skips.rs`); one it lacks, as a misspelt os, and a predicate
   that holds on none of them, as `all(unix, windows)`, are still a `skip`. So is a platform `cfg` inside a test's
   body, other than an inner one opening it, and one starting on a line where another skip starts;
-- `fewer-assertions`: a kept test with fewer of the assertion macros (`assert!`,
-  `assert_eq!`, `assert_ne!`, their `debug_` forms, and `panic!`) than at the base. It is one to weigh, as Python's;
-- `no-assertions`: as Python's, a test the change added with none of those macros. A `#[should_panic]` test, or one
-  returning a `Result` that checks with `?`, has none either, so it is a finding to weigh too;
+- `fewer-assertions`: a kept test with fewer assertions than at the base. It is one to weigh, as Python's. A Rust
+  test's assertions are the assertion macros it calls (`assert!`, `assert_eq!`, `assert_ne!`, their `debug_` forms,
+  and `panic!`), its `#[should_panic]`, outer or opening its body, when that names the message the panic must hold,
+  by `expected = "…"` or `= "…"` (an empty message, which every panic's holds, names none), and each `?` that
+  returns from the test, failing it with an `Err`; a `?` inside a closure, an async block or a `try` block returns
+  from that instead and is none. So a `?` replaced by `.unwrap()`, which the gate does not count, is one fewer;
+- `no-assertions`: as Python's, a test the change added with none of those assertions. A bare `#[should_panic]` is
+  none, nor is a `Result` the test returns without a `?`;
 - `tautology`: on an added line in a `fn` among the tests, an `assert!` or `debug_assert!` of `true`, or of `==`, `<=`
   or `>=` between two operands of the same tokens, or an `assert_eq!` or `debug_assert_eq!` of two such operands, where
   neither calls a fn or a macro (a constructor, as `Some(x)`, is no call), as Python's;
-- `swallowed-error`: on an added line, a `#[should_panic]` without `expected` on a test, which any panic passes, a
-  failed assertion's included; or, in any `fn` among the tests, a value thrown away (`let _ = expr;`, `_ = expr;`,
-  `expr.ok();`) whose expression holds one of that `fn`'s assertion macros or a call of
+- `swallowed-error`: on an added line, a `#[should_panic]` on a test that names no message the panic must hold, which
+  any panic passes, a failed assertion's included; or, in any `fn` among the tests, a value thrown away
+  (`let _ = expr;`, `_ = expr;`, `expr.ok();`) whose expression holds one of that `fn`'s assertion macros or a call of
   `catch_unwind`, which throws away the panic or the `Err` that would fail the test. A parser knows no types, so a
   `Result` thrown away that holds neither, as `let _ = check();` or `check().ok();`, is not seen, since that is
   also how a test's cleanup ignores a failure, nor a `catch_unwind` whose result is bound to a name and never read;
@@ -355,7 +360,8 @@ order. The findings are Python's, read of Rust:
   macro; a call of a path whose last name starts with a capital, as `Some(3)` or `Some::<i32>(3)`, is a constructor and
   counts, and a method's call is a call whatever its receiver. One the test binds again, as a `const` of the same name
   in its body, is not checked; nor is one imported from another file, computed by a call, or built from another constant
-  the change edits. A golden file changed with Rust code is one such finding, as above;
+  the change edits. A golden file changed with Rust code is one such finding, as above. So is a `#[should_panic]` whose
+  expected message changed; a `?` has no literals, its operand's being inputs rather than expected values;
 - `unparsable`: a test file that does not parse in the working tree while its base held tests, at the line of the
   first token the parser could not place, failing the gate: those tests cannot be compared. One whose base held none
   has none to lose, as a fixture under `tests/` that is not Rust on purpose, and is not judged; nor is a base that
@@ -1513,6 +1519,12 @@ be misread.
   arguments of another macro whose arguments read as expressions separated by commas, such as `vec![...]` or another
   assertion; one inside a nested `fn` is that `fn`'s, and one inside any other macro, such as `tokio::select!`, is
   not seen;
+- each `?` in a `fn`'s body that returns from it, as written, in the same places as the assertion macros but those
+  inside a closure, an async block or a `try` block, which return from that, its shape blanking its literals as an
+  assertion's does; a `?` has no literals, checking no expected value;
+- a `fn`'s `#[should_panic]`, outer or opening its body, naming a message the panic must hold, by `expected = "…"` in
+  its parentheses or by `= "…"`, not empty, as written, with that message as its one literal and one shape for both
+  spellings;
 - the values a `fn`'s body throws away: `let _ = expr;`, `_ = expr;` and a statement `expr.ok();`, each with `expr`
   as written. As for the assertions, those of a nested `fn` are its own;
 - a digest of a `fn`'s body, the same for two bodies of the same tokens, whatever their layout and comments;

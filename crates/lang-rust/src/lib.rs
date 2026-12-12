@@ -29,13 +29,14 @@ use syntax::{Fn, Holder, Items, Text};
 ///   not, named by them as `engine::Workflow<'a>::poll` or `<Point as fmt::Display>::fmt`; its calls resolve by path
 ///   within the file as [`calls`] says;
 /// - a [`Test`] is a `fn` among the test code with an attribute whose path ends in `test`, and its assertions the
-///   assertion macros its body calls;
+///   assertion macros its body calls, its `#[should_panic]` when that names the message the panic must hold, and each
+///   `?` that returns from it, as [`syntax::Fn::tries`] says;
 /// - a [`TestGroup`] is an inline module;
 /// - a constant is a module-level `const` or `static`, as [`Items::constants`] says, and an assertion reads each name
 ///   in its arguments but a field's or a method's that its test binds nowhere;
-/// - a weakening is a skipping attribute (skips.rs), a `#[should_panic]` without `expected` on a test, or a value
-///   thrown away by `let _ =`, `_ =` or `.ok()` in a `fn` among the test code that holds an assertion it calls or a
-///   `catch_unwind`, or an assertion macro there that cannot fail, as `assert_eq!(x, x)`;
+/// - a weakening is a skipping attribute (skips.rs), a `#[should_panic]` on a test that names no message the panic must
+///   hold, or a value thrown away by `let _ =`, `_ =` or `.ok()` in a `fn` among the test code that holds an assertion
+///   it calls or a `catch_unwind`, or an assertion macro there that cannot fail, as `assert_eq!(x, x)`;
 /// - a binding is a name a `fn`, a parameter, a pattern, an item or a `use ... as` binds; the name and parameters of a
 ///   `fn`, and the name of a `type` or a `const`, that an `impl Trait for T` holds are fixed by the trait;
 /// - a sleep is a call whose path ends in `sleep`, as [`syntax::Items::sleeps`] says;
@@ -131,11 +132,20 @@ fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_l
     }
 }
 
-/// The assertions of the test `t`, each reading only the names `t` binds nowhere, `bindings` being the file's.
+/// The assertions of the test `t`, in the order they are written, each reading only the names `t` binds nowhere,
+/// `bindings` being the file's.
 fn assertions(t: &Fn, bindings: &[model::Binding]) -> Vec<Assertion> {
     let own: Vec<&str> =
         bindings.iter().filter(|b| t.line < b.line && b.line <= t.end).map(|b| b.name.as_str()).collect();
-    let mut out = t.asserts.clone();
+    let mut out: Vec<Assertion> = t.expected_panic.iter().cloned().collect();
+    let mut tries = t.tries.iter().peekable();
+    for (i, a) in t.asserts.iter().enumerate() {
+        while let Some((_, try_)) = tries.next_if(|(before, _)| *before <= i) {
+            out.push(try_.clone());
+        }
+        out.push(a.clone());
+    }
+    out.extend(tries.map(|(_, try_)| try_.clone()));
     for a in &mut out {
         a.reads.retain(|name| !own.contains(&name.as_str()));
     }
@@ -143,19 +153,21 @@ fn assertions(t: &Fn, bindings: &[model::Binding]) -> Vec<Assertion> {
 }
 
 /// The swallowed errors among `items`, `tests` being its tests and `in_tests` saying whether a line is test code: a
-/// `#[should_panic]` without `expected` on a test, which any panic passes; and a value thrown away in any fn among the
-/// test code, a test or a helper, that holds an assertion macro the fn calls or a call of `catch_unwind`, so that the
-/// panic or the `Err` that would fail the test is thrown away with it.
+/// `#[should_panic]` on a test that names no message the panic must hold ([`syntax::Fn::expected_panic`]), which any
+/// panic passes; and a value thrown away in any fn among the test code, a test or a helper, that holds an assertion
+/// macro the fn calls or a call of `catch_unwind`, so that the panic or the `Err` that would fail the test is thrown
+/// away with it.
 fn swallowed_errors(items: &Items, tests: &[&Fn], in_tests: &dyn std::ops::Fn(u32) -> bool) -> Vec<Weakening> {
     let mut out = vec![];
     for t in tests {
-        for a in t.attrs.iter().filter(|a| a.path == "should_panic" && !a.text.contains("expected")) {
+        for a in t.attrs.iter().filter(|a| a.path == "should_panic" && t.expected_panic.is_none()) {
             out.push(Weakening {
                 lines: Lines { first: a.line, last: a.line + u32::try_from(a.text.matches('\n').count()).unwrap_or(0) },
                 kind: WeakeningKind::SwallowedError,
                 code: model::without_whitespace(&a.text),
                 message: format!(
-                    "`{}` without `expected` added on `{}`: any panic passes it, a failed assertion's too.",
+                    "`{}` added on `{}`: it names no message the panic must hold, so any panic passes it, a failed \
+                     assertion's too.",
                     first_line(&a.text),
                     qualified_name(t)
                 ),

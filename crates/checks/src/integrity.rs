@@ -422,15 +422,20 @@ fn first_added(file: &ChangedFile, w: &Weakening) -> Option<u32> {
 /// the most assertions, the one that pairs the most left whole. So every expected value of a sequence edited at once is
 /// reported, even where the new values repeat old ones; an assertion added or removed, of any shape, leaves the others
 /// paired with themselves; and where two alignments score the same, the earlier assertions are paired first, so an
-/// edit beside an added assertion of its shape is reported against whichever of the two comes first.
+/// edit beside an added assertion of its shape is reported against whichever of the two comes first. An assertion
+/// without literals takes no part: it has none to change, and paired it could only keep others from being paired.
 fn changed_literals<'a>(was: &'a [Assertion], now: &'a [Assertion]) -> Vec<(&'a Assertion, &'a Assertion)> {
-    let best = best_alignments(was, now);
+    let with_literals = |side: &'a [Assertion]| -> Vec<&'a Assertion> {
+        side.iter().filter(|a| !a.literals.is_empty()).collect()
+    };
+    let (was, now) = (with_literals(was), with_literals(now));
+    let best = best_alignments(&was, &now);
     let mut out = vec![];
     let (mut i, mut j) = (0, 0);
     while i < was.len() && j < now.len() {
-        if paired_score(&was[i], &now[j], best[i + 1][j + 1]) == Some(best[i][j]) {
+        if paired_score(was[i], now[j], best[i + 1][j + 1]) == Some(best[i][j]) {
             if was[i].literals != now[j].literals {
-                out.push((&was[i], &now[j]));
+                out.push((was[i], now[j]));
             }
             (i, j) = (i + 1, j + 1);
         } else if best[i][j] == best[i + 1][j] {
@@ -444,12 +449,12 @@ fn changed_literals<'a>(was: &'a [Assertion], now: &'a [Assertion]) -> Vec<(&'a 
 
 /// The score of the best alignment, as [`changed_literals`] ranks them, of `was[i..]` with `now[j..]`, for every `i`
 /// and `j` up to both lengths: (assertions paired, of those the ones left whole).
-fn best_alignments(was: &[Assertion], now: &[Assertion]) -> Vec<Vec<(usize, usize)>> {
+fn best_alignments(was: &[&Assertion], now: &[&Assertion]) -> Vec<Vec<(usize, usize)>> {
     let mut best = vec![vec![(0, 0); now.len() + 1]; was.len() + 1];
     for i in (0..was.len()).rev() {
         for j in (0..now.len()).rev() {
             let skipped = best[i + 1][j].max(best[i][j + 1]);
-            best[i][j] = paired_score(&was[i], &now[j], best[i + 1][j + 1]).map_or(skipped, |p| p.max(skipped));
+            best[i][j] = paired_score(was[i], now[j], best[i + 1][j + 1]).map_or(skipped, |p| p.max(skipped));
         }
     }
     best

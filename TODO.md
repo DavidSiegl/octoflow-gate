@@ -113,3 +113,10 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   was not meant to run" (`here` in `crates/lang-go/src/constraint.rs` and `crates/lang-rust/src/skips.rs`, read
   through model::WeakeningKind::PlatformOnly's `holds_here`). Closes by judging against each command's own platform,
   as its environment and arguments set it, or by a gate.toml key a `[[test]]` command names its platform with.
+- **An assertion moved past one whose expected value changed can hide the change.** As cross-review 103 put it
+  (round 2, 2026-12-12): "An unchanged assertion with literals moved past one whose expected value changed still wins
+  the pairing and hides the change (`assert_eq!(add(1,2), 3); assert_eq!(name(), "k");` → swapped, `3`→`4`)." Of two
+  alignments that each pair one assertion, `changed_literals` (crates/checks/src/integrity.rs) prefers the one that
+  pairs an assertion left whole, so `expected-value-changed` misses the edited one, in every language. Closes with the
+  pairing able to find an edit beside a moved assertion, as one that allows a crossing between assertions of
+  different shapes.

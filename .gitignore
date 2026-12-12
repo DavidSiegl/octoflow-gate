@@ -26,3 +26,6 @@ TESTING.md
 
 # Claude Code's personal instructions for this repo
 CLAUDE.local.md
+
+# What scripts/gate writes
+test-results*.xml

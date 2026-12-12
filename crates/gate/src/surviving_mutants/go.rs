@@ -26,10 +26,11 @@ use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, Tally
 /// This half's language, as its `not-run` findings name it.
 const LANGUAGE: &str = "Go";
 
-/// How each status gremlins 0.6 prints for a mutant counts: a mutant that LIVED survived its module's tests; a
+/// How each status gremlins 0.6 to 0.8 prints for a mutant counts: a mutant that LIVED survived its module's tests; a
 /// KILLED one, and one whose tests outlived gremlins' timeout, did not; one NOT COVERED is on a line no test runs, so
 /// gremlins did not try it, and could not have found it caught. NOT VIABLE, which does not build, and SKIPPED, outside
-/// the lines the gate gave it, were not tried.
+/// the lines the gate gave it, were not tried, nor was 0.8's ERRORED, one whose tests could not be run or ended
+/// without a verdict (a crash, a signal, `--test-memory-limit`).
 const SURVIVED: &str = "LIVED";
 const TRIED: [&str; 3] = ["LIVED", "KILLED", "TIMED OUT"];
 const NOT_COVERED: &str = "NOT COVERED";
@@ -117,15 +118,15 @@ fn unchanged_declarations(go: &GoChange, file: &ChangedFile) -> Vec<bool> {
 ///
 /// gremlins mutates only the lines it reads as changed from `git diff --merge-base <base>`, run in the module's
 /// directory (`git -C <it> diff --relative --merge-base <base>` from 0.7.0), whose names it takes as paths from there:
-/// the git a run finds first on PATH gives it the module's edited functions as a diff ([`diff_of`]) instead, and passes
-/// any other command to git. So it mutates the edited functions whole, though the copy has no repository to diff. Each
-/// function with mutants that survived is a `survived` finding at its `func` line, with how many of the mutants tried
-/// of it they were and the first [`SURVIVOR_EXAMPLES`] of them; one with mutants on lines no test runs an `untested`
-/// one, with how many. A function gremlins makes no mutant of gives nothing. The budget running out is a
-/// `budget-reached` finding; a function whose file lies under no go.mod in the copy, as where the change deletes it, a
-/// `not-mutated` one; a run that cannot be made or fails, and mutmut's state that cannot be removed, a `not-run` one
-/// saying why. A run the deadline stops is a `budget-reached` finding beside what the mutants it had tried showed, and
-/// each module after it a `not-run` one.
+/// the git a run finds first on PATH gives it the module's edited functions as a diff ([`diff_of`]) instead, and
+/// answers gremlins 0.8.0's question for the files git does not track with none, and passes any other command to git.
+/// So it mutates the edited functions whole, though the copy has no repository to diff. Each function with mutants that
+/// survived is a `survived` finding at its `func` line, with how many of the mutants tried of it they were and the
+/// first [`SURVIVOR_EXAMPLES`] of them; one with mutants on lines no test runs an `untested` one, with how many. A
+/// function gremlins makes no mutant of gives nothing. The budget running out is a `budget-reached` finding; a function
+/// whose file lies under no go.mod in the copy, as where the change deletes it, a `not-mutated` one; a run that cannot
+/// be made or fails, and mutmut's state that cannot be removed, a `not-run` one saying why. A run the deadline stops is
+/// a `budget-reached` finding beside what the mutants it had tried showed, and each module after it a `not-run` one.
 ///
 /// Each run adds to `tally` what gremlins made of its mutants ([`run_findings`]), and a run the budget kept from
 /// starting, or a module it left unreached, the counts of one cut short.
@@ -235,7 +236,7 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
         "unleash",
         "--silent=false",
         "--output-statuses",
-        "lctkvsr",
+        "lctkvsre",
         "--threshold-efficacy",
         "0",
         "--threshold-mcover",
@@ -269,10 +270,12 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
     }
 }
 
-/// Writes `diff` and, beside it, an executable `git` that prints it when asked for a diff, a command with `diff` and
-/// `--merge-base` among its arguments as gremlins 0.6.0 and 0.7.0 give them (internal/diff/parse.go), and runs
-/// the git of the gate's PATH for anything else, into `scratch`, a directory it makes; gives back the PATH that finds
-/// that `git` first. Errs when a file cannot be written.
+/// Writes into `scratch`, a directory it makes, `diff` and, beside it, an executable `git` that prints it when asked
+/// for a diff, a command with `diff` and `--merge-base` among its arguments as gremlins 0.6.0 to 0.8.0 give them
+/// (internal/diff/parse.go); prints nothing when asked for the files git does not track, a command with `ls-files` and
+/// `--others` as 0.8.0 gives it, since the diff already holds every edited function, tracked or not; and runs the git
+/// of the gate's PATH for anything else. Gives back the PATH that finds that `git` first. Errs when a file cannot be
+/// written.
 fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
     let bin = scratch.join("bin");
     std::fs::create_dir_all(&bin)?;
@@ -281,7 +284,7 @@ fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut script = b"#!/bin/sh\ncase \" $* \" in *\" diff \"*\"--merge-base \"*) exec cat ".to_vec();
     script.extend(shell_quote_bytes(diff_file.as_os_str().as_bytes()));
-    script.extend(b";;\nesac\nPATH=");
+    script.extend(b";;\n*\" ls-files \"*\"--others \"*) exit 0;;\nesac\nPATH=");
     script.extend(shell_quote_bytes(path.as_bytes()));
     script.extend(b" exec git \"$@\"\n");
     let git = bin.join("git");
@@ -364,11 +367,13 @@ struct Mutant {
 
 /// The mutants in `stdout`, what gremlins printed in the module at `module`, a directory from the tree's top, in the
 /// order it printed them: a line each, `<status> <kind> at <file>:<line>:<column>`, the status padded on the left and
-/// the file from the module's directory. Any other line, as its summary, is none.
+/// the file from the module's directory, which gremlins 0.8.0 follows with the mutant's id in brackets. Any other
+/// line, as its summary, is none.
 fn printed_mutants(stdout: &[u8], module: &Path) -> Vec<Mutant> {
     static MUTANT: LazyLock<Regex> = LazyLock::new(|| {
         let place = r"(?P<file>.+):(?P<line>[0-9]+):(?P<column>[0-9]+)";
-        Regex::new(&format!(r"(?-u)^ *(?P<status>[A-Z]+(?: [A-Z]+)?) (?P<kind>[A-Z_]+) at {place}\r?$"))
+        let id = r"(?: \[[^\]]*\])?";
+        Regex::new(&format!(r"(?-u)^ *(?P<status>[A-Z]+(?: [A-Z]+)?) (?P<kind>[A-Z_]+) at {place}{id}\r?$"))
             .expect("a valid regex")
     });
     let mut out = vec![];
@@ -468,6 +473,16 @@ mod tests {
         );
         let at_top = printed_mutants(b"       LIVED X at calc.go:1:2\n", Path::new(""));
         assert_eq!(at_top[0].path, OsString::from("calc.go"));
+        // gremlins 0.8.0 follows each with the mutant's id.
+        let with_ids = b" NOT COVERED INVERT_NEGATIVES at calc.go:20:2 [calc.go:Untested:INVERT_NEGATIVES#1]\n\
+                         \x20    ERRORED ARITHMETIC_BASE at sub/a b.go:5:11 [sub/a b.go:Add:ARITHMETIC_BASE#1]\n";
+        assert_eq!(
+            printed_mutants(with_ids, Path::new("m")),
+            [
+                mutant("NOT COVERED", "INVERT_NEGATIVES", "m/calc.go", 20, 2),
+                mutant("ERRORED", "ARITHMETIC_BASE", "m/sub/a b.go", 5, 11),
+            ]
+        );
     }
 
     #[test]

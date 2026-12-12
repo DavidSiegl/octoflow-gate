@@ -273,6 +273,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   `requires_db = pytest.mark.skipif(...)` assignment, held by no group, counts as the whole file's skip until a test
   uses it. Same cause as the above: weakenings do not say what they apply to." Closes with weakenings saying what
   they apply to, and lang-python telling an `xfail` from a skip.
+- **An assertion moved past one whose expected value changed can hide the change.** As cross-review 103 put it
+  (round 2, 2026-12-12): "An unchanged assertion with literals moved past one whose expected value changed still wins
+  the pairing and hides the change (`assert_eq!(add(1,2), 3); assert_eq!(name(), "k");` → swapped, `3`→`4`)." Of two
+  alignments that each pair one assertion, `changed_literals` (crates/checks/src/integrity.rs) prefers the one that
+  pairs an assertion left whole, so `expected-value-changed` misses the edited one, in every language. Closes with the
+  pairing able to find an edit beside a moved assertion, as one that allows a crossing between assertions of
+  different shapes.
 - **A `tautology` finding says an identity check of two fresh objects always holds, though it never does.** As
   cross-review 52 put it (F9, 2026-12-02): "`assert [] is []` or `assert.Same(t, &T{}, &T{})` gets a `tautology`
   saying it 'holds whatever the code under test does'; it builds two objects and always fails. The gate fails such a

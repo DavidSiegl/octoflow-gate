@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
-_commit: 14212e2
+_commit: v0.4.0-104-g12fa358
 _src_path: gh:DavidSiegl/agent-estate
 automerge: true
 ci: jenkins

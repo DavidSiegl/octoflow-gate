@@ -46,10 +46,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   a docs-only change pays the whole-tree parse for the rules' conditions (cross-review 71, R4). It costs only time, and
   only for a repo that opts in. Closes with the trees and import graphs read once per run and shared by both checks,
   as a lazily filled cache on `Sources`.
-- **gremlins' version is not pinned for a local run.** `ci/install-tools.sh` leaves Go's tools to the agent image
-  (its header), and `ci/image/Containerfile` pins gremlins at v0.6.0, but a host that runs the tests or `scripts/gate`
-  takes whatever gremlins is on `PATH`, so the Go mutants tests can judge differently there than in CI. Closes with
-  gremlins pinned in `ci/install-tools.sh` beside cargo-mutants, or `scripts/gate` checking its version.
 - **A pull request's pass can rest on build state an earlier commit of it left, which the head's tree does not
   show.** The Jenkinsfile's cleanup keeps `target/` and `.cargo-home/registry/cache` between a pull request's builds
   (cross-review 04, S1): "a commit A of the pull request can, in a build.rs or a test, ... forge fingerprints and

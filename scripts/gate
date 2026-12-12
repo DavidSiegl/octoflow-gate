@@ -21,15 +21,15 @@
 # last passing build) unless a pull request build already judged that tree (ci/judged-at-pr.sh),
 # and judges by its exit status alone: 0 for GATE: OK, 1 for GATE: ERROR
 # (quality.md says why), 2 when the change could not be judged, and 130 when the gate was
-# interrupted. It cannot be judged when a tool is missing; BASE or the judge is not a commit;
-# the judge lacks ci/gate.pin, ci/fetch-gate.sh, pyproject.toml, or a gate.toml listing a
-# [[test]] command; the judge pins a release that cannot be downloaded or does not match its
-# sha256; the judge or the change pins a release that ships no gate (released_gate, below);
-# the change pins a release that cannot be fetched, or one that would refuse the change's
-# gate.toml (below, where the check is); or the gate itself could not judge. A
-# failing test, or a test command that could not run, is the gate's to report. It leaves at
-# the repo root quality.md and quality.json, which Jenkins archives, and the reports the
-# judge's test commands write, which Jenkins publishes the JUnit ones of.
+# interrupted. It cannot be judged when a tool is missing or a Go tool is not at its pin
+# (below); BASE or the judge is not a commit; the judge lacks ci/gate.pin, ci/fetch-gate.sh,
+# pyproject.toml, or a gate.toml listing a [[test]] command; the judge pins a release that
+# cannot be downloaded or does not match its sha256; the judge or the change pins a release
+# that ships no gate (released_gate, below); the change pins a release that cannot be fetched,
+# or one that would refuse the change's gate.toml (below, where the check is); or the gate
+# itself could not judge. A failing test, or a test command that could not run, is the gate's
+# to report. It leaves at the repo root quality.md and quality.json, which Jenkins archives,
+# and the reports the judge's test commands write, which Jenkins publishes the JUnit ones of.
 #
 # In a Jenkins build (JENKINS_URL set, as Jenkins sets it for every build; WORKSPACE alone
 # may be any shell's or dev container's), crates are fetched into the workspace (CARGO_HOME), so
@@ -45,6 +45,17 @@
 # to the agent's rustup home, which is root's; rustfmt is the formatter the tests and the smoke
 # check run. uv installs the Python tools pyproject.toml lists, the linters the gate runs and
 # what its tests run them and pytest with, and the gate runs among them.
+#
+# gotestsum, gremlins and golangci-lint, which the tests of the gate's Go checks run, must be on
+# PATH at the versions the change's ci/image/Containerfile pins: the release image's, and the
+# Jenkins agent's, which is kept in step with it by hand. They are refused rather than warned
+# of, since with others the tests could judge here otherwise than in CI, and a warning would
+# not stop that. go reads each one's version from its build (`go version -m`), since gremlins
+# built by `go install`, as the image and the agent build it, calls itself `dev`. The change's
+# pins are the ones read, not the judge's, so that a change raising a pin, in step with the
+# agent, is judged with the tools it raises them to. The agent moves first (Renovate raises its
+# tools, Homelab's jenkins/Dockerfile.agent): from then on every build here is refused until the
+# change raising the Containerfile's pins to match merges, and each open branch takes in main.
 set -euo pipefail
 # Any failure before the gate runs is "could not judge", whatever the command's status.
 trap 'exit 2' ERR
@@ -172,6 +183,39 @@ for tool in cargo-llvm-cov cargo-nextest cargo-mutants cargo-machete osv-scanner
 		ci/install-tools.sh "$top/.tools/bin"
 		export PATH="$top/.tools/bin:$PATH"
 		break
+	fi
+done
+go_tool_pins=ci/image/Containerfile
+if ! command -v go >/dev/null; then
+	echo "gate: go is not on PATH, to read the Go tools' versions with" >&2
+	exit 2
+fi
+for tool in gotestsum gremlins golangci-lint; do
+	# gotestsum and gremlins are go-installed, golangci-lint downloaded from its release; a
+	# commented-out line pins nothing.
+	if ! pinned=$(sed -n -e '/^[[:space:]]*#/d' \
+		-e "s|.* go install [^ ]*/$tool@\(v[0-9][0-9A-Za-z.+-]*\).*|\1|p" \
+		-e "s|.*/$tool/releases/download/\(v[0-9][0-9A-Za-z.+-]*\)/.*|\1|p" "$go_tool_pins"); then
+		echo "gate: could not read $go_tool_pins for the version of $tool it pins" >&2
+		exit 2
+	fi
+	if [[ -z $pinned || $pinned == *$'\n'* ]]; then
+		echo "gate: $go_tool_pins pins no one version of $tool, to check the one on PATH against" >&2
+		exit 2
+	fi
+	if ! path=$(command -v "$tool"); then
+		echo "gate: $tool is not on PATH; $go_tool_pins pins $pinned" >&2
+		exit 2
+	fi
+	if ! build=$(go version -m "$path" 2>&1); then
+		echo "gate: go cannot read the version of $tool on PATH, $path, which $go_tool_pins pins at $pinned:" \
+			"$build" >&2
+		exit 2
+	fi
+	found=$(awk '$1 == "mod" { print $3; exit }' <<<"$build")
+	if [[ $found != "$pinned" ]]; then
+		echo "gate: $tool on PATH, $path, is ${found:-of no module version}, but $go_tool_pins pins $pinned" >&2
+		exit 2
 	fi
 done
 uv sync --frozen

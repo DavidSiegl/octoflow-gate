@@ -1422,7 +1422,8 @@ coverage = ["coverage-go.out"]
   directory, as `["sh", "-c", "cd tools && gotestsum --junitfile ../junit-tools.xml -- ./..."]`.
 - **Where the tools come from**: the machine, as cargo's do; in Jenkins the agent image provides go, gotestsum,
   golangci-lint and gremlins, which `ci/install-tools.sh` does not download. The gate's tests of them fail, rather
-  than skip, without them.
+  than skip, without them, and this repository's `scripts/gate` refuses to run with any other version of them than
+  `ci/image/Containerfile` pins, or without `go` to read their versions with (its header says why).
 
 ### Reading the source
 

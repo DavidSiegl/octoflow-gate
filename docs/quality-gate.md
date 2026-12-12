@@ -951,7 +951,8 @@ tried, nor was an ERRORED one (gremlins 0.8.0), whose tests could not run or end
 - `budget-reached`: the budget ran out, before gremlins started (it needs the 15 seconds of its stop, as mutmut does)
   or while it ran, with how many mutants it had tried; the modules after it are `not-run`;
 - `not-run`: gremlins could not start, or failed, as it does when a test of the module fails, quoting its `ERROR:`
-  line; a changed file could not be parsed; the copy could not be made; or mutmut's state, `mutants/`, which
+  line; a function with ERRORED mutants, whose tests gremlins could not run, at its `func` line, with how many and the
+  first three, as for `survived`; a changed file could not be parsed; the copy could not be made; or mutmut's state, `mutants/`, which
   gremlins' `./...` would take for more of the module's packages, could not be removed from it;
 - `not-mutated`: a changed function whose file lies under no go.mod in the copy;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.

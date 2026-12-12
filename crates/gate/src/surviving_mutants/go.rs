@@ -34,6 +34,7 @@ const LANGUAGE: &str = "Go";
 const SURVIVED: &str = "LIVED";
 const TRIED: [&str; 3] = ["LIVED", "KILLED", "TIMED OUT"];
 const NOT_COVERED: &str = "NOT COVERED";
+const ERRORED: &str = "ERRORED";
 
 /// How many times as long as the module's tests took in gremlins' first run of them, with their coverage, a mutant's
 /// tests may run before gremlins counts them timed out (its `--timeout-coefficient`, 3 by default). A mutant's run also
@@ -393,29 +394,24 @@ fn printed_mutants(stdout: &[u8], module: &Path) -> Vec<Mutant> {
 }
 
 /// For each of `functions`, in their order, a `survived` finding when `mutants` hold mutants of it, on its lines,
-/// that survived its tests, with how many of those tried and the first [`SURVIVOR_EXAMPLES`] of them, each by its line,
-/// column and kind, as `line 13, column 11: CONDITIONALS_NEGATION`; and an `untested` one when they hold mutants of it
-/// on lines no test runs, with how many.
+/// that survived its tests, with how many of those tried and the first [`SURVIVOR_EXAMPLES`] of them ([`examples`]);
+/// an `untested` one when they hold mutants of it on lines no test runs, with how many; and a `not-run` one when they
+/// hold mutants of it that gremlins could not run its tests on ([`ERRORED`]), with how many and the first of them, as
+/// for `survived`. All three sit at its `func` line.
 fn function_findings(functions: &[&Edited], mutants: &[Mutant]) -> Vec<Finding> {
     let mut out = vec![];
     for f in functions {
         let mine: Vec<&Mutant> =
             mutants.iter().filter(|m| m.path == f.path && f.line <= m.line && m.line <= f.last).collect();
+        let with = |status: &str| -> Vec<&Mutant> { mine.iter().copied().filter(|m| m.status == status).collect() };
         let tried = mine.iter().filter(|m| TRIED.contains(&m.status.as_str())).count();
-        let survived: Vec<&&Mutant> = mine.iter().filter(|m| m.status == SURVIVED).collect();
+        let survived = with(SURVIVED);
         if !survived.is_empty() {
-            let examples: Vec<String> = (survived.iter().take(SURVIVOR_EXAMPLES))
-                .map(|m| format!("line {}, column {}: {}", m.line, m.column, m.kind))
-                .collect();
-            let message = format!(
-                "{} of {tried} mutants of `{}` survived its tests: {}.",
-                survived.len(),
-                f.name,
-                examples.join("; ")
-            );
+            let (n, name, shown) = (survived.len(), &f.name, examples(&survived));
+            let message = format!("{n} of {tried} mutants of `{name}` survived its tests: {shown}.");
             out.push(finding(Some(&f.path), Some(f.line), "survived", message));
         }
-        let untested = mine.iter().filter(|m| m.status == NOT_COVERED).count();
+        let untested = with(NOT_COVERED).len();
         if untested > 0 {
             let message = format!(
                 "{untested} mutants of `{}` are on lines no test runs, so none of them can make one fail.",
@@ -423,8 +419,26 @@ fn function_findings(functions: &[&Edited], mutants: &[Mutant]) -> Vec<Finding> 
             );
             out.push(finding(Some(&f.path), Some(f.line), "untested", message));
         }
+        let errored = with(ERRORED);
+        if !errored.is_empty() {
+            let (n, name, shown) = (errored.len(), &f.name, examples(&errored));
+            let message = format!(
+                "gremlins could not run the tests of {n} mutants of `{name}`, or they ended without a verdict, so its \
+                 tests judged none of them: {shown}."
+            );
+            out.push(finding(Some(&f.path), Some(f.line), "not-run", message));
+        }
     }
     out
+}
+
+/// The first [`SURVIVOR_EXAMPLES`] of `mutants`, each by its line, column and kind, as `line 13, column 11:
+/// CONDITIONALS_NEGATION`, between semicolons.
+fn examples(mutants: &[&Mutant]) -> String {
+    let shown: Vec<String> = (mutants.iter().take(SURVIVOR_EXAMPLES))
+        .map(|m| format!("line {}, column {}: {}", m.line, m.column, m.kind))
+        .collect();
+    shown.join("; ")
 }
 
 #[cfg(test)]
@@ -514,6 +528,53 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_function_with_errored_mutants_is_not_run_with_how_many_and_the_first_of_them() {
+        let printed = b"  ERRORED ARITHMETIC_BASE at calc.go:12:3 [calc.go:Big:ARITHMETIC_BASE#1]\n\
+                        \x20   LIVED CONDITIONALS_BOUNDARY at calc.go:13:11\n\
+                        \x20  KILLED ARITHMETIC_BASE at calc.go:13:15\n\
+                        \x20 ERRORED CONDITIONALS_NEGATION at calc.go:13:11\n\
+                        \x20 ERRORED INVERT_NEGATIVES at calc.go:14:9\n\
+                        \x20 ERRORED INCREMENT_DECREMENT at calc.go:15:2\n\
+                        \x20 ERRORED ARITHMETIC_BASE at calc.go:7:11\n";
+        let mutants = printed_mutants(printed, Path::new(""));
+        let (add, big) = (edited("calc.go", "Add", 6, 8), edited("calc.go", "Big", 11, 15));
+        let at =
+            |line, rule: &str, message: &str| finding(Some(OsStr::new("calc.go")), Some(line), rule, message.into());
+        assert_eq!(
+            function_findings(&[&add, &big], &mutants),
+            [
+                at(
+                    6,
+                    "not-run",
+                    "gremlins could not run the tests of 1 mutants of `Add`, or they ended without a verdict, so its \
+                     tests judged none of them: line 7, column 11: ARITHMETIC_BASE."
+                ),
+                at(
+                    11,
+                    "survived",
+                    "1 of 2 mutants of `Big` survived its tests: line 13, column 11: CONDITIONALS_BOUNDARY."
+                ),
+                at(
+                    11,
+                    "not-run",
+                    "gremlins could not run the tests of 4 mutants of `Big`, or they ended without a verdict, so its \
+                     tests judged none of them: line 12, column 3: ARITHMETIC_BASE; line 13, column 11: \
+                     CONDITIONALS_NEGATION; line 14, column 9: INVERT_NEGATIVES."
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn errored_mutants_outside_every_changed_function_and_killed_ones_are_no_not_run() {
+        let printed = b" ERRORED ARITHMETIC_BASE at calc.go:20:3\n ERRORED ARITHMETIC_BASE at other.go:7:11\n\
+                        \x20 KILLED CONDITIONALS_BOUNDARY at calc.go:7:11\n KILLED ARITHMETIC_BASE at calc.go:8:2\n";
+        let mutants = printed_mutants(printed, Path::new(""));
+        assert_eq!(mutants.len(), 4);
+        assert_eq!(function_findings(&[&edited("calc.go", "Add", 6, 8)], &mutants), []);
     }
 
     /// A run that exited with `exit_code`, stopped by the deadline or not, having printed `stdout` and `stderr`.

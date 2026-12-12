@@ -105,3 +105,11 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   `gate-git-objects-<pid>` in the temporary directory by hand, and leaves it when an assertion before its removal
   fails. Closes with the first pre-making names from the count's current value, and the second taking
   `scratch::ScratchDir` (cross-review 98, raised and not recorded).
+- **never-ran judges a platform constraint against the platform the gate binary was built for, not the one its
+  `[[test]]` commands built the tests for.** As cross-review 97 put it (R1-2, 2026-12-11): "They differ for a command
+  that cross-builds (`GOARCH=386 gotestsum …`, `GOOS=…`, `cargo test --target …`), for tests run in a container of
+  another OS, and for an x86_64 gate under Rosetta on arm64 (ci/package.sh builds the host's target only). Then e.g. a
+  new test in `calc_amd64_test.go` under `GOARCH=386` on a linux/amd64 agent is `unreported` (error) for a test that
+  was not meant to run" (`here` in `crates/lang-go/src/constraint.rs` and `crates/lang-rust/src/skips.rs`, read
+  through model::WeakeningKind::PlatformOnly's `holds_here`). Closes by judging against each command's own platform,
+  as its environment and arguments set it, or by a gate.toml key a `[[test]]` command names its platform with.

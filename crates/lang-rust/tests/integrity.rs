@@ -609,7 +609,25 @@ fn platforms_and_their_combinations_are_platform_only() {
         "#[cfg(any( target_os = \"linux\", target_os = \"macos\" ))]",
         "#[cfg(all(unix,))]",
     ] {
-        assert_eq!(weakenings(attribute), Some(vec![WeakeningKind::PlatformOnly]), "{attribute}");
+        assert!(matches!(weakenings(attribute).as_deref(), Some([WeakeningKind::PlatformOnly { .. }])), "{attribute}");
+    }
+}
+
+#[test]
+fn a_platform_only_cfg_holds_here_where_the_gate_s_target_os_is_one_it_keeps() {
+    let os = std::env::consts::OS;
+    let other = if os == "windows" { "linux" } else { "windows" };
+    for (attribute, holds) in [
+        (format!("#[cfg(target_os = \"{os}\")]"), true),
+        (format!("#[cfg(not(target_os = \"{other}\"))]"), true),
+        (format!("#[cfg(all(test, target_os = \"{os}\"))]"), true),
+        (format!("#[cfg(target_os = \"{other}\")]"), false),
+        (format!("#[cfg(not(target_os = \"{os}\"))]"), false),
+        (format!("#[cfg(target_os = \"{os}\")] #[cfg(target_os = \"{other}\")]"), false),
+    ] {
+        let kinds = weakenings(&attribute);
+        let holds_here = matches!(kinds.as_deref(), Some([WeakeningKind::PlatformOnly { holds_here: true }]));
+        assert_eq!(holds_here, holds, "{attribute}: {kinds:?}");
     }
 }
 
@@ -640,7 +658,7 @@ fn any_other_attribute_is_not_platform_only() {
         "#[cfg(not(target_os = \"linux\", unix))]",
     ] {
         let kinds = weakenings(attribute).unwrap_or_else(|| panic!("{attribute} does not parse"));
-        assert!(!kinds.contains(&WeakeningKind::PlatformOnly), "{attribute}");
+        assert!(!kinds.iter().any(|k| matches!(k, WeakeningKind::PlatformOnly { .. })), "{attribute}");
     }
 }
 
@@ -648,7 +666,7 @@ fn any_other_attribute_is_not_platform_only() {
 fn a_predicate_nested_deeper_than_the_stack_is_not_platform_only() {
     let attribute = format!("#[cfg({}unix{})]", "not(".repeat(5000), ")".repeat(5000));
     let kinds = weakenings(&attribute).expect("the file parses");
-    assert!(!kinds.contains(&WeakeningKind::PlatformOnly));
+    assert!(!kinds.iter().any(|k| matches!(k, WeakeningKind::PlatformOnly { .. })));
 }
 
 /// The messages of the weakenings lang_rust reads in `attributes`, the outer attributes of an inline module of a file

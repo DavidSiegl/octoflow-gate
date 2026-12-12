@@ -26,7 +26,9 @@ use crate::sources::Sources;
 ///   (model::SourceFile::weakenings: one in the test's lines; or one outside every test and function, which turns off
 ///   the tests of the innermost test group holding it, as a class's decorator or a module's `#[cfg]`, or, held by no
 ///   group, the whole file's), or, in Go, its file's platform suffix. A skip can be meant, as for a test that needs a
-///   network.
+///   network. A constraint or suffix the gate's own platform meets turns nothing off when `changed` holds the reports
+///   of gate.toml's `[[test]]` commands, which ran there (changed_cases::ChangedCases::ran_here), so the test is
+///   `unreported`; reports `--tests` names may come from another platform, where any such constraint turns it off.
 /// - `not-run`, "warning": at each manifest of `changed`'s `unread_manifests`, whose project's tests are not judged.
 ///
 /// Matching by names alone can take one test for another, which lets a test pass unreported but never fails one that
@@ -40,10 +42,11 @@ pub fn never_ran(sources: &Sources, changed: &ChangedCases) -> Vec<Finding> {
     ];
     for (tests, why) in languages {
         for TestCases { test: t, cases: of_it, model, .. } in tests {
-            let off = model.and_then(|(source, test)| turned_off(source, test));
+            let off = model.and_then(|(source, test)| turned_off(source, test, changed.ran_here));
             let path = t.path.as_bytes();
-            let suffix = || lang_go::among_tests(path).then(|| lang_go::narrowing_platform_suffix(None, path));
-            let off = off.or_else(|| suffix().flatten().map(|s| format!("its name's `{s}_test.go`")));
+            let by_name = lang_go::among_tests(path) && !(changed.ran_here && lang_go::name_builds_here(path));
+            let suffix = by_name.then(|| lang_go::narrowing_platform_suffix(None, path)).flatten();
+            let off = off.or_else(|| suffix.map(|s| format!("its name's `{s}_test.go`")));
             out.extend(judge(&t.path, t.line, &t.name, of_it, off.as_deref(), why));
         }
     }
@@ -94,9 +97,14 @@ fn check_finding(path: &OsStr, line: u32, rule: &str, severity: &str, message: S
 /// platform-only weakening in its lines, or in none of the file's tests' or functions' lines, so of the class or module
 /// that holds it most closely, as a decorator of a class or a module's `#[cfg]`, when that holds `test`, else of the
 /// whole file, as a `pytestmark` or a `//go:build`. One in a helper or a fixture turns off only the tests that call it,
-/// which the model does not tell, so it turns off none.
-fn turned_off(source: &SourceFile, test: &Test) -> Option<String> {
-    let turns_off = |kind: WeakeningKind| matches!(kind, WeakeningKind::Skip | WeakeningKind::PlatformOnly);
+/// which the model does not tell, so it turns off none. A platform-only one turns `test` off unless `ran_here`, the
+/// reports being of tests run on the gate's own platform, and that platform is one it keeps the test on.
+fn turned_off(source: &SourceFile, test: &Test, ran_here: bool) -> Option<String> {
+    let turns_off = |kind: WeakeningKind| match kind {
+        WeakeningKind::Skip => true,
+        WeakeningKind::PlatformOnly { holds_here } => !(ran_here && holds_here),
+        WeakeningKind::SwallowedError | WeakeningKind::Tautology => false,
+    };
     let in_code = |first: u32| {
         source.tests.iter().any(|t| t.lines.holds(first)) || source.functions.iter().any(|f| f.lines.holds(first))
     };

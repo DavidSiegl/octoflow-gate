@@ -387,7 +387,7 @@ fn added_weakenings(file: &ChangedFile, carried: &[&Weakening]) -> Vec<Finding> 
         .filter_map(|w| Some((w, first_added(file, w).or_else(|| made_of_kept(file, w))?)));
     added
         .map(|(w, line)| {
-            let fails = w.kind != WeakeningKind::PlatformOnly;
+            let fails = !matches!(w.kind, WeakeningKind::PlatformOnly { .. });
             Finding::of(CHECK, w.kind.rule(), fails, Some(&side.path), Some(line), w.message.clone())
         })
         .collect()

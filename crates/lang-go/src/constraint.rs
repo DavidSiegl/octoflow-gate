@@ -99,8 +99,13 @@ pub fn weakenings(source: &str) -> Vec<Weakening> {
             None => expr,
         }))
     });
-    let platform_only = whole.flatten().is_some_and(|e| e.names_no_custom_tag() && e.holds_on_some_build());
-    lines.into_iter().map(|(comment, at, _)| weakening(comment, at, platform_only)).collect()
+    let whole = whole.flatten();
+    let platform_only = whole.as_ref().filter(|e| e.names_no_custom_tag() && e.holds_on_some_build());
+    let kind = match platform_only {
+        Some(e) => WeakeningKind::PlatformOnly { holds_here: e.holds_here() },
+        None => WeakeningKind::Skip,
+    };
+    lines.into_iter().map(|(comment, at, _)| weakening(comment, at, kind)).collect()
 }
 
 /// The header of `source`, a Go file's text, as go/build's `parseFileHeader` reads it: its lines up to the first that
@@ -164,6 +169,44 @@ pub fn narrowing_platform_suffix(base: Option<&[u8]>, path: &[u8]) -> Option<Str
     let had: Vec<&str> = had.split('_').filter(|p| !p.is_empty()).flat_map(|p| [p, implied_os(p)]).collect();
     let narrows = !suffix.split('_').filter(|p| !p.is_empty()).all(|part| had.contains(&part));
     narrows.then_some(suffix)
+}
+
+/// Whether go builds the Go file at `path`, from the tree's top level, on the platform the gate runs on as far as its
+/// name says: true for a name with no platform suffix ([`platform_suffix`]), and for one whose suffix names the gate's
+/// own `GOOS`, one it implies (as `linux` on android) or its `GOARCH` ([`here`]); false for any other, and on a
+/// platform go does not know.
+pub fn name_builds_here(path: &[u8]) -> bool {
+    let Some(suffix) = platform_suffix(path) else { return true };
+    let Some((os, arch)) = here() else { return false };
+    suffix.split('_').filter(|p| !p.is_empty()).all(|part| part == os || part == implied_os(os) || part == arch)
+}
+
+/// The `GOOS` and `GOARCH` of the platform the gate binary was built for, as go names them; None for one go does not
+/// know, or whose name the gate does not map.
+fn here() -> Option<(&'static str, &'static str)> {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => GOOSES.iter().copied().find(|&g| g == os)?,
+    };
+    let arch = match (std::env::consts::ARCH, cfg!(target_endian = "big")) {
+        ("x86", _) => "386",
+        ("x86_64", _) => "amd64",
+        ("aarch64", _) => "arm64",
+        ("arm", _) => "arm",
+        ("loongarch64", _) => "loong64",
+        ("mips", true) => "mips",
+        ("mips", false) => "mipsle",
+        ("mips64", true) => "mips64",
+        ("mips64", false) => "mips64le",
+        ("powerpc64", true) => "ppc64",
+        ("powerpc64", false) => "ppc64le",
+        ("riscv64", _) => "riscv64",
+        ("s390x", _) => "s390x",
+        ("sparc64", _) => "sparc64",
+        ("wasm32", _) => "wasm",
+        _ => return None,
+    };
+    Some((os, arch))
 }
 
 /// The `GOOS` that go sets as a tag beside `os`, as `linux` on `android`; `os` itself for any other.
@@ -236,15 +279,16 @@ fn plus_build(comment: &str) -> Option<Expr> {
 /// `maxOldSize`).
 const MOST_PLUS_BUILD_OPERATORS: usize = 100;
 
-/// The weakening a constraint line `comment`, on line `line`, is: platform-only or a skip ([`weakenings`]).
-fn weakening(comment: &str, line: u32, platform_only: bool) -> Weakening {
+/// The weakening a constraint line `comment`, on line `line`, is, of `kind`, platform-only or a skip
+/// ([`weakenings`]).
+fn weakening(comment: &str, line: u32, kind: WeakeningKind) -> Weakening {
     let written = first_line(comment.trim_end());
     let lines = Lines { first: line, last: line };
     let code = model::without_whitespace(comment);
-    if platform_only {
+    if matches!(kind, WeakeningKind::PlatformOnly { .. }) {
         Weakening {
             lines,
-            kind: WeakeningKind::PlatformOnly,
+            kind,
             code,
             message: format!("`{written}` added: it turns the file's tests off on the other platforms and toolchains."),
         }
@@ -280,6 +324,9 @@ struct Build<'a> {
     /// One of [`COMPILERS`].
     compiler: &'a str,
     cgo: bool,
+    /// Whether it sets every release tag ([`release_tag`]), as the newest toolchain does; false for a build that sets
+    /// none, the oldest a constraint can be judged against.
+    releases: bool,
 }
 
 /// A build constraint's expression.
@@ -317,14 +364,25 @@ impl Expr {
     /// cgo or without.
     fn holds_on_some_build(&self) -> bool {
         let toolchains: Vec<(&str, bool)> = COMPILERS.iter().flat_map(|c| [(*c, false), (*c, true)]).collect();
-        let holds = |os, arch, (compiler, cgo)| self.holds(&Build { os, arch, compiler, cgo });
+        let holds = |os, arch, (compiler, cgo)| self.holds(&Build { os, arch, compiler, cgo, releases: true });
         let on_platform = |os, arch| toolchains.iter().any(|&toolchain| holds(os, arch, toolchain));
         GOOSES.iter().any(|os| GOARCHES.iter().any(|arch| on_platform(os, arch)))
     }
 
+    /// Whether it holds on the platform the gate runs on ([`here`]) with the go tool's default compiler, `gc`, both
+    /// with cgo and without and with every release tag set and none, since whether cgo is on depends on the
+    /// toolchain's setup and which releases it sets on its version, neither of which the gate knows: so
+    /// `linux && go1.26` does not hold here, as an older toolchain leaves the file out; false on a platform go does
+    /// not know.
+    fn holds_here(&self) -> bool {
+        let Some((os, arch)) = here() else { return false };
+        let toolchains = [(false, false), (false, true), (true, false), (true, true)];
+        toolchains.into_iter().all(|(cgo, releases)| self.holds(&Build { os, arch, compiler: "gc", cgo, releases }))
+    }
+
     /// Whether it holds in `build`, with the tags go sets for it: its `GOOS` and `GOARCH`, `unix` on [`UNIX`], and
     /// `linux` on android, `darwin` on ios and `solaris` on illumos; its compiler's name and `cgo` where it has cgo;
-    /// and every release tag ([`release_tag`]).
+    /// and every release tag ([`release_tag`]) where it sets them.
     fn holds(&self, build: &Build) -> bool {
         match self {
             Expr::Tag(tag) => {
@@ -335,7 +393,7 @@ impl Expr {
                     || (tag == "unix" && UNIX.contains(&os))
                     || tag == build.compiler
                     || (tag == "cgo" && build.cgo)
-                    || release_tag(tag)
+                    || (build.releases && release_tag(tag))
             }
             Expr::Unset => false,
             Expr::Not(e) => !e.holds(build),
@@ -461,7 +519,55 @@ mod tests {
             "//go:build (linux || windows) && amd64",
             "//go:build !windows",
         ] {
-            assert_eq!(kind(comment), Some(WeakeningKind::PlatformOnly), "{comment}");
+            assert!(matches!(kind(comment), Some(WeakeningKind::PlatformOnly { .. })), "{comment}");
+        }
+    }
+
+    #[test]
+    fn a_platform_only_constraint_holds_here_where_the_gate_s_platform_meets_it_whatever_the_toolchain() {
+        let holds_here = |comment: &str| match kind(comment) {
+            Some(WeakeningKind::PlatformOnly { holds_here }) => holds_here,
+            kind => panic!("{comment}: {kind:?}"),
+        };
+        let Some((os, arch)) = here() else {
+            assert!(!holds_here("//go:build !plan9"), "nothing holds on a platform the gate does not know");
+            return;
+        };
+        let other = if os == "windows" { "linux" } else { "windows" };
+        for (comment, holds) in [
+            (format!("//go:build {os}"), true),
+            (format!("//go:build {os} && {arch}"), true),
+            (format!("//go:build !{other}"), true),
+            (format!("//go:build {os} || go1.21"), true),
+            (format!("//go:build {os} && go1.21"), false),
+            (format!("//go:build {other}"), false),
+            (format!("//go:build {os} && !{arch}"), false),
+            (format!("//go:build {os} && cgo"), false),
+            (format!("//go:build {os} && gccgo"), false),
+            (format!("// +build {other} {os}"), true),
+        ] {
+            assert_eq!(holds_here(&comment), holds, "{comment}");
+        }
+    }
+
+    #[test]
+    fn a_file_name_builds_here_unless_its_suffix_names_another_platform() {
+        let Some((os, arch)) = here() else {
+            assert!(name_builds_here(b"sub/calc_test.go"));
+            assert!(!name_builds_here(b"sub/calc_linux_test.go"), "no suffix builds on a platform go does not know");
+            return;
+        };
+        let other = if os == "windows" { "linux" } else { "windows" };
+        for (path, builds) in [
+            ("sub/calc_test.go".to_string(), true),
+            (format!("sub/calc_{os}_test.go"), true),
+            (format!("sub/calc_{os}_{arch}_test.go"), true),
+            (format!("sub/calc_{arch}_test.go"), true),
+            (format!("sub/calc_{other}_test.go"), false),
+            (format!("sub/calc_{other}_{arch}_test.go"), false),
+            (format!("sub/{other}_test.go"), true),
+        ] {
+            assert_eq!(name_builds_here(path.as_bytes()), builds, "{path}");
         }
     }
 
@@ -475,7 +581,7 @@ mod tests {
             "//go:build gc || gccgo",
             "//go:build linux && cgo && go1.22",
         ] {
-            assert_eq!(kind(comment), Some(WeakeningKind::PlatformOnly), "{comment}");
+            assert!(matches!(kind(comment), Some(WeakeningKind::PlatformOnly { .. })), "{comment}");
         }
     }
 
@@ -506,13 +612,13 @@ mod tests {
     #[test]
     fn a_plus_build_term_go_cannot_read_is_a_tag_no_build_sets_and_a_line_too_long_for_go_is_none() {
         for comment in ["// +build linux darwin foo-bar", "// +build !foo-bar", "// +build linux !"] {
-            assert_eq!(kind(comment), Some(WeakeningKind::PlatformOnly), "{comment}");
+            assert!(matches!(kind(comment), Some(WeakeningKind::PlatformOnly { .. })), "{comment}");
         }
         for comment in ["// +build foo-bar", "// +build linux,", "// +build !", "// +build !!linux", "// +build"] {
             assert_eq!(kind(comment), Some(WeakeningKind::Skip), "{comment}");
         }
         let longest = format!("// +build {}", ["linux"; 101].join(","));
-        assert_eq!(kind(&longest), Some(WeakeningKind::PlatformOnly));
+        assert!(matches!(kind(&longest), Some(WeakeningKind::PlatformOnly { .. })));
         let too_long = format!("// +build {}", ["linux"; 102].join(","));
         assert_eq!(kind(&too_long), None);
     }
@@ -520,7 +626,7 @@ mod tests {
     #[test]
     fn a_byte_order_mark_before_the_header_is_passed_over_as_go_does() {
         assert_eq!(kind("\u{feff}//go:build ignore"), Some(WeakeningKind::Skip));
-        assert_eq!(kind("\u{feff}// +build linux"), Some(WeakeningKind::PlatformOnly));
+        assert!(matches!(kind("\u{feff}// +build linux"), Some(WeakeningKind::PlatformOnly { .. })));
     }
 
     #[test]

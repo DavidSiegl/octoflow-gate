@@ -170,6 +170,34 @@ fn added_skips_are_found_at_their_lines() {
 }
 
 #[test]
+fn an_xfail_or_expected_failure_is_told_from_a_skip_and_a_case_marked_with_both_is_skipped() {
+    use model::WeakeningKind::{ExpectedFailure, Skip};
+    let tests = "import unittest\n\nimport pytest\n\n\n@pytest.mark.xfail\ndef test_a():\n    assert False\n\n\n\
+                 @pytest.mark.parametrize('n', [pytest.param(1, marks=[pytest.mark.xfail, pytest.mark.skip]), \
+                 pytest.param(2, marks=pytest.mark.xfail(reason='y'))])\ndef test_b(n):\n    assert n\n\n\n\
+                 class TestC(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_c(self):\n        \
+                 assert False\n\n    @unittest.skip('later')\n    def test_d(self):\n        assert run()\n";
+    let source = lang_python::read(tests.as_bytes(), std::path::Path::new(OTHER_PATH), true).unwrap();
+    let kinds: Vec<_> = source.weakenings.iter().map(|w| (w.lines.first, w.kind)).collect();
+    assert_eq!(kinds, [(6, ExpectedFailure), (11, Skip), (11, ExpectedFailure), (17, ExpectedFailure), (21, Skip)]);
+    // The case's message names the mark that skips it.
+    assert_eq!(source.weakenings[1].message, "`pytest.mark.skip` added: it skips a test or expects it to fail.");
+    // test-integrity names an xfail's finding as a skip's.
+    assert!(source.weakenings.iter().all(|w| w.kind.rule() == "skip"));
+}
+
+#[test]
+fn an_xfail_that_does_not_run_its_test_is_a_skip_and_a_skip_passed_to_an_xfail_is_none() {
+    use model::WeakeningKind::{ExpectedFailure, Skip};
+    let tests = "import unittest\n\nimport pytest\n\n\n@pytest.mark.xfail(run=False, reason='needs db')\ndef test_a():\n    \
+                 assert run()\n\n\n@pytest.mark.xfail(raises=unittest.SkipTest)\ndef test_b():\n    assert run()\n\n\n\
+                 def test_c():\n    pytest.xfail('no db')\n    assert run()\n";
+    let source = lang_python::read(tests.as_bytes(), std::path::Path::new(OTHER_PATH), true).unwrap();
+    let kinds: Vec<_> = source.weakenings.iter().map(|w| (w.lines.first, w.kind)).collect();
+    assert_eq!(kinds, [(6, Skip), (11, ExpectedFailure), (17, Skip)]);
+}
+
+#[test]
 fn a_type_parameter_named_as_a_skip_is_no_skip_but_its_bound_is_read() {
     let generic = "def test_a[skip]():\n    assert run()\n\n\nclass TestB[xfail, *skipIf, **skipTest]:\n    pass\n\n\n\
                    type Skipped[SkipTest] = list[SkipTest]\n\n\ndef test_c[T: skipif]():\n    assert run()\n";
@@ -352,8 +380,16 @@ fn swallowed_errors_are_found() {
     );
     let (place, messages) = found(&[edited(CALC_PATH, CALC_TESTS, &calc)]);
     assert_eq!(place, [at(CALC_PATH, 19, "swallowed-error"), at(CALC_PATH, 30, "swallowed-error")]);
-    assert_eq!(messages[0], "`except:` added in a test: it hides the failure it catches.");
-    assert_eq!(messages[1], "`except (Exception) as e:` added in a test: it hides the failure it catches.");
+    assert_eq!(messages[0], "`except:` in a test: it hides the failure it catches.");
+    assert_eq!(messages[1], "`except (Exception) as e:` in a test: it hides the failure it catches.");
+}
+
+#[test]
+fn an_except_whose_body_the_change_emptied_is_a_swallowed_error_and_one_empty_at_the_base_is_not() {
+    let raising = "def test_a():\n    try:\n        assert add(1, 1) == 2\n    except Exception:\n        raise\n";
+    let passing = raising.replace("raise", "pass");
+    assert_eq!(found(&[edited(OTHER_PATH, raising, &passing)]).0, [at(OTHER_PATH, 4, "swallowed-error")]);
+    assert_eq!(found(&[edited(OTHER_PATH, &passing, &passing.replace("pass", "..."))]).0, []);
 }
 
 #[test]

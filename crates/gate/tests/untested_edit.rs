@@ -179,6 +179,128 @@ fn a_rust_function_moved_with_an_attribute_added_is_found() {
     }
 }
 
+/// A Go constant, type and method, the method using `fmt`; `{fields}` stands for the type's fields.
+const GO_PAIR: &str = "// Max is the largest sum.\nconst Max = 10\n\n// Pair holds two numbers.\ntype Pair struct {\n\t\
+                       {fields} int\n}\n\n// String shows the pair.\nfunc (p Pair) String() string {\n\t\
+                       return fmt.Sprintf(\"%d+%d\", p.A, p.B)\n}\n";
+const GO_ADD: &str = "// Add adds.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n";
+
+/// A Go repository of calc.go, GO_PAIR and GO_ADD, split in two: GO_PAIR, its fields `fields`, moved into pair.go.
+fn go_split(fields: &str) -> Repo {
+    let calc = format!("package m\n\nimport \"fmt\"\n\n{}\n{GO_ADD}", GO_PAIR.replace("{fields}", "A, B"));
+    let repo = Repo::with(&[("go.mod", b"module example.com/m\n\ngo 1.22\n"), ("calc.go", calc.as_bytes())]);
+    repo.put("calc.go", format!("package m\n\n{GO_ADD}").as_bytes());
+    let pair = format!("package m\n\nimport \"fmt\"\n\n{}", GO_PAIR.replace("{fields}", fields));
+    repo.put("pair.go", pair.as_bytes());
+    repo
+}
+
+#[test]
+fn a_go_file_split_in_two_is_not_found() {
+    assert_eq!(found(&go_split("A, B")), []);
+}
+
+#[test]
+fn a_go_type_moved_with_its_body_edited_is_found() {
+    assert_eq!(found(&go_split("A, B, C")), at("pair.go", Some(1)));
+}
+
+#[test]
+fn a_python_class_and_constant_moved_unchanged_are_not_found_and_edited_are() {
+    let shapes = "LIMIT = 10\n\n\nclass Box:\n    size = 1\n\n    def grow(self):\n        return self.size + 1\n\n\n\
+                  def area(w, h):\n    return w * h\n";
+    for (limit, found_at) in [("10", vec![]), ("11", at("boxes.py", Some(2)))] {
+        let repo = python(&[("shapes.py", shapes)]);
+        repo.put("shapes.py", b"def area(w, h):\n    return w * h\n");
+        let boxes = format!(
+            "\"\"\"Boxes.\"\"\"\nLIMIT = {limit}\n\n\nclass Box:\n    size = 1\n\n    def grow(self):\n        \
+             return self.size + 1\n"
+        );
+        repo.put("boxes.py", boxes.as_bytes());
+        assert_eq!(found(&repo), found_at, "{limit}");
+    }
+}
+
+#[test]
+fn a_rust_struct_moved_to_a_new_module_with_its_mod_and_use_is_not_found_and_edited_is() {
+    let point = "/// A point.\n#[derive(Debug)]\npub struct Point {\n    pub x: i32,\n}\n";
+    let lib = format!("{point}\n{LIB}");
+    for (derive, found_at) in [("Debug", vec![]), ("Debug, Clone", at("crate/src/lib.rs", Some(1)))] {
+        let repo = Repo::with(&[("crate/Cargo.toml", MANIFEST.as_bytes()), ("crate/src/lib.rs", lib.as_bytes())]);
+        repo.put("crate/src/lib.rs", format!("mod point;\npub use point::Point;\n\n{LIB}").as_bytes());
+        repo.put("crate/src/point.rs", point.replace("Debug", derive).as_bytes());
+        assert_eq!(found(&repo), found_at, "{derive}");
+    }
+}
+
+#[test]
+fn a_python_import_that_goes_with_a_move_is_not_found_and_one_alone_is() {
+    let repo = python(&[]);
+    edit(&repo, "calc.py", "\n\ndef sub(a, b):\n    return a - b\n", "");
+    edit(&repo, "calc.py", "\"\"\"Arithmetic.\"\"\"\n", "\"\"\"Arithmetic.\"\"\"\nfrom arith import sub\n");
+    repo.put("arith.py", b"import operator\n\n\ndef sub(a, b):\n    return a - b\n");
+    assert_eq!(found(&repo), []);
+    let repo = python(&[]);
+    edit(&repo, "calc.py", "\"\"\"Arithmetic.\"\"\"\n", "\"\"\"Arithmetic.\"\"\"\nimport os\n");
+    assert_eq!(found(&repo), at("calc.py", Some(2)));
+}
+
+#[test]
+fn an_import_that_goes_with_a_move_beside_an_edit_is_found_as_code_added() {
+    let repo = python(&[]);
+    edit(&repo, "calc.py", "\n\ndef sub(a, b):\n    return a - b\n", "");
+    edit(&repo, "calc.py", "a + b", "b + a");
+    repo.put("arith.py", b"import operator\n\n\ndef sub(a, b):\n    return a - b\n");
+    assert_eq!(found(&repo), at("arith.py", Some(1)));
+}
+
+#[test]
+fn a_method_moved_inside_its_class_leaves_a_method_of_its_name_deleted_elsewhere_found() {
+    let class = "class A:\n    def m(self):\n        return 1\n";
+    let other = "class A:\n    def m(self):\n        return 1\n\n    def n(self):\n        return 2\n";
+    let rest = "def one():\n    return 1\n\n\ndef two():\n    return 2\n\n\ndef three():\n    return 3\n";
+    let repo = python(&[("a.py", &format!("{class}\n\n{rest}")), ("b.py", other)]);
+    repo.put("a.py", rest.as_bytes());
+    repo.put("c.py", class.as_bytes());
+    repo.put("b.py", b"class A:\n    def n(self):\n        return 2\n");
+    assert_eq!(found(&repo), at("b.py", None));
+}
+
+#[test]
+fn an_import_moved_alone_is_found() {
+    let repo = python(&[("other.py", "import plugins\n\n\ndef one():\n    return 1\n")]);
+    edit(&repo, "other.py", "import plugins\n\n\n", "");
+    edit(&repo, "calc.py", "\"\"\"Arithmetic.\"\"\"\n", "\"\"\"Arithmetic.\"\"\"\nimport plugins\n");
+    assert_eq!(found(&repo), at("calc.py", Some(2)));
+}
+
+#[test]
+fn a_test_moved_beside_an_import_added_to_code_leaves_the_import_found() {
+    let other = "pub fn two() -> i32 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    \
+                 fn twos() {\n        assert_eq!(two(), 2);\n    }\n}\n";
+    let lib = format!("mod other;\n\n{LIB}");
+    let repo = Repo::with(&[
+        ("crate/Cargo.toml", MANIFEST.as_bytes()),
+        ("crate/src/lib.rs", lib.as_bytes()),
+        ("crate/src/other.rs", other.as_bytes()),
+    ]);
+    let adds = "\n    #[test]\n    fn adds() {\n        assert_eq!(add(1, 2), 3);\n    }\n";
+    let without = LIB.replace(adds, "");
+    repo.put("crate/src/lib.rs", format!("mod other;\nuse std::fmt;\n\n{without}").as_bytes());
+    let twos = "\n    #[test]\n    fn twos";
+    repo.put("crate/src/other.rs", other.replace(twos, &format!("{adds}{twos}")).as_bytes());
+    assert_eq!(found(&repo), at("crate/src/lib.rs", Some(2)));
+}
+
+#[test]
+fn a_python_class_moved_with_only_its_docstring_reworded_is_not_found() {
+    let shapes = "class Box:\n    \"\"\"A box.\"\"\"\n\n    size = 1\n\n\ndef area(w, h):\n    return w * h\n";
+    let repo = python(&[("shapes.py", shapes)]);
+    repo.put("shapes.py", b"def area(w, h):\n    return w * h\n");
+    repo.put("boxes.py", b"class Box:\n    \"\"\"A box of things.\"\"\"\n\n    size = 1\n");
+    assert_eq!(found(&repo), []);
+}
+
 #[test]
 fn a_test_moved_unchanged_is_no_test_touched() {
     let repo = python(&[("tests/test_other.py", "from calc import add\n")]);

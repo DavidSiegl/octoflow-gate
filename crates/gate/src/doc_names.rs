@@ -27,11 +27,14 @@ use crate::Unjudged;
 ///
 /// A name names a definition (model::Definition) when its parts are the last parts of the definition's name. It is
 /// reported when it names a definition one of the change's source files held at the base and none of the working
-/// tree's source files, whatever it says now. Its new name may be that of the one definition of the change's files in
-/// the working tree whose name the base held in none of them and whose body is the same, when the change removed no
-/// other definition with that body: two small definitions, as two empty classes, can share one. A file that
-/// cannot be read as its language defines nothing and holds no doc; a name a file binds otherwise, as by a
-/// re-export, is no definition.
+/// tree's source files, whatever it says now. A name a tree file binds by a re-export, as `pub use render::markdown`
+/// or Python's `from .render import markdown` (lang_rust::re_exports, lang_python::re_exports), keeps it alive as a
+/// definition does, so that a function moved and re-exported at its old path is not reported. Its new name may be
+/// that of the one definition of the change's files in the working tree whose name the base held in none of them and
+/// whose body is the same, when the change removed no other definition with that body: two small definitions, as two
+/// empty classes or two whose body is only a docstring, can share one. A file that cannot be read as its language
+/// defines nothing and holds no doc; one a tool generated holds no doc either, but what it defines and re-exports
+/// counts among the working tree's.
 ///
 /// Errs when a file of the working tree cannot be read.
 pub fn doc_names(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
@@ -73,12 +76,43 @@ fn names_of<'d>(defined: &[&'d Definition]) -> HashMap<&'d [String], &'d Definit
     out
 }
 
-/// Each language's files of `sources`' change, with its front end's readers of definitions and of docs.
-fn fronts<'s>(sources: &'s Sources) -> [(&'static Language, &'s [ChangedFile], ReadDefinitions, ReadDocs); 3] {
+/// One language as the check reads it: the change's files of it, and its front end's readers of a file.
+struct Front<'s> {
+    language: &'static Language,
+    files: &'s [ChangedFile],
+    /// The definitions of the file at a path, from the tree's top, given its bytes.
+    definitions: fn(&Path, &[u8]) -> Vec<Definition>,
+    /// The qualified names the file at a path, given its bytes, binds by a re-export, which keep a name alive as a
+    /// definition does.
+    re_exports: fn(&Path, &[u8]) -> Vec<Vec<String>>,
+    /// The doc comments of a file, given its bytes.
+    doc_comments: fn(&[u8]) -> Vec<Doc>,
+}
+
+/// Each language of `sources`' change as the check reads it. Go has no re-exports.
+fn fronts<'s>(sources: &'s Sources) -> [Front<'s>; 3] {
     [
-        (&PYTHON, &sources.python.files, lang_python::definitions, lang_python::doc_comments),
-        (&RUST, &sources.rust.files, lang_rust::definitions, lang_rust::doc_comments),
-        (&GO, &sources.go.files, |_, source| lang_go::definitions(source), lang_go::doc_comments),
+        Front {
+            language: &PYTHON,
+            files: &sources.python.files,
+            definitions: lang_python::definitions,
+            re_exports: lang_python::re_exports,
+            doc_comments: lang_python::doc_comments,
+        },
+        Front {
+            language: &RUST,
+            files: &sources.rust.files,
+            definitions: lang_rust::definitions,
+            re_exports: lang_rust::re_exports,
+            doc_comments: lang_rust::doc_comments,
+        },
+        Front {
+            language: &GO,
+            files: &sources.go.files,
+            definitions: |_, source| lang_go::definitions(source),
+            re_exports: |_, _| vec![],
+            doc_comments: lang_go::doc_comments,
+        },
     ]
 }
 
@@ -86,7 +120,7 @@ fn fronts<'s>(sources: &'s Sources) -> [(&'static Language, &'s [ChangedFile], R
 /// the working tree cannot be read.
 fn changed_definitions(sources: &Sources) -> Result<(Vec<Definition>, Vec<Definition>), Unjudged> {
     let (mut at_base, mut now) = (vec![], vec![]);
-    for (_, files, definitions, _) in fronts(sources) {
+    for Front { files, definitions, .. } in fronts(sources) {
         for before in files.iter().filter_map(|f| f.before.as_ref()) {
             at_base.extend(definitions(Path::new(&before.path), sources.at_base(&before.path).unwrap_or_default()));
         }
@@ -97,19 +131,21 @@ fn changed_definitions(sources: &Sources) -> Result<(Vec<Definition>, Vec<Defini
     Ok((at_base, now))
 }
 
-/// Every name the definitions of the working tree's source files answer to ([`answers_to`]), and the docs of the
-/// tree, each with its file's path, as [`doc_names`] takes them. Errs when a file of the working tree cannot be read.
+/// Every name the definitions and re-exports of the working tree's source files answer to ([`answers_to`]), generated
+/// files' included, and the docs of the tree, each with its file's path, as [`doc_names`] takes them. Errs when a file
+/// of the working tree cannot be read.
 fn tree_names_and_docs(sources: &Sources) -> Result<(HashSet<Vec<String>>, Docs), Unjudged> {
     let change = sources.change;
     let exempt = |path: &OsStr| change.settings.doc_references_exempt.matches(path);
     let mut defined = HashSet::new();
     let mut docs = vec![];
-    for (language, _, definitions, doc_comments) in fronts(sources) {
+    for Front { language, definitions, re_exports, doc_comments, .. } in fronts(sources) {
         for (path, bytes) in sources.tree_sources(language, |_| true)? {
-            for definition in definitions(Path::new(&path), &bytes) {
-                defined.extend(answers_to(&definition.name).map(<[String]>::to_vec));
+            let names = definitions(Path::new(&path), &bytes).into_iter().map(|d| d.name);
+            for name in names.chain(re_exports(Path::new(&path), &bytes)) {
+                defined.extend(answers_to(&name).map(<[String]>::to_vec));
             }
-            if !exempt(&path) {
+            if !exempt(&path) && !(language.generated)(&bytes) {
                 docs.extend(doc_comments(&bytes).into_iter().map(|doc| (path.clone(), doc)));
             }
         }
@@ -137,14 +173,8 @@ fn finding(path: &OsString, line: u32, written: &str, new_name: Option<String>) 
     Finding { path, line, severity: "warning".into(), rule: "doc-names".into(), message }
 }
 
-/// A front end's listing of the definitions of the file at a path, from the tree's top, given its bytes.
-type ReadDefinitions = fn(&Path, &[u8]) -> Vec<Definition>;
-
 /// Docs, each with the path of its file from the tree's top.
 type Docs = Vec<(OsString, Doc)>;
-
-/// A front end's listing of the doc comments of a file, given its bytes.
-type ReadDocs = fn(&[u8]) -> Vec<Doc>;
 
 /// The bytes of the working tree's file at `path`, from the tree's top; errs when it cannot be read.
 fn read(sources: &Sources, path: &OsStr) -> Result<Vec<u8>, Unjudged> {

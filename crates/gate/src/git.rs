@@ -222,6 +222,7 @@ pub fn shell_quote_bytes(word: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDir;
 
     #[test]
     fn shell_quote_is_shlex_s() {
@@ -255,8 +256,7 @@ mod tests {
 
     #[test]
     fn untracked_files_are_judged_and_diffed_as_added_but_for_ignored_ones_and_a_repository_of_their_own() {
-        let scratch = ScratchDirectory::new(&std::env::temp_dir()).unwrap();
-        let dir = scratch.path().to_path_buf();
+        let dir = ScratchDir::new();
         std::fs::create_dir_all(dir.join("nested")).unwrap();
         let git = |cwd: &Path, args: &[&str]| output(cwd, args).unwrap();
         git(&dir, &["init", "--quiet"]);
@@ -286,8 +286,8 @@ mod tests {
 
     #[test]
     fn an_untracked_file_outside_a_sparse_checkout_s_cone_is_diffed_as_added() {
-        let scratch = ScratchDirectory::new(&std::env::temp_dir()).unwrap();
-        let dir = scratch.path();
+        let scratch = ScratchDir::new();
+        let dir = &*scratch;
         let git = |args: &[&str]| output(dir, args).unwrap();
         git(&["init", "--quiet"]);
         for path in ["a/kept.txt", "b/out.txt"] {

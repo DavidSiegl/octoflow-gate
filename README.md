@@ -74,7 +74,7 @@ These fail the gate:
 | `surviving-mutants` | mutants of the functions the change edits that no test kills | no |
 | `vague-names` | names the change binds that fit anything, such as `data` or `raw_info` | no |
 | `untested-edit` | code edits with no test added or edited | no |
-| `generated-edit` | hand edits to Python, Rust or Go files a tool generated, by `// Code generated ... DO NOT EDIT.` or `@generated`, unless the change also edits what `gate.toml`'s `[generated]` names as their source; the linters but gitleaks, the other checks and coverage leave such files out | no |
+| `generated-edit` | hand edits to Python, Rust or Go files a tool generated, by `// Code generated ... DO NOT EDIT.` or a comment opening with `@generated` or `This file is @generated` in their first 5 lines, unless the change also edits what `gate.toml`'s `[generated]` names as their source; the linters but gitleaks, the other checks and coverage leave such files out | no |
 | `declared-dependencies` | runtime dependencies the change adds to a `pyproject.toml` or a `Cargo.toml` that no code imports, and imports it adds to Python code of packages the project does not declare | no |
 | `advisories` | known vulnerabilities, from OSV's database, in the package versions the change's lock files bring in; off unless `gate.toml` turns it on | no |
 | `licenses` | package versions the change's lock files bring in under a license `gate.toml`'s allow list does not take, from deps.dev; off unless `gate.toml` turns it on | no |
@@ -131,7 +131,8 @@ Pin a [release](https://github.com/DavidSiegl/octoflow-gate/releases) by its ver
 `v<version>` has two assets:
 
 - `octoflow-gate-<version>.tar.gz` holds `gate`, built for Linux x86_64, the JSON Schema in `schema/`, golden quality
-  files in both formats in `golden/`, and this README.
+  files in both formats in `golden/`, and this README with every file it links to: the docs of `docs/` it links, the
+  licenses, and the two files of `ci/` named below.
 - `octoflow-gate-<version>.tar.gz.sha256` holds its sha256.
 
 Unpack it outside the working tree, which is the change, and run `gate` in the project:

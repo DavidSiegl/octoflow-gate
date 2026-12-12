@@ -25,7 +25,8 @@ pub struct SourceFile {
     /// docstrings. An edit that adds or removes none of them, as one to comments or blank lines alone, edits no code.
     pub code_lines: std::collections::BTreeSet<u32>,
     /// What weakens a test wherever it stands in the file: skips, platform-only cfgs, swallowed errors and assertions
-    /// that cannot fail. The test-integrity check reports those on lines a change added.
+    /// that cannot fail. The test-integrity check reports those the change made: on lines it added, or on kept lines
+    /// that held none at the base.
     pub weakenings: Vec<Weakening>,
     /// Every call that waits a fixed time, in test code or not, in the order they start: what a front end takes for
     /// one, its `read` says. The test-sleeps check reports those a change added in test code.
@@ -35,6 +36,8 @@ pub struct SourceFile {
     /// The constants whose values the file spells out, which a test's assertions can name ([`Assertion::reads`]), in
     /// the order they are written; none in a language whose front end follows none.
     pub constants: Vec<Constant>,
+    /// Each item at the file's top level, in the order they start; see [`Item`].
+    pub items: Vec<Item>,
 }
 
 /// A file the front end could not read as its language, with where and why.
@@ -60,6 +63,22 @@ impl Lines {
     pub fn holds(&self, line: u32) -> bool {
         self.first <= line && line <= self.last
     }
+}
+
+/// What a file holds at its top level, outside any other item: a declaration, a statement, or a `package` clause or
+/// import. Each language's front end says which nodes are items; comments are none, and the attributes, decorators
+/// and doc comments before an item are part of it. A change that splits a file moves its items whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// Its lines, from its first doc comment, decorator or attribute to its end.
+    pub lines: Lines,
+    /// A digest of its code, its name, attributes and decorators included but not its comments, Python docstrings or
+    /// layout: equal for an item moved unchanged and its old self, and changed by an edit to any of its code.
+    pub digest: String,
+    /// Whether it says only which package the file's code belongs to or which other code it uses: a Go `package`
+    /// clause or `import`, a Python `import` or `from ... import`, a Rust `use`, `extern crate` or `mod` without a
+    /// body. Such an item goes with the code of its file rather than doing anything of its own.
+    pub preamble: bool,
 }
 
 /// A function the cognitive-complexity check judges as one ([`SourceFile::functions`]).
@@ -153,7 +172,8 @@ pub struct Assertion {
     /// The assertion with every literal blanked, its macro's or method's name included: equal for two assertions that
     /// differ only in their literals.
     pub shape: String,
-    /// Its literals, as written, in order.
+    /// Its literals, as written, in order; none for one its front end reads as checking no expected value, as a Rust
+    /// `?`, whose literals are inputs.
     pub literals: Vec<String>,
     /// The names it reads that the file's top level may bind, each once, in the order they are written: those that
     /// name one of [`SourceFile::constants`] when the file has such a constant. A name the test itself binds anywhere
@@ -189,7 +209,8 @@ pub struct TestGroup {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Weakening {
     /// The lines its code spans, as [`Weakening::code`] takes it; a finding on it points at the first of them the
-    /// change added.
+    /// change added, or at the first where the change added none but made it all the same, by an edit outside them
+    /// that decides it, as one emptying the block of a Go `if err != nil`.
     pub lines: Lines,
     /// Its kind, as [`WeakeningKind`] describes it.
     pub kind: WeakeningKind,
@@ -200,17 +221,29 @@ pub struct Weakening {
     /// test-integrity tells a test's old weakening from a new one by it.
     pub code: String,
     /// The finding's message: what was added and what it does, as "`#[ignore]` added: it skips a test or turns it
-    /// off."
+    /// off." One that a change can make by an edit outside its lines, as a Go `if err != nil` block emptied, says where
+    /// it is in place of that it was added: "`if err != nil {` in `TestOpen`: ...".
     pub message: String,
 }
 
 /// What a [`Weakening`] does to a test, the rule of the test-integrity finding it makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeakeningKind {
-    /// It skips a test, turns it off, or expects it to fail.
+    /// It skips a test or turns it off.
     Skip,
+    /// It expects a test to fail, as pytest's `xfail` or unittest's `expectedFailure`: the test still runs, so
+    /// never-ran does not take it for a skip. test-integrity names its finding as a [`WeakeningKind::Skip`]'s, so
+    /// quality.json's rules are those of a front end that does not tell the two apart.
+    ExpectedFailure,
     /// It turns a test off on the platforms whose code is not built, which a spec can ask for.
-    PlatformOnly,
+    PlatformOnly {
+        /// Whether the platform the gate runs on is one it keeps the test on, so that the test runs there: the
+        /// platform the gate binary was built for (`std::env::consts`), its Go `GOOS` and `GOARCH` or its Rust
+        /// `target_os`; a Go constraint naming a toolchain or release tag holds only where it holds for the go tool's
+        /// default compiler, `gc`, with cgo and without and whatever its release. False where the front end cannot
+        /// tell, as for a platform it does not know.
+        holds_here: bool,
+    },
     /// It throws away the failure that would fail the test.
     SwallowedError,
     /// An assertion that holds whatever the code under test does: its condition a literal that is true, or a
@@ -224,8 +257,8 @@ impl WeakeningKind {
     /// The rule of the finding it makes, without the check's name.
     pub fn rule(self) -> &'static str {
         match self {
-            WeakeningKind::Skip => "skip",
-            WeakeningKind::PlatformOnly => "platform-only",
+            WeakeningKind::Skip | WeakeningKind::ExpectedFailure => "skip",
+            WeakeningKind::PlatformOnly { .. } => "platform-only",
             WeakeningKind::SwallowedError => "swallowed-error",
             WeakeningKind::Tautology => "tautology",
         }
@@ -289,8 +322,8 @@ pub struct Definition {
     /// leading parts name the module is each front end's to say; a doc that names it by fewer of them, as
     /// `report.markdown`, names it all the same.
     pub name: Vec<String>,
-    /// A digest of its code but its name, comments and layout: equal for a definition renamed unchanged and its old
-    /// self.
+    /// A digest of its code but its name, its doc comments or docstrings, other comments and layout: equal for a
+    /// definition renamed unchanged, or with only those edited, and its old self.
     pub body: String,
 }
 

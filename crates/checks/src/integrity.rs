@@ -26,7 +26,8 @@ const CHECK: &str = "test-integrity";
 ///   made no constant, at the first assertion now naming it;
 /// - skip, platform-only, swallowed-error and tautology: each [`model::Weakening`] whose code the change added a line
 ///   to, at the first such line, but for one that a test kept, renamed or moved already carried, as
-///   [`carried_weakenings`] tells;
+///   [`carried_weakenings`] tells; and each the change made of test code it kept, as an `if err != nil` block it
+///   emptied, at its first line ([`made_of_kept`]);
 /// - unreadable: a test file, one the settings place among the tests or with test code on a side, that its front end
 ///   could not read as a whole on a side ([`model::Unreadable`] with no line, as for one that is not UTF-8), which is
 ///   all the check says of it: which tests the change removed or weakened cannot be told;
@@ -376,19 +377,38 @@ fn changed_constants(path: Option<&OsString>, was: (&Test, &SourceFile), now: (&
     out
 }
 
-/// The findings on the [`model::Weakening`]s of `file` in the working tree whose code the change added a line to,
-/// each at the first such line, but for those among `carried`, which [`carried_weakenings`] gives.
+/// The findings on the [`model::Weakening`]s of `file` in the working tree that the change made: each whose code it
+/// added a line to, at the first such line, but for those among `carried`, which [`carried_weakenings`] gives; and each
+/// it made of lines it kept, as [`made_of_kept`] tells, at its first line.
 fn added_weakenings(file: &ChangedFile, carried: &[&Weakening]) -> Vec<Finding> {
     let (Some(now), Some(side)) = (file.now(), &file.after) else { return vec![] };
     let added = (now.weakenings.iter())
         .filter(|w| !carried.iter().any(|c| std::ptr::eq(*c, *w)))
-        .filter_map(|w| Some((w, first_added(file, w)?)));
+        .filter_map(|w| Some((w, first_added(file, w).or_else(|| made_of_kept(file, w))?)));
     added
         .map(|(w, line)| {
-            let fails = w.kind != WeakeningKind::PlatformOnly;
+            let fails = !matches!(w.kind, WeakeningKind::PlatformOnly { .. });
             Finding::of(CHECK, w.kind.rule(), fails, Some(&side.path), Some(line), w.message.clone())
         })
         .collect()
+}
+
+/// The first line of `w`, a weakening of `file`'s working tree whose lines the change all kept, when the change made
+/// it all the same: the base held no weakening of its code where those lines were, though they were test code there,
+/// so what decided it lay outside them, as the statements of a Go `if err != nil` block the change emptied. One the
+/// base held under another kind is no new one: a Go build constraint's kind turns on the other constraint lines, so
+/// deleting one makes its kept neighbour `platform-only` where it was a `skip`. None for one the base held, where the
+/// base could not be read, and in a file whose diff shows no line added or removed, whose kept lines cannot be told
+/// from the others: one git diffs as binary, as a `-diff` file, though its text changed.
+fn made_of_kept(file: &ChangedFile, w: &Weakening) -> Option<u32> {
+    let base = file.base()?;
+    if file.added.is_empty() && file.removed.is_empty() {
+        return None;
+    }
+    let old = file.base_line(w.lines.first)?;
+    let tested = base.test_lines.iter().any(|l| l.holds(old));
+    let held = base.weakenings.iter().any(|b| b.lines.first == old && b.code == w.code);
+    (tested && !held).then_some(w.lines.first)
 }
 
 /// The first line of `w`'s code, in `file`'s working tree, that the change added; None when it added none of them.
@@ -402,15 +422,20 @@ fn first_added(file: &ChangedFile, w: &Weakening) -> Option<u32> {
 /// the most assertions, the one that pairs the most left whole. So every expected value of a sequence edited at once is
 /// reported, even where the new values repeat old ones; an assertion added or removed, of any shape, leaves the others
 /// paired with themselves; and where two alignments score the same, the earlier assertions are paired first, so an
-/// edit beside an added assertion of its shape is reported against whichever of the two comes first.
+/// edit beside an added assertion of its shape is reported against whichever of the two comes first. An assertion
+/// without literals takes no part: it has none to change, and paired it could only keep others from being paired.
 fn changed_literals<'a>(was: &'a [Assertion], now: &'a [Assertion]) -> Vec<(&'a Assertion, &'a Assertion)> {
-    let best = best_alignments(was, now);
+    let with_literals = |side: &'a [Assertion]| -> Vec<&'a Assertion> {
+        side.iter().filter(|a| !a.literals.is_empty()).collect()
+    };
+    let (was, now) = (with_literals(was), with_literals(now));
+    let best = best_alignments(&was, &now);
     let mut out = vec![];
     let (mut i, mut j) = (0, 0);
     while i < was.len() && j < now.len() {
-        if paired_score(&was[i], &now[j], best[i + 1][j + 1]) == Some(best[i][j]) {
+        if paired_score(was[i], now[j], best[i + 1][j + 1]) == Some(best[i][j]) {
             if was[i].literals != now[j].literals {
-                out.push((&was[i], &now[j]));
+                out.push((was[i], now[j]));
             }
             (i, j) = (i + 1, j + 1);
         } else if best[i][j] == best[i + 1][j] {
@@ -424,12 +449,12 @@ fn changed_literals<'a>(was: &'a [Assertion], now: &'a [Assertion]) -> Vec<(&'a 
 
 /// The score of the best alignment, as [`changed_literals`] ranks them, of `was[i..]` with `now[j..]`, for every `i`
 /// and `j` up to both lengths: (assertions paired, of those the ones left whole).
-fn best_alignments(was: &[Assertion], now: &[Assertion]) -> Vec<Vec<(usize, usize)>> {
+fn best_alignments(was: &[&Assertion], now: &[&Assertion]) -> Vec<Vec<(usize, usize)>> {
     let mut best = vec![vec![(0, 0); now.len() + 1]; was.len() + 1];
     for i in (0..was.len()).rev() {
         for j in (0..now.len()).rev() {
             let skipped = best[i + 1][j].max(best[i][j + 1]);
-            best[i][j] = paired_score(&was[i], &now[j], best[i + 1][j + 1]).map_or(skipped, |p| p.max(skipped));
+            best[i][j] = paired_score(was[i], now[j], best[i + 1][j + 1]).map_or(skipped, |p| p.max(skipped));
         }
     }
     best

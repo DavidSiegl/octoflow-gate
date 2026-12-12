@@ -114,6 +114,9 @@ pub struct TestCommand {
     /// the tree from its top level.
     pub junit: Vec<String>,
     pub coverage: Vec<String>,
+    /// True when its JUnit reports are pytest's, every one of them, as gate.toml's `pytest = true` says: of the
+    /// commands' cases, only theirs judge the tree's Python tests (changed_cases::changed_cases).
+    pub runs_pytest: bool,
 }
 
 impl Default for Settings {
@@ -465,6 +468,8 @@ struct TestEntry {
     junit: Vec<String>,
     #[serde(default)]
     coverage: Vec<String>,
+    #[serde(default, rename = "pytest")]
+    runs_pytest: bool,
 }
 
 impl TestEntry {
@@ -486,7 +491,8 @@ impl TestEntry {
                 ));
             }
         }
-        Ok(TestCommand { name: self.name, command: self.command, junit: self.junit, coverage: self.coverage })
+        let TestEntry { name, command, junit, coverage, runs_pytest } = self;
+        Ok(TestCommand { name, command, junit, coverage, runs_pytest })
     }
 }
 

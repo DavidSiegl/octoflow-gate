@@ -5,6 +5,127 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
 
 ## Open issues
 
+- **A test file git diffs as binary is judged as if the change added and removed none of its lines.** As
+  cross-review 107 put it (R1-1, 2026-12-12): `change_diff` (`crates/gate/src/diff.rs`) runs `git diff -U0` without
+  `--text`, so a file marked `-diff` or `binary` in `.gitattributes` comes out as "Binary files … differ", with no
+  `@@` hunk, and its `ChangedFile` has empty `added` and `removed`. test-integrity's weakenings, test-sleeps and every
+  other check that reads added lines then see nothing added in it, so a `t.Skip()` added to such a test file is no
+  finding; todo/76's weakenings made of kept lines skip such a file rather than guess its kept lines. Closes with the
+  diff read with `--text` for the files the gate parses, or such a file reported as unjudged.
+- **The release image's smoke check never runs deptry.** `ci/image/smoke.sh`'s fixture Python has no deptry, so the
+  declared-dependencies check's Python side is a `not-run` warning on its `pyproject.toml`, which smoke lets pass; only
+  the Rust side, cargo-machete, must come out with no finding (todo/46, Ruling (L) on C1). A deptry the image's projects
+  install but whose report the gate cannot read reaches a release. Closes with the fixture adding deptry to its `dev`
+  group, pinned as mypy is, and smoke failing on any `declared-dependencies` finding.
+- **A string or docstring line that reads like the `@generated` marker marks a hand-written file.**
+  `marks_generated` (`crates/gate/src/sources.rs`) reads a line without telling a string from a comment, so a Python
+  docstring line `# @generated` or a Rust string `"// @generated"` among a file's first 5 lines takes the file out of
+  the linters, parser checks and coverage. The marker is listed among the suppressions only where the change adds it,
+  so one already at the base stays unseen (cross-review 82, F2). The other way round, a `#` or `//` in a string before
+  a real trailing comment hides that comment's marker, so the generated file is judged as hand-written. Kept by ticket
+  todo/48, which narrowed the marker to a comment's start but left strings alone. Closes with the marker read from the
+  comment tokens of each language's parser.
+- **Judged at PR's timeout lookup is first evaluated by the first main build after a merge.** The Jenkinsfile's
+  stages read their bounds through `minutesOf`, which fails naming a key `stageMinutes()` lacks, but Judged at PR
+  reads its own in its steps, behind `when { branch 'main' }`. As cross-review 88 put it (R1-2, 2026-12-10): "A
+  mistyped `minutesOf('Judged at PR')` or a renamed key passes the pull request build, auto-merges, and fails the next
+  main build before Package and Release." Closes with that lookup made where a pull request build evaluates it, or
+  one home for each stage's name.
+- **mypy given the judged files stops on two same-named modules outside a package.** Without rules, or with rules
+  that name no `[tool.mypy]` target, mypy's entry in `LINTERS` (`crates/gate/src/linters.rs`) passes it every judged
+  `.py` file; on a tree that tracks `a/conftest.py` and `b/conftest.py` with no `__init__.py`, a common test layout,
+  mypy stops with `b/conftest.py: error: Duplicate module named "conftest" (also at "a/conftest.py")` and exits 2, so
+  the gate reports "`mypy` failed with exit status 2" on every Python change (cross-review 84, R1-3). A project with
+  rules can set `explicit_package_bases = true` in `[tool.mypy]` (docs/quality-gate.md, "Whose rules judge a change");
+  one without has only `[linters] mypy`. Closes with `--explicit-package-bases` passed where the gate gives mypy the
+  files, once checked against a src layout, whose imports it changes, or with the failure kept and named as such.
+- **Whether a case of a report `--tests` names is pytest's is guessed from file names.** Such a report says nothing
+  of what wrote it, so a case of it counts as pytest's when it opens with the module path of a `test_*.py` or
+  `*_test.py` file or of a changed test's file (`module_ends` in `crates/gate/src/changed_cases.rs`); a `[[test]]`
+  command's are pytest's by its `pytest` key (todo/62). So, with `--tests` only, a changed test under a `python_files`
+  such as `check_*.py` that never ran is not reported when the reports hold only other `check_*.py` files' cases, and
+  a changed `tests/calc.py` helper holding a `test`-named function makes nextest's `calc.adds` pytest's and the
+  function `unreported`. Closes with a way to say which `--tests` report is pytest's, as `--pytest-tests`, or by
+  reading the report's own `<testsuite name="pytest">`, which pytest's `junit_suite_name` can rename.
+- **A pytest `[[test]]` command without `pytest = true` leaves Python tests silently unjudged.** Since todo/62 only a
+  marked command's cases judge Python tests (`pytest_cases` in `crates/gate/src/changed_cases.rs`), so never-ran and
+  slow-tests say nothing of them, no finding and no not-run. As cross-review 95 put it (R1-1, 2026-12-11):
+  "octoflow-ai's `starter_settings` (octoflow-ai `engine/src/local_gate.rs:563-567`) writes `[[test]] name =
+  "pytest"`, `command = ["uv", "run", "pytest", "--junitxml=junit.xml"]` (or `python3 -m pytest …`) with no `pytest`
+  key, and cannot add one until it pins a gate release that reads it". A tree `octoflow doctor --setup-gate` set up that
+  adds a test pytest never collects passed `unreported` before and passes with nothing said now. Closes with
+  octoflow-ai's starter writing `pytest = true` once its pin reads it, and with the gate saying so itself, e.g. a
+  not-run note when Python tests changed and no `[[test]]` is marked pytest's.
+- **Rust's and Go's changed tests take a case of any writer by its name.** `rust_cases` and `go_cases`
+  (`crates/gate/src/changed_cases.rs`) do not read `junit::Writer`, so a `pytest = true` command's case can count for
+  a Rust or Go test whose names it happens to match, as pytest's `calc.test_x.test_y` for a root Go module `calc`
+  (cross-review 95, raised and not recorded). Closes with both leaving out the cases of a command marked pytest's.
+- **untested-edit takes an item moved out of a group for an edit of code.** Items pair whole (`moved` in
+  `crates/gate/src/untested_edit.rs`), so one constant of a Go `const (...)` or `var (...)` block, or one name of a
+  Python `from m import a, b`, moved to another file leaves its block edited on both sides, and the split is found.
+  Only weighed. Closes by pairing a group's specs, or a block's lines, as items of their own.
+- **untested-edit lets any import ride along with a move.** A `package` clause or import edited in a change whose other
+  code is all moved counts as moved (todo/63), whichever file it is in, so `import side_effects` added to a third
+  Python module beside a pure move is not found. Only weighed. Closes, if it matters, by keeping an import to the files
+  the move touches or by resolving the names the moved code uses.
+- **A Go package an import of which cannot be found gets `unreported` errors under a go before 1.24.** Such a go
+  prints the package's `FAIL <package> [setup failed]` as a plain line outside go test's JSON, and gotestsum 1.13
+  writes no JUnit case for it, where it writes the failing `TestMain` for `[build failed]` under any go, and for both
+  from go 1.24 (checked under go 1.23.4 and 1.27.4, cross-review 101 R1-2, 2026-12-11). So never-ran
+  (`unbuilt_packages` in `crates/gate/src/changed_cases.rs`) cannot tell the package did not load, and each changed
+  test of it gets an `unreported` error, when another case of its module ran. Under a `[[test]]` command the gate
+  also fails by gotestsum's exit status, so the errors only blame the wrong cause. For a report `--tests` names,
+  which carries neither an exit status nor the output, they are the only failure the gate raises for the package, so
+  they must stay until it can raise another. Closes for `[[test]]` commands by reading the line from the command's
+  output, which `run_test_command` (`crates/gate/src/test_commands.rs`) does not keep; for `--tests`, when go before
+  1.24 is no longer supported.
+- **A configuration or manifest whose stat fails is passed over as if it were not there, outside the formatters.**
+  Cross-review 81 R1-2: "The same `Path::is_file` lookup still passes over a configuration or manifest whose stat
+  fails other than for not-found at `crates/gate/src/golangci.rs:138` (nearest golangci config, the same shape as
+  `rustfmt_config`), and in the `project_dir` predicates at `surviving_mutants/rust.rs:130`,
+  `surviving_mutants/go.rs:143`, `passes_at_base/rust.rs:336`, `changed_cases.rs:302`, `:315`, `coverage.rs:471`,
+  `config_edits.rs:56` and `sources.rs:738`. … Failure: a `.golangci.yml` that is a symlink loop is passed over and
+  the config one up, or none, decides golangci-lint's rules, with no failed condition." Ticket todo/54 fixed it for
+  rustfmt alone (`file_at` in `crates/gate/src/formatters.rs`). Closes with each of those lookups telling a file that
+  is not there from one whose stat fails, and the check that uses it making the second a failed condition, as
+  `formatters::run` does.
+- **doc-names takes some bindings as keeping a name alive, and misses others** (cross-review 89 R1-2, R1-4). A glob
+  (`pub use ops::*;`, `from .render import *`), a Python assignment (`markdown = render.markdown`) and a Rust
+  `pub extern crate` still do not keep a name alive: moving `fn sum` to ops.rs behind `pub use ops::*;` still reports
+  `calc::sum`. And every module-level Python import counts, a library's too: pkg/report.py deleting `def markdown()`
+  while keeping `import markdown` (the library) leaves README's `report.markdown` unreported
+  (`lang_python::re_exports`, `lang_rust::re_exports`). Closes, the globs, by resolving the module a glob reads and
+  listing its names; the library import, by counting only imports the tree resolves, as lang_python::imports does.
+- **Two unit tests fit nextest's one process per test, not plain `cargo test`.**
+  `a_scratch_directory_passes_over_those_an_earlier_gate_of_the_process_id_left`
+  (`crates/gate/src/scratch_directory.rs`) pre-makes `gate-<pid>-0` to `-7` on the assumption that the process's
+  scratch directories are numbered from 0; under `cargo test` other tests' threads have advanced the count past 8, so
+  it passes without reaching the `AlreadyExists` branch it is for. And
+  `objects_are_read_in_the_order_asked_and_a_missing_one_is_an_error` (`crates/gate/src/git.rs`) makes
+  `gate-git-objects-<pid>` in the temporary directory by hand, and leaves it when an assertion before its removal
+  fails. Closes with the first pre-making names from the count's current value, and the second taking
+  `scratch::ScratchDir` (cross-review 98, raised and not recorded).
+- **never-ran judges a platform constraint against the platform the gate binary was built for, not the one its
+  `[[test]]` commands built the tests for.** As cross-review 97 put it (R1-2, 2026-12-11): "They differ for a command
+  that cross-builds (`GOARCH=386 gotestsum …`, `GOOS=…`, `cargo test --target …`), for tests run in a container of
+  another OS, and for an x86_64 gate under Rosetta on arm64 (ci/package.sh builds the host's target only). Then e.g. a
+  new test in `calc_amd64_test.go` under `GOARCH=386` on a linux/amd64 agent is `unreported` (error) for a test that
+  was not meant to run" (`here` in `crates/lang-go/src/constraint.rs` and `crates/lang-rust/src/skips.rs`, read
+  through model::WeakeningKind::PlatformOnly's `holds_here`). Closes by judging against each command's own platform,
+  as its environment and arguments set it, or by a gate.toml key a `[[test]]` command names its platform with.
+- **An assertion moved past one whose expected value changed can hide the change.** As cross-review 103 put it
+  (round 2, 2026-12-12): "An unchanged assertion with literals moved past one whose expected value changed still wins
+  the pairing and hides the change (`assert_eq!(add(1,2), 3); assert_eq!(name(), "k");` → swapped, `3`→`4`)." Of two
+  alignments that each pair one assertion, `changed_literals` (crates/checks/src/integrity.rs) prefers the one that
+  pairs an assertion left whole, so `expected-value-changed` misses the edited one, in every language. Closes with the
+  pairing able to find an edit beside a moved assertion, as one that allows a crossing between assertions of
+  different shapes.
+- **smoke-release's link check takes a `<!--` inside a raw-text or RCDATA element for a comment's start.** As
+  cross-review 106 put it (R3, F10(b)): "`<!--` inside a raw-text or RCDATA element (`<textarea>`, `<script>`,
+  `<style>`, `<title>`; `<textarea>` starts a type-1 HTML block) is text to a browser but opens `in_comment` here.
+  After `<textarea><!-- paste here</textarea>`, nothing later in the page is checked." `html_destinations` in
+  `xtask/src/main.rs` says so. No shipped doc has such an element. Closes with the check skipping such an element's
+  contents, up to its end tag, before it looks for a comment.
 - **agent-estate's template, as rendered here at 12fa358, has these flaws to fix there, not here** (`copier update`
   rewrites these files; cross-review 99). Auto-merge's update-branch can rebuild a pull request that keeps falling
   behind main without end, starving the slowest one, and nothing bounds or says so (R2). Its "updating it failed (a

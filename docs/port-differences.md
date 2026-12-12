@@ -143,6 +143,17 @@ tree-sitter-rust, into the model of `crates/model`, and runs the checks of `crat
 - **Two constants first read in one assertion** are listed in the order written; gate.py lists them breadth-first
   over the expression's tree.
 - **A skip's name written twice on one line** is reported once, at the first.
+- **An `except Exception:` whose body the change emptied** to `pass` is a `swallowed-error`, at its line, though the
+  change added no line of its head (todo/76); gate.py reports a swallowing `except` only on a line the change added.
+
+### vague-names over Python
+
+- **A name's last CamelCase word** makes it vague, as in Rust and Go, so a `class InfoManager` or `UserData` is a
+  finding (todo/72); gate.py matched it only in Rust (`_is_vague_in_rust`), and in Python a whole name or its last
+  word after an underscore.
+- **An import's name is judged only when `as` gives it**, as `use ... as` in Rust: `from m import data` or `import
+  data` binds a name the module chose, which the file's author cannot change without an `as` (todo/72); gate.py
+  reported it.
 
 ### Suppressions
 

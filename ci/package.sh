@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Build the release of HEAD into <dir>, made if missing, and print the tarball's path:
 #
-#   <dir>/octoflow-gate-<version>.tar.gz          the files README.md's "Running the gate in a project" lists
+#   <dir>/octoflow-gate-<version>.tar.gz          the release, as README.md's "Running the gate in a project" lists it
 #   <dir>/octoflow-gate-<version>.tar.gz.sha256   its sha256, as `sha256sum -c` reads it in <dir>
+#
+# The tarball holds, at its top: `gate`; `golden/`, which is tests/golden; and, where they lie in the repository,
+# README.md, the licenses, `schema/`, and every file README.md and the shipped docs link to (`shipped` below), so that
+# the unpacked README shows its logo and its links lead to the docs of the version shipped. docs/ goes only in part:
+# its agents/, adr/ and releases/ are this repository's, and no shipped file links to them.
 #
 # <version> is that of HEAD's crates/gate/Cargo.toml, the gate's own. Every file, and the source the gate is built
 # from, comes from HEAD's commit, never the working tree, so a tarball is the commit's whatever the checkout holds
@@ -21,7 +26,12 @@ cd "$(git rev-parse --show-toplevel)"
 src=$(mktemp -d)
 stage=$(mktemp -d)
 trap 'rm -rf "$src" "$stage"' EXIT
-git archive HEAD README.md schema tests/golden Cargo.toml Cargo.lock crates xtask | tar -x -C "$src"
+# Every relative link and image of these must name a file of the tarball, or `cargo xtask smoke-release` fails the
+# build.
+shipped=(README.md LICENSE-APACHE LICENSE-MIT schema docs/logo.svg docs/quality-gate.md docs/port-differences.md
+    ci/fetch-gate.sh ci/image/Containerfile)
+git archive HEAD "${shipped[@]}" | tar -x -C "$stage"
+git archive HEAD tests/golden Cargo.toml Cargo.lock crates xtask | tar -x -C "$src"
 # cargo names the package as <source>#gate@<version>, or <source>#<version> where the source's last part is its name.
 id=$(cargo pkgid --locked --manifest-path "$src/Cargo.toml" --package gate)
 version=${id##*[#@]}
@@ -29,10 +39,13 @@ name=octoflow-gate-$version.tar.gz
 
 # crates/gate of the workspace, which holds xtask as a member and so needs its manifest.
 cargo build --release --locked --manifest-path "$src/Cargo.toml" --package gate --target-dir "$src/target"
-mv "$src/README.md" "$src/schema" "$src/target/release/gate" "$stage/"
+mv "$src/target/release/gate" "$stage/"
 mv "$src/tests/golden" "$stage/golden"
 
-tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u+rw,go-w,a+rX \
-    --mtime="@$(git log -1 --format=%ct)" -C "$stage" -cf - gate schema golden README.md | gzip -n >"$dir/$name"
+mtime=$(git log -1 --format=%ct)
+# The top's members in byte order, as --sort=name orders those below them, whatever the locale.
+(export LC_ALL=C && cd "$stage" &&
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u+rw,go-w,a+rX --mtime="@$mtime" -cf - -- *) |
+    gzip -n >"$dir/$name"
 (cd "$dir" && sha256sum "$name" >"$name.sha256")
 echo "$dir/$name"

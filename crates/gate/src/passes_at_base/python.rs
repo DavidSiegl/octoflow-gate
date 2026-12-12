@@ -455,6 +455,7 @@ mod tests {
 
     use super::*;
     use crate::diff::ChangedFile;
+    use crate::junit::Writer;
     use crate::scratch::ScratchDir;
     use crate::settings::Settings;
 
@@ -486,6 +487,7 @@ mod tests {
             outcome,
             detail: String::new(),
             time: None,
+            writer: Writer::Unknown,
         };
         let cases = [
             case("t.py::test_a[1]", Outcome::Passed),

@@ -1,8 +1,9 @@
-//! What a Rust file holds that docs name and are: its definitions, by their qualified names, and its doc comments.
+//! What a Rust file holds that docs name and are: its definitions and re-exports, by their qualified names, and its
+//! doc comments.
 
 use std::path::Path;
 
-use model::{dedented, Definition, Doc};
+use model::{dedented, without_whitespace, Definition, Doc};
 use tree_sitter::{Node, Parser, Tree};
 
 use crate::path_name;
@@ -49,6 +50,75 @@ pub fn definitions(path: &Path, source: &[u8]) -> Vec<Definition> {
     }
     out.sort_by_key(|(start, _)| *start);
     out.into_iter().map(|(_, d)| d).collect()
+}
+
+/// The names the Rust source `source`, the file at `path` from the tree's top level, binds by a `use` with a visibility
+/// wider than its module's, as `pub` or `pub(crate)`, so that code elsewhere reaches them by the module's path though
+/// it defines them nowhere: each at the file's top or in inline modules, in the order written. A name's parts are those
+/// of the module, as [`definitions`] names them, then the name bound: an `as` name, the last segment of a path, or for
+/// a `self` in a list the segment before the list, as `["geo_lib", "shapes", "markdown"]` for `pub use
+/// render::markdown;` in crates/geo-lib/src/shapes.rs. A glob (`*`) and an `as _` bind none here, a glob because which
+/// names it brings in depends on the module it reads, and neither does a private `use`, nor one marked `pub(self)` or
+/// `pub(in self)`, as private. None where `source` is not UTF-8.
+pub fn re_exports(path: &Path, source: &[u8]) -> Vec<Vec<String>> {
+    let Some(tree) = parse(source) else { return vec![] };
+    let text = Text::of_file(source);
+    let mut out: Vec<(usize, Vec<String>)> = vec![];
+    let mut todo = vec![(tree.root_node(), module_path(path))];
+    while let Some((node, holders)) = todo.pop() {
+        for child in named(node) {
+            match child.kind() {
+                "use_declaration" if exported(child, text) => {
+                    let Some(argument) = child.child_by_field_name("argument") else { continue };
+                    let mut bound = vec![];
+                    bound_by_use(argument, None, text, &mut bound);
+                    out.extend(bound.into_iter().map(|(start, own)| (start, [holders.clone(), vec![own]].concat())));
+                }
+                "mod_item" => {
+                    let Some(own) = child.child_by_field_name("name") else { continue };
+                    let name = [holders.clone(), vec![unraw(text.of(own)).to_string()]].concat();
+                    todo.extend(child.child_by_field_name("body").map(|b| (b, name)));
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort_by_key(|(start, _)| *start);
+    out.into_iter().map(|(_, name)| name).collect()
+}
+
+/// Whether the `use` declaration `node` has a visibility wider than its module's: any but none, `pub(self)` and
+/// `pub(in self)`.
+fn exported(node: Node, text: Text) -> bool {
+    let private = |c: &Node| matches!(without_whitespace(text.of(*c)).as_str(), "pub(self)" | "pub(inself)");
+    named(node).iter().any(|c| c.kind() == "visibility_modifier" && !private(c))
+}
+
+/// Appends to `out` each name the `use` tree `node` binds, as [`re_exports`] says, with the byte it starts at;
+/// `listed_from` is the last segment of the path before the list `node` sits in, which a `self` there binds.
+fn bound_by_use(node: Node, listed_from: Option<&str>, text: Text, out: &mut Vec<(usize, String)>) {
+    let last_segment = |path: Node| match path.kind() {
+        "scoped_identifier" => path.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string()),
+        "identifier" => Some(unraw(text.of(path)).to_string()),
+        _ => None,
+    };
+    let bound = match node.kind() {
+        "use_as_clause" => node.child_by_field_name("alias").map(|a| unraw(text.of(a)).to_string()),
+        "scoped_use_list" => {
+            let from = node.child_by_field_name("path").and_then(last_segment);
+            if let Some(list) = node.child_by_field_name("list") {
+                bound_by_use(list, from.as_deref(), text, out);
+            }
+            None
+        }
+        "use_list" => {
+            named(node).into_iter().for_each(|child| bound_by_use(child, listed_from, text, out));
+            None
+        }
+        "self" => listed_from.map(str::to_string),
+        _ => last_segment(node),
+    };
+    out.extend(bound.filter(|b| b != "_").map(|b| (node.start_byte(), b)));
 }
 
 /// The definition of `item` named `name`, its body a digest of its tokens but its name's.

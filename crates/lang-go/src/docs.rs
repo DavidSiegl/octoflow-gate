@@ -3,12 +3,13 @@
 use model::{Definition, Doc};
 use tree_sitter::{Node, Parser, Tree};
 
-use crate::syntax::{declaration_digest, end_line, line, named, receiver_type, Text};
+use crate::syntax::{digest_but, end_line, line, named, receiver_type, Text};
 
 /// The functions, methods and types the Go source `source` declares at its top level, in the order they start, each
 /// named by its package, as its `package` clause gives it, then a method's receiver type: `["calc", "Stack", "Push"]`
-/// for `func (s *Stack[T]) Push(...)` in package calc. None where `source` is not UTF-8; a file that does not parse
-/// gives what tree-sitter placed.
+/// for `func (s *Stack[T]) Push(...)` in package calc. Each body is a digest of the declaration but its name and a
+/// method's receiver, so a method whose type is renamed keeps its body. None where `source` is not UTF-8; a file that
+/// does not parse gives what tree-sitter placed.
 pub fn definitions(source: &[u8]) -> Vec<Definition> {
     let Some((tree, text)) = parse(source) else { return vec![] };
     let root = tree.root_node();
@@ -18,7 +19,7 @@ pub fn definitions(source: &[u8]) -> Vec<Definition> {
     let named_by = |node: Node, holder: Option<String>| {
         let own = node.child_by_field_name("name").map(|n| text.of(n).to_string())?;
         let name = package.iter().cloned().chain(holder).chain(Some(own)).collect();
-        Some(Definition { name, body: declaration_digest(node, text) })
+        Some(Definition { name, body: digest_but(node, &["name", "receiver"], text) })
     };
     let mut out = vec![];
     for node in named(root) {

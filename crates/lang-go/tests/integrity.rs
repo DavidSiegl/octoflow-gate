@@ -6,7 +6,7 @@ mod common;
 
 use checks::integrity::{edits_code, weakened_tests};
 use checks::{ChangedFile, Finding};
-use common::{added, deleted, edited};
+use common::{added, changed, deleted, edited};
 
 const CALC: &str = "\
 package calc
@@ -402,6 +402,16 @@ fn added_skips_and_build_constraints_are_found_at_their_lines() {
 }
 
 #[test]
+fn a_kept_build_constraint_whose_kind_another_line_changed_is_no_finding() {
+    let both = format!("// +build linux\n// +build integration\n\n{CALC_TEST}");
+    let linux = format!("// +build linux\n\n{CALC_TEST}");
+    // Deleting a line runs the tests on more builds, though the kept one becomes platform-only.
+    assert_eq!(check(&[edited(TEST_PATH, &both, &linux)]), vec![]);
+    // Adding one is a skip at that line alone, though the kept one becomes a skip too.
+    assert_eq!(wheres(&check(&[edited(TEST_PATH, &linux, &both)])), [at(2, "skip")]);
+}
+
+#[test]
 fn a_build_constraint_naming_only_platforms_is_weighed_not_a_skip() {
     let test = edit(CALC_TEST, "package calc\n", "//go:build linux || darwin\n\npackage calc\n");
     let found = check(&[edited(TEST_PATH, CALC_TEST, &test)]);
@@ -596,8 +606,8 @@ func mustAdd(t testing.TB) int {
     assert_eq!(found[0].message, "`_ = err` added in `mustAdd`: it throws away the error that would fail the test.");
     assert_eq!(
         found[1].message,
-        "`if closeErr := shut(); closeErr != nil {` added in `mustAdd`: its empty block throws away the error that \
-         would fail the test."
+        "`if closeErr := shut(); closeErr != nil {` in `mustAdd`: its empty block throws away the error that would \
+         fail the test."
     );
     // The weakening is the `if` up to its block's `{`: below that line, an edit to a comment in the empty block, or to
     // an else after it, the path that did not fail, adds none.
@@ -608,6 +618,58 @@ func mustAdd(t testing.TB) int {
     assert_eq!(check(&[edited(TEST_PATH, &empty, &with_else)]), vec![]);
     assert_eq!(check(&[edited(TEST_PATH, &with_else, &edit(&with_else, "} else {", "} else if ok {"))]), vec![]);
     assert_eq!(check(&[edited(TEST_PATH, &with_else, &edit(&with_else, "use(1)", "use(2)"))]), vec![]);
+}
+
+/// A test of [`CALC_TEST`]'s package, from line 39, whose `if err != nil` at line 41 holds `block`, the lines between
+/// its `{` and its `}`.
+fn opening(block: &str) -> String {
+    let test = "\nfunc TestOpen(t *testing.T) {\n\terr := open()\n\tif err != nil {\n";
+    format!("{CALC_TEST}{test}{block}\t}}\n\tuse(err)\n}}\n")
+}
+
+#[test]
+fn an_error_block_the_change_emptied_is_a_swallowed_error() {
+    let failing = opening("\t\tt.Fatal(err)\n");
+    // Its `t.Fatal` commented out, or deleted: the test also loses that assertion.
+    let commented = check(&[edited(TEST_PATH, &failing, &opening("\t\t// t.Fatal(err)\n"))]);
+    assert_eq!(wheres(&commented), [at(39, "fewer-assertions"), at(41, "swallowed-error")]);
+    assert_eq!(
+        commented[1].message,
+        "`if err != nil {` in `TestOpen`: its empty block throws away the error that would fail the test."
+    );
+    let deleted = check(&[edited(TEST_PATH, &failing, &opening(""))]);
+    assert_eq!(wheres(&deleted), [at(39, "fewer-assertions"), at(41, "swallowed-error")]);
+    // A statement that is no assertion, deleted.
+    let returning = opening("\t\treturn\n");
+    assert_eq!(wheres(&check(&[edited(TEST_PATH, &returning, &opening(""))])), [at(41, "swallowed-error")]);
+}
+
+#[test]
+fn an_error_block_empty_at_the_base_or_left_alone_is_no_finding() {
+    let commented = opening("\t\t// fine\n");
+    assert_eq!(check(&[edited(TEST_PATH, &commented, &opening("\t\t// ok\n"))]), vec![], "a comment edited");
+    assert_eq!(check(&[edited(TEST_PATH, &commented, &opening(""))]), vec![], "a comment deleted");
+    // A line above the block edited too, so that its `if` is found at the base past a removed and an added line.
+    let reopened = edit(&opening("\t\t// ok\n"), "open()", "reopen()");
+    assert_eq!(check(&[edited(TEST_PATH, &commented, &reopened)]), vec![], "a line above edited");
+    // A line added above it in a file whose diff shows no line, as git diffs a `-diff` file, whose kept lines are
+    // unknown.
+    let prepared = edit(&commented, "\terr := open()\n", "\tprep()\n\terr := open()\n");
+    let mut hunkless = edited(TEST_PATH, &commented, &prepared);
+    (hunkless.added, hunkless.removed) = Default::default();
+    assert_eq!(check(&[hunkless]), vec![], "a file with no hunk");
+    let with_else = edit(&commented, "\t}\n\tuse(err)", "\t} else {\n\t\tuse(1)\n\t}\n\tuse(err)");
+    assert_eq!(check(&[edited(TEST_PATH, &commented, &with_else)]), vec![], "an else added");
+    let other_else = edit(&with_else, "use(1)", "use(2)");
+    assert_eq!(check(&[edited(TEST_PATH, &with_else, &other_else)]), vec![], "an else edited");
+    // A block holding a statement, beside an edit to the rest of the test.
+    let failing = opening("\t\tt.Fatal(err)\n");
+    assert_eq!(check(&[edited(TEST_PATH, &failing, &edit(&failing, "use(err)", "use(nil)"))]), vec![], "kept");
+    // An empty block in a file that only now is a test file, whose base was not read for what weakens a test.
+    let helper =
+        "package calc\n\nimport \"testing\"\n\nfunc open(t *testing.T) {\n\tif err := shut(); err != nil {\n\t}\n}\n";
+    let renamed = changed(Some((CALC_PATH, helper)), Some(("calc/open_test.go", helper)));
+    assert_eq!(check(&[renamed]), vec![], "a file renamed into the tests");
 }
 
 #[test]

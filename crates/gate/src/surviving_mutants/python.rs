@@ -41,9 +41,16 @@ const LANGUAGE: &str = "Python";
 /// What the end of a header's line gets for mutmut to skip the def or class whole.
 const SKIP: &[u8] = b"  # pragma: no mutate block";
 
-/// How `mutmut results` words a mutant it did not try against a test: one the budget stopped it before, and one of a
-/// function no test calls.
-const UNTRIED: [&str; 3] = ["not checked", "check was interrupted by user", "no tests"];
+/// How `mutmut results` words a mutant it did not try against a test: one the budget stopped it before, one of a
+/// function no test calls, and one it skipped. Its other words, `suspicious` and `segfault` among them, are outcomes
+/// the tests noticed, as a timeout is, and count as killed. The check's "N of M mutants" and `metrics.mutation`'s
+/// counts both read this list, so that they agree (gate-additions/20, Ruling (L) on F5).
+const UNTRIED: [&str; 4] = ["not checked", "check was interrupted by user", "no tests", "skipped"];
+
+/// The environment variable that, set to anything, has mutmut's share of the budget count from mutmut's start rather
+/// than from the check's ([`python_mutants`], budget::Budget::restart_now), so that a test whose fake mutmut must run
+/// before the budget stops it does not depend on how long readying its run takes (lib.rs).
+const MUTMUT_BUDGET_AT_START_VARIABLE: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
 
 /// The seconds listing mutmut's results gets, its stop included.
 const LISTING_TIMEOUT: u64 = 60;
@@ -106,9 +113,10 @@ pub struct Mutmut<'a> {
 /// says: its source_paths, only_mutate and do_not_mutate decide which files can be mutated, and a changed function
 /// outside them, or one mutmut never mutates, is a `not-mutated` finding saying why; its test selection says which
 /// tests run. mutmut may run until `budget`'s deadline, which counts from the check's start, so what readies its run
-/// takes from it; a run stopped there is a `budget-reached` finding that says how many of the mutants it tried, beside
-/// what those showed, and one that readying left no time to start is a `budget-reached` finding saying so. Listing
-/// the results then takes at most [`LISTING_TIMEOUT`] seconds more.
+/// takes from it, or, with [`MUTMUT_BUDGET_AT_START_VARIABLE`] set, for the whole of `budget` from mutmut's start;
+/// a run stopped there is a `budget-reached` finding that says how many of the mutants it tried, beside what those
+/// showed, and one that readying left no time to start is a `budget-reached` finding saying so. Listing the results
+/// then takes at most [`LISTING_TIMEOUT`] seconds more.
 ///
 /// With `mutmut.test_contexts`, mutmut runs only the tests of its selection, as pytest collects it in the copy with
 /// mutmut's options, that the file records running a line of a mutated function's body ([`recorded_tests`]), which
@@ -534,6 +542,9 @@ fn on_copy(
     };
     // The whole share, not Budget::before_soft_stop's: the stop's overrun past it goes into the check's bound
     // (docs/quality-gate.md, `--mutation-budget`), and a share shorter than the stop still tries mutants.
+    if std::env::var_os(MUTMUT_BUDGET_AT_START_VARIABLE).is_some() {
+        budget.restart_now();
+    }
     let left = budget.left();
     if left.is_zero() {
         let message = format!(
@@ -815,16 +826,24 @@ fn not_started(e: impl std::fmt::Display) -> String {
 /// own where `root`'s is a symbolic link, which the copy holds as the same link: the file holds what the link names
 /// from `root`, since from the copy's place a relative link names another file or none, and written through, a link
 /// would change the file it names. Anything else is left as it is. Errs with the problem, a clause, when what the link
-/// names cannot be read, a link to no file among it, or the copy's file cannot be written.
+/// names is no regular file, such as a named pipe or a device, which is not read, since reading it could block the gate
+/// for good or never end (as copies::copy refuses one); when it cannot be read, a link to no file among it; or when the
+/// copy's file cannot be written.
 fn own_pyproject(root: &Path, copy: &Path) -> Result<(), String> {
     let path = copy.join("pyproject.toml");
     if !path.is_symlink() {
         return Ok(());
     }
-    let linked = std::fs::read(root.join("pyproject.toml"))
-        .map_err(|e| not_started(format!("`pyproject.toml` is a symbolic link, and what it names cannot be read: {e}")))?;
+    let linked = root.join("pyproject.toml");
+    let unreadable = |e: std::io::Error| {
+        not_started(format!("`pyproject.toml` is a symbolic link, and what it names cannot be read: {e}"))
+    };
+    if !std::fs::metadata(&linked).map_err(unreadable)?.is_file() {
+        return Err(not_started("`pyproject.toml` is a symbolic link to no regular file"));
+    }
+    let text = std::fs::read(&linked).map_err(unreadable)?;
     std::fs::remove_file(&path).map_err(not_started)?;
-    std::fs::write(&path, linked).map_err(not_started)
+    std::fs::write(&path, text).map_err(not_started)
 }
 
 /// Puts `table` in place of the `[tool.mutmut]` of `tree`'s pyproject.toml, a file or missing ([`own_pyproject`]),
@@ -938,9 +957,9 @@ fn mutmut_findings(
 }
 
 /// What mutmut made of `mutants`, each function's as [`mutants_by_function`] gives them, in a run the budget `stopped`
-/// or not: what it tried, killed or survived; those no test calls; and those it did not try for any other reason, as
-/// the budget's stop leaves them, which is how many it left untried when `all_listed`, every function it was given
-/// having mutants listed or none to make, and not known otherwise.
+/// or not: what it tried, killed or survived; those no test calls; and those it did not try for any other reason, the
+/// budget's stop or its own skipping ([`UNTRIED`]), which is how many it left untried when `all_listed`, every
+/// function it was given having mutants listed or none to make, and not known otherwise.
 fn counted(mutants: &[(usize, Listed)], stopped: bool, all_listed: bool) -> MutantCounts {
     let mut out = MutantCounts { budget_reached: stopped, untried: Some(0), ..MutantCounts::default() };
     // Each mutant's fate, mutmut's word for what became of it (Statuses).
@@ -1109,7 +1128,8 @@ fn prefix_of(mutant: &str) -> &str {
 
 /// The finding that the budget of `seconds` stopped mutmut, having made the mutants of `statuses` and none yet of
 /// `unreached`, the functions it was given in modules it had not reached; of those, the ones in `cut_off`, paths of
-/// modules whose results the stop lost mid-save, are said to be so.
+/// modules whose results the stop lost mid-save, are said to be so. Mutants mutmut skipped count among those it did
+/// not try, as [`UNTRIED`] has it, and are said to be its own doing rather than the budget's.
 fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cut_off: &[OsString]) -> Finding {
     let tried = statuses.iter().filter(|(_, status)| !UNTRIED.contains(&status.as_str())).count();
     let named = |functions: Vec<&&Function>| {
@@ -1126,6 +1146,10 @@ fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cu
     message.push_str(&format!(
         ": mutmut was stopped at {seconds} seconds (`--mutation-budget`), so the mutants it did not try may survive too"
     ));
+    let skipped = statuses.iter().filter(|(_, status)| status == "skipped").count();
+    if skipped > 0 {
+        message.push_str(&format!("; mutmut skipped {skipped} of them itself"));
+    }
     if !unmade.is_empty() {
         message.push_str(&format!("; mutmut made no mutant of {} before the budget ran out", named(unmade)));
     }
@@ -1340,6 +1364,65 @@ mod tests {
         assert_eq!(places(selection, Some(&recorded[1..])), [""]);
     }
 
+    /// A change whose working tree is `root`, with nothing changed, read by the default settings.
+    fn change_at(root: &Path) -> Change {
+        Change {
+            root: root.to_path_buf(),
+            base: "b".into(),
+            diff: vec![],
+            changed: [].into(),
+            removal_points: [].into(),
+            files: vec![],
+            mutmut_state: vec![],
+            judged: vec![],
+            settings: crate::settings::Settings::default(),
+            python: PathBuf::from("python3"),
+        }
+    }
+
+    #[test]
+    fn a_pyproject_linked_to_a_named_pipe_is_not_read_but_a_not_run_finding() {
+        // The tree's pyproject.toml names a pipe nobody writes to, whose opening for reading blocks for good; the copy
+        // holds the same link. The call runs on a thread of its own so that a read fails the test, not hangs it.
+        let dir = ScratchDir::new();
+        let (root, copy) = (dir.join("repo"), dir.join("copy"));
+        for tree in [&root, &copy] {
+            std::fs::create_dir_all(tree).unwrap();
+            std::os::unix::fs::symlink("../pipe", tree.join("pyproject.toml")).unwrap();
+        }
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe")).status().unwrap().success());
+        let (sent, received) = std::sync::mpsc::channel();
+        let (tree, tmp) = (copy.clone(), dir.join("tmp"));
+        std::thread::spawn(move || {
+            let copy = TreeCopy { python: Path::new("python3"), tree: &tree };
+            let budget = Budget::starting_now(60);
+            let ran = on_copy(&copy, &change_at(&root), &tmp, &[], &Table::new(), &budget, None);
+            sent.send(ran.findings).unwrap();
+        });
+        let findings = received.recv_timeout(Duration::from_secs(10)).expect("own_pyproject read the named pipe");
+        let problem = "could not start mutmut: `pyproject.toml` is a symbolic link to no regular file";
+        assert_eq!(findings, [not_run(problem, LANGUAGE)]);
+        assert!(copy.join("pyproject.toml").is_symlink(), "the copy's link was removed");
+    }
+
+    #[test]
+    fn a_pyproject_linked_to_a_regular_file_is_made_a_file_holding_its_text() {
+        // A relative link, which from the copy's place names no file.
+        let dir = ScratchDir::new();
+        let (root, copy) = (dir.join("repo"), dir.join("copy"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(root.join("rules.toml"), "[project]\nname = \"calc\"\n").unwrap();
+        for tree in [&root, &copy] {
+            std::os::unix::fs::symlink("rules.toml", tree.join("pyproject.toml")).unwrap();
+        }
+        assert_eq!(own_pyproject(&root, &copy), Ok(()));
+        let path = copy.join("pyproject.toml");
+        assert!(!path.is_symlink(), "the copy's pyproject.toml is still a link");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[project]\nname = \"calc\"\n");
+        assert!(root.join("pyproject.toml").is_symlink(), "the tree's link was changed");
+    }
+
     #[test]
     fn a_pragma_is_read_by_its_first_option() {
         assert_eq!(mutmut_pragma("# pragma: no mutate"), Some("bare"));
@@ -1531,25 +1614,64 @@ mod tests {
             ("m.x_f__mutmut_4", "no tests"),
             ("m.x_f__mutmut_5", "not checked"),
             ("m.x_f__mutmut_6", "check was interrupted by user"),
+            ("m.x_f__mutmut_7", "skipped"),
+            ("m.x_f__mutmut_8", "suspicious"),
+            ("m.x_f__mutmut_9", "segfault"),
         ];
         let mutants = [(0, mine)];
-        let tried = MutantCounts { killed: 2, survived: 1, untested: 1, ..MutantCounts::default() };
-        assert_eq!(counted(&mutants, false, true), MutantCounts { untried: Some(2), ..tried });
-        assert_eq!(counted(&mutants, true, true), MutantCounts { budget_reached: true, untried: Some(2), ..tried });
+        let tried = MutantCounts { killed: 4, survived: 1, untested: 1, ..MutantCounts::default() };
+        assert_eq!(counted(&mutants, false, true), MutantCounts { untried: Some(3), ..tried });
+        assert_eq!(counted(&mutants, true, true), MutantCounts { budget_reached: true, untried: Some(3), ..tried });
         assert_eq!(counted(&mutants, true, false), MutantCounts { budget_reached: true, untried: None, ..tried });
     }
 
     #[test]
+    fn mutants_mutmut_skipped_count_as_untried_and_not_as_killed() {
+        // Two killed, one survived and three skipped score 2 / 3, not 5 / 6 (cross-review 76 R1-5).
+        let mine: Listed = vec![
+            ("m.x_f__mutmut_1", "killed"),
+            ("m.x_f__mutmut_2", "killed"),
+            ("m.x_f__mutmut_3", "survived"),
+            ("m.x_f__mutmut_4", "skipped"),
+            ("m.x_f__mutmut_5", "skipped"),
+            ("m.x_f__mutmut_6", "skipped"),
+        ];
+        let counts = counted(&[(0, mine)], false, true);
+        assert_eq!(counts, MutantCounts { killed: 2, survived: 1, untried: Some(3), ..MutantCounts::default() });
+    }
+
+    #[test]
+    fn a_survivors_finding_leaves_the_mutants_mutmut_skipped_out_of_those_tried() {
+        // The copy holds no mutants for the finding to read, so it gives only the count.
+        let tree = ScratchDir::new();
+        let copy = TreeCopy { python: Path::new("python"), tree: &tree };
+        let f = function("a.py", "def f():\n    pass\n");
+        let mine: Listed =
+            vec![("a.x_f__mutmut_1", "killed"), ("a.x_f__mutmut_2", "survived"), ("a.x_f__mutmut_3", "skipped")];
+        let found = listed_findings(&copy, &f, &mine);
+        let messages: Vec<&str> = found.iter().map(|finding| finding.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["1 of 2 mutants of `f` survived its tests; the gate could not read from mutmut's mutants what they \
+              change."]
+        );
+    }
+
+    #[test]
     fn the_budget_s_finding_counts_the_tried_mutants() {
-        let statuses: Statuses = [("m.x_f__mutmut_1", "killed"), ("m.x_f__mutmut_2", "not checked")]
-            .map(|(name, status)| (name.to_string(), status.to_string()))
-            .to_vec();
+        let statuses: Statuses =
+            [("m.x_f__mutmut_1", "killed"), ("m.x_f__mutmut_2", "not checked"), ("m.x_f__mutmut_3", "skipped")]
+                .map(|(name, status)| (name.to_string(), status.to_string()))
+                .to_vec();
         let stopped = "(`--mutation-budget`), so the mutants it did not try may survive too";
         let found = budget_reached(&statuses, 1, &[], &[]);
         assert_eq!((found.path, found.line, found.rule.as_str()), (None, None, "budget-reached"));
         assert_eq!(
             found.message,
-            format!("budget reached after 1 of 2 mutants: mutmut was stopped at 1 seconds {stopped}.")
+            format!(
+                "budget reached after 1 of 3 mutants: mutmut was stopped at 1 seconds {stopped}; mutmut skipped 1 of \
+                 them itself."
+            )
         );
         let found = budget_reached(&vec![], 3, &[], &[]);
         assert_eq!(

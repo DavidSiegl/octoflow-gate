@@ -69,8 +69,14 @@ pub fn digest(node: Node, text: Text) -> String {
 /// parameters, results and body. Equal for a function renamed or moved unchanged, and changed by an edit to its
 /// signature as by one to its body.
 pub fn declaration_digest(node: Node, text: Text) -> String {
-    let name = node.child_by_field_name("name").map(|n| n.id());
-    let parts = children(node).into_iter().filter(|c| Some(c.id()) != name);
+    digest_but(node, &["name"], text)
+}
+
+/// A digest, as [`digest`]'s, of `node`'s children but those its fields `left_out` name, as `["name"]`; a field
+/// `node` lacks leaves out nothing.
+pub fn digest_but(node: Node, left_out: &[&str], text: Text) -> String {
+    let ids: Vec<usize> = left_out.iter().filter_map(|f| node.child_by_field_name(f)).map(|n| n.id()).collect();
+    let parts = children(node).into_iter().filter(|c| !ids.contains(&c.id()));
     digest_of(&parts.flat_map(|c| tokens(c, text)).collect::<Vec<_>>())
 }
 

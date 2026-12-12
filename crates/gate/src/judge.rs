@@ -200,8 +200,8 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 /// forbid nothing, then a failed condition for each check with findings of severity "error", in that order, to `issues`
 /// those findings, and to `steps` the time of each check that ran; returns the others, to weigh, and the change's
 /// metrics, from what surviving-mutants and duplicated-blocks found and from `sources` (metrics::Metrics). Errs as
-/// [`dependency_cycles`], [`import_layers`], [`duplicated_blocks`], [`doc_references`], [`doc_names`] and
-/// [`declared_dependencies`] do, having appended nothing to `conditions` and `issues`.
+/// [`dependency_cycles`], [`import_layers`], [`duplicated_blocks`], [`doc_references`], [`doc_names`],
+/// [`changed_cases`] and [`declared_dependencies`] do, having appended nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
@@ -211,7 +211,6 @@ fn judge_checks(
     issues: &mut Vec<Finding>,
     steps: &mut Vec<Step>,
 ) -> Result<(Vec<Finding>, Metrics), Unjudged> {
-    let changed = cases.map(|cases| changed_cases(sources, cases));
     let mut found = vec![];
     let mut laps = Laps::start();
     // Each check's findings, kept until all have run, and its step (timings::Step::seconds says what its time holds):
@@ -235,9 +234,11 @@ fn judge_checks(
     ran("duplicated-blocks", copied.findings, None);
     ran("doc-references", doc_references(sources.change)?, None);
     ran("doc-names", doc_names(sources)?, None);
-    if let Some(changed) = &changed {
-        ran("never-ran", never_ran(sources, changed), None);
-        ran("slow-tests", slow_tests(changed, sources.change.settings.changed_test_budget), None);
+    if let Some(cases) = cases {
+        // Matching the cases to the changed tests, which slow-tests shares, counts in never-ran's step.
+        let changed = changed_cases(sources, cases)?;
+        ran("never-ran", never_ran(sources, &changed), None);
+        ran("slow-tests", slow_tests(&changed, sources.change.settings.changed_test_budget), None);
     }
     ran("flaky-tests", named("flaky-tests", flaky_tests(sources)), None);
     let (mutants, spent, mutation) = surviving_mutants(sources, mutmut, mutation_budget);

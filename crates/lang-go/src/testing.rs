@@ -517,7 +517,7 @@ impl<'t> Walk<'t> {
                 kind: WeakeningKind::SwallowedError,
                 code: digest_of(&head),
                 message: format!(
-                    "`{}` added in `{}`: its empty block throws away the error that would fail the test.",
+                    "`{}` in `{}`: its empty block throws away the error that would fail the test.",
                     first_line(self.text.of(node)),
                     self.function
                 ),

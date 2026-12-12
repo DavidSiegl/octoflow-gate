@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use model::{zero, Binding, Function, Lines, SourceFile, Sleep, Unreadable};
+use model::{zero, Binding, Function, Item, Lines, SourceFile, Sleep, Unreadable};
 use tree_sitter::{Node, Parser, Tree};
 
 mod code_tokens;
@@ -21,7 +21,7 @@ mod units;
 
 use binds::{binds, type_parameters, How};
 pub use code_tokens::code_tokens;
-pub use docs::{definitions, doc_comments};
+pub use docs::{definitions, doc_comments, re_exports};
 pub use imports::imports;
 pub use units::{header_ends_outside, units, Statement, Unit};
 
@@ -44,11 +44,14 @@ use syntax::{children, declaration_digest, decorated, digest, end_line, fields, 
 ///   `except` that catches everything and does nothing, or an assertion that cannot fail, as `assert x == x`;
 /// - a binding is a name bound by an assignment (to a name or to an attribute of `self` or `cls`), as a parameter, by
 ///   a def or class, a loop, a with's or an except's `as`, an import, a match capture or a type parameter, the name
-///   and parameters of a def marked `@override` fixed by its base class;
+///   and parameters of a def marked `@override` fixed by its base class, and an import's name fixed by its module
+///   unless the import gives it another with `as`;
 /// - a constant is a name one module-level assignment binds to an expression that calls nothing;
 /// - a sleep is a call of `sleep` by that name alone, as `from time import sleep` binds it, or as an attribute of
 ///   `time`, `asyncio`, `trio`, `anyio` or `gevent` by those names, but for one whose first argument, by position or
-///   by keyword, is a number literal that is zero, as `asyncio.sleep(0)`, which yields to other tasks without waiting.
+///   by keyword, is a number literal that is zero, as `asyncio.sleep(0)`, which yields to other tasks without waiting;
+/// - an [`Item`] is a module-level statement, a def or class with its decorators, the module's docstring included;
+///   each `import`, `from ... import` and `from __future__ import` is preamble.
 ///
 /// Errs when `source` cannot be decoded as its byte order mark, its coding cookie or UTF-8 says, about the whole
 /// file; or when it does not parse as Python, at the line of the first token tree-sitter could not place.
@@ -60,6 +63,7 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
         functions: functions(root, text),
         bindings: bindings(root, text),
         sleeps: sleeps(root, text),
+        items: items(root, text),
         // tree-sitter-python keeps the text between a string's escapes in no node, so a string is one token.
         code_lines: parse_tree::code_lines(root, |n| n.kind() == "comment" || docstring(n, text), |n| {
             n.kind() == "string"
@@ -75,6 +79,18 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
         file.constants = testing::constants(root, text);
     }
     Ok(file)
+}
+
+/// The statements of the module `root`, as [`read`] says, in the order they start.
+fn items(root: Node, text: Text) -> Vec<Item> {
+    let statements = named(root).into_iter().filter(|n| n.kind() != "comment");
+    statements
+        .map(|node| Item {
+            lines: Lines { first: line(node), last: end_line(node) },
+            digest: syntax::digest_leaving_out(&[node], text, &|n| docstring(n, text)),
+            preamble: matches!(node.kind(), "import_statement" | "import_from_statement" | "future_import_statement"),
+        })
+        .collect()
 }
 
 /// The calls of the module `root` that wait a fixed time, as [`read`] says, in the order they start.
@@ -282,7 +298,7 @@ fn bindings(root: Node, text: Text) -> Vec<Binding> {
                 name: bound.name.to_string(),
                 line: line_of(bound.at.row),
                 column: u32::try_from(bound.at.column).unwrap_or(u32::MAX),
-                fixed: overrides && matches!(bound.how, How::Name | How::Parameter),
+                fixed: bound.from_module || (overrides && matches!(bound.how, How::Name | How::Parameter)),
             });
         }
         todo.extend(named(node));

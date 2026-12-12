@@ -133,6 +133,16 @@ pub struct Fn {
     pub body_attrs: Vec<Attr>,
     /// The assertion macros its body calls, those of the closures it holds included and of the fns it holds not.
     pub asserts: Vec<Assertion>,
+    /// Each `?` that returns from it, as an assertion of its expression, with how many of `asserts` start before it:
+    /// one inside a closure, an async block or a `try` block it holds returns from that instead, and one of a fn it
+    /// holds is that fn's. Its shape blanks its literals, as an assertion macro's does, but its literals are none, a
+    /// `?` checking no expected value, only that its operand is no `Err` or `None`; its reads are none.
+    pub tries: Vec<(usize, Assertion)>,
+    /// Its `#[should_panic]`, outer or opening its body, that names the message the panic must hold, by
+    /// `expected = "..."` in its parentheses or by `= "..."`, as an assertion whose one literal is that message and
+    /// whose shape is the same for both spellings; None when it has no such attribute. An empty message, which every
+    /// panic's holds, names none.
+    pub expected_panic: Option<Assertion>,
     pub discards: Vec<Discard>,
     /// The assertion macros among `asserts` that hold whatever the code under test does ([`cannot_fail`]), as the
     /// weakenings they are.
@@ -189,7 +199,8 @@ pub struct Items {
 /// What `tree`, parsed from `text`, the whole file whose line numbers `lines` gives, holds; `parser` parses macro
 /// arguments.
 pub fn collect(tree: &Tree, text: Text, lines: &Lines, parser: &mut Parser) -> Items {
-    let mut walk = Walk { lines, parser, items: Items::default(), holders: vec![], current_fn: None, consts: vec![] };
+    let items = Items::default();
+    let mut walk = Walk { lines, parser, items, holders: vec![], current_fn: None, try_owner: None, consts: vec![] };
     walk.node(tree.root_node(), text, false);
     let once = |name: &str| walk.consts.iter().filter(|(n, _)| n == name).count() == 1;
     let constants = walk.consts.iter().filter(|(name, _)| once(name)).filter_map(|(_, c)| c.clone()).collect();
@@ -205,6 +216,9 @@ struct Walk<'a> {
     holders: Vec<Holder>,
     /// The index in `items.fns` of the innermost `fn` the walk is inside, which owns the assertions and discards met.
     current_fn: Option<usize>,
+    /// The index in `items.fns` of the fn a `?` met returns from ([`Fn::tries`]): `current_fn`, but None inside a
+    /// closure, an async block or a `try` block that fn holds.
+    try_owner: Option<usize>,
     /// The name of each `const` and `static` met that only inline modules hold, if any, with the constant it is when
     /// its name proves to be bound by no other ([`Items::constants`]); None for one whose value calls.
     consts: Vec<(String, Option<Constant>)>,
@@ -271,6 +285,11 @@ impl Walk<'_> {
             }
             "closure_expression" => {
                 self.bind_closure_parameters(node, text);
+                self.returning_elsewhere(|w| w.children(node, text));
+            }
+            "async_block" | "try_block" => self.returning_elsewhere(|w| w.children(node, text)),
+            "try_expression" => {
+                self.try_expression(node, text);
                 self.children(node, text);
             }
             "let_condition" => {
@@ -295,6 +314,25 @@ impl Walk<'_> {
             let lines = model::Lines { first: self.line(text, node), last };
             self.items.sleeps.push(Sleep { lines, call: text.of(node).into() });
         }
+    }
+
+    /// Records the `?` expression `node` among the [`Fn::tries`] of the fn it returns from, if any.
+    fn try_expression(&mut self, node: Node, text: Text) {
+        if let Some(owner) = self.try_owner {
+            let (mut tokens, mut literals) = (vec![], vec![]);
+            blank_literals(node, text, &mut tokens, &mut literals);
+            let (line, shape) = (self.line(text, node), tokens.join(" "));
+            let assertion = Assertion { line, text: text.of(node).into(), shape, literals: vec![], reads: vec![] };
+            let before = self.items.fns[owner].asserts.len();
+            self.items.fns[owner].tries.push((before, assertion));
+        }
+    }
+
+    /// Walks by `walk` the body of a closure, an async block or a `try` block, from which the `?`s in it return.
+    fn returning_elsewhere(&mut self, walk: impl FnOnce(&mut Self)) {
+        let owner = self.try_owner.take();
+        walk(self);
+        self.try_owner = owner;
     }
 
     /// Records `node`'s lines in [`Items::test_code`] when it is an item compiled only under `cfg(test)`.
@@ -433,6 +471,9 @@ impl Walk<'_> {
             preceding_attributes(node).into_iter().chain(unnamed).flat_map(|n| tokens(n, text)).collect();
         let top = !self.holders.iter().any(|h| matches!(h, Holder::Fn(_)));
         let flow = body.filter(|_| top).map(|b| flow(b, text, self.parser));
+        let opening = body.into_iter().flat_map(named).filter(|n| n.kind() == "inner_attribute_item");
+        let attr_items = preceding_attributes(node).into_iter().chain(opening);
+        let expected_panic = attr_items.into_iter().find_map(|a| expected_panic(a, text, self.lines));
         let fixed = self.trait_fixes_names();
         let name = self.bind_name(node, text, fixed);
         if let Some(params) = node.child_by_field_name("parameters") {
@@ -451,6 +492,8 @@ impl Walk<'_> {
             attrs,
             body_attrs: vec![],
             asserts: vec![],
+            tries: vec![],
+            expected_panic,
             discards: vec![],
             tautologies: vec![],
             body: body.map(|b| parse_tree::digest(&tokens(b, text).join(" "))),
@@ -458,10 +501,11 @@ impl Walk<'_> {
             flow,
         });
         let outer = self.current_fn.replace(self.items.fns.len() - 1);
+        let outer_try = self.try_owner.replace(self.items.fns.len() - 1);
         if let Some(body) = body {
             self.inside(Holder::Fn(name), |w| w.node(body, text, false));
         }
-        self.current_fn = outer;
+        (self.current_fn, self.try_owner) = (outer, outer_try);
     }
 
     fn module(&mut self, node: Node, text: Text) {
@@ -971,6 +1015,33 @@ pub fn preceding_attributes(node: Node) -> Vec<Node> {
     out
 }
 
+/// The items at the top of the file `root`, parsed from the whole file `text` whose line numbers `lines` gives, as
+/// [`crate::read`] says, in the order they start.
+pub fn top_items(root: Node, text: Text, lines: &Lines) -> Vec<model::Item> {
+    let part_of_next = |n: &Node| matches!(n.kind(), "line_comment" | "block_comment" | "attribute_item");
+    let items = named(root).into_iter().filter(|n| !part_of_next(n));
+    items
+        .map(|node| {
+            let (attrs_line, _) = outer_attributes(node, text, lines);
+            let code: Vec<&str> =
+                preceding_attributes(node).into_iter().chain([node]).flat_map(|n| tokens(n, text)).collect();
+            let preamble = match node.kind() {
+                "use_declaration" | "extern_crate_declaration" => true,
+                "mod_item" => node.child_by_field_name("body").is_none(),
+                _ => false,
+            };
+            model::Item {
+                lines: model::Lines {
+                    first: attrs_line.unwrap_or(lines.line(text.start(node))),
+                    last: lines.line(text.end(node).saturating_sub(1)),
+                },
+                digest: parse_tree::digest(&code.join(" ")),
+                preamble,
+            }
+        })
+        .collect()
+}
+
 /// The line of the first of the item `node`'s outer attributes, doc comments included, None when it has none; and
 /// those attributes but the doc comments.
 fn outer_attributes(node: Node, text: Text, lines: &Lines) -> (Option<u32>, Vec<Attr>) {
@@ -997,6 +1068,48 @@ fn attribute(item: Node, text: Text, lines: &Lines) -> Option<Attr> {
     let attribute = named(item).into_iter().find(|c| c.kind() == "attribute")?;
     let path = path_segments(attribute.named_child(0)?, text).join("::");
     (path != "doc").then(|| Attr { path, text: text.of(item).into(), line: lines.line(text.start(item)) })
+}
+
+/// The attribute item `item` as the assertion [`Fn::expected_panic`] says, when it is a `#[should_panic]` naming the
+/// message the panic must hold; None for any other attribute, a bare `#[should_panic]` included.
+fn expected_panic(item: Node, text: Text, lines: &Lines) -> Option<Assertion> {
+    let attribute = named(item).into_iter().find(|c| c.kind() == "attribute")?;
+    if attribute.named_child(0).map(|p| text.of(p)) != Some("should_panic") {
+        return None;
+    }
+    let message = match (attribute.child_by_field_name("value"), attribute.child_by_field_name("arguments")) {
+        (Some(value), _) => Some(value),
+        // `(` `expected` `=` message `)`, other arguments around it or none.
+        (None, Some(arguments)) => {
+            let tokens: Vec<Node> = children(arguments).into_iter().filter(|t| !t.is_extra()).collect();
+            tokens.windows(3).find_map(|w| match w {
+                [name, eq, message] if text.of(*name) == "expected" && text.of(*eq) == "=" => Some(*message),
+                _ => None,
+            })
+        }
+        (None, None) => None,
+    }
+    .filter(|m| matches!(m.kind(), "string_literal" | "raw_string_literal") && !is_empty_string(text.of(*m)))?;
+    Some(Assertion {
+        line: lines.line(text.start(item)),
+        text: text.of(item).into(),
+        shape: "should_panic(expected = $lit)".into(),
+        literals: vec![text.of(message).into()],
+        reads: vec![],
+    })
+}
+
+/// Whether `literal`, a string literal as written, plain or raw, holds no character: `""`, `r""`, `r#""#`, or a plain
+/// one whose every character is a backslash before a line's end or the whitespace after it, which Rust drops
+/// ([the reference](https://doc.rust-lang.org/reference/tokens.html#string-literals)).
+fn is_empty_string(literal: &str) -> bool {
+    if let Some(raw) = literal.strip_prefix('r') {
+        return raw.trim_matches('#') == "\"\"";
+    }
+    let Some(content) = literal.strip_prefix('"').and_then(|l| l.strip_suffix('"')) else { return false };
+    let skipped = |part: &str| part.trim_start_matches([' ', '\t', '\n', '\r']).is_empty();
+    let content = content.replace("\\\r\n", "\\\n");
+    content.split("\\\n").enumerate().all(|(i, part)| part.is_empty() || (i > 0 && skipped(part)))
 }
 
 /// The segments of the path `node`, unraw, outermost first.
@@ -1114,8 +1227,9 @@ fn compact_tokens(node: Node, text: Text) -> String {
     out
 }
 
-/// Appends the tokens of the token tree `node` to `tokens`, each literal in it, at any depth, as `$lit`, and each
-/// literal's text to `literals`. `true` and `false` are words, as Rust's tokens have them, not literals.
+/// Appends the tokens of `node`, a token tree or an expression, to `tokens`, each literal in it, at any depth, as
+/// `$lit`, and each literal's text to `literals`. `true` and `false` are words, as Rust's tokens have them, not
+/// literals.
 fn blank_literals(node: Node, text: Text, tokens: &mut Vec<String>, literals: &mut Vec<String>) {
     for token in children(node) {
         if token.is_extra() {
@@ -1124,14 +1238,10 @@ fn blank_literals(node: Node, text: Text, tokens: &mut Vec<String>, literals: &m
         if is_literal(token) && token.kind() != "boolean_literal" {
             literals.push(text.of(token).into());
             tokens.push("$lit".into());
-        } else if token.kind() == "token_tree" {
-            blank_literals(token, text, tokens, literals);
         } else if token.child_count() == 0 || is_literal(token) {
             tokens.push(text.of(token).into());
         } else {
-            for leaf in self::tokens(token, text) {
-                tokens.push(leaf.into());
-            }
+            blank_literals(token, text, tokens, literals);
         }
     }
 }

@@ -14,6 +14,7 @@ use crate::scratch_directory::in_scratch_directory;
 use crate::change::{still_held, under_mutmut_state};
 use crate::diff::ChangedLines;
 use crate::formatters::Formatter;
+use crate::pytest::truthy;
 use crate::report::Finding;
 use crate::settings::Settings;
 use crate::text;
@@ -76,9 +77,10 @@ pub static LINTERS: [Linter; 11] = [
             detail: r"(?P<rule>[\w-]+):? (?:\[\*\] )?(?P<message>.+)",
         },
     },
-    // Which files mypy checks is one of its rules, [tool.mypy] files; without rules, they are the files it reads. A
-    // configuration file named "" is none at all, and keeps mypy from looking for one: observed with mypy 2.4.0,
-    // which has no flag for it. A note elaborates an error; it is not one.
+    // What mypy checks is one of its rules where they name it ([`mypy_targets_named`]), since files on its command
+    // line would replace those; otherwise, as without rules, it is the files it reads. A configuration file named ""
+    // is none at all, and keeps mypy from looking for one: observed with mypy 2.4.0, which has no flag for it. A note
+    // elaborates an error; it is not one.
     Linter {
         name: "mypy",
         globs: &["**/*.py"],
@@ -86,9 +88,13 @@ pub static LINTERS: [Linter; 11] = [
         kind: Kind::Lines {
             command: |rules, files| {
                 let words = ["--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null"];
+                let files: Vec<OsString> = files.iter().map(|f| as_mypy_file(f)).collect();
                 match rules {
-                    Some(rules) => argv(&["mypy", "--config-file"], Some(rules), &words, &[]),
-                    None => argv(&["mypy", "--config-file", ""], None, &words, files),
+                    Some(rules) if mypy_targets_named(rules) => {
+                        argv(&["mypy", "--config-file"], Some(rules), &words, &[])
+                    }
+                    Some(rules) => argv(&["mypy", "--config-file"], Some(rules), &words, &files),
+                    None => argv(&["mypy", "--config-file", ""], None, &words, &files),
                 }
             },
             apart: false,
@@ -163,11 +169,41 @@ pub static LINTERS: [Linter; 11] = [
     Linter { name: "gofmt", globs: &["**/*.go"], line_ends: &[], kind: Kind::Formatter(Formatter::Gofmt) },
 ];
 
-/// `words`, then `path` when given, then `more`, then `files`, as an argv.
+/// Whether the pyproject.toml at `rules` names what mypy checks: a `[tool.mypy]` `files`, `packages` or `modules`
+/// that is a string with more than whitespace, or another value Python takes for true. mypy 2.4.0 checks those when
+/// its command line names nothing, and without any prints its usage and exits 2 (its `main.process_options`); a
+/// blank string names nothing to it, though `","` names something. Rules that cannot be read or parsed count as
+/// naming it, so that mypy, run on them alone, reports what is wrong with them.
+fn mypy_targets_named(rules: &Path) -> bool {
+    let Ok(source) = std::fs::read_to_string(rules) else { return true };
+    let Ok(whole) = source.parse::<toml::Table>() else { return true };
+    let Some(mypy) = whole.get("tool").and_then(|tool| tool.get("mypy")) else { return false };
+    let names = |value: &toml::Value| match value {
+        toml::Value::String(s) => !text::py_strip(s).is_empty(),
+        _ => truthy(value),
+    };
+    ["files", "packages", "modules"].iter().any(|key| mypy.get(key).is_some_and(names))
+}
+
+/// `file`, a path from the tree's top level, as mypy's command line names it: behind `./` where it starts with `-` or
+/// `@`, which mypy would read as an option or as a file of more arguments, `--` or not (mypy 2.4.0's parser has
+/// `fromfile_prefix_chars="@"`, which argparse applies before it reads `--`; cross-review 84, S1 and R2-1). mypy prints
+/// the path without the `./`, so its findings are placed as any other's.
+fn as_mypy_file(file: &OsStr) -> OsString {
+    match file.as_bytes().first() {
+        Some(b'-' | b'@') => Path::new(".").join(file).into_os_string(),
+        _ => file.to_owned(),
+    }
+}
+
+/// `words`, then `path` when given, then `more`, then `--`, then `files`, as an argv. The `--` ends the options, so
+/// that a file named like one, as `--stdin-filename=a.py` is to ruff, is still read as a file: every linter here takes
+/// it, pymarkdown after `scan`, and mypy with no files after it still checks those its rules name.
 fn argv(words: &[&str], path: Option<&Path>, more: &[&str], files: &[OsString]) -> Vec<OsString> {
     let mut out: Vec<OsString> = words.iter().map(OsString::from).collect();
     out.extend(path.map(|p| p.as_os_str().to_owned()));
     out.extend(more.iter().map(OsString::from));
+    out.push("--".into());
     out.extend(files.iter().cloned());
     out
 }
@@ -308,6 +344,7 @@ fn trim_bytes<'a>(bytes: &'a [u8], strip: &[u8]) -> &'a [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDir;
     use std::os::unix::ffi::OsStringExt;
 
     fn linter(name: &str) -> &'static Linter {
@@ -408,6 +445,33 @@ mod tests {
         let names = [&b"a\xe9.py"[..], b"a\xe8.py"].map(|n| OsString::from_vec(n.to_vec()));
         let printed = "a\u{fffd}.py:1:8: F401 `os` imported but unused\n";
         assert!(read("ruff", printed.as_bytes(), Path::new("/repo"), &JudgedFiles::new(names.to_vec())).is_empty());
+    }
+
+    #[test]
+    fn mypy_s_targets_are_named_by_files_packages_or_modules_that_are_not_blank() {
+        let dir = ScratchDir::new();
+        let rules = dir.join("pyproject.toml");
+        let cases: [(&str, bool); 13] = [
+            ("[project]\nname = \"p\"\n", false),
+            ("[tool.mypy]\nstrict = true\n", false),
+            ("[tool.mypy]\nfiles = []\npackages = \"\"\n", false),
+            ("[tool.ruff]\nfiles = [\"a.py\"]\n", false),
+            ("[tool.mypy]\nfiles = \" \"\npackages = \"\\t\"\n", false),
+            ("[tool.mypy]\nmodules = \",\"\n", true),
+            ("[tool.mypy]\nfiles = [\"\"]\n", true),
+            ("[tool.mypy]\nfiles = [\"src\"]\n", true),
+            ("[tool.mypy]\nfiles = \"src, tests\"\n", true),
+            ("[tool.mypy]\npackages = [\"p\"]\n", true),
+            ("[tool.mypy]\nmodules = [\"m\"]\n", true),
+            ("[tool.mypy\n", true),
+            ("tool = 1\n", false),
+        ];
+        for (source, named) in cases {
+            std::fs::write(&rules, source).unwrap();
+            assert_eq!(mypy_targets_named(&rules), named, "{source}");
+        }
+        std::fs::remove_file(&rules).unwrap();
+        assert!(mypy_targets_named(&rules), "rules that cannot be read");
     }
 
     #[test]

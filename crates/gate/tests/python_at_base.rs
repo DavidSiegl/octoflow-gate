@@ -545,14 +545,16 @@ fn a_run_past_the_budget_says_how_many_test_cases_ran() {
     let python = fake_pytest(
         &repo,
         "printf 'tests/test_calc.py::test_add\\ntests/test_calc.py::test_more\\n'",
-        "printf '.'; exec sleep 30",
+        "printf '.'; exec sleep 120",
     );
-    let found = findings(&repo, Gate { budget: 1, ..Gate::with_python(python) });
+    // Collection takes from the budget, and at a load average of about 45 (2026-12-08) it took all of a 1-second one,
+    // so the finding was about collecting. The run sleeps past the budget, so the stop ends it.
+    let found = findings(&repo, Gate { budget: 20, ..Gate::with_python(python) });
     assert_eq!(found, vec![(
         None,
         None,
         "budget-reached".into(),
-        "pytest was stopped at 1 seconds (`--base-run-budget`) after 1 of the 2 test cases it was given, before it \
+        "pytest was stopped at 20 seconds (`--base-run-budget`) after 1 of the 2 test cases it was given, before it \
          reported them, so none of them was judged."
             .into(),
     )]);

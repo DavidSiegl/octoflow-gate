@@ -115,12 +115,12 @@
               "properties": {
                 "name": {"type": "string"},
                 "base": {
-                  "description": "The versions the base locks and the working tree does not, one fetched from git or a URL followed by its source in parentheses; empty for a package the change adds.",
+                  "description": "The versions the base locks and the working tree does not, one fetched from git or a URL followed by its source in parentheses, and a go.mod module a `replace` swaps by what replaces it, after `=>`, as `v1.0.0 (=> example.com/fork v1.2.0)` or `v1.0.0 (=> ../fork)`; empty for a package the change adds.",
                   "type": "array",
                   "items": {"type": "string"}
                 },
                 "head": {
-                  "description": "The versions the working tree locks and the base does not, one fetched from git or a URL followed by its source in parentheses; empty for a package the change removes.",
+                  "description": "The versions the working tree locks and the base does not, one fetched from git or a URL followed by its source in parentheses, and a go.mod module a `replace` swaps by what replaces it, after `=>`, as `v1.0.0 (=> example.com/fork v1.2.0)` or `v1.0.0 (=> ../fork)`; empty for a package the change removes.",
                   "type": "array",
                   "items": {"type": "string"}
                 }
@@ -157,7 +157,7 @@
               "survived": {"description": "The mutants the tests did not catch.", "type": "integer", "minimum": 0},
               "untested": {"description": "The mutants on code no test runs, which the tool does not try (mutmut's no tests, gremlins' NOT COVERED); cargo-mutants tells none.", "type": "integer", "minimum": 0},
               "budget_reached": {"description": "Whether the budget stopped a run of the tool, or left too little time to start one, so that the counts are of the mutants it got to.", "type": "boolean"},
-              "untried": {"description": "The mutants the tool made that the budget kept it from trying; null where that is not known: gremlins never says, nor does a tool the budget kept from starting.", "type": ["integer", "null"], "minimum": 0},
+              "untried": {"description": "The mutants the tool made and did not try: those the budget kept it from trying and, for mutmut, those it skipped; null where that is not known: gremlins never says, nor does a tool the budget kept from starting.", "type": ["integer", "null"], "minimum": 0},
               "score": {"description": "killed / (killed + survived); null when neither is more than 0, which is not a score of 0.", "type": ["number", "null"], "minimum": 0, "maximum": 1}
             }
           }

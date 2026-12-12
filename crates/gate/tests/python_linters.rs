@@ -29,7 +29,7 @@ fn gate(repo: &Repo, env: &[(&str, &str)]) -> (Option<i32>, String) {
 }
 
 #[test]
-fn ruff_is_given_the_rules_and_every_python_file_and_mypy_the_rules_alone() {
+fn ruff_and_mypy_are_given_the_rules_and_every_python_file_where_the_rules_name_no_mypy_targets() {
     let repo = repo();
     repo.put("sub/g.py", b"g = 1\n");
     repo.put("notes.txt", b"no Python\n");
@@ -40,11 +40,40 @@ fn ruff_is_given_the_rules_and_every_python_file_and_mypy_the_rules_alone() {
     // Whatever syntax the environment gives git's pathspecs, every tracked file is listed.
     for name in ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS"] {
         assert_eq!(gate(&repo, &[(name, "1")]).0, Some(0), "{name}");
-        let given = ["check", "--config", rules, "--output-format", "concise", "--no-cache", "f.py", "sub/g.py"];
+        let given = ["check", "--config", rules, "--output-format", "concise", "--no-cache", "--", "f.py", "sub/g.py"];
         assert_eq!(repo.argv("ruff"), given, "{name}");
         let given = ["--config-file", rules, "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null"];
-        assert_eq!(repo.argv("mypy"), given, "{name}");
+        assert_eq!(repo.argv("mypy"), [&given[..], &["--", "f.py", "sub/g.py"]].concat(), "{name}");
     }
+}
+
+#[test]
+fn mypy_is_given_the_rules_alone_where_they_name_its_files_packages_or_modules() {
+    let repo = repo();
+    let rules = repo.repo.join("pyproject.toml");
+    let given = ["--config-file", rules.to_str().unwrap(), "--show-column-numbers", "--no-error-summary", "--cache-dir"];
+    for (k, named) in ["files = [\"f.py\"]", "packages = [\"p\"]", "modules = \"m\""].iter().enumerate() {
+        repo.commit(&[("pyproject.toml", format!("[tool.mypy]\n{named}\n").as_bytes())], named);
+        repo.put("f.py", &appended(format!("new{k} = {k}\n").as_bytes()));
+        let (status, file) = gate(&repo, &[]);
+        assert_eq!(status, Some(0), "{named}: {file}");
+        assert_eq!(repo.argv("mypy"), [&given[..], &["/dev/null", "--"]].concat(), "{named}");
+    }
+}
+
+#[test]
+fn mypy_reads_the_files_gate_toml_gives_it_where_the_rules_name_no_targets() {
+    let repo = repo();
+    repo.put("gate.toml", b"[linters]\nmypy = [\"src/**/*.py\"]\n");
+    repo.put("src/g.py", b"g = 1\n");
+    repo.git(&["add", "gate.toml", "src/g.py"]);
+    repo.git(&["commit", "--quiet", "-m", "mypy's files"]);
+    repo.put("f.py", &appended(b"new4 = 4\n"));
+    let (status, file) = gate(&repo, &[]);
+    assert_eq!(status, Some(0), "{file}");
+    let argv = repo.argv("mypy");
+    let files = argv.iter().position(|word| word == "--").map(|k| &argv[k + 1..]);
+    assert_eq!(files, Some(&["src/g.py".to_string()][..]), "{argv:?}");
 }
 
 #[test]
@@ -54,8 +83,9 @@ fn without_a_pyproject_toml_ruff_and_mypy_run_on_their_defaults_whatever_the_tre
     repo.put("f.py", b"line1 = 1\nnew2 = 2\n");
     let (status, file) = gate(&repo, &[]);
     assert_eq!(status, Some(0), "{file}");
-    assert_eq!(repo.argv("ruff"), ["check", "--isolated", "--output-format", "concise", "--no-cache", "f.py"]);
-    let given = ["--config-file", "", "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "f.py"];
+    assert_eq!(repo.argv("ruff"), ["check", "--isolated", "--output-format", "concise", "--no-cache", "--", "f.py"]);
+    let given =
+        ["--config-file", "", "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--", "f.py"];
     assert_eq!(repo.argv("mypy"), given);
     assert!(file.contains("judged the working tree at"), "{file}");
     assert!(!file.contains("by the rules from"), "{file}");
@@ -117,7 +147,7 @@ fn pymarkdown_runs_in_a_directory_of_its_own_on_absolute_paths() {
     assert_eq!(done.status.code(), Some(1), "{file}");
     assert!(file.contains("1. `README.md:3` error pymarkdown MD047: Each file should end"), "{file}");
     let rules = repo.repo.join("pyproject.toml");
-    assert_eq!(repo.argv("pymarkdown"), ["--config", rules.to_str().unwrap(), "--strict-config", "scan", readme]);
+    assert_eq!(repo.argv("pymarkdown"), ["--config", rules.to_str().unwrap(), "--strict-config", "scan", "--", readme]);
     let ran_in = std::fs::read_to_string(cwd).unwrap();
     let ran_in = std::path::Path::new(ran_in.trim_end());
     assert!(!ran_in.starts_with(&repo.repo) && !ran_in.exists(), "{}", ran_in.display());
@@ -186,4 +216,59 @@ fn a_file_name_that_is_not_utf8_is_judged() {
         assert!(!file.contains("none the gate could read"), "{file}");
         assert!(file.split_once("## Suppressions").unwrap().1.contains("f\\xe9.py:2"), "{file}");
     }
+}
+
+/// The exit status and the quality file of `gate --base HEAD` in `repo` with the workspace's own mypy, the one
+/// beside [`common::python`], ahead of PATH; ruff and its formatter are off, by the `gate.toml` [`real_mypy_repo`]
+/// commits.
+fn gate_with_real_mypy(repo: &Repo) -> (Option<i32>, String) {
+    let python = common::python();
+    let bin = python.parent().unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let done = repo.gate_command("HEAD").arg("--python").arg(&python).env("PATH", path).output().unwrap();
+    (done.status.code(), String::from_utf8(done.stdout).unwrap())
+}
+
+/// A repository whose base holds `rules` as its pyproject.toml, a gate.toml that leaves only mypy of the Python
+/// linters, and f.py, which the work tree then gives `added` after its one line.
+fn real_mypy_repo(rules: &[u8], added: &[u8]) -> Repo {
+    let settings = ("gate.toml", &b"[linters]\nruff = []\nruff-format = []\n"[..]);
+    let repo = Repo::with(&[("pyproject.toml", rules), settings, ("f.py", b"one = 1\n")]);
+    repo.put("f.py", &[&b"one = 1\n"[..], added].concat());
+    repo
+}
+
+#[test]
+fn rules_with_only_a_project_table_have_mypy_find_a_type_error_in_a_changed_file() {
+    let repo = real_mypy_repo(b"[project]\nname = \"p\"\nversion = \"0\"\n", b"two: int = \"2\"\n");
+    let (status, file) = gate_with_real_mypy(&repo);
+    assert_eq!(status, Some(1), "{file}");
+    assert!(file.contains("1. `f.py:2` error mypy assignment: Incompatible types in assignment"), "{file}");
+    assert!(!file.contains("`mypy` failed"), "{file}");
+}
+
+#[test]
+fn a_mypy_option_without_files_judges_the_gate_s_files() {
+    // Without disallow_untyped_defs, mypy finds nothing in an unannotated function.
+    let added = b"\n\ndef two(x):\n    return x\n";
+    let repo = real_mypy_repo(b"[tool.mypy]\ndisallow_untyped_defs = true\n", added);
+    let (status, file) = gate_with_real_mypy(&repo);
+    assert_eq!(status, Some(1), "{file}");
+    assert!(file.contains("1. `f.py:4` error mypy no-untyped-def: Function is missing a type annotation"), "{file}");
+}
+
+#[test]
+fn files_named_like_a_mypy_option_or_a_file_of_arguments_are_checked_as_files() {
+    // Read as an option, --platform=x.py would have mypy skip the branch for Linux; read as a file of arguments,
+    // @a.py would be replaced by the lines of the empty a.py, and its own error go unchecked (cross-review 84, S1 and
+    // R2-1).
+    let repo = real_mypy_repo(b"[project]\nname = \"p\"\nversion = \"0\"\n", b"");
+    repo.commit(&[("--platform=x.py", b""), ("a.py", b"")], "files named like an option and an argument file");
+    repo.put("f.py", b"one = 1\nimport sys\nif sys.platform == \"linux\":\n    two: int = \"2\"\n");
+    repo.put("@a.py", b"three: int = \"3\"\n");
+    repo.git(&["add", "@a.py"]);
+    let (status, file) = gate_with_real_mypy(&repo);
+    assert_eq!(status, Some(1), "{file}");
+    assert!(file.contains("`f.py:4` error mypy assignment: Incompatible types in assignment"), "{file}");
+    assert!(file.contains("`@a.py:1` error mypy assignment: Incompatible types in assignment"), "{file}");
 }

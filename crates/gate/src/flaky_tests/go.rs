@@ -7,9 +7,9 @@ use crate::gotest::{self, Packages, Ran};
 use crate::report::Finding;
 use crate::sources::GoChange;
 
-use super::{stopped_not_rerun, unread_not_rerun, Reruns, RUN_TIMEOUT};
+use super::{run_timeout, stopped_not_rerun, unread_not_rerun, Reruns};
 
-/// How long building a Go package's tests before their reruns may take (gotest::build), which [`RUN_TIMEOUT`] then
+/// How long building a Go package's tests before their reruns may take (gotest::build), which [`run_timeout`] then
 /// leaves out.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -24,7 +24,7 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 ///
 /// The tests run in the check's copy of the working tree, each package's once its tests are built (gotest::build). A
 /// build that cannot start or takes longer than [`BUILD_TIMEOUT`] is a `not-rerun` finding on the package's tests. A go
-/// test run that cannot start, takes longer than [`RUN_TIMEOUT`] or tells nothing (gotest::run), or finds that the
+/// test run that cannot start, takes longer than [`run_timeout`] or tells nothing (gotest::run), or finds that the
 /// package's tests do not build in the copy, ends the reruns of that package's tests with a `not-rerun` finding saying
 /// so, after what the runs before it showed; the other packages' tests are rerun still. A changed test file that cannot
 /// be read or parsed is a `not-rerun` finding too.
@@ -51,7 +51,7 @@ fn go_rerun_findings(copy: &ScratchCopy, packages: &Packages) -> Vec<Finding> {
         }
         let reruns = Reruns::run(|seed| {
             let doing = format!("rerunning them under seed {seed}");
-            match gotest::run(&dir, &names, &[&format!("-shuffle={seed}")], RUN_TIMEOUT, &doing) {
+            match gotest::run(&dir, &names, &[&format!("-shuffle={seed}")], run_timeout(), &doing) {
                 Ok(Ran::Outcomes(outcomes)) => Ok(outcomes),
                 Ok(Ran::Unbuilt) => Err(format!("go test, {doing}, could not build the package's tests in the copy \
                                                  of the working tree")),

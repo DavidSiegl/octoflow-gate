@@ -200,7 +200,21 @@ fn a_module_the_change_adds_to_go_mod_is_judged_by_the_module_that_replaces_it()
     let bin = osv_scanner(&repo, &[("svc/go.mod", "example.com/gpl-fork", "1.3.0", &["GPL-3.0"])], 1);
 
     let report = report(&repo, &bin);
-    let message = "`example.com/lib` v1.0.0, replaced by `example.com/gpl-fork` 1.3.0, is under `GPL-3.0`, which \
+    let message = "`example.com/lib` v1.0.0 (=> example.com/gpl-fork v1.3.0) is under `GPL-3.0`, which \
+                   `licenses.allow` does not take";
+    assert_eq!(licenses(&report), [("svc/go.mod".to_string(), "licenses".to_string(), message.to_string(), false)]);
+}
+
+#[test]
+fn a_replace_the_change_adds_alone_is_judged_by_the_module_that_replaces() {
+    let go_mod =
+        |replace: &str| format!("module example.com/svc\n\ngo 1.22\n\nrequire example.com/lib v1.0.0\n{replace}");
+    let repo = Repo::with(&[LICENSES_ON, ("svc/go.mod", go_mod("").as_bytes())]);
+    repo.put("svc/go.mod", go_mod("\nreplace example.com/lib => example.com/gpl-fork v1.3.0\n").as_bytes());
+    let bin = osv_scanner(&repo, &[("svc/go.mod", "example.com/gpl-fork", "1.3.0", &["GPL-3.0"])], 1);
+
+    let report = report(&repo, &bin);
+    let message = "`example.com/lib` v1.0.0 (=> example.com/gpl-fork v1.3.0) is under `GPL-3.0`, which \
                    `licenses.allow` does not take";
     assert_eq!(licenses(&report), [("svc/go.mod".to_string(), "licenses".to_string(), message.to_string(), false)]);
 }

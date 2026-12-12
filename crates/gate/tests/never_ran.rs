@@ -601,10 +601,14 @@ fn a_rust_platform_cfg_the_gate_s_platform_meets_turns_off_no_test_its_own_comma
         ("Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
         ("src/lib.rs", b"pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n"),
     ]);
-    let tests = format!(
-        "#[cfg(target_os = \"{host}\")]\n#[test]\nfn here() {{\n    assert_eq!(calc::add(1, 2), 3);\n}}\n\n\
-         #[cfg(target_os = \"{other}\")]\n#[test]\nfn there() {{\n    assert_eq!(calc::add(2, 2), 4);\n}}\n"
-    );
+    // Each test built by a closure, so that no line of this file opens with the fixture's `#[cfg`, which a judge that
+    // reads attributes off the lines, as 0.10.0 does, would take for one of this test's own.
+    let test = |os: &str, name: &str, a: i32| {
+        let sum = a + 2;
+        let body = format!("{{\n    assert_eq!(calc::add({a}, 2), {sum});\n}}\n");
+        format!("#[cfg(target_os = \"{os}\")]\n#[test]\nfn {name}() {body}")
+    };
+    let tests = format!("{}\n{}", test(host, "here", 1), test(other, "there", 2));
     let path = "tests/platform.rs";
     repo.put(path, tests.as_bytes());
     let (here, there) = (line_of(&repo, path, "fn here"), line_of(&repo, path, "fn there"));

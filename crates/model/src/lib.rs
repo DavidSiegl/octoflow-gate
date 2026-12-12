@@ -25,7 +25,8 @@ pub struct SourceFile {
     /// docstrings. An edit that adds or removes none of them, as one to comments or blank lines alone, edits no code.
     pub code_lines: std::collections::BTreeSet<u32>,
     /// What weakens a test wherever it stands in the file: skips, platform-only cfgs, swallowed errors and assertions
-    /// that cannot fail. The test-integrity check reports those on lines a change added.
+    /// that cannot fail. The test-integrity check reports those the change made: on lines it added, or on kept lines
+    /// that held none at the base.
     pub weakenings: Vec<Weakening>,
     /// Every call that waits a fixed time, in test code or not, in the order they start: what a front end takes for
     /// one, its `read` says. The test-sleeps check reports those a change added in test code.
@@ -207,7 +208,8 @@ pub struct TestGroup {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Weakening {
     /// The lines its code spans, as [`Weakening::code`] takes it; a finding on it points at the first of them the
-    /// change added.
+    /// change added, or at the first where the change added none but made it all the same, by an edit outside them
+    /// that decides it, as one emptying the block of a Go `if err != nil`.
     pub lines: Lines,
     /// Its kind, as [`WeakeningKind`] describes it.
     pub kind: WeakeningKind,

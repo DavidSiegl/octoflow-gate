@@ -237,7 +237,8 @@ change cannot weaken its tests unseen. Each of these is a finding:
   line;
 - `fewer-assertions`: a test with fewer `assert` statements, `self.assert*` calls and `pytest.raises` calls than at
   the base. It is one to weigh, like `removed-test`: a test the spec reshapes may need fewer;
-- `swallowed-error`: a bare `except:`, or an `except Exception:` that does nothing, on an added line;
+- `swallowed-error`: a bare `except:`, or an `except Exception:` that does nothing, on an added line, or one whose
+  body the change emptied (below);
 - `no-assertions`: a test the change added, neither kept nor renamed or moved, with none of the assertions
   `fewer-assertions` counts, so that it may check only that the code it runs does not raise. It is one to weigh, like
   `removed-test`: a smoke test may be what the spec asks for. In a file whose base does not parse, no test counts as
@@ -275,15 +276,18 @@ change cannot weaken its tests unseen. Each of these is a finding:
   file, on the whole file, also to weigh. A golden file added, or renamed unedited, is none.
 
 What weakens a test is on an added line when the change added any line of it, as the condition of a wrapped `skipif` or
-a mark added inside a case's wrapped `marks=[...]`, and the finding points at the first such line. A test kept, renamed
-or moved carries what weakened its old self: a `skip`, `platform-only`, `swallowed-error` or `tautology` on an added
-line is no finding when its old self had the same code there, its arguments included, whatever the layout, in Go and
-Python whatever its comments, and in Python whatever a string's quotes or a list's closing comma. A mark in a
-parametrized case, `pytest.param(2, marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On
-the test's own decorators or attributes, above its `def` or `fn`, that holds always; in its body only when the body is
-the same, since an edited body's `cfg` or skip may now cover other statements. So moving a test with its
-`#[cfg(unix)]` or its `t.Skip` adds no skip, but an `#[ignore]` added on the way is still one, and so is a `skipif`
-whose condition changed.
+a mark added inside a case's wrapped `marks=[...]`, and the finding points at the first such line. A change also makes
+one of lines it kept, all of them, by an edit outside them, where the base held no such weakening on those lines though
+they were test code, and the finding points at its first line: an `except Exception:` whose body the change emptied to
+`pass`, or an `if err != nil` block whose statements it deleted or commented out. A block or body that did nothing at
+the base stays no finding whatever the change does to its comments. A test kept, renamed or moved carries what weakened
+its old self: a `skip`, `platform-only`, `swallowed-error` or `tautology` on an added line is no finding when its old
+self had the same code there, its arguments included, whatever the layout, in Go and Python whatever its comments, and
+in Python whatever a string's quotes or a list's closing comma. A mark in a parametrized case,
+`pytest.param(2, marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On the test's own
+decorators or attributes, above its `def` or `fn`, that holds always; in its body only when the body is the same, since
+an edited body's `cfg` or skip may now cover other statements. So moving a test with its `#[cfg(unix)]` or its `t.Skip`
+adds no skip, but an `#[ignore]` added on the way is still one, and so is a `skipif` whose condition changed.
 
 It reads Python, Rust and Go, and golden files whatever their language; another language is another front end beside
 `crates/lang-python`, `crates/lang-rust` and `crates/lang-go` ([reading the source](#reading-the-source)).
@@ -417,8 +421,8 @@ of Go:
 - `swallowed-error`: on an added line anywhere in the file, `_ = err`, or an `if err != nil {}` whose block holds no
   statement, its lines those from the `if` to the block's `{`, `err` being a name Go gives an error by habit: `err`,
   `err` then a capital or a digit, or a name ending in `Err`. A parser knows no types, so an error thrown away under
-  another name, or as `v, _ := f()`, is not seen; nor is a block the change empties by deleting or commenting out its
-  statements, since that adds no line from its `if` to its `{`;
+  another name, or as `v, _ := f()`, is not seen. A block whose statements the change deleted or commented out is
+  one too, at its `if`, as test integrity says of what a change makes of lines it kept;
 - `expected-value-changed`: as Rust's, an assertion whose literals (numbers, runes and strings) changed while its shape
   stayed, an `if`'s initializer and condition included, in a change that also edits Go code outside the tests. A
   table-driven test's cases are such assertions. A table is a composite literal that a `for … range` in the test's

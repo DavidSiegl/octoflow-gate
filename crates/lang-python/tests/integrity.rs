@@ -357,6 +357,14 @@ fn swallowed_errors_are_found() {
 }
 
 #[test]
+fn an_except_whose_body_the_change_emptied_is_a_swallowed_error_and_one_empty_at_the_base_is_not() {
+    let raising = "def test_a():\n    try:\n        assert add(1, 1) == 2\n    except Exception:\n        raise\n";
+    let passing = raising.replace("raise", "pass");
+    assert_eq!(found(&[edited(OTHER_PATH, raising, &passing)]).0, [at(OTHER_PATH, 4, "swallowed-error")]);
+    assert_eq!(found(&[edited(OTHER_PATH, &passing, &passing.replace("pass", "..."))]).0, []);
+}
+
+#[test]
 fn an_expected_value_changed_with_the_code_is_reported_as_the_pair_and_alone_not() {
     let test = || calc_tests_with("assert add(10, 20) == 30", "assert add(10, 20) == 31");
     let (place, messages) = found(&[code_edit(), test()]);

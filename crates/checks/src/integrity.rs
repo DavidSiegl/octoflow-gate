@@ -26,7 +26,8 @@ const CHECK: &str = "test-integrity";
 ///   made no constant, at the first assertion now naming it;
 /// - skip, platform-only, swallowed-error and tautology: each [`model::Weakening`] whose code the change added a line
 ///   to, at the first such line, but for one that a test kept, renamed or moved already carried, as
-///   [`carried_weakenings`] tells;
+///   [`carried_weakenings`] tells; and each the change made of test code it kept, as an `if err != nil` block it
+///   emptied, at its first line ([`made_of_kept`]);
 /// - unreadable: a test file, one the settings place among the tests or with test code on a side, that its front end
 ///   could not read as a whole on a side ([`model::Unreadable`] with no line, as for one that is not UTF-8), which is
 ///   all the check says of it: which tests the change removed or weakened cannot be told;
@@ -376,19 +377,32 @@ fn changed_constants(path: Option<&OsString>, was: (&Test, &SourceFile), now: (&
     out
 }
 
-/// The findings on the [`model::Weakening`]s of `file` in the working tree whose code the change added a line to,
-/// each at the first such line, but for those among `carried`, which [`carried_weakenings`] gives.
+/// The findings on the [`model::Weakening`]s of `file` in the working tree that the change made: each whose code it
+/// added a line to, at the first such line, but for those among `carried`, which [`carried_weakenings`] gives; and each
+/// it made of lines it kept, as [`made_of_kept`] tells, at its first line.
 fn added_weakenings(file: &ChangedFile, carried: &[&Weakening]) -> Vec<Finding> {
     let (Some(now), Some(side)) = (file.now(), &file.after) else { return vec![] };
     let added = (now.weakenings.iter())
         .filter(|w| !carried.iter().any(|c| std::ptr::eq(*c, *w)))
-        .filter_map(|w| Some((w, first_added(file, w)?)));
+        .filter_map(|w| Some((w, first_added(file, w).or_else(|| made_of_kept(file, w))?)));
     added
         .map(|(w, line)| {
             let fails = w.kind != WeakeningKind::PlatformOnly;
             Finding::of(CHECK, w.kind.rule(), fails, Some(&side.path), Some(line), w.message.clone())
         })
         .collect()
+}
+
+/// The first line of `w`, a weakening of `file`'s working tree whose lines the change all kept, when the change made
+/// it all the same: the base held no weakening of its kind and code where those lines were, though they were test code
+/// there, so what decided it lay outside them, as the statements of a Go `if err != nil` block the change emptied.
+/// None for one the base held, and where the base could not be read.
+fn made_of_kept(file: &ChangedFile, w: &Weakening) -> Option<u32> {
+    let base = file.base()?;
+    let old = file.base_line(w.lines.first)?;
+    let tested = base.test_lines.iter().any(|l| l.holds(old));
+    let held = base.weakenings.iter().any(|b| b.lines.first == old && b.kind == w.kind && b.code == w.code);
+    (tested && !held).then_some(w.lines.first)
 }
 
 /// The first line of `w`'s code, in `file`'s working tree, that the change added; None when it added none of them.

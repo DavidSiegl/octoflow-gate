@@ -100,4 +100,22 @@ impl ChangedFile {
     fn now(&self) -> Option<&SourceFile> {
         self.after.as_ref().and_then(|s| s.source.as_ref().ok())
     }
+
+    /// The line of `before` that line `n` of `after` was, both counted from 1, when the change kept it; None for a
+    /// line it added.
+    fn base_line(&self, n: u32) -> Option<u32> {
+        if self.added.contains(&n) {
+            return None;
+        }
+        // The kept lines keep their order: line n is the k-th kept line of `after`, and so of `before`.
+        let k = n - u32::try_from(self.added.range(..n).count()).ok()?;
+        let mut old = k;
+        for &r in &self.removed {
+            if r > old {
+                break;
+            }
+            old += 1;
+        }
+        Some(old)
+    }
 }

@@ -144,6 +144,8 @@ tree-sitter-rust, into the model of `crates/model`, and runs the checks of `crat
 - **Two constants first read in one assertion** are listed in the order written; gate.py lists them breadth-first
   over the expression's tree.
 - **A skip's name written twice on one line** is reported once, at the first.
+- **An `except Exception:` whose body the change emptied** to `pass` is a `swallowed-error`, at its line, though the
+  change added no line of its head (todo/76); gate.py reports a swallowing `except` only on a line the change added.
 
 ### vague-names over Python
 

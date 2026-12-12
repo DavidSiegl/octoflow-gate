@@ -190,7 +190,8 @@ fn relative_destinations(text: &str) -> Vec<String> {
     // each run of pieces is read whole once something else follows it.
     let mut html = String::new();
     // True while a comment opened in raw HTML is not closed yet: a renderer passes the HTML through, so the browser
-    // hides the Markdown after it too, up to a `-->` in later HTML or text.
+    // hides the Markdown after it too, up to an end in later raw HTML. One in Markdown text does not close it, since
+    // the renderer escapes it, `--&gt;`.
     let mut in_comment = false;
     for event in Parser::new_ext(text, Options::ENABLE_TABLES) {
         if let Event::Html(piece) | Event::InlineHtml(piece) = &event {
@@ -202,7 +203,6 @@ fn relative_destinations(text: &str) -> Vec<String> {
             &mut in_comment,
         ));
         match event {
-            Event::Text(text) if in_comment => in_comment = !text.contains("-->"),
             _ if in_comment => {}
             Event::Start(Tag::Link {
                 link_type: LinkType::Email,
@@ -228,17 +228,19 @@ fn relative_destinations(text: &str) -> Vec<String> {
 }
 
 /// The value of each `src` and `href` attribute, its name in any case, of the tags of the raw HTML `html`, in order
-/// and without its quotes; a tag inside an HTML comment has none. `in_comment` says whether `html` starts inside a
-/// comment that earlier HTML opened, and is left saying whether it ends inside one.
+/// and without its quotes; a tag inside an HTML comment, which `-->` or `--!>` ends, has none. `in_comment` says
+/// whether `html` starts inside a comment that earlier HTML opened, and is left saying whether it ends inside one.
+/// A `<!--` is taken for a comment's start wherever it stands, also inside a `textarea`, `script`, `style` or `title`
+/// element, whose contents a browser takes for text, so that the rest of the page goes unchecked (TODO.md).
 fn html_destinations(html: &str, in_comment: &mut bool) -> Vec<String> {
     let mut out = vec![];
     let mut rest = html;
     loop {
         if *in_comment {
-            let Some(end) = rest.find("-->") else {
+            let Some(after) = after_comment_end(rest) else {
                 return out;
             };
-            rest = &rest[end + 3..];
+            rest = after;
             *in_comment = false;
         }
         let Some(at) = rest.find('<') else {
@@ -255,6 +257,16 @@ fn html_destinations(html: &str, in_comment: &mut bool) -> Vec<String> {
             None => tag_destinations(tag, &mut out),
         };
     }
+}
+
+/// The text after the first end of an HTML comment in `text`, `-->` or `--!>`, the latter a parse error that still
+/// ends it; None when `text` holds neither.
+fn after_comment_end(text: &str) -> Option<&str> {
+    let ends = [
+        text.find("-->").map(|i| i + 3),
+        text.find("--!>").map(|i| i + 4),
+    ];
+    ends.into_iter().flatten().min().map(|end| &text[end..])
 }
 
 /// Adds to `out` the value of each `src` and `href` attribute, its name in any case, of the tag whose text after its
@@ -516,15 +528,31 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_left_open_across_blocks_hides_what_lies_before_its_end() {
-        let text = "<div><!--\n\n<img src=\"docs/old.svg\">\n-->\n</div>\n\n\
-                    <p><!--\n\n[x](old.md)\n\n--></p>\n\n\
-                    <p><!--> <img src=\"after-empty.svg\"> <!---> <img src=\"after-dashed.svg\"></p>\n\n\
-                    [after](after.md)\n";
-        assert_eq!(
-            relative_destinations(text),
-            ["after-empty.svg", "after-dashed.svg", "after.md"]
-        );
+    fn a_comment_hides_what_lies_before_the_end_a_browser_gives_it() {
+        for (text, expected) in [
+            // Left open across HTML blocks, closed by raw HTML.
+            (
+                "<div><!--\n\n<img src=\"docs/old.svg\">\n-->\n</div>\n\n[after](after.md)\n",
+                &["after.md"][..],
+            ),
+            // A `-->` in Markdown text reaches the page escaped, `--&gt;`, so the comment stays open to the end.
+            (
+                "<p><!--\n\n[x](old.md)\n\n--></p>\n\n[after](missing.md)\n",
+                &[],
+            ),
+            // `<!-->` and `<!--->` are whole, empty comments.
+            (
+                "<p><!--> <img src=\"a.svg\"> <!---> <img src=\"b.svg\"></p>\n",
+                &["a.svg", "b.svg"],
+            ),
+            // `--!>` ends a comment, though as a parse error.
+            (
+                "<div><!-- note --!></div>\n\n[guide](docs/missing.md)\n",
+                &["docs/missing.md"],
+            ),
+        ] {
+            assert_eq!(relative_destinations(text), expected, "for {text:?}");
+        }
     }
 
     #[test]

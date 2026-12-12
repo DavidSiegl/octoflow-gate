@@ -448,3 +448,9 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   rustfmt alone (`file_at` in `crates/gate/src/formatters.rs`). Closes with each of those lookups telling a file that
   is not there from one whose stat fails, and the check that uses it making the second a failed condition, as
   `formatters::run` does.
+- **smoke-release's link check takes a `<!--` inside a raw-text or RCDATA element for a comment's start.** As
+  cross-review 106 put it (R3, F10(b)): "`<!--` inside a raw-text or RCDATA element (`<textarea>`, `<script>`,
+  `<style>`, `<title>`; `<textarea>` starts a type-1 HTML block) is text to a browser but opens `in_comment` here.
+  After `<textarea><!-- paste here</textarea>`, nothing later in the page is checked." `html_destinations` in
+  `xtask/src/main.rs` says so. No shipped doc has such an element. Closes with the check skipping such an element's
+  contents, up to its end tag, before it looks for a comment.

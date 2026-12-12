@@ -9,7 +9,7 @@ const BASE: &str = "package calc\n\nfunc old(value int) int {\n\treturn value\n}
 /// The (line, name) each finding on calc/calc.go, edited from [`BASE`] to BASE and `after`, reports, its line counted
 /// from the end of BASE; and that each is a vague-name warning on calc/calc.go.
 fn names(after: &str) -> Vec<(u32, String)> {
-    let found = vague_names(&[common::edited("calc/calc.go", BASE, &format!("{BASE}{after}"))], true);
+    let found = vague_names(&[common::edited("calc/calc.go", BASE, &format!("{BASE}{after}"))]);
     let base = u32::try_from(BASE.lines().count()).unwrap();
     for f in &found {
         assert_eq!(
@@ -70,7 +70,7 @@ fn a_name_bound_on_a_line_the_change_did_not_add_is_not_found() {
 #[test]
 fn an_import_s_own_name_is_a_binding_and_its_path_is_not() {
     let after = "package calc\n\nimport (\n\tpkgData \"example.com/data\"\n\t\"example.com/info\"\n)\n";
-    let found = vague_names(&[common::edited("calc/calc.go", "package calc\n", after)], true);
+    let found = vague_names(&[common::edited("calc/calc.go", "package calc\n", after)]);
     let lines: Vec<_> = found.iter().map(|f| (f.line, f.message.split('`').nth(1).unwrap())).collect();
     assert_eq!(lines, [(Some(4), "pkgData")]);
 }

@@ -315,10 +315,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   for a branch build whose HEAD is an orphan commit with no earlier successful build. The Jenkinsfile is the
   agent-estate template's, whose root-commit base suits a gate that does not judge with the base's own code. Closes with
   `scripts/gate` deciding what judges a change that has no gate before it.
-- **`vague-names` does not split CamelCase in Python.** `vague` (`crates/checks/src/names.rs`) matches a whole Python
-  name or its last `_`-separated word, so `user_data` is found but a class `InfoManager` or `UserData` is not; in Rust
-  the last CamelCase word is matched too (its `camel`, gate-rust-checks ticket 04), which is Rust's counterpart. Closes,
-  if the run metrics show such names recur, with Python's matched the same way. Moved from octoflow-ai on 2026-11-05.
 - **`passes-at-base` builds a Rust package's dependencies anew on every run.** `base_run_findings`
   (`crates/gate/src/passes_at_base/rust.rs`) gives each run a target directory in its scratch directory, outside the
   copy, so every gate run compiles the base's dependencies before it runs a test, within `--base-run-budget`; on a

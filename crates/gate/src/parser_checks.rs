@@ -98,10 +98,9 @@ pub fn complexity_sums(sources: &Sources) -> Sums {
 
 /// The vague-names check's findings on `sources`, by path and line.
 pub fn vague_names(sources: &Sources) -> Vec<Finding> {
-    let mut out = names::vague_names(&sources.python.files, false);
-    out.extend(names::vague_names(&sources.rust.files, true));
-    // Go names its types and its variables in MixedCaps, as `runInfo` and `RunInfo`.
-    out.extend(names::vague_names(&sources.go.files, true));
+    let mut out = names::vague_names(&sources.python.files);
+    out.extend(names::vague_names(&sources.rust.files));
+    out.extend(names::vague_names(&sources.go.files));
     by_path_and_line(out)
 }
 

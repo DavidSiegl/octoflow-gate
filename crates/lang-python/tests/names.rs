@@ -10,7 +10,7 @@ const BASE: &str = "data = 1\n\n\ndef old(value):\n    return value\n";
 
 /// The findings of the check on `files`.
 fn found(files: &[ChangedFile]) -> Vec<Finding> {
-    vague_names(files, false)
+    vague_names(files)
 }
 
 /// The name each finding on calc.py, edited from [`BASE`] to BASE and then `added`, reports, with its line counted
@@ -54,10 +54,25 @@ def load(path):
 ";
     assert_eq!(
         names(added),
-        pairs(&[(4, "raw_info"), (4, "user_data"), (5, "handle"), (11, "line_value"), (12, "status"), (13, "data")])
+        pairs(&[
+            (3, "InfoManager"),
+            (4, "raw_info"),
+            (4, "user_data"),
+            (5, "handle"),
+            (11, "line_value"),
+            (12, "status"),
+            (13, "data")
+        ])
     );
     let found = found(&[edited("calc.py", BASE, &format!("{BASE}{added}"))]);
-    assert_eq!(found[0].message, "`raw_info` could name anything; name it for what it holds.");
+    assert_eq!(found[1].message, "`raw_info` could name anything; name it for what it holds.");
+}
+
+#[test]
+fn a_camel_case_name_is_vague_by_its_last_word_and_a_snake_case_one_by_its_word_after_the_underscore() {
+    let added = "\n\nclass InfoManager:\n    pass\n\n\nclass UserData:\n    pass\n\n\nclass Username:\n    pass\n\n\n\
+                 user_data = 1\nuser_name = 2\n";
+    assert_eq!(names(added), pairs(&[(3, "InfoManager"), (7, "UserData"), (15, "user_data")]));
 }
 
 #[test]

@@ -9,7 +9,7 @@ const BASE: &str = "fn old(value: u32) -> u32 {\n    value\n}\n";
 
 /// The findings of the check on `files`.
 fn found(files: &[ChangedFile]) -> Vec<Finding> {
-    vague_names(files, true)
+    vague_names(files)
 }
 
 /// The name each finding on src/lib.rs, edited from [`BASE`] to `after`, reports, with its line counted from the end

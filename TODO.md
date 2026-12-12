@@ -96,3 +96,12 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   while keeping `import markdown` (the library) leaves README's `report.markdown` unreported
   (`lang_python::re_exports`, `lang_rust::re_exports`). Closes, the globs, by resolving the module a glob reads and
   listing its names; the library import, by counting only imports the tree resolves, as lang_python::imports does.
+- **Two unit tests fit nextest's one process per test, not plain `cargo test`.**
+  `a_scratch_directory_passes_over_those_an_earlier_gate_of_the_process_id_left`
+  (`crates/gate/src/scratch_directory.rs`) pre-makes `gate-<pid>-0` to `-7` on the assumption that the process's
+  scratch directories are numbered from 0; under `cargo test` other tests' threads have advanced the count past 8, so
+  it passes without reaching the `AlreadyExists` branch it is for. And
+  `objects_are_read_in_the_order_asked_and_a_missing_one_is_an_error` (`crates/gate/src/git.rs`) makes
+  `gate-git-objects-<pid>` in the temporary directory by hand, and leaves it when an assertion before its removal
+  fails. Closes with the first pre-making names from the count's current value, and the second taking
+  `scratch::ScratchDir` (cross-review 98, raised and not recorded).

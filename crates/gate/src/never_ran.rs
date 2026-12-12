@@ -103,7 +103,7 @@ fn turned_off(source: &SourceFile, test: &Test, ran_here: bool) -> Option<String
     let turns_off = |kind: WeakeningKind| match kind {
         WeakeningKind::Skip => true,
         WeakeningKind::PlatformOnly { holds_here } => !(ran_here && holds_here),
-        WeakeningKind::SwallowedError | WeakeningKind::Tautology => false,
+        WeakeningKind::ExpectedFailure | WeakeningKind::SwallowedError | WeakeningKind::Tautology => false,
     };
     let in_code = |first: u32| {
         source.tests.iter().any(|t| t.lines.holds(first)) || source.functions.iter().any(|f| f.lines.holds(first))

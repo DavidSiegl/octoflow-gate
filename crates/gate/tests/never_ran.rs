@@ -405,6 +405,27 @@ fn a_skip_on_a_class_turns_off_its_own_tests_only() {
 }
 
 #[test]
+fn an_xfail_or_expected_failure_turns_off_no_test_a_skip_does() {
+    let repo = mixed_repo("tests.test_calc.test_add");
+    let tests = "import unittest\n\nimport pytest\n\n\n@pytest.mark.xfail(reason=\"bug 12\")\ndef test_xfail():\n    \
+                 assert False\n\n\n@pytest.mark.skip\ndef test_skip():\n    assert True\n\n\n\
+                 @pytest.mark.xfail(raises=unittest.SkipTest)\ndef test_raises():\n    assert False\n\n\n\
+                 class TestOld(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_expected(self):\n        \
+                 assert False\n";
+    repo.put("tests/check_calc.py", tests.as_bytes());
+    let report = repo.outside.join("junit.xml");
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    let path = "tests/check_calc.py";
+    let expected = [
+        at(path, line_of(&repo, path, "def test_xfail"), "unreported", "error"),
+        at(path, line_of(&repo, path, "def test_raises"), "unreported", "error"),
+        at(path, line_of(&repo, path, "def test_expected"), "unreported", "error"),
+        at(path, line_of(&repo, path, "def test_skip"), "skipped", "warning"),
+    ];
+    assert_eq!(found, expected, "{said}");
+}
+
+#[test]
 fn a_skip_on_a_class_that_holds_no_test_turns_off_no_test() {
     let repo = mixed_repo("tests.test_calc.test_add");
     let tests = "import pytest\n\n\n@pytest.mark.skipif(True, reason=\"db\")\nclass DbCase:\n    def connect(self):\n        \

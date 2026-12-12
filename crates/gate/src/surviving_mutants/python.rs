@@ -830,9 +830,9 @@ fn own_pyproject(root: &Path, copy: &Path) -> Result<(), String> {
     if !std::fs::metadata(&linked).map_err(unreadable)?.is_file() {
         return Err(not_started("`pyproject.toml` is a symbolic link to no regular file"));
     }
-    let linked = std::fs::read(&linked).map_err(unreadable)?;
+    let text = std::fs::read(&linked).map_err(unreadable)?;
     std::fs::remove_file(&path).map_err(not_started)?;
-    std::fs::write(&path, linked).map_err(not_started)
+    std::fs::write(&path, text).map_err(not_started)
 }
 
 /// Puts `table` in place of the `[tool.mutmut]` of `tree`'s pyproject.toml, a file or missing ([`own_pyproject`]),

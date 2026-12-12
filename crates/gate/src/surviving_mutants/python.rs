@@ -41,9 +41,11 @@ const LANGUAGE: &str = "Python";
 /// What the end of a header's line gets for mutmut to skip the def or class whole.
 const SKIP: &[u8] = b"  # pragma: no mutate block";
 
-/// How `mutmut results` words a mutant it did not try against a test: one the budget stopped it before, and one of a
-/// function no test calls.
-const UNTRIED: [&str; 3] = ["not checked", "check was interrupted by user", "no tests"];
+/// How `mutmut results` words a mutant it did not try against a test: one the budget stopped it before, one of a
+/// function no test calls, and one it skipped. Its other words, `suspicious` and `segfault` among them, are outcomes
+/// the tests noticed, as a timeout is, and count as killed. The check's "N of M mutants" and `metrics.mutation`'s
+/// counts both read this list, so that they agree (gate-additions/20, Ruling (L) on F5).
+const UNTRIED: [&str; 4] = ["not checked", "check was interrupted by user", "no tests", "skipped"];
 
 /// The seconds listing mutmut's results gets, its stop included.
 const LISTING_TIMEOUT: u64 = 60;
@@ -938,9 +940,9 @@ fn mutmut_findings(
 }
 
 /// What mutmut made of `mutants`, each function's as [`mutants_by_function`] gives them, in a run the budget `stopped`
-/// or not: what it tried, killed or survived; those no test calls; and those it did not try for any other reason, as
-/// the budget's stop leaves them, which is how many it left untried when `all_listed`, every function it was given
-/// having mutants listed or none to make, and not known otherwise.
+/// or not: what it tried, killed or survived; those no test calls; and those it did not try for any other reason, the
+/// budget's stop or its own skipping ([`UNTRIED`]), which is how many it left untried when `all_listed`, every
+/// function it was given having mutants listed or none to make, and not known otherwise.
 fn counted(mutants: &[(usize, Listed)], stopped: bool, all_listed: bool) -> MutantCounts {
     let mut out = MutantCounts { budget_reached: stopped, untried: Some(0), ..MutantCounts::default() };
     // Each mutant's fate, mutmut's word for what became of it (Statuses).
@@ -1109,7 +1111,8 @@ fn prefix_of(mutant: &str) -> &str {
 
 /// The finding that the budget of `seconds` stopped mutmut, having made the mutants of `statuses` and none yet of
 /// `unreached`, the functions it was given in modules it had not reached; of those, the ones in `cut_off`, paths of
-/// modules whose results the stop lost mid-save, are said to be so.
+/// modules whose results the stop lost mid-save, are said to be so. Mutants mutmut skipped count among those it did
+/// not try, as [`UNTRIED`] has it, and are said to be its own doing rather than the budget's.
 fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cut_off: &[OsString]) -> Finding {
     let tried = statuses.iter().filter(|(_, status)| !UNTRIED.contains(&status.as_str())).count();
     let named = |functions: Vec<&&Function>| {
@@ -1126,6 +1129,10 @@ fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cu
     message.push_str(&format!(
         ": mutmut was stopped at {seconds} seconds (`--mutation-budget`), so the mutants it did not try may survive too"
     ));
+    let skipped = statuses.iter().filter(|(_, status)| status == "skipped").count();
+    if skipped > 0 {
+        message.push_str(&format!("; mutmut skipped {skipped} of them itself"));
+    }
     if !unmade.is_empty() {
         message.push_str(&format!("; mutmut made no mutant of {} before the budget ran out", named(unmade)));
     }
@@ -1531,25 +1538,64 @@ mod tests {
             ("m.x_f__mutmut_4", "no tests"),
             ("m.x_f__mutmut_5", "not checked"),
             ("m.x_f__mutmut_6", "check was interrupted by user"),
+            ("m.x_f__mutmut_7", "skipped"),
+            ("m.x_f__mutmut_8", "suspicious"),
+            ("m.x_f__mutmut_9", "segfault"),
         ];
         let mutants = [(0, mine)];
-        let tried = MutantCounts { killed: 2, survived: 1, untested: 1, ..MutantCounts::default() };
-        assert_eq!(counted(&mutants, false, true), MutantCounts { untried: Some(2), ..tried });
-        assert_eq!(counted(&mutants, true, true), MutantCounts { budget_reached: true, untried: Some(2), ..tried });
+        let tried = MutantCounts { killed: 4, survived: 1, untested: 1, ..MutantCounts::default() };
+        assert_eq!(counted(&mutants, false, true), MutantCounts { untried: Some(3), ..tried });
+        assert_eq!(counted(&mutants, true, true), MutantCounts { budget_reached: true, untried: Some(3), ..tried });
         assert_eq!(counted(&mutants, true, false), MutantCounts { budget_reached: true, untried: None, ..tried });
     }
 
     #[test]
+    fn mutants_mutmut_skipped_count_as_untried_and_not_as_killed() {
+        // Two killed, one survived and three skipped score 2 / 3, not 5 / 6 (cross-review 76 R1-5).
+        let mine: Listed = vec![
+            ("m.x_f__mutmut_1", "killed"),
+            ("m.x_f__mutmut_2", "killed"),
+            ("m.x_f__mutmut_3", "survived"),
+            ("m.x_f__mutmut_4", "skipped"),
+            ("m.x_f__mutmut_5", "skipped"),
+            ("m.x_f__mutmut_6", "skipped"),
+        ];
+        let counts = counted(&[(0, mine)], false, true);
+        assert_eq!(counts, MutantCounts { killed: 2, survived: 1, untried: Some(3), ..MutantCounts::default() });
+    }
+
+    #[test]
+    fn a_survivors_finding_leaves_the_mutants_mutmut_skipped_out_of_those_tried() {
+        // The copy holds no mutants for the finding to read, so it gives only the count.
+        let tree = ScratchDir::new();
+        let copy = TreeCopy { python: Path::new("python"), tree: &tree };
+        let f = function("a.py", "def f():\n    pass\n");
+        let mine: Listed =
+            vec![("a.x_f__mutmut_1", "killed"), ("a.x_f__mutmut_2", "survived"), ("a.x_f__mutmut_3", "skipped")];
+        let found = listed_findings(&copy, &f, &mine);
+        let messages: Vec<&str> = found.iter().map(|finding| finding.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["1 of 2 mutants of `f` survived its tests; the gate could not read from mutmut's mutants what they \
+              change."]
+        );
+    }
+
+    #[test]
     fn the_budget_s_finding_counts_the_tried_mutants() {
-        let statuses: Statuses = [("m.x_f__mutmut_1", "killed"), ("m.x_f__mutmut_2", "not checked")]
-            .map(|(name, status)| (name.to_string(), status.to_string()))
-            .to_vec();
+        let statuses: Statuses =
+            [("m.x_f__mutmut_1", "killed"), ("m.x_f__mutmut_2", "not checked"), ("m.x_f__mutmut_3", "skipped")]
+                .map(|(name, status)| (name.to_string(), status.to_string()))
+                .to_vec();
         let stopped = "(`--mutation-budget`), so the mutants it did not try may survive too";
         let found = budget_reached(&statuses, 1, &[], &[]);
         assert_eq!((found.path, found.line, found.rule.as_str()), (None, None, "budget-reached"));
         assert_eq!(
             found.message,
-            format!("budget reached after 1 of 2 mutants: mutmut was stopped at 1 seconds {stopped}.")
+            format!(
+                "budget reached after 1 of 3 mutants: mutmut was stopped at 1 seconds {stopped}; mutmut skipped 1 of \
+                 them itself."
+            )
         );
         let found = budget_reached(&vec![], 3, &[], &[]);
         assert_eq!(

@@ -23,7 +23,8 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use percent_encoding::percent_decode_str;
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 use serde_json::{json, Value};
 
 const USAGE: &str = "usage: cargo xtask smoke-release TARBALL";
@@ -133,8 +134,9 @@ fn unpack(tarball: &Path, release: &Path) -> Result<(), String> {
     }
 }
 
-/// Errs unless every relative link and image of every Markdown file of the release unpacked at `release` names a
-/// regular file inside it; the error lists each that does not, as the file it is in and its destination as written.
+/// Errs unless every relative link and image of every Markdown file of the release unpacked at `release`, its `%XX`
+/// escapes decoded, names a file inside it, a symbolic link counting as the file it leads to wherever that is; the
+/// error lists each that does not, as the file it is in and its destination as written.
 /// Errs too when a directory of the release cannot be listed or a Markdown file cannot be read.
 fn check_links(release: &Path) -> Result<(), String> {
     let mut pages = vec![];
@@ -148,7 +150,8 @@ fn check_links(release: &Path) -> Result<(), String> {
         let dir = shown.parent().unwrap_or(Path::new(""));
         for dest in relative_destinations(&text) {
             let path = dest.split(['#', '?']).next().unwrap_or("");
-            if !inside(dir, Path::new(path)).is_some_and(|p| release.join(p).is_file()) {
+            let path = percent_decode_str(path).decode_utf8_lossy();
+            if !inside(dir, Path::new(path.as_ref())).is_some_and(|p| release.join(p).is_file()) {
                 broken.push(format!("{} links {dest}", shown.display()));
             }
         }
@@ -178,28 +181,32 @@ fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 /// Each destination of a link or image of the Markdown `text`, as written, `#anchor` and `?query` included, that is
-/// neither a URL, as `https://…`, `mailto:…` or `//host/…`, nor an anchor of the text itself. An image or link of raw
-/// HTML counts by its double-quoted `src` or `href`; code spans and code blocks hold none.
+/// neither a URL, as `https://…`, `mailto:…`, `//host/…` or an email autolink, nor an anchor of the text itself. An
+/// image or link of raw HTML counts by its `src` or `href` attribute, in any case or quoting ([`html_destinations`]);
+/// code spans, code blocks and HTML comments hold none.
 fn relative_destinations(text: &str) -> Vec<String> {
     let mut out = vec![];
+    // pulldown-cmark hands raw HTML over in pieces, an HTML block line by line, so a tag or comment can span several:
+    // each run of pieces is read whole once something else follows it.
+    let mut html = String::new();
     for event in Parser::new_ext(text, Options::ENABLE_TABLES) {
+        if let Event::Html(piece) | Event::InlineHtml(piece) = &event {
+            html.push_str(piece);
+            continue;
+        }
+        out.extend(html_destinations(&std::mem::take(&mut html)));
         match event {
+            Event::Start(Tag::Link {
+                link_type: LinkType::Email,
+                ..
+            }) => {}
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
                 out.push(dest_url.to_string())
-            }
-            Event::Html(html) | Event::InlineHtml(html) => {
-                for attribute in [" src=\"", " href=\""] {
-                    let values = html.split(attribute).skip(1);
-                    out.extend(
-                        values
-                            .filter_map(|v| v.split_once('"'))
-                            .map(|(value, _)| value.to_string()),
-                    );
-                }
             }
             _ => {}
         }
     }
+    out.extend(html_destinations(&html));
     let url = |dest: &str| {
         dest.split_once(':').is_some_and(|(scheme, _)| {
             scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -210,6 +217,58 @@ fn relative_destinations(text: &str) -> Vec<String> {
     };
     out.retain(|dest| !dest.starts_with('#') && !dest.starts_with("//") && !url(dest));
     out
+}
+
+/// The value of each `src` and `href` attribute, its name in any case, of the tags of the raw HTML `html`, in order
+/// and without its quotes; a tag inside an HTML comment has none.
+fn html_destinations(html: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            continue;
+        }
+        rest = rest[1..].trim_start_matches(|c: char| !c.is_ascii_whitespace() && c != '>');
+        while let Some((name, value, after)) = next_attribute(rest) {
+            if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("href") {
+                out.extend(value.map(str::to_string));
+            }
+            rest = after;
+        }
+    }
+    out
+}
+
+/// The first attribute of `tag`, what follows a tag's name up to the end of the HTML: its name, its value without
+/// quotes or None when it has none, and the text after it. None when the tag closes, or the text ends, before one.
+fn next_attribute(tag: &str) -> Option<(&str, Option<&str>, &str)> {
+    let space = |c: char| c.is_ascii_whitespace();
+    let tag = tag.trim_start_matches(|c: char| space(c) || c == '/');
+    if tag.is_empty() || tag.starts_with('>') {
+        return None;
+    }
+    let end = tag
+        .find(|c: char| space(c) || "=>/".contains(c))
+        .unwrap_or(tag.len());
+    let (name, rest) = tag.split_at(end);
+    let Some(rest) = rest.trim_start_matches(space).strip_prefix('=') else {
+        return Some((name, None, rest));
+    };
+    let rest = rest.trim_start_matches(space);
+    let (value, after) = match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => {
+            let quoted = &rest[1..];
+            let end = quoted.find(quote).unwrap_or(quoted.len());
+            (&quoted[..end], quoted.get(end + 1..).unwrap_or(""))
+        }
+        _ => rest.split_at(
+            rest.find(|c: char| space(c) || c == '>')
+                .unwrap_or(rest.len()),
+        ),
+    };
+    Some((name, Some(value), after))
 }
 
 /// The path, relative to the release's top, that `path` names from the release's directory `dir`, itself relative to
@@ -407,6 +466,39 @@ mod tests {
         let expected = "the release lacks what its Markdown links: README.md links ../outside.md; \
                         README.md links /etc/hostname";
         assert_eq!(checked, Err(expected.to_string()));
+    }
+
+    #[test]
+    fn an_html_link_counts_in_any_quoting_case_or_spacing_of_its_attribute() {
+        let text =
+            "<p><img src='single.svg'> <IMG SRC=\"upper.svg\"> <img\nsrc=\"next-line.svg\">\n\
+                    <a href = bare.md>x</a> <img data-src=\"not-an-attribute.svg\"></p>\n";
+        assert_eq!(
+            relative_destinations(text),
+            ["single.svg", "upper.svg", "next-line.svg", "bare.md"]
+        );
+    }
+
+    #[test]
+    fn html_comments_and_email_autolinks_hold_no_destination() {
+        let text = "<!--\n<img src=\"old.svg\">\n-->\n\nText <!-- <a href=\"gone.md\"> --> \
+                    and <someone@example.com>.\n";
+        assert_eq!(relative_destinations(text), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_percent_encoded_destination_names_the_file_it_decodes_to() {
+        let release = scratch("links-percent");
+        put(
+            &release,
+            &[
+                ("README.md", "[spaced](docs/a%20b.md)\n"),
+                ("docs/a b.md", "x"),
+            ],
+        );
+        let checked = check_links(&release);
+        std::fs::remove_dir_all(&release).expect("removes the scratch directory");
+        assert_eq!(checked, Ok(()));
     }
 
     #[test]

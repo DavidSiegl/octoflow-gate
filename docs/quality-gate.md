@@ -257,7 +257,8 @@ change cannot weaken its tests unseen. Each of these is a finding:
   unchanged. So raising every value of a sequence by one is a finding at each, even where the new values repeat old
   ones, and an assertion added or removed, of any shape, as a case appended to a table, leaves the others paired with
   themselves. Where two pairings tie, the earlier assertions are paired first, so an edit beside an added assertion of
-  its shape is reported against whichever of the two comes first. An expected value held in a constant counts too: when
+  its shape is reported against whichever of the two comes first. An assertion without literals takes no part in the
+  pairing. An expected value held in a constant counts too: when
   a kept test's assertions name a constant of its own file at the base and still name it, bare or as `module.NAME` (the
   module by its dotted name or a module-level import alias of it), and the constant's expression changed other than in
   layout, or it is no longer a constant, that is one finding per constant and test, at the test's first assertion naming
@@ -328,9 +329,10 @@ order. The findings are Python's, read of Rust:
   body, other than an inner one opening it, and one starting on a line where another skip starts;
 - `fewer-assertions`: a kept test with fewer assertions than at the base. It is one to weigh, as Python's. A Rust
   test's assertions are the assertion macros it calls (`assert!`, `assert_eq!`, `assert_ne!`, their `debug_` forms,
-  and `panic!`), its `#[should_panic]` when that names the message the panic must hold, by `expected = "…"` or
-  `= "…"`, and each `?` that returns from the test, failing it with an `Err`; a `?` inside a closure or an async block
-  returns from that instead and is none. So a `?` replaced by `.unwrap()`, which the gate does not count, is one fewer;
+  and `panic!`), its `#[should_panic]`, outer or opening its body, when that names the message the panic must hold,
+  by `expected = "…"` or `= "…"` (an empty message, which every panic's holds, names none), and each `?` that
+  returns from the test, failing it with an `Err`; a `?` inside a closure, an async block or a `try` block returns
+  from that instead and is none. So a `?` replaced by `.unwrap()`, which the gate does not count, is one fewer;
 - `no-assertions`: as Python's, a test the change added with none of those assertions. A bare `#[should_panic]` is
   none, nor is a `Result` the test returns without a `?`;
 - `tautology`: on an added line in a `fn` among the tests, an `assert!` or `debug_assert!` of `true`, or of `==`, `<=`
@@ -1474,9 +1476,11 @@ be misread.
   assertion; one inside a nested `fn` is that `fn`'s, and one inside any other macro, such as `tokio::select!`, is
   not seen;
 - each `?` in a `fn`'s body that returns from it, as written, in the same places as the assertion macros but those
-  inside a closure or an async block, which return from that; a `?` has no literals, checking no expected value;
-- a `fn`'s `#[should_panic]` naming the message the panic must hold, by `expected = "…"` in its parentheses or by
-  `= "…"`, as written, with that message as its one literal;
+  inside a closure, an async block or a `try` block, which return from that, its shape blanking its literals as an
+  assertion's does; a `?` has no literals, checking no expected value;
+- a `fn`'s `#[should_panic]`, outer or opening its body, naming a message the panic must hold, by `expected = "…"` in
+  its parentheses or by `= "…"`, not empty, as written, with that message as its one literal and one shape for both
+  spellings;
 - the values a `fn`'s body throws away: `let _ = expr;`, `_ = expr;` and a statement `expr.ok();`, each with `expr`
   as written. As for the assertions, those of a nested `fn` are its own;
 - a digest of a `fn`'s body, the same for two bodies of the same tokens, whatever their layout and comments;

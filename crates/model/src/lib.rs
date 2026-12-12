@@ -171,7 +171,8 @@ pub struct Assertion {
     /// The assertion with every literal blanked, its macro's or method's name included: equal for two assertions that
     /// differ only in their literals.
     pub shape: String,
-    /// Its literals, as written, in order.
+    /// Its literals, as written, in order; none for one its front end reads as checking no expected value, as a Rust
+    /// `?`, whose literals are inputs.
     pub literals: Vec<String>,
     /// The names it reads that the file's top level may bind, each once, in the order they are written: those that
     /// name one of [`SourceFile::constants`] when the file has such a constant. A name the test itself binds anywhere

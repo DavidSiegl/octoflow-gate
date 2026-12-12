@@ -477,6 +477,59 @@ fn a_kept_test_s_question_marks_and_expected_panic_count_as_its_assertions() {
 }
 
 #[test]
+fn an_inner_should_panic_naming_its_message_is_an_assertion_and_one_naming_an_empty_message_is_none() {
+    let path = "crate/tests/checks.rs";
+    let inner = "#[test]\nfn overflows() {\n    #![should_panic(expected = \"overflow\")]\n    add(i32::MAX, 1);\n}\n";
+    assert_eq!(check(&[added(path, inner)]), vec![]);
+    let empties = ["#[should_panic(expected = \"\")]", "#[should_panic = \"\"]", "#[should_panic = r\"\"]"];
+    for attribute in empties.into_iter().chain(["#[should_panic = r#\"\"#]"]) {
+        let empty = format!("#[test]\n{attribute}\nfn overflows() {{\n    add(i32::MAX, 1);\n}}\n");
+        let expected = vec![at(path, Some(2), "swallowed-error"), at(path, Some(3), "no-assertions")];
+        assert_eq!(wheres(&check(&[added(path, &empty)])), expected, "{attribute}");
+    }
+}
+
+#[test]
+fn a_question_mark_in_a_try_block_returns_from_the_block() {
+    let path = "crate/tests/checks.rs";
+    let test = "#[test]\nfn parses() {\n    let _r: Result<i32, String> = try { parse(\"x\")? };\n}\n";
+    assert_eq!(wheres(&check(&[added(path, test)])), vec![at(path, Some(2), "no-assertions")]);
+}
+
+#[test]
+fn a_test_s_assertions_on_one_line_are_in_the_order_written() {
+    let test = "#[test]\nfn parses() -> Result<(), String> {\n    \
+                let n = parse(\"1\")?; assert_eq!(n, 1); parse(\"2\")?;\n    Ok(())\n}\n";
+    let file = lang_rust::read(test.as_bytes(), true).expect("it parses");
+    let texts: Vec<&str> = file.tests[0].assertions.iter().map(|a| a.text.as_str()).collect();
+    assert_eq!(texts, vec!["parse(\"1\")?", "assert_eq!(n, 1)", "parse(\"2\")?"]);
+}
+
+#[test]
+fn a_question_mark_moved_past_an_assertion_hides_no_changed_expected_value() {
+    let test = |body: &str| {
+        format!("use tiny::{{add, parse}};\n\n#[test]\nfn adds() -> Result<(), String> {{\n{body}    Ok(())\n}}\n")
+    };
+    let base = test("    assert_eq!(add(1, 2), 3);\n    parse(\"x\")?;\n");
+    let it = test("    parse(\"x\")?;\n    assert_eq!(add(1, 2), 4);\n");
+    let lib = edit(LIB, "    a + b\n", "    a + b + 1\n");
+    let found = check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, &base, &it)]);
+    assert_eq!(wheres(&found), vec![at(IT_PATH, Some(6), "expected-value-changed")]);
+}
+
+#[test]
+fn a_changed_expected_panic_message_is_found_whichever_way_it_is_spelt() {
+    let test = |attribute: &str| {
+        format!("use tiny::add;\n\n#[test]\n{attribute}\nfn overflows() {{\n    add(i32::MAX, 1);\n}}\n")
+    };
+    let base = test("#[should_panic(expected = \"overflow\")]");
+    let it = test("#[should_panic = \"attempt to add\"]");
+    let lib = edit(LIB, "    a + b\n", "    a.wrapping_add(b)\n");
+    let found = check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, &base, &it)]);
+    assert_eq!(wheres(&found), vec![at(IT_PATH, Some(4), "expected-value-changed")]);
+}
+
+#[test]
 fn fewer_assertions_are_found_at_the_test() {
     let found = check(&[edited(LIB_PATH, LIB, &edit(LIB, "        assert_eq!(add(0, 0), 0);\n", ""))]);
     assert_eq!(wheres(&found), vec![at(LIB_PATH, Some(10), "fewer-assertions")]);

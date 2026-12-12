@@ -132,13 +132,20 @@ fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_l
     }
 }
 
-/// The assertions of the test `t`, by the line they start on, each reading only the names `t` binds nowhere,
+/// The assertions of the test `t`, in the order they are written, each reading only the names `t` binds nowhere,
 /// `bindings` being the file's.
 fn assertions(t: &Fn, bindings: &[model::Binding]) -> Vec<Assertion> {
     let own: Vec<&str> =
         bindings.iter().filter(|b| t.line < b.line && b.line <= t.end).map(|b| b.name.as_str()).collect();
-    let mut out: Vec<Assertion> = t.expected_panic.iter().chain(&t.asserts).chain(&t.tries).cloned().collect();
-    out.sort_by_key(|a| a.line);
+    let mut out: Vec<Assertion> = t.expected_panic.iter().cloned().collect();
+    let mut tries = t.tries.iter().peekable();
+    for (i, a) in t.asserts.iter().enumerate() {
+        while let Some((_, try_)) = tries.next_if(|(before, _)| *before <= i) {
+            out.push(try_.clone());
+        }
+        out.push(a.clone());
+    }
+    out.extend(tries.map(|(_, try_)| try_.clone()));
     for a in &mut out {
         a.reads.retain(|name| !own.contains(&name.as_str()));
     }

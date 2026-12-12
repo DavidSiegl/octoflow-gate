@@ -133,12 +133,15 @@ pub struct Fn {
     pub body_attrs: Vec<Attr>,
     /// The assertion macros its body calls, those of the closures it holds included and of the fns it holds not.
     pub asserts: Vec<Assertion>,
-    /// Each `?` that returns from it, as an assertion of its expression: one inside a closure or an async block it
-    /// holds returns from that instead, and one of a fn it holds is that fn's. Its literals are none, a `?` checking
-    /// no expected value, only that its operand is no `Err` or `None`; its reads are none.
-    pub tries: Vec<Assertion>,
-    /// Its `#[should_panic]` that names the message the panic must hold, by `expected = "..."` in its parentheses or
-    /// by `= "..."`, as an assertion whose one literal is that message; None when it has no such attribute.
+    /// Each `?` that returns from it, as an assertion of its expression, with how many of `asserts` start before it:
+    /// one inside a closure, an async block or a `try` block it holds returns from that instead, and one of a fn it
+    /// holds is that fn's. Its shape blanks its literals, as an assertion macro's does, but its literals are none, a
+    /// `?` checking no expected value, only that its operand is no `Err` or `None`; its reads are none.
+    pub tries: Vec<(usize, Assertion)>,
+    /// Its `#[should_panic]`, outer or opening its body, that names the message the panic must hold, by
+    /// `expected = "..."` in its parentheses or by `= "..."`, as an assertion whose one literal is that message and
+    /// whose shape is the same for both spellings; None when it has no such attribute. An empty message, which every
+    /// panic's holds, names none.
     pub expected_panic: Option<Assertion>,
     pub discards: Vec<Discard>,
     /// The assertion macros among `asserts` that hold whatever the code under test does ([`cannot_fail`]), as the
@@ -284,7 +287,7 @@ impl Walk<'_> {
                 self.bind_closure_parameters(node, text);
                 self.returning_elsewhere(|w| w.children(node, text));
             }
-            "async_block" => self.returning_elsewhere(|w| w.children(node, text)),
+            "async_block" | "try_block" => self.returning_elsewhere(|w| w.children(node, text)),
             "try_expression" => {
                 self.try_expression(node, text);
                 self.children(node, text);
@@ -316,9 +319,12 @@ impl Walk<'_> {
     /// Records the `?` expression `node` among the [`Fn::tries`] of the fn it returns from, if any.
     fn try_expression(&mut self, node: Node, text: Text) {
         if let Some(owner) = self.try_owner {
-            let (line, shape) = (self.line(text, node), tokens(node, text).join(" "));
+            let (mut tokens, mut literals) = (vec![], vec![]);
+            blank_literals(node, text, &mut tokens, &mut literals);
+            let (line, shape) = (self.line(text, node), tokens.join(" "));
             let assertion = Assertion { line, text: text.of(node).into(), shape, literals: vec![], reads: vec![] };
-            self.items.fns[owner].tries.push(assertion);
+            let before = self.items.fns[owner].asserts.len();
+            self.items.fns[owner].tries.push((before, assertion));
         }
     }
 
@@ -465,7 +471,9 @@ impl Walk<'_> {
             preceding_attributes(node).into_iter().chain(unnamed).flat_map(|n| tokens(n, text)).collect();
         let top = !self.holders.iter().any(|h| matches!(h, Holder::Fn(_)));
         let flow = body.filter(|_| top).map(|b| flow(b, text, self.parser));
-        let expected_panic = preceding_attributes(node).into_iter().find_map(|a| expected_panic(a, text, self.lines));
+        let opening = body.into_iter().flat_map(named).filter(|n| n.kind() == "inner_attribute_item");
+        let attr_items = preceding_attributes(node).into_iter().chain(opening);
+        let expected_panic = attr_items.into_iter().find_map(|a| expected_panic(a, text, self.lines));
         let fixed = self.trait_fixes_names();
         let name = self.bind_name(node, text, fixed);
         if let Some(params) = node.child_by_field_name("parameters") {
@@ -1081,16 +1089,19 @@ fn expected_panic(item: Node, text: Text, lines: &Lines) -> Option<Assertion> {
         }
         (None, None) => None,
     }
-    .filter(|m| is_literal(*m))?;
-    let written = text.of(item);
-    let shape = model::without_whitespace(&written.replacen(text.of(message), "$lit", 1));
+    .filter(|m| matches!(m.kind(), "string_literal" | "raw_string_literal") && !is_empty_string(text.of(*m)))?;
     Some(Assertion {
         line: lines.line(text.start(item)),
-        text: written.into(),
-        shape,
+        text: text.of(item).into(),
+        shape: "should_panic(expected = $lit)".into(),
         literals: vec![text.of(message).into()],
         reads: vec![],
     })
+}
+
+/// Whether `literal`, a string literal as written, plain or raw, holds no character: `""`, `r""`, `r#""#`.
+fn is_empty_string(literal: &str) -> bool {
+    literal.strip_prefix('r').unwrap_or(literal).trim_matches('#') == "\"\""
 }
 
 /// The segments of the path `node`, unraw, outermost first.
@@ -1208,8 +1219,9 @@ fn compact_tokens(node: Node, text: Text) -> String {
     out
 }
 
-/// Appends the tokens of the token tree `node` to `tokens`, each literal in it, at any depth, as `$lit`, and each
-/// literal's text to `literals`. `true` and `false` are words, as Rust's tokens have them, not literals.
+/// Appends the tokens of `node`, a token tree or an expression, to `tokens`, each literal in it, at any depth, as
+/// `$lit`, and each literal's text to `literals`. `true` and `false` are words, as Rust's tokens have them, not
+/// literals.
 fn blank_literals(node: Node, text: Text, tokens: &mut Vec<String>, literals: &mut Vec<String>) {
     for token in children(node) {
         if token.is_extra() {
@@ -1218,14 +1230,10 @@ fn blank_literals(node: Node, text: Text, tokens: &mut Vec<String>, literals: &m
         if is_literal(token) && token.kind() != "boolean_literal" {
             literals.push(text.of(token).into());
             tokens.push("$lit".into());
-        } else if token.kind() == "token_tree" {
-            blank_literals(token, text, tokens, literals);
         } else if token.child_count() == 0 || is_literal(token) {
             tokens.push(text.of(token).into());
         } else {
-            for leaf in self::tokens(token, text) {
-                tokens.push(leaf.into());
-            }
+            blank_literals(token, text, tokens, literals);
         }
     }
 }

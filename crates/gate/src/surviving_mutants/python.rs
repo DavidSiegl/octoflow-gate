@@ -826,16 +826,24 @@ fn not_started(e: impl std::fmt::Display) -> String {
 /// own where `root`'s is a symbolic link, which the copy holds as the same link: the file holds what the link names
 /// from `root`, since from the copy's place a relative link names another file or none, and written through, a link
 /// would change the file it names. Anything else is left as it is. Errs with the problem, a clause, when what the link
-/// names cannot be read, a link to no file among it, or the copy's file cannot be written.
+/// names is no regular file, such as a named pipe or a device, which is not read, since reading it could block the gate
+/// for good or never end (as copies::copy refuses one); when it cannot be read, a link to no file among it; or when the
+/// copy's file cannot be written.
 fn own_pyproject(root: &Path, copy: &Path) -> Result<(), String> {
     let path = copy.join("pyproject.toml");
     if !path.is_symlink() {
         return Ok(());
     }
-    let linked = std::fs::read(root.join("pyproject.toml"))
-        .map_err(|e| not_started(format!("`pyproject.toml` is a symbolic link, and what it names cannot be read: {e}")))?;
+    let linked = root.join("pyproject.toml");
+    let unreadable = |e: std::io::Error| {
+        not_started(format!("`pyproject.toml` is a symbolic link, and what it names cannot be read: {e}"))
+    };
+    if !std::fs::metadata(&linked).map_err(unreadable)?.is_file() {
+        return Err(not_started("`pyproject.toml` is a symbolic link to no regular file"));
+    }
+    let text = std::fs::read(&linked).map_err(unreadable)?;
     std::fs::remove_file(&path).map_err(not_started)?;
-    std::fs::write(&path, linked).map_err(not_started)
+    std::fs::write(&path, text).map_err(not_started)
 }
 
 /// Puts `table` in place of the `[tool.mutmut]` of `tree`'s pyproject.toml, a file or missing ([`own_pyproject`]),
@@ -1354,6 +1362,65 @@ mod tests {
         let recorded = ["tests/unit/test_u.py::test_x", "tests/integration/test_i.py::test_y"];
         assert_eq!(places(selection, Some(&recorded)), ["tests/unit/test_u.py"]);
         assert_eq!(places(selection, Some(&recorded[1..])), [""]);
+    }
+
+    /// A change whose working tree is `root`, with nothing changed, read by the default settings.
+    fn change_at(root: &Path) -> Change {
+        Change {
+            root: root.to_path_buf(),
+            base: "b".into(),
+            diff: vec![],
+            changed: [].into(),
+            removal_points: [].into(),
+            files: vec![],
+            mutmut_state: vec![],
+            judged: vec![],
+            settings: crate::settings::Settings::default(),
+            python: PathBuf::from("python3"),
+        }
+    }
+
+    #[test]
+    fn a_pyproject_linked_to_a_named_pipe_is_not_read_but_a_not_run_finding() {
+        // The tree's pyproject.toml names a pipe nobody writes to, whose opening for reading blocks for good; the copy
+        // holds the same link. The call runs on a thread of its own so that a read fails the test, not hangs it.
+        let dir = ScratchDir::new();
+        let (root, copy) = (dir.join("repo"), dir.join("copy"));
+        for tree in [&root, &copy] {
+            std::fs::create_dir_all(tree).unwrap();
+            std::os::unix::fs::symlink("../pipe", tree.join("pyproject.toml")).unwrap();
+        }
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe")).status().unwrap().success());
+        let (sent, received) = std::sync::mpsc::channel();
+        let (tree, tmp) = (copy.clone(), dir.join("tmp"));
+        std::thread::spawn(move || {
+            let copy = TreeCopy { python: Path::new("python3"), tree: &tree };
+            let budget = Budget::starting_now(60);
+            let ran = on_copy(&copy, &change_at(&root), &tmp, &[], &Table::new(), &budget, None);
+            sent.send(ran.findings).unwrap();
+        });
+        let findings = received.recv_timeout(Duration::from_secs(10)).expect("own_pyproject read the named pipe");
+        let problem = "could not start mutmut: `pyproject.toml` is a symbolic link to no regular file";
+        assert_eq!(findings, [not_run(problem, LANGUAGE)]);
+        assert!(copy.join("pyproject.toml").is_symlink(), "the copy's link was removed");
+    }
+
+    #[test]
+    fn a_pyproject_linked_to_a_regular_file_is_made_a_file_holding_its_text() {
+        // A relative link, which from the copy's place names no file.
+        let dir = ScratchDir::new();
+        let (root, copy) = (dir.join("repo"), dir.join("copy"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(root.join("rules.toml"), "[project]\nname = \"calc\"\n").unwrap();
+        for tree in [&root, &copy] {
+            std::os::unix::fs::symlink("rules.toml", tree.join("pyproject.toml")).unwrap();
+        }
+        assert_eq!(own_pyproject(&root, &copy), Ok(()));
+        let path = copy.join("pyproject.toml");
+        assert!(!path.is_symlink(), "the copy's pyproject.toml is still a link");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[project]\nname = \"calc\"\n");
+        assert!(root.join("pyproject.toml").is_symlink(), "the tree's link was changed");
     }
 
     #[test]

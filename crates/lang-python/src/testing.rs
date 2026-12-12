@@ -417,7 +417,7 @@ fn alike(x: Node, y: Node, text: Text) -> bool {
 /// What weakens a test in the test module `root`: each name or attribute that skips a test ([`SKIP_NAMES`]) or
 /// expects it to fail ([`XFAIL_NAMES`]), once per code it is written in ([`written_whole`]), so that each parametrized
 /// case's marks are one however they are wrapped, and a skip when any of them skips; each `except` that swallows what
-/// it catches ([`swallows`]), its lines those of its head, up to the colon; and each assertion that [`cannot_fail`].
+/// it catches ([`swallowed_error`]); and each assertion that [`cannot_fail`].
 pub fn weakenings(root: Node, text: Text) -> Vec<Weakening> {
     let mut out: Vec<Weakening> = vec![];
     // By the id of each node `written_whole` gave for the skips and xfails read so far, the index in `out` of the
@@ -452,19 +452,7 @@ pub fn weakenings(root: Node, text: Text) -> Vec<Weakening> {
                 }
             }
         }
-        if matches!(node.kind(), "except_clause" | "except_group_clause") && swallows(node, text) {
-            // The clause up to the colon that opens its body.
-            let mut head: Vec<Node> = children(node);
-            head.truncate(head.iter().position(|c| c.kind() == ":").map_or(head.len(), |colon| colon + 1));
-            let end = head.last().map_or(node.start_byte(), |c| c.end_byte());
-            let written = text.0.get(node.start_byte()..end).unwrap_or_default();
-            out.push(Weakening {
-                lines: Lines { first: line(node), last: head.last().map_or(line(node), |c| end_line(*c)) },
-                kind: WeakeningKind::SwallowedError,
-                code: digest_of(&head, text),
-                message: format!("`{}` in a test: it hides the failure it catches.", first_line(written)),
-            });
-        }
+        out.extend(swallowed_error(node, text));
         if is_assertion(node, text) && cannot_fail(node, text) {
             out.push(Weakening {
                 lines: Lines { first: line(node), last: end_line(node) },
@@ -477,6 +465,24 @@ pub fn weakenings(root: Node, text: Text) -> Vec<Weakening> {
     }
     out.sort_by_key(|w| w.lines.first);
     out
+}
+
+/// The swallowed-error weakening of `node` when it is an `except` clause that [`swallows`] what it catches, its lines
+/// and code those of the clause's head, up to the colon that opens its body; None for any other node.
+fn swallowed_error(node: Node, text: Text) -> Option<Weakening> {
+    if !matches!(node.kind(), "except_clause" | "except_group_clause") || !swallows(node, text) {
+        return None;
+    }
+    let mut head: Vec<Node> = children(node);
+    head.truncate(head.iter().position(|c| c.kind() == ":").map_or(head.len(), |colon| colon + 1));
+    let end = head.last().map_or(node.start_byte(), |c| c.end_byte());
+    let written = text.0.get(node.start_byte()..end).unwrap_or_default();
+    Some(Weakening {
+        lines: Lines { first: line(node), last: head.last().map_or(line(node), |c| end_line(*c)) },
+        kind: WeakeningKind::SwallowedError,
+        code: digest_of(&head, text),
+        message: format!("`{}` in a test: it hides the failure it catches.", first_line(written)),
+    })
 }
 
 /// Whether the `except` clause `handler` hides the failure it catches: a bare except, or one catching `Exception` or

@@ -405,12 +405,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   link names with `std::fs::read`, whole and whatever it is (a FIFO, a device)". Not seen in a project. Closes with
   every copy the Python checks make holding the configuration files pytest reads as regular files, read as the rules'
   own file is.
-- **The release tarball's README points into a `docs/` it does not ship.** As cross-review 78 put it (F1,
-  2026-12-09): "ci/package.sh:24 and :36 ship README.md without docs/, so `src="docs/logo.svg"` in the tarball's README
-  points at a file that isn't there. The README's existing relative docs/ links (README.md:89, :126, :151) break in the
-  tarball the same way, but the logo is the first thing a reader of the unpacked README sees." Closes with the
-  tarball shipping what the README links to, or the README linking to it on GitHub; either changes what a release
-  ships, so it raises the version.
 - **A linter learns where it runs from a flag.** As cross-review 17 put it (R1-6): "Five entries and a test carry
   `apart: false` so that pymarkdown can take a second path in `run`": `Kind::Lines`'s `apart`
   (`crates/gate/src/linters.rs`). Closes with the linter's command saying where it runs, should a second linter need

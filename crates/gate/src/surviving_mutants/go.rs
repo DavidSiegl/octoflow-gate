@@ -123,11 +123,13 @@ fn unchanged_declarations(go: &GoChange, file: &ChangedFile) -> Vec<bool> {
 /// answers gremlins 0.8.0's question for the files git does not track with none, and passes any other command to git.
 /// So it mutates the edited functions whole, though the copy has no repository to diff. Each function with mutants that
 /// survived is a `survived` finding at its `func` line, with how many of the mutants tried of it they were and the
-/// first [`SURVIVOR_EXAMPLES`] of them; one with mutants on lines no test runs an `untested` one, with how many. A
-/// function gremlins makes no mutant of gives nothing. The budget running out is a `budget-reached` finding; a function
-/// whose file lies under no go.mod in the copy, as where the change deletes it, a `not-mutated` one; a run that cannot
-/// be made or fails, and mutmut's state that cannot be removed, a `not-run` one saying why. A run the deadline stops is
-/// a `budget-reached` finding beside what the mutants it had tried showed, and each module after it a `not-run` one.
+/// first [`SURVIVOR_EXAMPLES`] of them; one with mutants on lines no test runs an `untested` one, with how many; and
+/// one with mutants whose tests gremlins could not run (ERRORED) a `not-run` one at its `func` line, with how many and
+/// the first [`SURVIVOR_EXAMPLES`] of them. A function gremlins makes no mutant of gives nothing. The budget running
+/// out is a `budget-reached` finding; a function whose file lies under no go.mod in the copy, as where the change
+/// deletes it, a `not-mutated` one; a run that cannot be made or fails, and mutmut's state that cannot be removed, a
+/// `not-run` one saying why. A run the deadline stops is a `budget-reached` finding beside what the mutants it had
+/// tried showed, and each module after it a `not-run` one.
 ///
 /// Each run adds to `tally` what gremlins made of its mutants ([`run_findings`]), and a run the budget kept from
 /// starting, or a module it left unreached, the counts of one cut short.
@@ -396,8 +398,8 @@ fn printed_mutants(stdout: &[u8], module: &Path) -> Vec<Mutant> {
 /// For each of `functions`, in their order, a `survived` finding when `mutants` hold mutants of it, on its lines,
 /// that survived its tests, with how many of those tried and the first [`SURVIVOR_EXAMPLES`] of them ([`examples`]);
 /// an `untested` one when they hold mutants of it on lines no test runs, with how many; and a `not-run` one when they
-/// hold mutants of it that gremlins could not run its tests on ([`ERRORED`]), with how many and the first of them, as
-/// for `survived`. All three sit at its `func` line.
+/// hold mutants of it that gremlins could not run its tests on ([`ERRORED`]), with how many and the first
+/// [`SURVIVOR_EXAMPLES`] of them, as for `survived`. All three sit at its `func` line.
 fn function_findings(functions: &[&Edited], mutants: &[Mutant]) -> Vec<Finding> {
     let mut out = vec![];
     for f in functions {
@@ -569,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn errored_mutants_outside_every_changed_function_and_killed_ones_are_no_not_run() {
+    fn errored_mutants_outside_every_changed_function_and_killed_ones_give_no_not_run() {
         let printed = b" ERRORED ARITHMETIC_BASE at calc.go:20:3\n ERRORED ARITHMETIC_BASE at other.go:7:11\n\
                         \x20 KILLED CONDITIONALS_BOUNDARY at calc.go:7:11\n KILLED ARITHMETIC_BASE at calc.go:8:2\n";
         let mutants = printed_mutants(printed, Path::new(""));

@@ -42,7 +42,9 @@ mv "$src/target/release/gate" "$stage/"
 mv "$src/tests/golden" "$stage/golden"
 
 mtime=$(git log -1 --format=%ct)
-(cd "$stage" && tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u+rw,go-w,a+rX --mtime="@$mtime" \
-    -cf - -- *) | gzip -n >"$dir/$name"
+# The top's members in byte order, as --sort=name orders those below them, whatever the locale.
+(export LC_ALL=C && cd "$stage" &&
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u+rw,go-w,a+rX --mtime="@$mtime" -cf - -- *) |
+    gzip -n >"$dir/$name"
 (cd "$dir" && sha256sum "$name" >"$name.sha256")
 echo "$dir/$name"

@@ -189,13 +189,21 @@ fn relative_destinations(text: &str) -> Vec<String> {
     // pulldown-cmark hands raw HTML over in pieces, an HTML block line by line, so a tag or comment can span several:
     // each run of pieces is read whole once something else follows it.
     let mut html = String::new();
+    // True while a comment opened in raw HTML is not closed yet: a renderer passes the HTML through, so the browser
+    // hides the Markdown after it too, up to a `-->` in later HTML or text.
+    let mut in_comment = false;
     for event in Parser::new_ext(text, Options::ENABLE_TABLES) {
         if let Event::Html(piece) | Event::InlineHtml(piece) = &event {
             html.push_str(piece);
             continue;
         }
-        out.extend(html_destinations(&std::mem::take(&mut html)));
+        out.extend(html_destinations(
+            &std::mem::take(&mut html),
+            &mut in_comment,
+        ));
         match event {
+            Event::Text(text) if in_comment => in_comment = !text.contains("-->"),
+            _ if in_comment => {}
             Event::Start(Tag::Link {
                 link_type: LinkType::Email,
                 ..
@@ -206,7 +214,7 @@ fn relative_destinations(text: &str) -> Vec<String> {
             _ => {}
         }
     }
-    out.extend(html_destinations(&html));
+    out.extend(html_destinations(&html, &mut in_comment));
     let url = |dest: &str| {
         dest.split_once(':').is_some_and(|(scheme, _)| {
             scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -220,25 +228,46 @@ fn relative_destinations(text: &str) -> Vec<String> {
 }
 
 /// The value of each `src` and `href` attribute, its name in any case, of the tags of the raw HTML `html`, in order
-/// and without its quotes; a tag inside an HTML comment has none.
-fn html_destinations(html: &str) -> Vec<String> {
+/// and without its quotes; a tag inside an HTML comment has none. `in_comment` says whether `html` starts inside a
+/// comment that earlier HTML opened, and is left saying whether it ends inside one.
+fn html_destinations(html: &str, in_comment: &mut bool) -> Vec<String> {
     let mut out = vec![];
     let mut rest = html;
-    while let Some(at) = rest.find('<') {
-        rest = &rest[at..];
-        if let Some(comment) = rest.strip_prefix("<!--") {
-            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
-            continue;
+    loop {
+        if *in_comment {
+            let Some(end) = rest.find("-->") else {
+                return out;
+            };
+            rest = &rest[end + 3..];
+            *in_comment = false;
         }
-        rest = rest[1..].trim_start_matches(|c: char| !c.is_ascii_whitespace() && c != '>');
-        while let Some((name, value, after)) = next_attribute(rest) {
-            if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("href") {
-                out.extend(value.map(str::to_string));
+        let Some(at) = rest.find('<') else {
+            return out;
+        };
+        let tag = &rest[at + 1..];
+        rest = match tag.strip_prefix("!--") {
+            // `<!-->` and `<!--->` are whole, empty comments, in HTML as in CommonMark 0.31.
+            Some(body) => {
+                let empty = body.strip_prefix('>').or_else(|| body.strip_prefix("->"));
+                *in_comment = empty.is_none();
+                empty.unwrap_or(body)
             }
-            rest = after;
-        }
+            None => tag_destinations(tag, &mut out),
+        };
     }
-    out
+}
+
+/// Adds to `out` the value of each `src` and `href` attribute, its name in any case, of the tag whose text after its
+/// `<` starts `tag`; gives back the text after its last attribute.
+fn tag_destinations<'a>(tag: &'a str, out: &mut Vec<String>) -> &'a str {
+    let mut rest = tag.trim_start_matches(|c: char| !c.is_ascii_whitespace() && c != '>');
+    while let Some((name, value, after)) = next_attribute(rest) {
+        if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("href") {
+            out.extend(value.map(str::to_string));
+        }
+        rest = after;
+    }
+    rest
 }
 
 /// The first attribute of `tag`, what follows a tag's name up to the end of the HTML: its name, its value without
@@ -484,6 +513,18 @@ mod tests {
         let text = "<!--\n<img src=\"old.svg\">\n-->\n\nText <!-- <a href=\"gone.md\"> --> \
                     and <someone@example.com>.\n";
         assert_eq!(relative_destinations(text), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_comment_left_open_across_blocks_hides_what_lies_before_its_end() {
+        let text = "<div><!--\n\n<img src=\"docs/old.svg\">\n-->\n</div>\n\n\
+                    <p><!--\n\n[x](old.md)\n\n--></p>\n\n\
+                    <p><!--> <img src=\"after-empty.svg\"> <!---> <img src=\"after-dashed.svg\"></p>\n\n\
+                    [after](after.md)\n";
+        assert_eq!(
+            relative_destinations(text),
+            ["after-empty.svg", "after-dashed.svg", "after.md"]
+        );
     }
 
     #[test]

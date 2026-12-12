@@ -353,7 +353,8 @@ fn swallowed_errors_are_found() {
         "`let _ = std::panic::catch_unwind(|| assert_eq!(add(-1, -1), -2));` added in `negative`: it throws away the \
          panic or the `Err` that would fail the test."
     );
-    assert!(found[2].message.contains("`#[should_panic]` without `expected` added on `zero`"), "{}", found[2].message);
+    let bare = "`#[should_panic]` added on `zero`: it names no message the panic must hold";
+    assert!(found[2].message.starts_with(bare), "{}", found[2].message);
 }
 
 #[test]
@@ -433,8 +434,8 @@ fn an_added_test_that_checks_by_an_expected_panic_or_by_a_question_mark_has_asse
         ]
     );
     assert!(found[0].message.starts_with("`returns_ok` holds no assertion"), "{}", found[0].message);
-    let bare = "`#[should_panic]` without `expected` added on `panics_anyhow`";
-    assert!(found[2].message.contains(bare), "{}", found[2].message);
+    let bare = "`#[should_panic]` added on `panics_anyhow`: it names no message the panic must hold";
+    assert!(found[2].message.starts_with(bare), "{}", found[2].message);
 }
 
 #[test]
@@ -485,8 +486,20 @@ fn an_inner_should_panic_naming_its_message_is_an_assertion_and_one_naming_an_em
     for attribute in empties.into_iter().chain(["#[should_panic = r#\"\"#]"]) {
         let empty = format!("#[test]\n{attribute}\nfn overflows() {{\n    add(i32::MAX, 1);\n}}\n");
         let expected = vec![at(path, Some(2), "swallowed-error"), at(path, Some(3), "no-assertions")];
+        let found = check(&[added(path, &empty)]);
+        assert_eq!(wheres(&found), expected, "{attribute}");
+        let message = format!("`{attribute}` added on `overflows`: it names no message the panic must hold");
+        assert!(found[0].message.starts_with(&message), "{}", found[0].message);
+    }
+    // A backslash before a line's end drops it and the whitespace after it, so these messages are empty too.
+    for attribute in ["#[should_panic(expected = \"\\\n    \")]", "#[should_panic = \"\\\n\"]"] {
+        let empty = format!("#[test]\n{attribute}\nfn overflows() {{\n    add(i32::MAX, 1);\n}}\n");
+        let expected = vec![at(path, Some(2), "swallowed-error"), at(path, Some(4), "no-assertions")];
         assert_eq!(wheres(&check(&[added(path, &empty)])), expected, "{attribute}");
     }
+    let continued =
+        "#[test]\n#[should_panic(expected = \"over\\\n    flow\")]\nfn overflows() {\n    add(i32::MAX, 1);\n}\n";
+    assert_eq!(check(&[added(path, continued)]), vec![]);
 }
 
 #[test]

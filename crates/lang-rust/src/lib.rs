@@ -166,7 +166,8 @@ fn swallowed_errors(items: &Items, tests: &[&Fn], in_tests: &dyn std::ops::Fn(u3
                 kind: WeakeningKind::SwallowedError,
                 code: model::without_whitespace(&a.text),
                 message: format!(
-                    "`{}` without `expected` added on `{}`: any panic passes it, a failed assertion's too.",
+                    "`{}` added on `{}`: it names no message the panic must hold, so any panic passes it, a failed \
+                     assertion's too.",
                     first_line(&a.text),
                     qualified_name(t)
                 ),

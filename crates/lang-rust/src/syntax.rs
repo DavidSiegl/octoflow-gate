@@ -217,7 +217,7 @@ struct Walk<'a> {
     /// The index in `items.fns` of the innermost `fn` the walk is inside, which owns the assertions and discards met.
     current_fn: Option<usize>,
     /// The index in `items.fns` of the fn a `?` met returns from ([`Fn::tries`]): `current_fn`, but None inside a
-    /// closure or an async block that fn holds.
+    /// closure, an async block or a `try` block that fn holds.
     try_owner: Option<usize>,
     /// The name of each `const` and `static` met that only inline modules hold, if any, with the constant it is when
     /// its name proves to be bound by no other ([`Items::constants`]); None for one whose value calls.
@@ -328,7 +328,7 @@ impl Walk<'_> {
         }
     }
 
-    /// Walks by `walk` the body of a closure or an async block, from which the `?`s in it return.
+    /// Walks by `walk` the body of a closure, an async block or a `try` block, from which the `?`s in it return.
     fn returning_elsewhere(&mut self, walk: impl FnOnce(&mut Self)) {
         let owner = self.try_owner.take();
         walk(self);
@@ -1099,9 +1099,17 @@ fn expected_panic(item: Node, text: Text, lines: &Lines) -> Option<Assertion> {
     })
 }
 
-/// Whether `literal`, a string literal as written, plain or raw, holds no character: `""`, `r""`, `r#""#`.
+/// Whether `literal`, a string literal as written, plain or raw, holds no character: `""`, `r""`, `r#""#`, or a plain
+/// one whose every character is a backslash before a line's end or the whitespace after it, which Rust drops
+/// ([the reference](https://doc.rust-lang.org/reference/tokens.html#string-literals)).
 fn is_empty_string(literal: &str) -> bool {
-    literal.strip_prefix('r').unwrap_or(literal).trim_matches('#') == "\"\""
+    if let Some(raw) = literal.strip_prefix('r') {
+        return raw.trim_matches('#') == "\"\"";
+    }
+    let Some(content) = literal.strip_prefix('"').and_then(|l| l.strip_suffix('"')) else { return false };
+    let skipped = |part: &str| part.trim_start_matches([' ', '\t', '\n', '\r']).is_empty();
+    let content = content.replace("\\\r\n", "\\\n");
+    content.split("\\\n").enumerate().all(|(i, part)| part.is_empty() || (i > 0 && skipped(part)))
 }
 
 /// The segments of the path `node`, unraw, outermost first.

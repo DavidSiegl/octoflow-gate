@@ -314,7 +314,7 @@ type ReadImports = fn(&[(OsString, Vec<u8>)]) -> ImportGraph;
 /// change adds a line to a file the check judges: each language's tokens read (lang_python::code_tokens,
 /// lang_rust::code_tokens, lang_go::code_tokens) over the working tree's judged files outside mutmut's state that
 /// hold the language as the other parser checks tell it, by name or first line and in one of its projects, and are
-/// not generated (Sources::tree_sources). The files gate.toml's
+/// not generated (Language::generated). The files gate.toml's
 /// `duplicated-blocks.exempt` names are neither judged nor matched. With the findings, the lines they cover
 /// (duplicates::Copied::lines), over the three languages. Errs when one of the working tree's files cannot be read.
 pub fn duplicated_blocks(sources: &Sources) -> Result<Copied, Unjudged> {
@@ -330,6 +330,7 @@ pub fn duplicated_blocks(sources: &Sources) -> Result<Copied, Unjudged> {
             continue;
         }
         let files: Vec<(OsString, Vec<CodeToken>)> = (sources.tree_sources(language, wanted)?.into_iter())
+            .filter(|(_, bytes)| !(language.generated)(bytes))
             .map(|(path, bytes)| (path, code_tokens(&bytes)))
             .collect();
         let copied = duplicates::copied_blocks(&files, &change.changed, change.settings.duplicates_min_tokens);

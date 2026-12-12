@@ -30,8 +30,9 @@ use crate::Unjudged;
 /// tree's source files, whatever it says now. Its new name may be that of the one definition of the change's files in
 /// the working tree whose name the base held in none of them and whose body is the same, when the change removed no
 /// other definition with that body: two small definitions, as two empty classes or two whose body is only a
-/// docstring, can share one. A file that cannot be read as its language defines nothing and holds no doc; a name a
-/// file binds otherwise, as by a re-export, is no definition.
+/// docstring, can share one. A file that cannot be read as its language defines nothing and holds no doc; one a tool
+/// generated holds no doc either, but what it defines counts among the working tree's definitions; a name a file binds
+/// otherwise, as by a re-export, is no definition.
 ///
 /// Errs when a file of the working tree cannot be read.
 pub fn doc_names(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
@@ -97,8 +98,9 @@ fn changed_definitions(sources: &Sources) -> Result<(Vec<Definition>, Vec<Defini
     Ok((at_base, now))
 }
 
-/// Every name the definitions of the working tree's source files answer to ([`answers_to`]), and the docs of the
-/// tree, each with its file's path, as [`doc_names`] takes them. Errs when a file of the working tree cannot be read.
+/// Every name the definitions of the working tree's source files answer to ([`answers_to`]), generated files'
+/// included, and the docs of the tree, each with its file's path, as [`doc_names`] takes them. Errs when a file of the
+/// working tree cannot be read.
 fn tree_names_and_docs(sources: &Sources) -> Result<(HashSet<Vec<String>>, Docs), Unjudged> {
     let change = sources.change;
     let exempt = |path: &OsStr| change.settings.doc_references_exempt.matches(path);
@@ -109,7 +111,7 @@ fn tree_names_and_docs(sources: &Sources) -> Result<(HashSet<Vec<String>>, Docs)
             for definition in definitions(Path::new(&path), &bytes) {
                 defined.extend(answers_to(&definition.name).map(<[String]>::to_vec));
             }
-            if !exempt(&path) {
+            if !exempt(&path) && !(language.generated)(&bytes) {
                 docs.extend(doc_comments(&bytes).into_iter().map(|doc| (path.clone(), doc)));
             }
         }

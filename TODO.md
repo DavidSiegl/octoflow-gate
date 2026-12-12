@@ -46,13 +46,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   a docs-only change pays the whole-tree parse for the rules' conditions (cross-review 71, R4). It costs only time, and
   only for a repo that opts in. Closes with the trees and import graphs read once per run and shared by both checks,
   as a lazily filled cache on `Sources`.
-- **doc-names takes a name only a generated file still defines for removed.** `tree_names_and_docs`
-  (`crates/gate/src/doc_names.rs`) reads the tree through `Sources::tree_sources`, which leaves out generated files,
-  for the docs it weighs and also for the names the tree still defines, so a change that moves a definition into
-  generated code, or removes one a generated file also has, gets a finding on every doc naming it. Since 0.24.0 that
-  covers `@generated` Python and Rust, not only Go (gate-findings-1's merge of gate-additions/22 with 27). Documented
-  (docs/quality-gate.md, "What doc-names reads of each file"); only weighed. Closes with the definitions read from
-  generated files too, their docs still left out.
 - **gremlins' version is not pinned for a local run.** `ci/install-tools.sh` leaves Go's tools to the agent image
   (its header), and `ci/image/Containerfile` pins gremlins at v0.6.0, but a host that runs the tests or `scripts/gate`
   takes whatever gremlins is on `PATH`, so the Go mutants tests can judge differently there than in CI. Closes with

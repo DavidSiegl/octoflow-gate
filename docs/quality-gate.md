@@ -1451,8 +1451,9 @@ files are tagged `@generated` or a heading `//! # @generated files`, is none, an
 comment, so a Python docstring line `# @generated` or a Rust string `"// @generated"` in those lines marks the file
 too, and a `#` or `//` in a string before the real comment hides its marker; an added marker is listed among the
 suppressions too. A generated file is read by none of the checks above but as the imports of dependency cycles' and
-import layers' graphs, whose lines it adds those checks do not judge, nor by the linters but gitleaks, nor counted in
-coverage of new code; it is [generated edit](#generated-edit)'s alone. A
+import layers' graphs, whose lines it adds those checks do not judge, and as the definitions doc names finds still in
+the tree, its own docs left out; nor by the linters but gitleaks, nor counted in coverage of new code; it is
+[generated edit](#generated-edit)'s alone. A
 file not read can still be the code a change edits (`GoChange::is_code`). Each is read on each side of the change where
 it is a regular file: at the base as git stores it, and in the working tree. A side that is a symbolic link, a
 submodule, a directory or a special file is not read: a link's change is the name it points to, a submodule's object is
@@ -1520,8 +1521,10 @@ doc comments or docstrings. In Rust a definition is a `fn`, with a body or not, 
 `struct`, `enum`, `union`, type alias or `trait`, inside inline modules, `impl`s (by the impl's type, `Foo` for `impl<T>
 Display for Foo<T>`) and traits; in Python a `def` or `class` that no `def` holds; in Go a top-level function, method
 (by its receiver's type) or type. A Rust or Go file that does not parse gives what tree-sitter placed in it; a Python
-file that does not parse or cannot be decoded, and a Python, Rust or Go file a tool generated, as [reading the
-source](#reading-the-source) tells one, give nothing, so a name only such a file still defines is weighed as removed.
+file that does not parse or cannot be decoded gives nothing, so a name only such a file still defines is weighed as
+removed. A Python, Rust or Go file a tool generated, as [reading the source](#reading-the-source) tells one, gives the
+definitions of the working tree all the same, as code still names them, but not its doc comments or docstrings, which
+are its generator's to keep true.
 
 ### The gate's settings
 

@@ -352,8 +352,8 @@ fn swallowed_errors_are_found() {
     );
     let (place, messages) = found(&[edited(CALC_PATH, CALC_TESTS, &calc)]);
     assert_eq!(place, [at(CALC_PATH, 19, "swallowed-error"), at(CALC_PATH, 30, "swallowed-error")]);
-    assert_eq!(messages[0], "`except:` added in a test: it hides the failure it catches.");
-    assert_eq!(messages[1], "`except (Exception) as e:` added in a test: it hides the failure it catches.");
+    assert_eq!(messages[0], "`except:` in a test: it hides the failure it catches.");
+    assert_eq!(messages[1], "`except (Exception) as e:` in a test: it hides the failure it catches.");
 }
 
 #[test]

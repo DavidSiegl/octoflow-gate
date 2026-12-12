@@ -220,7 +220,8 @@ pub struct Weakening {
     /// test-integrity tells a test's old weakening from a new one by it.
     pub code: String,
     /// The finding's message: what was added and what it does, as "`#[ignore]` added: it skips a test or turns it
-    /// off."
+    /// off." One that a change can make by an edit outside its lines, as a Go `if err != nil` block emptied, says where
+    /// it is in place of that it was added: "`if err != nil {` in `TestOpen`: ...".
     pub message: String,
 }
 

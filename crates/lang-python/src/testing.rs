@@ -421,7 +421,7 @@ pub fn weakenings(root: Node, text: Text) -> Vec<Weakening> {
                 lines: Lines { first: line(node), last: head.last().map_or(line(node), |c| end_line(*c)) },
                 kind: WeakeningKind::SwallowedError,
                 code: digest_of(&head, text),
-                message: format!("`{}` added in a test: it hides the failure it catches.", first_line(written)),
+                message: format!("`{}` in a test: it hides the failure it catches.", first_line(written)),
             });
         }
         if is_assertion(node, text) && cannot_fail(node, text) {

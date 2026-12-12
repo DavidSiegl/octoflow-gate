@@ -277,17 +277,19 @@ change cannot weaken its tests unseen. Each of these is a finding:
 
 What weakens a test is on an added line when the change added any line of it, as the condition of a wrapped `skipif` or
 a mark added inside a case's wrapped `marks=[...]`, and the finding points at the first such line. A change also makes
-one of lines it kept, all of them, by an edit outside them, where the base held no such weakening on those lines though
-they were test code, and the finding points at its first line: an `except Exception:` whose body the change emptied to
-`pass`, or an `if err != nil` block whose statements it deleted or commented out. A block or body that did nothing at
-the base stays no finding whatever the change does to its comments. A test kept, renamed or moved carries what weakened
-its old self: a `skip`, `platform-only`, `swallowed-error` or `tautology` on an added line is no finding when its old
-self had the same code there, its arguments included, whatever the layout, in Go and Python whatever its comments, and
-in Python whatever a string's quotes or a list's closing comma. A mark in a parametrized case,
-`pytest.param(2, marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On the test's own
-decorators or attributes, above its `def` or `fn`, that holds always; in its body only when the body is the same, since
-an edited body's `cfg` or skip may now cover other statements. So moving a test with its `#[cfg(unix)]` or its `t.Skip`
-adds no skip, but an `#[ignore]` added on the way is still one, and so is a `skipif` whose condition changed.
+one of lines it kept, all of them, by an edit outside them, where the base held no weakening of the same code on those
+lines, whatever its kind, though they were test code, and the finding points at its first line: an `except Exception:`
+whose body the change emptied to `pass`, or an `if err != nil` block whose statements it deleted or commented out. A
+block or body that did nothing at the base stays no finding whatever the change does to its comments. A file whose diff
+shows no line, as one `.gitattributes` marks `-diff`, gives none of these, its kept lines being unknown. A test kept,
+renamed or moved carries what weakened its old self: a `skip`, `platform-only`, `swallowed-error` or `tautology` on an
+added line is no finding when its old self had the same code there, its arguments included, whatever the layout, in Go
+and Python whatever its comments, and in Python whatever a string's quotes or a list's closing comma. A mark in a
+parametrized case, `pytest.param(2, marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On
+the test's own decorators or attributes, above its `def` or `fn`, that holds always; in its body only when the body is
+the same, since an edited body's `cfg` or skip may now cover other statements. So moving a test with its `#[cfg(unix)]`
+or its `t.Skip` adds no skip, but an `#[ignore]` added on the way is still one, and so is a `skipif` whose condition
+changed.
 
 It reads Python, Rust and Go, and golden files whatever their language; another language is another front end beside
 `crates/lang-python`, `crates/lang-rust` and `crates/lang-go` ([reading the source](#reading-the-source)).

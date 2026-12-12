@@ -8,6 +8,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
 
 ## Open issues
 
+- **A test file git diffs as binary is judged as if the change added and removed none of its lines.** As
+  cross-review 107 put it (R1-1, 2026-12-12): `change_diff` (`crates/gate/src/diff.rs`) runs `git diff -U0` without
+  `--text`, so a file marked `-diff` or `binary` in `.gitattributes` comes out as "Binary files … differ", with no
+  `@@` hunk, and its `ChangedFile` has empty `added` and `removed`. test-integrity's weakenings, test-sleeps and every
+  other check that reads added lines then see nothing added in it, so a `t.Skip()` added to such a test file is no
+  finding; todo/76's weakenings made of kept lines skip such a file rather than guess its kept lines. Closes with the
+  diff read with `--text` for the files the gate parses, or such a file reported as unjudged.
 - **declared-dependencies does not judge a crate's `[target.*.dependencies]`.** A dependency a change adds under
   `[target.'cfg(...)'.dependencies]` that no code uses draws no `unused` finding: cargo-machete 0.10.1, the check's
   source for Rust (gate-additions/25, Decisions, Source), does not report target-table dependencies, so

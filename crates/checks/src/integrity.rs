@@ -394,14 +394,20 @@ fn added_weakenings(file: &ChangedFile, carried: &[&Weakening]) -> Vec<Finding> 
 }
 
 /// The first line of `w`, a weakening of `file`'s working tree whose lines the change all kept, when the change made
-/// it all the same: the base held no weakening of its kind and code where those lines were, though they were test code
-/// there, so what decided it lay outside them, as the statements of a Go `if err != nil` block the change emptied.
-/// None for one the base held, and where the base could not be read.
+/// it all the same: the base held no weakening of its code where those lines were, though they were test code there,
+/// so what decided it lay outside them, as the statements of a Go `if err != nil` block the change emptied. One the
+/// base held under another kind is no new one: a Go build constraint's kind turns on the other constraint lines, so
+/// deleting one makes its kept neighbour `platform-only` where it was a `skip`. None for one the base held, where the
+/// base could not be read, and in a file whose diff shows no line added or removed, whose kept lines cannot be told
+/// from the others: one git diffs as binary, as a `-diff` file, though its text changed.
 fn made_of_kept(file: &ChangedFile, w: &Weakening) -> Option<u32> {
     let base = file.base()?;
+    if file.added.is_empty() && file.removed.is_empty() {
+        return None;
+    }
     let old = file.base_line(w.lines.first)?;
     let tested = base.test_lines.iter().any(|l| l.holds(old));
-    let held = base.weakenings.iter().any(|b| b.lines.first == old && b.kind == w.kind && b.code == w.code);
+    let held = base.weakenings.iter().any(|b| b.lines.first == old && b.code == w.code);
     (tested && !held).then_some(w.lines.first)
 }
 

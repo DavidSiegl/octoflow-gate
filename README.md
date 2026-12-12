@@ -131,7 +131,8 @@ Pin a [release](https://github.com/DavidSiegl/octoflow-gate/releases) by its ver
 `v<version>` has two assets:
 
 - `octoflow-gate-<version>.tar.gz` holds `gate`, built for Linux x86_64, the JSON Schema in `schema/`, golden quality
-  files in both formats in `golden/`, and this README.
+  files in both formats in `golden/`, and this README with every file it links to: the docs of `docs/` it links, the
+  licenses, and the two files of `ci/` named below.
 - `octoflow-gate-<version>.tar.gz.sha256` holds its sha256.
 
 Unpack it outside the working tree, which is the change, and run `gate` in the project:

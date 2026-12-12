@@ -396,15 +396,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   rather than a finding; plain nesting, runs of boolean operators and `elif` chains are walked with a worklist. Python's
   own parser refuses to parse such a file. Found with gate-standalone/15 (2026-11-10). Closes with the walk on a
   worklist throughout, or a depth past which the file is `not-scored`.
-- **The gate's copies still hold other linked configuration as links.** `own_pyproject`
-  (`crates/gate/src/surviving_mutants/python.rs`) makes only mutmut's copy's `pyproject.toml` a file. As cross-review 14
-  noted (round 4, 2026-11-10, not recorded as a finding): "the other files `pytest::inifile` looks for (pytest.toml,
-  pytest.ini, tox.ini, setup.cfg; `pytest.rs:182`) are still copied as the tree's links, so one that is a relative link
-  out of the tree is taken for no configuration in mutmut's copy, as F16 was for pyproject.toml; and flaky-tests' and
-  passes-at-base's copies still hold a linked pyproject.toml as the link." And `own_pyproject` "reads what the tree's
-  link names with `std::fs::read`, whole and whatever it is (a FIFO, a device)". Not seen in a project. Closes with
-  every copy the Python checks make holding the configuration files pytest reads as regular files, read as the rules'
-  own file is.
 - **The release tarball's README points into a `docs/` it does not ship.** As cross-review 78 put it (F1,
   2026-12-09): "ci/package.sh:24 and :36 ship README.md without docs/, so `src="docs/logo.svg"` in the tarball's README
   points at a file that isn't there. The README's existing relative docs/ links (README.md:89, :126, :151) break in the

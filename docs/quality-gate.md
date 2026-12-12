@@ -54,7 +54,7 @@ The files in the table are each linter's default, which a project's [settings](#
 | Linter | Files | Rules |
 |---|---|---|
 | ruff | `**/*.py` | `[tool.ruff.lint]` in `pyproject.toml` |
-| mypy | `[tool.mypy] files`, here `crates/gate/src`; without rules, `**/*.py` | `[tool.mypy]` |
+| mypy | what `[tool.mypy]` names in `files`, `packages` or `modules`, here `crates/gate/src`; where it names none, or without rules, `**/*.py` | `[tool.mypy]` |
 | pymarkdown | `**/*.md` | `[tool.pymarkdown]` |
 | shellcheck | `**/*.sh` | its defaults |
 | actionlint | `.github/workflows/*.yml`, `*.yaml` | its defaults |
@@ -1136,7 +1136,7 @@ every tool can read such a name:
 
 - ruff prints it with U+FFFD for each such byte, which the gate matches to the tracked file, so ruff's findings
   on it are listed as usual.
-- mypy stops with `INTERNAL ERROR` (exit status 2) whenever the file is among its `[tool.mypy] files`, and
+- mypy stops with `INTERNAL ERROR` (exit status 2) whenever the file is among those it checks, and
   pymarkdown stops with `Configuration Error: 'utf-8' codec can't encode character` when it has a finding in such
   a `.md` file. Either is a failed condition quoting the tool's first line, which need not name the file; mypy's
   comes back on every change until the file has a UTF-8 name.
@@ -1597,7 +1597,13 @@ which is the tree's own unless `--config` names a gate.toml elsewhere (`JudgedBy
 `crates/gate/src/settings.rs`). Where no `pyproject.toml` is there, the three run on their defaults, reading no
 configuration the tree holds (ruff with `--isolated`, mypy with an empty `--config-file`, over the files it reads),
 and the surviving-mutants check does not run mutmut (below): no project needs a `pyproject.toml`. One that is there
-but is no file leaves the change unjudged (exit 2). A
+but is no file leaves the change unjudged (exit 2). Given one, mypy checks what its `[tool.mypy]` names in `files`,
+`packages` or `modules`, and where it names none, as in one with only a `[project]` table, the files it reads, as
+without one: on its own, mypy would print its usage and fail. Its `exclude` then leaves none of those files out,
+since mypy applies it only to files it finds itself; `[linters] mypy` narrows them. Given the files it reads, mypy
+stops on two of one module name outside a package, such as `a/conftest.py` and `b/conftest.py` with no
+`__init__.py`, with `Duplicate module named`, a failed condition; `explicit_package_bases = true` in `[tool.mypy]`
+names each by its path instead. A
 quality build passes `main`'s `gate.toml`, with `main`'s `pyproject.toml` beside it, and runs the release of the gate
 that `main` pins, so a change cannot loosen the rules it is judged by.
 pymarkdown runs in an empty directory of the gate's own, on absolute paths: given a configuration with `--config`,

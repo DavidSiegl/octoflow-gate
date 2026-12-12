@@ -46,13 +46,6 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   a docs-only change pays the whole-tree parse for the rules' conditions (cross-review 71, R4). It costs only time, and
   only for a repo that opts in. Closes with the trees and import graphs read once per run and shared by both checks,
   as a lazily filled cache on `Sources`.
-- **mypy given rules with no `files` checks nothing and fails.** A `pyproject.toml` at the root is mypy's rules
-  (`settings::RULES_FILE`) whether or not it has a `[tool.mypy]` table; when it names no `[tool.mypy] files`, mypy's
-  entry in `LINTERS` (`crates/gate/src/linters.rs`) passes it the rules and no files, and mypy prints its usage text and
-  exits 2, which the gate reports as a failed condition (seen in gate-additions/27's acceptance on a gate with and
-  without 27, and again in gate-findings-1's, on a pyproject.toml with only `[project]`). Closes with the files the gate
-  would give it without rules passed when the rules name none, or a failed condition that says the rules name no
-  files.
 - **doc-names takes a name only a generated file still defines for removed.** `tree_names_and_docs`
   (`crates/gate/src/doc_names.rs`) reads the tree through `Sources::tree_sources`, which leaves out generated files,
   for the docs it weighs and also for the names the tree still defines, so a change that moves a definition into
@@ -96,6 +89,14 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   line there that rustfmt would rewrite fails the gate, where `cargo fmt` would leave the file alone (cross-review 54,
   round 3). A project can leave such a file out with `[linters] rustfmt` globs. Closes with rustfmt run from each crate
   root, as `cargo fmt` runs it, or the gate reading the `#[rustfmt::skip]` on a `mod` and leaving its files out.
+- **mypy given the judged files stops on two same-named modules outside a package.** Without rules, or with rules
+  that name no `[tool.mypy]` target, mypy's entry in `LINTERS` (`crates/gate/src/linters.rs`) passes it every judged
+  `.py` file; on a tree that tracks `a/conftest.py` and `b/conftest.py` with no `__init__.py`, a common test layout,
+  mypy stops with `b/conftest.py: error: Duplicate module named "conftest" (also at "a/conftest.py")` and exits 2, so
+  the gate reports "`mypy` failed with exit status 2" on every Python change (cross-review 84, R1-3). A project with
+  rules can set `explicit_package_bases = true` in `[tool.mypy]` (docs/quality-gate.md, "Whose rules judge a change");
+  one without has only `[linters] mypy`. Closes with `--explicit-package-bases` passed where the gate gives mypy the
+  files, once checked against a src layout, whose imports it changes, or with the failure kept and named as such.
 - **The linters other than the formatters can put a finding in a file whose name is not UTF-8 on another file.**
   `JudgedFiles::name_of` (`crates/gate/src/tool.rs`) reads a printed name as a judged file's own before it reads it as
   the U+FFFD showing of one that is not UTF-8, so where a tree holds both `a\xff.py` and `a\uFFFD.py`, what ruff's

@@ -165,10 +165,13 @@ fn a_go_test_run_the_budget_stops_is_a_finding_and_judges_nothing() {
     let repo = repo("");
     repo.put("calc.go", FIXED.as_bytes());
     let slow = "package calc\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestAbsSlowly(t *testing.T) {\n\
-                \tif Abs(-1) == -1 {\n\t\ttime.Sleep(30 * time.Second)\n\t}\n}\n";
+                \tif Abs(-1) == -1 {\n\t\ttime.Sleep(120 * time.Second)\n\t}\n}\n";
     repo.put("calc_test.go", slow.as_bytes());
-    let found = findings_within(&repo, Some(2));
-    let message = "go test was stopped at 2 seconds (`--base-run-budget`) while it ran the changed tests of the \
+    // Readying Go's run takes from the budget: at a load average of 25 to 28 (2026-12-04) it took 1.45 seconds of a
+    // 2-second one, leaving Go's run less than the 1 second asserted below. The test sleeps past the budget, so the
+    // stop ends it.
+    let found = findings_within(&repo, Some(20));
+    let message = "go test was stopped at 20 seconds (`--base-run-budget`) while it ran the changed tests of the \
                    package at the top level, so none of them was judged.";
     assert_eq!(found, [(None, None, "budget-reached".into(), message.into())], "{found:?}");
     // quality.json's timings say the same: the budget given, reached, and Go's run timed.
@@ -176,6 +179,6 @@ fn a_go_test_run_the_budget_stops_is_a_finding_and_judges_nothing() {
         serde_json::from_slice(&std::fs::read(repo.outside.join("quality.json")).unwrap()).unwrap();
     let steps = report["timings"]["steps"].as_array().unwrap();
     let step = steps.iter().find(|s| s["name"] == "passes-at-base").unwrap();
-    assert_eq!((&step["budget"]["seconds"], &step["budget"]["reached"]), (&2.into(), &true.into()), "{step}");
+    assert_eq!((&step["budget"]["seconds"], &step["budget"]["reached"]), (&20.into(), &true.into()), "{step}");
     assert!(step["budget"]["languages"]["go"].as_f64().unwrap() >= 1.0, "{step}");
 }

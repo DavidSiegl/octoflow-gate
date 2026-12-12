@@ -7,6 +7,25 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// The seconds each pytest or go test run of the flaky-tests check may take in a gate run as [`hold_under_load`] says,
+/// in place of the 30 the gate's users get, which runs met on a loaded host (src/lib.rs).
+pub const FLAKY_RUN_SECONDS: u64 = 120;
+
+/// The variable that gives the flaky-tests check's runs their seconds, [`FLAKY_RUN_SECONDS`] here.
+pub const FLAKY_RUN_SECONDS_VARIABLE: &str = "GATE_TEST_FLAKY_RUN_SECONDS";
+
+/// The variable that has mutmut's share of `--mutation-budget` count from mutmut's start rather than the check's, so
+/// that how long readying its run takes on a loaded host does not decide what a short budget lets mutmut do.
+pub const MUTMUT_BUDGET_AT_START_VARIABLE: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
+
+/// Gives `command`, a run of the gate, the bounds the gate reads only from its tests (src/lib.rs): each flaky-tests
+/// run [`FLAKY_RUN_SECONDS`], and mutmut's budget counted from its start ([`MUTMUT_BUDGET_AT_START_VARIABLE`]). A
+/// test of the budget as the gate's users have it removes that variable.
+pub fn hold_under_load(command: &mut Command) {
+    command.env(FLAKY_RUN_SECONDS_VARIABLE, FLAKY_RUN_SECONDS.to_string());
+    command.env(MUTMUT_BUDGET_AT_START_VARIABLE, "1");
+}
+
 /// A git repository on branch main in a fresh directory, beside an empty directory outside it; both are removed when
 /// it is dropped.
 pub struct Repo {
@@ -58,7 +77,7 @@ impl Repo {
     }
 
     /// `gate --base base`, to run in the repository, for a caller to add to, without the profile of the nextest run
-    /// that runs this test.
+    /// that runs this test, and with the bounds [`hold_under_load`] gives.
     pub fn gate_command(&self, base: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_gate"));
         command.current_dir(&self.repo).arg("--base").arg(base);
@@ -66,6 +85,7 @@ impl Repo {
         // cargo-mutants' test tool, would read it: under CI's `--profile ci` it then asks the test repository for a
         // profile it lacks.
         command.env_remove("NEXTEST_PROFILE");
+        hold_under_load(&mut command);
         command
     }
 

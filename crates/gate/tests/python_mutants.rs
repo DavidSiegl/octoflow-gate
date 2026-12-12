@@ -110,6 +110,11 @@ struct Gate {
     rules: Option<PathBuf>,
     /// `--test-contexts`.
     test_contexts: Option<PathBuf>,
+    /// Whether the budget counts from the check's start, as the gate's users have it, so that readying mutmut's run
+    /// takes from it. False, the default, has it count from mutmut's start
+    /// (common::MUTMUT_BUDGET_AT_START_VARIABLE), so that a fake mutmut runs for all of a short budget however long
+    /// readying took on a loaded host (src/lib.rs).
+    budget_from_check_start: bool,
     /// Variables of the gate's environment.
     env: Vec<(&'static str, OsString)>,
 }
@@ -154,6 +159,9 @@ fn quality_json(repo: &Repo, how: Gate) -> serde_json::Value {
     }
     if let Some(test_contexts) = how.test_contexts {
         command.arg("--test-contexts").arg(test_contexts);
+    }
+    if how.budget_from_check_start {
+        command.env_remove(common::MUTMUT_BUDGET_AT_START_VARIABLE);
     }
     let done = command.envs(how.env).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
@@ -530,7 +538,12 @@ fn a_share_that_readying_the_run_used_up_starts_no_mutmut() {
     let python = common::fake_python(&repo, &format!("[ \"$1\" = -I ] && {{ sleep 2; exit 1; }}\n{mutmut}"));
     let data_file = repo.outside.join("contexts");
     std::fs::write(&data_file, b"").unwrap();
-    let how = Gate { budget: Some(1), test_contexts: Some(data_file), ..Gate::with_python(python) };
+    let how = Gate {
+        budget: Some(1),
+        test_contexts: Some(data_file),
+        budget_from_check_start: true,
+        ..Gate::with_python(python)
+    };
     let report = quality_json(&repo, how);
     let found = findings_in(&report);
     assert_eq!(places(&found), [whole("not-narrowed"), whole("budget-reached")]);
@@ -829,16 +842,20 @@ fn a_run_whose_output_outlives_it_ends_within_the_stated_bound() {
     let repo = calc();
     change_the_functions(&repo, &[]);
     let helper_pid = repo.outside.join("helper.pid");
-    let helper = format!("setsid sh -c 'echo $$ > \"$0\"; exec sleep 60' {} &", quoted(helper_pid.to_str().unwrap()));
-    let python = fake_mutmut(&repo, &format!("trap '' INT; {helper} exec sleep 60"), Listing::Prints(""), "");
-    let started = std::time::Instant::now();
-    let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
-    let took = started.elapsed();
+    let pid_file = quoted(helper_pid.to_str().unwrap());
+    let helper = format!("setsid sh -c 'echo $$ > \"$0\"; exec sleep 300' {pid_file} &");
+    let python = fake_mutmut(&repo, &format!("trap '' INT; {helper} exec sleep 300"), Listing::Prints(""), "");
+    let report = quality_json(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
     let pid = std::fs::read_to_string(&helper_pid).unwrap();
     assert!(Command::new("kill").args(["-KILL", pid.trim()]).status().unwrap().success());
-    assert_eq!(places(&found), [whole("budget-reached")]);
-    // The budget of 1 second, a grace of 10 and a wait of 5 for the output, and the gate's other checks.
-    assert!(took < std::time::Duration::from_secs(40), "{took:?}");
+    assert_eq!(places(&findings_in(&report)), [whole("budget-reached")]);
+    // The stated bound, the budget of 1 second and 75 more (docs/quality-gate.md, `--mutation-budget`), and readying
+    // the copy, but far from the 300 seconds a wait for the helper or mutmut would take. The bound was 40 seconds of
+    // the whole gate run, which a load average of about 36 outran (2026-12-07), with the other checks' time in it;
+    // Python's own time leaves that out.
+    let steps = report["timings"]["steps"].as_array().unwrap();
+    let step = steps.iter().find(|s| s["name"] == "surviving-mutants").unwrap();
+    assert!(step["budget"]["languages"]["python"].as_f64().unwrap() < 120.0, "{step}");
 }
 
 /// [`Gate`] with a budget of a second, rules that mutate calc.py and more.py, and a fake mutmut that runs the sh
@@ -1028,13 +1045,22 @@ const LISTS_WITHOUT_CALC_META: &str = "[ ! -e mutants/calc.py.meta ]";
 /// A fake `mutmut run` that leaves mutants/calc.py.meta cut off.
 const CUTS_OFF_CALC_META: &str = "mkdir -p mutants; printf '{\"exit' > mutants/calc.py.meta";
 
-/// The findings on a change to checked of a fake mutmut that the budget stops, having run the sh `run` after
+/// The `--mutation-budget`, in seconds, of the tests whose fake mutmut cuts its save off and then waits for the budget
+/// to stop it. It counts from mutmut's start ([`Gate::budget_from_check_start`]), so only the fake's first commands
+/// race it, as in the other tests of a stop at 1 second, such as [`stopped_over_both`]'s. Counted from the check's
+/// start, readying spent a 1-second budget before the fake wrote anything (src/lib.rs), which a7090a2 met with 20
+/// seconds; with readying left out, a second is margin enough over a few shell commands, and each such test waits it
+/// out.
+const CUT_OFF_BUDGET: u64 = 1;
+
+/// The findings on a change to checked of a fake mutmut that [`CUT_OFF_BUDGET`] stops, having run the sh `run` after
 /// [`CUTS_OFF_CALC_META`], and that lists its results by the sh `listing`.
 fn stopped_with_a_cut_off_save(repo: &Repo, run: &str, listing: &str) -> Vec<Found> {
     change_the_functions(repo, &["checked"]);
-    let run = format!("{CUTS_OFF_CALC_META}; {run} exec sleep 30");
+    // Past the budget, so that a gate that never stops mutmut fails the test after two minutes rather than hanging.
+    let run = format!("{CUTS_OFF_CALC_META}; {run} exec sleep 120");
     let python = fake_mutmut(repo, &run, Listing::Runs(listing), "");
-    findings(repo, Gate { budget: Some(1), ..Gate::with_python(python) })
+    findings(repo, Gate { budget: Some(CUT_OFF_BUDGET), ..Gate::with_python(python) })
 }
 
 #[test]
@@ -1074,9 +1100,11 @@ fn a_cut_off_save_after_a_stop_is_dropped_and_the_rest_listed() {
     assert_eq!(places(&found), [whole("budget-reached")]);
     assert_eq!(
         found[0].3,
-        "budget reached with none of the mutants mutmut made left to list: mutmut was stopped at 1 seconds \
-         (`--mutation-budget`), so the mutants it did not try may survive too; the stop cut off mutmut's save of its \
-         results for `checked` in calc.py, so they count as not reached."
+        format!(
+            "budget reached with none of the mutants mutmut made left to list: mutmut was stopped at {CUT_OFF_BUDGET} \
+             seconds (`--mutation-budget`), so the mutants it did not try may survive too; the stop cut off mutmut's \
+             save of its results for `checked` in calc.py, so they count as not reached."
+        )
     );
 }
 

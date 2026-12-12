@@ -1,8 +1,10 @@
 //! The flaky-tests check over a real git repository, its tests rerun with the workspace's own pytest
 //! (common::python), through the `gate` binary and its quality.json. Where a test needs pytest or the system to go
-//! wrong, it gives the binary a `--python` that is a shell script, or a TMPDIR. The binary's seeds and timeout are
-//! fixed, so each test has all five seeds, and the run that outlives its timeout is pytest.rs's own test; the reruns
-//! that stop at a run that went wrong stop here at one that exits with a status the check does not expect.
+//! wrong, it gives the binary a `--python` that is a shell script, or a TMPDIR. The binary's seeds are fixed, so each
+//! test has all five seeds. Its timeout of 30 seconds a run is not the tests': common::Repo::gate_command gives each
+//! run common::FLAKY_RUN_SECONDS, which holds on a loaded host, so the run that outlives its timeout is pytest.rs's own
+//! test; the reruns that stop at a run that went wrong stop here at one that exits with a status the check does not
+//! expect.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -226,11 +228,11 @@ fn a_server_a_test_leaves_holding_the_output_does_not_hold_up_the_reruns() {
         let _ = Command::new("kill").args(["-9", pid]).status();
     }
     assert_eq!(found, vec![]);
-    // One server for each seed's run, so the reruns did happen, and none waited for its timeout of 30 seconds: five
-    // runs that did would take 150 seconds at least. The bound is that, not how long the runs take here, 40 to 50
-    // seconds alone and over 90 with two gate builds sharing the host.
+    // One server for each seed's run, so the reruns did happen, and none waited for its timeout: five runs that did
+    // would take five of common::FLAKY_RUN_SECONDS at least. The bound is that, not how long the runs take here, 40 to
+    // 50 seconds alone and over 90 with two gate builds sharing the host.
     assert_eq!(servers.split_whitespace().count(), 5);
-    assert!(took < Duration::from_secs(5 * 30), "{took:?}");
+    assert!(took < Duration::from_secs(5 * common::FLAKY_RUN_SECONDS), "{took:?}");
 }
 
 #[test]

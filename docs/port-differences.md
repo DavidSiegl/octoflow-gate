@@ -25,8 +25,7 @@ over this repository's changes showed (gate-standalone/17); a difference found l
 - **A coverage report may be LCOV**, as cargo-llvm-cov's `--lcov` writes it, beside Cobertura; gate.py read
   Cobertura alone.
 - **An XML report is read in UTF-8, or in UTF-16 that opens with a byte order mark**, JUnit and Cobertura alike;
-  gate.py's `ElementTree` read whatever encoding the report declared (`TODO.md`, "reads an XML report only in
-  UTF-8").
+  gate.py's `ElementTree` read whatever encoding the report declared; the tools the gate reads write UTF-8.
 - **The quality file's second line names `gate`**, "`gate` judged the working tree at ...", where gate.py's said
   "`gate.py` judged ...", and its rules "by the rules from ...", where gate.py's said "by the rules in ...". Where
   `--config` names a gate.toml outside the tree and no `pyproject.toml` is beside it, it says "by the rules from the

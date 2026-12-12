@@ -40,9 +40,9 @@ pub struct TestCases<'s, 'c> {
     /// True when some of `cases` may not be the test's own: they are of more than one test by their names, parameter
     /// sets and subtests aside, as a module's case beside the test's, or a Rust test's of the same path in another
     /// target of its package; or a Python case names a module two test files of the tree could be, as `test_calc` of
-    /// `a/test_calc.py` and `b/test_calc.py`. Unseen (TODO.md): a Rust namesake's cases in place of the test's own,
+    /// `a/test_calc.py` and `b/test_calc.py`. Unseen: a Rust namesake's cases in place of the test's own (todo/61),
     /// and those of a test of the same path and target in another Cargo project of the tree whose package has the same
-    /// name.
+    /// name, too rare to tell apart.
     /// Always false for Go, whose cases name the test's package by its import path.
     pub shared: bool,
     /// The working tree's model of the test's file and of the test in it, when its front end could read the file.

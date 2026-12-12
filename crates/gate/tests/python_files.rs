@@ -27,13 +27,15 @@ type Found = (String, Option<u32>, String, String);
 /// The findings of `checks` on the change from HEAD to the working tree of `repo`, every file in it tracked, in the
 /// report's order. The gate runs with at most `seconds` and 4 GiB of address space, so that a check that blocks or
 /// reads without end, as on a named pipe or /dev/zero, fails the test rather than hanging the suite or taking the
-/// host's memory.
+/// host's memory. A finding of `checks` on no file, such as the `budget-reached` one of a run the budget stopped
+/// (PR-173's build 1, under load), fails the test, naming it.
 fn findings(repo: &Repo, checks: &[&str], seconds: u32) -> Vec<Found> {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let mut command = Command::new("sh");
     command.args(["-c", "ulimit -v 4194304 && exec timeout \"$@\"", "sh", &seconds.to_string()]);
     command.arg(env!("CARGO_BIN_EXE_gate")).current_dir(&repo.repo).env_remove("NEXTEST_PROFILE");
+    common::hold_under_load(&mut command);
     command.args(["--base", "HEAD", "--mutation-budget", "60", "--python"]).arg(common::python());
     let done = command.arg("--json").arg(&json).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{done:?}");
@@ -42,7 +44,8 @@ fn findings(repo: &Repo, checks: &[&str], seconds: u32) -> Vec<Found> {
     for f in report["findings"].as_array().unwrap() {
         if checks.contains(&f["check"].as_str().unwrap()) {
             let line = f["line"].as_u64().map(|n| u32::try_from(n).unwrap());
-            let text = |key: &str| f[key].as_str().unwrap().to_string();
+            let text =
+                |key: &str| f[key].as_str().unwrap_or_else(|| panic!("a finding without a {key}: {f}")).to_string();
             out.push((text("path"), line, text("rule"), text("message")));
         }
     }

@@ -9,8 +9,9 @@ path = "junit.xml"
 # The tests that run a project's own pytest, mutmut, go test or gremlins, each of which starts processes of its own,
 # take three of the profile's test threads, so a run starts no more than a third as many of them at once. Run one per
 # thread, they overloaded the build agent (agentbox0: 10 cores, 7 GB; load averages of 25 to 40), and a tool's
-# timeout or a test's budget then ran out (TODO.md, "Budget tests fail on a loaded host"; PR-167's build 2 and
-# PR-171's build 1). These binaries took 30 seconds a test or more there.
+# timeout or a test's budget then ran out (PR-167's build 2 and PR-171's build 1; main's build 65 still hit
+# flaky-tests' 30-second bound a run, which the tests now raise, todo/57). These binaries took 30 seconds a test or
+# more there.
 [[profile.ci.overrides]]
 filter = """
 binary_id(gate::python_at_base) | binary_id(gate::flaky_tests) | binary_id(gate::python_mutants)

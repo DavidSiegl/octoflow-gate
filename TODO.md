@@ -334,11 +334,13 @@ The entries that say "moved from octoflow-ai" were written while the gate lived 
   functions, and a target directory that lasts between gate runs (the same as passes-at-base's above). Moved from
   octoflow-ai on 2026-11-05.
 - **`vague-names` reports a name an undecorated override cannot change.** A `def handle(self)` in a
-  `socketserver.BaseRequestHandler` subclass, or a parameter the overridden signature names, has no fix; only a method
-  marked `@override` is skipped (`marked_override` in `crates/lang-python/src/lib.rs`). Raised by the cross-review of
-  `written-rules` (F6, 2026-10-24): "names fixed by a parent class or framework are reported, though they cannot be
-  renamed". Closes, if the run metrics show it is common, with methods whose class has a base from outside the
-  repository left out. Moved from octoflow-ai on 2026-11-05.
+  `socketserver.BaseRequestHandler` subclass, or a parameter the overridden signature names, has no fix, nor, since
+  Python's names are split at their last CamelCase word too (todo/72), a framework's camelCase method such as Qt's
+  `headerData` or `setData` on a `QAbstractItemModel` subclass; only a method marked `@override` is skipped
+  (`marked_override` in `crates/lang-python/src/lib.rs`). Raised by the cross-review of `written-rules` (F6,
+  2026-10-24): "names fixed by a parent class or framework are reported, though they cannot be renamed". Closes, if the
+  run metrics show it is common, with methods whose class has a base from outside the repository left out. Moved from
+  octoflow-ai on 2026-11-05.
 - **`passes-at-base` lists the whole tree of the base, and of each submodule, to find its submodules.** `unpack_commit`
   (`crates/gate/src/copies.rs`) runs `git ls-tree -r -z` on every run, even in a repository without `.gitmodules`, and
   splits the whole listing, only to find the entries of mode 160000. Raised by cross-review 41 (F9, 2026-10-26): "a full

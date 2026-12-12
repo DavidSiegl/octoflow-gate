@@ -29,6 +29,16 @@ pub struct Bound<'t> {
     /// name, an import's first name, a pattern's start.
     pub at: Point,
     pub how: How,
+    /// True when the name is the one a module gave what it binds, as `import a.b` binds a and `from m import X` binds
+    /// X, so that the file's author did not choose it; false for every other binding, an import's `as` name included.
+    pub from_module: bool,
+}
+
+impl<'t> Bound<'t> {
+    /// The binding of `name` at `at` by `how`, a name the file's author chose ([`Bound::from_module`] false).
+    fn new(name: &'t str, at: Point, how: How) -> Self {
+        Bound { name, at, how, from_module: false }
+    }
 }
 
 /// The kinds of node that open a scope of their own inside a module or a function: of what [`binds`] gives for one,
@@ -47,7 +57,7 @@ pub const SCOPES: [&str; 7] = [
 /// what the nodes it holds bind, but for a `case` clause, which stands for its whole pattern. `global`, `nonlocal`
 /// and `del` bind nothing new: [`declared`] and [`deleted`] read them.
 pub fn binds<'t>(node: Node, text: Text<'t>) -> Vec<Bound<'t>> {
-    let name_at = |name: Node, at: Node, how: How| Bound { name: text.of(name), at: at.start_position(), how };
+    let name_at = |name: Node, at: Node, how: How| Bound::new(text.of(name), at.start_position(), how);
     let mut out = vec![];
     match node.kind() {
         "function_definition" | "class_definition" | "lambda" => {
@@ -89,16 +99,15 @@ pub fn binds<'t>(node: Node, text: Text<'t>) -> Vec<Bound<'t>> {
 }
 
 /// The names the import statement `statement` binds, each placed at what it imports: `import a.b` binds a, and
-/// `import a.b as c` and `from m import a as c` bind c.
+/// `import a.b as c` and `from m import a as c` bind c; [`Bound::from_module`] tells the two apart.
 fn imported<'t>(statement: Node, text: Text<'t>) -> Vec<Bound<'t>> {
     let mut out = vec![];
     for imported in fields(statement, "name") {
-        let name = match imported.kind() {
-            "aliased_import" => imported.child_by_field_name("alias"),
-            _ => named(imported).into_iter().next(),
-        };
+        let aliased = imported.kind() == "aliased_import";
+        let name = if aliased { imported.child_by_field_name("alias") } else { named(imported).into_iter().next() };
         if let Some(name) = name.filter(|n| n.kind() == "identifier") {
-            out.push(Bound { name: text.of(name), at: imported.start_position(), how: How::Name });
+            let at = imported.start_position();
+            out.push(Bound { name: text.of(name), at, how: How::Name, from_module: !aliased });
         }
     }
     out
@@ -114,8 +123,7 @@ fn type_alias<'t>(statement: Node, text: Text<'t>) -> Vec<Bound<'t>> {
         "identifier" => Some(left),
         _ => named(left).into_iter().find(|n| n.kind() == "identifier"),
     };
-    let mut out: Vec<Bound> =
-        name.map(|n| Bound { name: text.of(n), at: n.start_position(), how: How::Name }).into_iter().collect();
+    let mut out: Vec<Bound> = name.map(|n| Bound::new(text.of(n), n.start_position(), How::Name)).into_iter().collect();
     out.extend(of_kind(left, "type_parameter").into_iter().flat_map(|list| listed_type_parameters(list, text)));
     out
 }
@@ -143,7 +151,7 @@ fn targets<'t>(target: Node, text: Text<'t>) -> Vec<Bound<'t>> {
     let mut todo = vec![target];
     while let Some(node) = todo.pop() {
         match node.kind() {
-            "identifier" => out.push(Bound { name: text.of(node), at: node.start_position(), how: How::Name }),
+            "identifier" => out.push(Bound::new(text.of(node), node.start_position(), How::Name)),
             "pattern_list" | "tuple_pattern" | "list_pattern" | "list_splat_pattern" | "list_splat" | "tuple"
             | "list" | "parenthesized_expression" | "as_pattern_target" | "expression_list" => {
                 todo.extend(named(node).into_iter().rev());
@@ -152,7 +160,7 @@ fn targets<'t>(target: Node, text: Text<'t>) -> Vec<Bound<'t>> {
                 let object = node.child_by_field_name("object").filter(|o| o.kind() == "identifier");
                 let own = object.is_some_and(|o| matches!(text.of(o), "self" | "cls"));
                 if let Some(attribute) = node.child_by_field_name("attribute").filter(|_| own) {
-                    out.push(Bound { name: text.of(attribute), at: node.start_position(), how: How::SelfAttribute });
+                    out.push(Bound::new(text.of(attribute), node.start_position(), How::SelfAttribute));
                 }
             }
             _ => {}
@@ -198,7 +206,7 @@ fn listed_type_parameters<'t>(list: Node, text: Text<'t>) -> Vec<Bound<'t>> {
             name = named(inner).into_iter().next();
         }
         if let Some(name) = name {
-            out.push(Bound { name: text.of(name), at: parameter.start_position(), how: How::TypeParameter });
+            out.push(Bound::new(text.of(name), parameter.start_position(), How::TypeParameter));
         }
     }
     out
@@ -218,7 +226,7 @@ fn captures<'t>(pattern: Node, text: Text<'t>) -> Vec<Bound<'t>> {
     let mut out = vec![];
     let mut todo = vec![pattern];
     while let Some(node) = todo.pop() {
-        let name_at = |name: Node, at: Node| Bound { name: text.of(name), at: at.start_position(), how: How::Name };
+        let name_at = |name: Node, at: Node| Bound::new(text.of(name), at.start_position(), How::Name);
         match node.kind() {
             "dotted_name" => {
                 // A dotted name of one part captures; of more, it is a value to compare with, as a class's name is.

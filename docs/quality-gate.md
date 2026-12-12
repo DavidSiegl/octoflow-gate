@@ -1018,14 +1018,16 @@ is `not-run`.
 **Vague names** lists the names a change binds that tell a reader nothing about what they hold: `data`, `info`, `value`,
 `status`, `handle` and `manager` (`VAGUE_WORDS` in `crates/checks`), in any case, or a name ending in one after an
 underscore, such as `raw_info` or `MAX_VALUE`, or as its last CamelCase word, such as `InfoManager`, `UserData` or
-`HTTPStatus`, but not `InfoStore` or `Username`. A name counts where a line the change adds to a Python file, a `.py`
-file or a script whose `#!` line names python, binds it: an assignment to a name or to an attribute of `self` or `cls`,
-a parameter, a `def` or `class`, a `for` or comprehension target, a `with`'s or an `except`'s `as`, an import, a `match`
-pattern's capture, or a type parameter. Each is a `vague-name` finding once per file, at its first such line; a binding
-on a line the change did not add is never reported, though an added line binding the same name is. A function marked
-`@override` (PEP 698) is skipped, name and parameters, since its base class fixes them; an override without the mark is
-reported (see `TODO.md`). `result` is not on the list, since the rules allow it for what a function returns. A file the
-change adds lines to that cannot be decoded or parsed is a `not-read` finding.
+`HTTPStatus`, but not `InfoStore` or `Username`; the CamelCase rule holds for a variable too, as `rawInfo`. A name
+counts where a line the change adds to a Python file, a `.py` file or a script whose `#!` line names python, binds it:
+an assignment to a name or to an attribute of `self` or `cls`, a parameter, a `def` or `class`, a `for` or comprehension
+target, a `with`'s or an `except`'s `as`, an import's `as`, a `match` pattern's capture, or a type parameter. Each is a
+`vague-name` finding once per file, at its first such line; a binding on a line the change did not add is never
+reported, though an added line binding the same name is. An import without `as`, as `from http import HTTPStatus`, binds
+a name its module chose and is never reported. A function marked `@override` (PEP 698) is skipped, name and parameters,
+since its base class fixes them; an override without the mark is reported (see `TODO.md`). `result` is not on the list,
+since the rules allow it for what a function returns. A file the change adds lines to that cannot be decoded or parsed
+is a `not-read` finding.
 
 Rust is read the same way, by the bindings [reading the source](#reading-the-source) lists: a name counts where a line
 the change adds to a `.rs` file binds it, by any kind of binding listed there, from a `let` to a `use ... as`. The name
@@ -1034,12 +1036,12 @@ them, and so is the name of each `type` and `const` it holds, as serde's `type V
 still read, as is every item of an inherent `impl`. A `.rs` file that does not parse is a `not-read` finding at the line
 the parser stopped at.
 
-Go is read the same way, in a Go module's `.go` files, tests included, where a mixedCaps variable such as `runInfo` is
-vague by its last word as a type is: a name counts where an added line binds it by `:=` (in a statement, an initializer,
-a `range`, a type switch or a `select` case), `var`, `const`, a parameter, a receiver, a named result, a function,
-method, type or interface method, or an import's own name. Which interface a method implements, and so whether its name
-was the author's choice, cannot be told from its file, so every method's name is read, as an override without
-`@override` is in Python: `func (v Version) Value() (driver.Value, error)` is a finding to weigh.
+Go is read the same way, in a Go module's `.go` files, tests included: a name counts where an added line binds it by
+`:=` (in a statement, an initializer, a `range`, a type switch or a `select` case), `var`, `const`, a parameter, a
+receiver, a named result, a function, method, type or interface method, or an import's own name. Which interface a
+method implements, and so whether its name was the author's choice, cannot be told from its file, so every method's name
+is read, as an override without `@override` is in Python: `func (v Version) Value() (driver.Value, error)` is a finding
+to weigh.
 
 **Untested edit** is one finding to weigh, `untested-edit`, for a change that adds or removes a line of code and adds or
 edits no line of a test, whatever its size: coverage is judged only from 20 new lines up, and a test the change did not

@@ -112,6 +112,21 @@ def parse[T_value](text: str) -> None:
 }
 
 #[test]
+fn an_import_binds_a_vague_name_only_by_its_as() {
+    let added = "
+
+from http import HTTPStatus
+from sqlalchemy import MetaData, info
+import status.codes
+import data
+from __future__ import annotations
+from json import loads as raw_data
+import os.path as path_info
+";
+    assert_eq!(names(added), pairs(&[(8, "raw_data"), (9, "path_info")]));
+}
+
+#[test]
 fn walruses_loops_comprehensions_and_annotated_names_bind_and_what_is_only_read_does_not() {
     let added = "
 

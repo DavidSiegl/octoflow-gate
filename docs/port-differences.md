@@ -145,6 +145,15 @@ tree-sitter-rust, into the model of `crates/model`, and runs the checks of `crat
   over the expression's tree.
 - **A skip's name written twice on one line** is reported once, at the first.
 
+### vague-names over Python
+
+- **A name's last CamelCase word** makes it vague, as in Rust and Go, so a `class InfoManager` or `UserData` is a
+  finding (todo/72); gate.py matched it only in Rust (`_is_vague_in_rust`), and in Python a whole name or its last
+  word after an underscore.
+- **An import's name is judged only when `as` gives it**, as `use ... as` in Rust: `from m import data` or `import
+  data` binds a name the module chose, which the file's author cannot change without an `as` (todo/72); gate.py
+  reported it.
+
 ### Suppressions
 
 - **A Python file that does not parse** has each added line the pattern matches listed, comment or not. gate.py falls

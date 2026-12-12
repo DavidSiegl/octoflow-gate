@@ -44,7 +44,8 @@ use syntax::{children, declaration_digest, decorated, digest, end_line, fields, 
 ///   `except` that catches everything and does nothing, or an assertion that cannot fail, as `assert x == x`;
 /// - a binding is a name bound by an assignment (to a name or to an attribute of `self` or `cls`), as a parameter, by
 ///   a def or class, a loop, a with's or an except's `as`, an import, a match capture or a type parameter, the name
-///   and parameters of a def marked `@override` fixed by its base class;
+///   and parameters of a def marked `@override` fixed by its base class, and an import's name fixed by its module
+///   unless the import gives it another with `as`;
 /// - a constant is a name one module-level assignment binds to an expression that calls nothing;
 /// - a sleep is a call of `sleep` by that name alone, as `from time import sleep` binds it, or as an attribute of
 ///   `time`, `asyncio`, `trio`, `anyio` or `gevent` by those names, but for one whose first argument, by position or
@@ -297,7 +298,7 @@ fn bindings(root: Node, text: Text) -> Vec<Binding> {
                 name: bound.name.to_string(),
                 line: line_of(bound.at.row),
                 column: u32::try_from(bound.at.column).unwrap_or(u32::MAX),
-                fixed: overrides && matches!(bound.how, How::Name | How::Parameter),
+                fixed: bound.from_module || (overrides && matches!(bound.how, How::Name | How::Parameter)),
             });
         }
         todo.extend(named(node));

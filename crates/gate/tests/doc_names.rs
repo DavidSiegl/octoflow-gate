@@ -243,6 +243,20 @@ fn a_go_method_the_change_renamed_is_found_naming_its_new_name() {
 }
 
 #[test]
+fn a_go_method_whose_type_the_change_renamed_is_found_naming_its_new_name() {
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
+        ("calc.go", CALC_GO.as_bytes()),
+    ]);
+    edit(&repo, "calc.go", "type Stack struct", "type Pile struct");
+    edit(&repo, "calc.go", "(s *Stack)", "(s *Pile)");
+    let found = findings(&repo);
+    assert_eq!(places(&found), [("calc.go", 1), ("calc.go", 4)]);
+    assert!(found[0].2.starts_with("`Stack.Push` names code the change removed; `Pile.Push`, "), "{found:?}");
+}
+
+#[test]
 fn a_removed_definition_whose_code_another_removed_one_shares_is_named_by_no_new_name() {
     let errors = "class ParseError(Exception):\n    pass\n\n\nclass ReadError(Exception):\n    pass\n";
     let repo = Repo::with(&[

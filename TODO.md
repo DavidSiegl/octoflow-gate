@@ -39,9 +39,6 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   rules can set `explicit_package_bases = true` in `[tool.mypy]` (docs/quality-gate.md, "Whose rules judge a change");
   one without has only `[linters] mypy`. Closes with `--explicit-package-bases` passed where the gate gives mypy the
   files, once checked against a src layout, whose imports it changes, or with the failure kept and named as such.
-- **doc-names tells a rename apart less well in Go than in Rust** (cross-review 72 F8). A Go method's digest includes
-  its receiver (`crates/lang-go/src/docs.rs`), so renaming a type reports its methods as removed, where Rust names
-  their new names. Closes by leaving the receiver out of the digest.
 - **Whether a case of a report `--tests` names is pytest's is guessed from file names.** Such a report says nothing
   of what wrote it, so a case of it counts as pytest's when it opens with the module path of a `test_*.py` or
   `*_test.py` file or of a changed test's file (`module_ends` in `crates/gate/src/changed_cases.rs`); a `[[test]]`

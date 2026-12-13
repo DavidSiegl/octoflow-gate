@@ -385,8 +385,8 @@ fn unmutatable(unit: &Unit) -> Option<String> {
 /// per test, records running a line of the body of any of `functions`, those in `root`'s working tree; a one-line
 /// function's own line counts as its body. coverage.py reads the file, in `python`.
 ///
-/// Errs with why the file cannot tell them, a clause: as test_contexts::read errs, or it did not measure the file of
-/// one of `functions`. The node ids are as pytest names the tests from the rootdir of the run that wrote the file,
+/// Errs with why the file cannot tell them, a clause: as test_contexts::read_suite errs, or it did not measure the file
+/// of one of `functions`. The node ids are as pytest names the tests from the rootdir of the run that wrote the file,
 /// which must be `root`, as mutmut runs them in its copy of `root`.
 fn recorded_tests(
     python: &Path,
@@ -398,7 +398,7 @@ fn recorded_tests(
         .map(|f| (f.path.as_os_str(), f.unit.line, f.unit.lines.last))
         .map(|(path, line, last)| (path, if last > line { line + 1 } else { line }, last))
         .collect();
-    let found = test_contexts::read(python, root, data_file, &spans)?;
+    let found = test_contexts::read_suite(python, root, data_file, &spans)?;
     if let Some((f, _)) = functions.iter().zip(&found.reached).find(|(_, tests)| tests.is_none()) {
         let named = text::one_line(&text::shown_path(data_file.as_os_str()));
         return Err(format!("`{named}` did not measure `{}`", text::one_line(&text::shown_path(&f.path))));

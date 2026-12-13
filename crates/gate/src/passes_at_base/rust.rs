@@ -294,7 +294,7 @@ mod tests {
         let tests = [test("src/a.rs", "one"), test("src/b.rs", "two")];
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let (found, groups) = group_by_target(CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap(), &tests, &budget);
-        let lib = Target { package: "".into(), args: vec!["--lib".into()], locked: false };
+        let lib = Target { package: "".into(), args: vec!["--lib".into()], locked: false, others: vec![] };
         assert_eq!((found, groups), (vec![], vec![(lib, vec![(0, "a::one".into()), (1, "b::two".into())])]));
         let spent = Budget::ending_in(1, Duration::ZERO);
         let (found, groups) = group_by_target(CrateLayout::of(&tree, &spent, CopyOf::Base).unwrap(), &tests, &spent);
@@ -308,7 +308,8 @@ mod tests {
         let dir = ScratchDir::new();
         let missing = dir.join("missing");
         let run = Run { tree: &missing, target_dir: &dir, config: &dir, store: &dir };
-        let target = Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false };
+        let target =
+            Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let Ran::NotRun(found) = run_target(&run, &target, &["adds"], &budget) else { panic!("the run started") };
         assert!(found.message.starts_with("could not start cargo nextest to run the changed Rust tests of `--test \
@@ -319,7 +320,8 @@ mod tests {
     fn a_budget_spent_before_a_target_is_built_stops_the_runs() {
         let dir = ScratchDir::new();
         let run = Run { tree: &dir, target_dir: &dir, config: &dir, store: &dir };
-        let target = Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false };
+        let target =
+            Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
         let budget = Budget::ending_in(1, Duration::ZERO);
         let Ran::Stopped(found) = run_target(&run, &target, &["adds"], &budget) else { panic!("the run went on") };
         assert_eq!(found, finding(None, None, "budget-reached", "cargo nextest was stopped at 1 seconds \

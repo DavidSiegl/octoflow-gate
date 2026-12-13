@@ -161,6 +161,20 @@ pub fn groups(python: &Path, tree: &Path, tmp: &Path, paths: &BTreeSet<OsString>
     Ok(out)
 }
 
+/// The PYTHONPATH of a pytest run in the copy whose top is `tree`: the copy's import roots, its top and its src/ when
+/// it has one, then `more`, then the gate's own PYTHONPATH when it has one; so the copy's code is imported ahead of
+/// site-packages, and ahead of what an editable install puts there, which would import the code of the tree the copy
+/// was made from.
+pub fn copy_python_path(tree: &Path, more: &[&OsStr]) -> OsString {
+    let src = tree.join("src");
+    let mut roots = vec![tree.as_os_str()];
+    roots.extend(src.is_dir().then_some(src.as_os_str()));
+    roots.extend(more);
+    let inherited = std::env::var_os("PYTHONPATH").filter(|inherited| !inherited.is_empty());
+    roots.extend(inherited.as_deref());
+    roots.join(OsStr::new(":"))
+}
+
 /// The path of an empty pytest.ini that this writes in `tmp`, where none is yet.
 fn empty_ini(tmp: &Path) -> std::io::Result<PathBuf> {
     let path = tmp.join("pytest.ini");

@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::budget::{run_in_turn, Budget, Turn};
 use crate::cargo_targets::{write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
 use crate::changed_tests::{changed_tests, ChangedTest};
-use crate::copies::{finding, OnCopy, ScratchCopy};
+use crate::copies::{failed, OnCopy, ScratchCopy};
 use crate::coverage::covered_lines;
 use crate::diff::ChangedLines;
 use crate::junit::{junit_outcomes, nextest_case, Outcome};
@@ -16,7 +16,7 @@ use crate::report::Finding;
 use crate::sources::RustChange;
 use crate::{text, Unjudged};
 
-use super::{budget_reached, changed_code, misses, not_reached, unjudged, unread_not_run};
+use super::{budget_reached, changed_code, judged, not_reached, unjudged, unread_not_run};
 
 /// The profile of the nextest configuration the runs take (cargo_targets::write_nextest_config).
 const NEXTEST_PROFILE: &str = "gate-reach";
@@ -26,16 +26,18 @@ const NEXTEST_PROFILE: &str = "gate-reach";
 ///
 /// When the change adds or edits lines of Rust code under test outside its test code (mod.rs's changed_code), runs
 /// each Rust test it touched (changed_tests::changed_tests) alone, one after another, in each Cargo target that builds
-/// it (cargo_targets::CrateLayout::targets), as `cargo llvm-cov nextest` filtered to that test, with an LCOV report,
-/// `--locked` when the copy holds its workspace's Cargo.lock, with a target directory of its own outside the copy, and
-/// judges the test by the lines of that code the reports of its targets cover (coverage::covered_lines). A test that
-/// fails still ran its lines, and is judged.
+/// it (cargo_targets::CrateLayout::targets), as `cargo llvm-cov nextest` filtered to that test, with an LCOV report of
+/// its whole workspace, `--locked` when the copy holds its workspace's Cargo.lock, with one target directory for all
+/// the runs, outside the copy, so that a run rebuilds nothing an earlier one built. It judges the test by the lines of
+/// that code the reports of its targets cover (coverage::covered_lines), as mod.rs's judged weighs them: a changed
+/// file no report measured, as one of a package the test's targets do not build, leaves a test that runs none of the
+/// others `not-run`. A test that fails still ran its lines, and is judged.
 ///
 /// The runs go on until `budget`'s deadline; a test whose run the budget stops, or leaves no time to start, is a
 /// `budget-reached` finding at its fn, and each test after it a `not-run` one. A test no run reported, or each run
 /// skipped, one whose target cannot be told, a cargo-llvm-cov that cannot start or fails, as on a compile error, and a
-/// report that cannot be read are `not-run` findings at its fn saying so; so is a changed test file that does not
-/// parse, on the file.
+/// report that cannot be read are `not-run` findings at its fn saying so, as is every test when the runs cannot be
+/// set up; so is a changed test file that does not parse, on the file.
 pub(super) fn rust_reach<'a>(rust: &'a RustChange, budget: &'a Budget) -> (Vec<Finding>, Option<OnCopy<'a>>) {
     let code = changed_code(&rust.files, |p| rust.is_code(p));
     if code.is_empty() {
@@ -52,9 +54,9 @@ pub(super) fn rust_reach<'a>(rust: &'a RustChange, budget: &'a Budget) -> (Vec<F
 /// directory, nextest configuration and reports in the copy's scratch directory.
 fn run_findings(copy: &ScratchCopy, tests: &[ChangedTest], code: &ChangedLines, budget: &Budget) -> Vec<Finding> {
     let (tree, dir) = (&copy.tree, &copy.scratch);
-    let whole = |why: String| {
-        let message = format!("{why}; the changed Rust tests were not run under coverage.");
-        vec![finding(None, None, "not-run", message)]
+    let whole = |why: String| -> Vec<Finding> {
+        let why = format!("{why}; it was not run under coverage");
+        tests.iter().map(|t| unjudged(&t.path, t.line, &t.name, &why)).collect()
     };
     let (config, store) = (dir.join("nextest.toml"), dir.join("nextest"));
     if let Err(e) = write_nextest_config(&config, &store, NEXTEST_PROFILE) {
@@ -135,7 +137,7 @@ impl Run<'_> {
         if !ran {
             return not_run("cargo nextest skipped it or did not report it");
         }
-        Turn::Finished(misses(&t.path, t.line, &t.name, self.code, &reached).into_iter().collect())
+        Turn::Finished(judged(&t.path, t.line, &t.name, self.code, &reached).into_iter().collect())
     }
 
     /// The reach of the test named `named`, its path within `target`, as `calc::tests::adds`, run there alone under
@@ -146,18 +148,23 @@ impl Run<'_> {
             return Reach::Stopped;
         }
         let junit = self.store.join(NEXTEST_PROFILE).join("junit.xml");
-        match std::fs::remove_file(&junit) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                let junit = text::shown_path(junit.as_os_str());
-                return Reach::NotRun(format!("could not remove the report of an earlier run, {junit}: {e}"));
-            }
-            _ => {}
+        // cargo-llvm-cov targets this directory, not `--target-dir`, and it replaces the one a cargo-llvm-cov run of
+        // the gate itself passes down.
+        let target_dir = self.scratch.join("cargo-target");
+        if let Err(why) = remove_earlier_reports(&junit, &target_dir) {
+            return Reach::NotRun(why);
         }
         // --ignore-run-fail: a failing test still ran its lines, and cargo-llvm-cov writes its report all the same.
+        // --no-clean: the runs share one build, which cargo-llvm-cov would otherwise remove before each.
+        // --workspace, every other package left out of the test: the report covers the whole workspace, as a test can
+        // run another member's code, where by default it covers only the package it runs in.
         let mut argv: Vec<&OsStr> =
-            ["cargo", "llvm-cov", "nextest", "--ignore-run-fail", "--no-tests=pass"]
+            ["cargo", "llvm-cov", "nextest", "--ignore-run-fail", "--no-tests=pass", "--no-clean", "--workspace"]
                 .map(OsStr::new)
                 .to_vec();
+        for other in &target.others {
+            argv.extend([OsStr::new("--exclude-from-test"), OsStr::new(other)]);
+        }
         if target.locked {
             argv.push(OsStr::new("--locked"));
         }
@@ -167,9 +174,6 @@ impl Run<'_> {
         let filter = format!("test(={named})");
         argv.extend([OsStr::new("-E"), OsStr::new(&filter), OsStr::new("--lcov"), OsStr::new("--output-path")]);
         argv.push(report.as_os_str());
-        // cargo-llvm-cov takes its target directory from this variable, not `--target-dir`, and it replaces the one a
-        // cargo-llvm-cov run of the gate itself passes down.
-        let target_dir = self.scratch.join("cargo-target");
         let env = [("CARGO_TERM_COLOR", OsStr::new("never")), ("CARGO_LLVM_COV_TARGET_DIR", target_dir.as_os_str())];
         let extras = Extras { env: &env, ..Extras::default() };
         let done = match run_with(&argv, &self.tree.join(&target.package), left, &extras) {
@@ -208,4 +212,30 @@ impl Run<'_> {
             Err(why) => Reach::NotRun(why),
         }
     }
+}
+
+/// Removes what an earlier run left that a run would read as its own: nextest's JUnit report at `junit`, and the raw
+/// profiles in `target_dir`, cargo-llvm-cov's target directory, every `*.profraw` of which it merges into its report.
+/// Errs, a clause, when one cannot be removed or the directory listed; neither need exist.
+fn remove_earlier_reports(junit: &Path, target_dir: &Path) -> Result<(), String> {
+    let gone = |path: &Path, removed: std::io::Result<()>| match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "could not remove what an earlier run under coverage wrote, {}: {e}",
+            text::shown_path(path.as_os_str())
+        )),
+        _ => Ok(()),
+    };
+    gone(junit, std::fs::remove_file(junit))?;
+    let entries = match std::fs::read_dir(target_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed("list", target_dir, &e)),
+    };
+    for entry in entries {
+        let path = entry.map_err(|e| failed("list", target_dir, &e))?.path();
+        if path.extension() == Some(OsStr::new("profraw")) {
+            gone(&path, std::fs::remove_file(&path))?;
+        }
+    }
+    Ok(())
 }

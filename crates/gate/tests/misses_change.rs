@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use common::{logging_python, python, Repo};
+use common::{logging_python, python, python_after, Repo};
 
 mod common;
 
@@ -80,9 +80,14 @@ fn change_python(repo: &Repo) {
     repo.put("test_calc.py", TEST_CALC_PY.as_bytes());
 }
 
-/// Whether a line of `log`, logging_python's, ran the changed tests under pytest-cov's contexts.
-fn ran_under_contexts(log: &Path) -> bool {
-    std::fs::read_to_string(log).unwrap_or_default().lines().any(|line| line.contains("--cov-context=test"))
+/// How many times `log`, logging_python's, has the changed tests run under pytest-cov's contexts.
+fn runs_under_contexts(log: &Path) -> usize {
+    std::fs::read_to_string(log).unwrap_or_default().lines().filter(|line| line.contains("--cov-context=test")).count()
+}
+
+/// The `not-run` finding on the test `name` at `path` and `line` whose reach `why` kept from being judged.
+fn unjudged(path: &str, line: u32, name: &str, why: &str) -> Found {
+    (Some(path.into()), Some(line), "not-run".into(), format!("{why}, so the reach of `{name}` was not judged."))
 }
 
 #[test]
@@ -93,7 +98,7 @@ fn a_python_test_that_calls_only_unchanged_code_misses_the_change_and_one_that_c
     let judged = judge(&repo, &["--python".as_ref(), python.as_os_str()], None);
     assert_eq!(judged.found, [misses("test_calc.py", 4, "test_add", "`calc.py`")]);
     // One run of the changed tests under coverage, without --test-contexts.
-    assert!(ran_under_contexts(&log));
+    assert_eq!(runs_under_contexts(&log), 1);
     assert!(spent(&judged.report)["languages"]["python"].is_number(), "{}", judged.report["timings"]);
 }
 
@@ -104,7 +109,7 @@ fn a_change_to_python_tests_alone_misses_nothing_and_runs_nothing_under_coverage
     let (python, log) = logging_python(&repo);
     let judged = judge(&repo, &["--python".as_ref(), python.as_os_str()], None);
     assert_eq!(judged.found, []);
-    assert!(!ran_under_contexts(&log));
+    assert_eq!(runs_under_contexts(&log), 0);
 }
 
 #[test]
@@ -127,12 +132,12 @@ fn python_coverage_comes_from_test_contexts_when_given_without_running_pytest_ag
     let args = ["--python".as_ref(), python.as_os_str(), "--test-contexts".as_ref(), data.as_os_str()];
     let judged = judge(&repo, &args, None);
     assert_eq!(judged.found, [misses("test_calc.py", 4, "test_add", "`calc.py`")]);
-    assert!(!ran_under_contexts(&log));
+    assert_eq!(runs_under_contexts(&log), 0);
     assert_eq!(spent(&judged.report)["languages"], serde_json::json!({}));
 }
 
 #[test]
-fn test_contexts_that_cannot_be_read_leave_the_python_tests_not_run_with_why() {
+fn test_contexts_that_cannot_be_read_leave_each_python_test_not_run_with_why() {
     let repo = python_repo();
     change_python(&repo);
     let data = repo.outside.join("not-coverage");
@@ -140,10 +145,58 @@ fn test_contexts_that_cannot_be_read_leave_the_python_tests_not_run_with_why() {
     let python = python();
     let args = ["--python".as_ref(), python.as_os_str(), "--test-contexts".as_ref(), data.as_os_str()];
     let found = judge(&repo, &args, None).found;
-    let [(None, None, rule, message)] = found.as_slice() else { panic!("{found:?}") };
-    assert_eq!(rule, "not-run");
-    let why = "`--test-contexts` could not tell the changed Python tests' reach: coverage.py could not read `";
-    assert!(message.starts_with(why), "{message}");
+    let [(Some(add_path), Some(4), add_rule, add), (Some(sub_path), Some(8), sub_rule, sub)] = found.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert_eq!((add_path.as_str(), add_rule.as_str()), ("test_calc.py", "not-run"));
+    assert_eq!((sub_path.as_str(), sub_rule.as_str()), ("test_calc.py", "not-run"));
+    let why = "`--test-contexts` could not tell its reach: coverage.py could not read `";
+    assert!(add.starts_with(why) && add.ends_with(", so the reach of `test_add` was not judged."), "{add}");
+    assert!(sub.starts_with(why) && sub.ends_with(", so the reach of `test_sub` was not judged."), "{sub}");
+}
+
+#[test]
+fn a_pytest_without_pytest_cov_leaves_each_python_test_not_run_with_why() {
+    let repo = python_repo();
+    change_python(&repo);
+    // pytest as it is, without the plugin, so that it refuses pytest-cov's options.
+    let python = python_after(&repo, "export PYTEST_ADDOPTS='-p no:cov'");
+    let found = judge(&repo, &["--python".as_ref(), python.as_os_str()], None).found;
+    let [(Some(_), Some(4), add_rule, add), (Some(_), Some(8), sub_rule, sub)] = found.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert_eq!((add_rule.as_str(), sub_rule.as_str()), ("not-run", "not-run"));
+    let refused = "pytest, running the changed tests under coverage, exited with status 4: ERROR: usage:";
+    assert!(add.starts_with(refused) && add.ends_with(" `test_add` was not judged."), "{add}");
+    assert!(sub.ends_with(" `test_sub` was not judged."), "{sub}");
+}
+
+#[test]
+fn a_changed_file_the_coverage_data_does_not_measure_leaves_the_python_tests_not_run() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        ("pyproject.toml", b"[tool.ruff]\n\n[tool.coverage.run]\nomit = [\"calc.py\"]\n"),
+        ("calc.py", CALC_PY.as_bytes()),
+    ]);
+    change_python(&repo);
+    let python = python();
+    let found = judge(&repo, &["--python".as_ref(), python.as_os_str()], None).found;
+    let why = "the coverage data did not measure `calc.py`";
+    assert_eq!(found, [unjudged("test_calc.py", 4, "test_add", why), unjudged("test_calc.py", 8, "test_sub", why)]);
+}
+
+#[test]
+fn a_src_layout_s_code_is_imported_from_the_copy_under_coverage() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        ("pyproject.toml", b"[tool.ruff]\n"),
+        ("src/calc.py", CALC_PY.as_bytes()),
+    ]);
+    repo.put("src/calc.py", CALC_PY.replace("return a + b\n", "return a - b\n").replacen("return a - b", "return a + b", 1).as_bytes());
+    repo.put("tests/test_calc.py", TEST_CALC_PY.as_bytes());
+    let python = python();
+    let found = judge(&repo, &["--python".as_ref(), python.as_os_str()], None).found;
+    assert_eq!(found, [misses("tests/test_calc.py", 4, "test_add", "`src/calc.py`")]);
 }
 
 // Go.
@@ -191,6 +244,27 @@ fn a_go_test_that_reaches_the_changed_code_in_another_package_of_its_module_does
                 func TestSubElsewhere(t *testing.T) {\n\tif calc.Sub(3, 1) != 2 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n";
     repo.put("other/other_test.go", test.as_bytes());
     assert_eq!(judge(&repo, &[], None).found, []);
+}
+
+#[test]
+fn a_go_test_whose_coverage_cannot_be_collected_is_not_run_with_why() {
+    let repo = go_repo("sub/", "");
+    repo.put("sub/calc.go", fixed_go().as_bytes());
+    repo.put("sub/calc_test.go", CALC_TEST_GO.as_bytes());
+    // go as it is, but for a run with a coverage profile, which fails; the stub's directory is first on PATH.
+    let bin = repo.stub(
+        "go",
+        "case \" $* \" in *\" -coverprofile=\"*) echo 'go: no coverage today' >&2; exit 1;; esac\n\
+         PATH=${PATH#*:} exec go \"$@\"",
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let found = judge(&repo, &[], Some(&path)).found;
+    let [(Some(add_path), Some(5), add_rule, add), (Some(_), Some(11), sub_rule, sub)] = found.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert_eq!((add_path.as_str(), add_rule.as_str(), sub_rule.as_str()), ("sub/calc_test.go", "not-run", "not-run"));
+    assert!(add.contains("go: no coverage today") && add.ends_with(" `TestAdd` was not judged."), "{add}");
+    assert!(sub.ends_with(" `TestSub` was not judged."), "{sub}");
 }
 
 #[test]

@@ -87,9 +87,8 @@ struct BaseCopy<'a> {
 /// of the base, with the runs' reports, their TMPDIR and the plugin [`IMPORTS_PLUGIN`] names in its scratch directory:
 /// once for each pytest configuration the changed test files take there, one after another while the budget lasts.
 ///
-/// The runs import the base's code from the copy's import roots, its top and its src/ when it has one, which are put
-/// on PYTHONPATH ahead of what was there: so they come before site-packages, and before what an editable install
-/// puts there, which would import the working tree's code.
+/// The runs import the base's code from the copy, as pytest::copy_python_path puts it on PYTHONPATH, rather than the
+/// working tree's, which an editable install would import.
 fn base_run_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests, budget: &Budget) -> Vec<Finding> {
     let change = python.change;
     let whole = |message: String| vec![finding(None, None, "not-run", message)];
@@ -112,13 +111,7 @@ fn base_run_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests, b
             ));
         }
     };
-    let src = tree.join("src");
-    let mut roots = vec![tree.as_os_str()];
-    roots.extend(src.is_dir().then_some(src.as_os_str()));
-    roots.push(plugins.as_os_str());
-    let inherited = std::env::var_os("PYTHONPATH").filter(|inherited| !inherited.is_empty());
-    roots.extend(inherited.as_deref());
-    let python_path = roots.join(OsStr::new(":"));
+    let python_path = pytest::copy_python_path(tree, &[plugins.as_os_str()]);
     // No bytecode: a test that imports through a tracked link out of the tree would write it there.
     let env = [
         ("TMPDIR", scratch.as_os_str()),

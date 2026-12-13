@@ -13,7 +13,7 @@ use crate::junit::Outcome;
 use crate::report::Finding;
 use crate::sources::{project_dir, GoChange, GO_MANIFEST};
 
-use super::{budget_reached, changed_code, misses, not_reached, unjudged, unread_not_run};
+use super::{budget_reached, changed_code, judged, not_reached, unjudged, unread_not_run};
 
 /// Go's findings of the misses-change check on `go`, in no order: those it gives before any run, and the runs on the
 /// check's copy of the working tree, None when there is no test to run there.
@@ -22,7 +22,7 @@ use super::{budget_reached, changed_code, misses, not_reached, unjudged, unread_
 /// (gotest::changed_tests) alone, one after another, from its package's directory in the copy, as `go test -json
 /// -count=1 -coverprofile=<file> -coverpkg=<its module>/... -run '^TestX$' .`, so that the profile counts every
 /// package of the test's module, and judges the test by the lines of that code the profile covers (coverage::
-/// covered_lines).
+/// covered_lines), as mod.rs's judged weighs them.
 ///
 /// The runs go on until `budget`'s deadline; a test whose run the budget stops, or leaves no time to start, is a
 /// `budget-reached` finding at its func, and each test after it a `not-run` one. A test the run skipped or did not
@@ -98,7 +98,7 @@ fn test_findings(
         return not_run("go test skipped it or did not report it");
     }
     match covered_lines(profile, tree, code) {
-        Ok(reached) => Turn::Finished(misses(&t.path, t.line, &t.name, code, &reached).into_iter().collect()),
+        Ok(reached) => Turn::Finished(judged(&t.path, t.line, &t.name, code, &reached).into_iter().collect()),
         Err(why) => not_run(&why),
     }
 }

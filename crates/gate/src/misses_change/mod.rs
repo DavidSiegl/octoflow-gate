@@ -7,7 +7,7 @@ mod go;
 mod python;
 mod rust;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -33,12 +33,13 @@ use rust::rust_reach;
 /// its def, fn or func each test of that language the change adds or edits whose coverage reaches none of those lines
 /// (rule `misses-change`), naming the files of that code: it tests something the change did not touch. The tests are
 /// those passes-at-base picks; their coverage is Python's as [`python_reach`] says, then Rust's as [`rust_reach`] does,
-/// then Go's as [`go_reach`] does. A test whose coverage could not be collected or read, or that its run skipped or did
-/// not report, is a `not-run` finding saying why, never a `misses-change` one.
+/// then Go's as [`go_reach`] does. A test whose coverage could not be collected or read, whose coverage data did not
+/// measure a file of that code and reaches none of the rest ([`judged`]), or that its run skipped or did not report,
+/// is a `not-run` finding at the test saying why, never a `misses-change` one.
 ///
 /// The runs of all three may take `budget` seconds, counted from the start of the check, so that Rust's have what
-/// Python's left of them, and Go's what both left; a run the budget stops is a `budget-reached` finding, and each test
-/// or group of tests it leaves unrun a `not-run` one. They run in turn in one copy of the working tree
+/// Python's left of them, and Go's what both left; a run the budget stops is a `budget-reached` finding at each test
+/// it ran, and each test it leaves unrun a `not-run` one. They run in turn in one copy of the working tree
 /// (copies::in_working_tree_copy), made only when one of them has tests to run, so that what a run writes, such as a
 /// coverage file, never replaces the build's own. A copy that cannot be made is the one `not-run` finding in place of
 /// their runs, and one that cannot be removed afterwards a `not-removed` one.
@@ -86,24 +87,29 @@ fn changed_code(files: &[ChangedFile], is_code: impl Fn(&OsStr) -> bool) -> Chan
     out
 }
 
-/// The `misses-change` finding on the test `name`, whose def, fn or func is at `path` and `line`, when `reached`, the
-/// lines of `code` its coverage reaches by path, holds none of them; None when it holds one. `code` is the lines of
-/// code of the test's language the change adds or edits ([`changed_code`]).
-fn misses(
-    path: &OsStr,
-    line: u32,
-    name: &str,
-    code: &ChangedLines,
-    reached: &BTreeMap<OsString, BTreeSet<u32>>,
-) -> Option<Finding> {
+/// The finding on the test `name`, whose def, fn or func is at `path` and `line`, by `reached`, what its coverage says
+/// of `code`, the lines of code of its language the change adds or edits ([`changed_code`]): for each file of `code`
+/// the coverage data measured, the lines of `code` the test ran there, none perhaps. None when it ran one of them; a
+/// `not-run` finding naming the files the data did not measure when there are any, since such a file, as one the
+/// project's coverage settings leave out, tells nothing of the test; else a `misses-change` finding naming every file
+/// of `code`.
+fn judged(path: &OsStr, line: u32, name: &str, code: &ChangedLines, reached: &ChangedLines) -> Option<Finding> {
     if reached.iter().any(|(file, lines)| code.get(file).is_some_and(|code| !code.is_disjoint(lines))) {
         return None;
     }
-    let files: Vec<String> = code.keys().map(|file| format!("`{}`", text::shown_path(file))).collect();
+    let named = |files: Vec<&OsString>| -> String {
+        let files: Vec<String> = files.iter().map(|file| format!("`{}`", text::shown_path(file))).collect();
+        text::series(&files, Some(5))
+    };
+    let unmeasured: Vec<&OsString> = code.keys().filter(|file| !reached.contains_key(*file)).collect();
+    if !unmeasured.is_empty() {
+        let why = format!("the coverage data did not measure {}", named(unmeasured));
+        return Some(unjudged(path, line, name, &why));
+    }
     let message = format!(
         "`{name}` runs none of the lines of code the change adds or edits in {}, so it tests something the change \
          does not touch.",
-        text::series(&files, Some(5))
+        named(code.keys().collect())
     );
     Some(finding(Some(path), Some(line), "misses-change", message))
 }
@@ -146,19 +152,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_test_misses_the_change_only_when_it_reaches_no_changed_line_of_code() {
+    fn a_test_misses_the_change_only_when_it_reaches_no_changed_line_of_code_of_files_measured() {
         let code: ChangedLines = [("a.py".into(), [3, 4].into()), ("b.py".into(), [9].into())].into();
-        let reached = |of: &[(&str, &[u32])]| -> BTreeMap<OsString, BTreeSet<u32>> {
+        let reached = |of: &[(&str, &[u32])]| -> ChangedLines {
             of.iter().map(|(path, lines)| (OsString::from(path), lines.iter().copied().collect())).collect()
         };
         let at = OsStr::new("t.py");
-        assert_eq!(misses(at, 1, "test_b", &code, &reached(&[("b.py", &[9])])), None);
-        let found = misses(at, 1, "test_c", &code, &reached(&[("b.py", &[8]), ("c.py", &[3])])).unwrap();
+        assert_eq!(judged(at, 1, "test_b", &code, &reached(&[("b.py", &[9])])), None);
+        let found = judged(at, 1, "test_c", &code, &reached(&[("a.py", &[]), ("b.py", &[8]), ("c.py", &[3])])).unwrap();
         assert_eq!((found.path.as_deref(), found.line, found.rule.as_str()), (Some(at), Some(1), "misses-change"));
         assert_eq!(
             found.message,
             "`test_c` runs none of the lines of code the change adds or edits in `a.py` and `b.py`, so it tests \
              something the change does not touch."
         );
+        let found = judged(at, 1, "test_d", &code, &reached(&[("b.py", &[])])).unwrap();
+        assert_eq!((found.line, found.rule.as_str()), (Some(1), "not-run"));
+        assert_eq!(found.message, "the coverage data did not measure `a.py`, so the reach of `test_d` was not judged.");
     }
 }

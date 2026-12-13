@@ -155,7 +155,7 @@ impl Default for Settings {
             linters: vec![],
             mutation_budget: 600,
             base_run_budget: 120,
-            test_reach_budget: 300,
+            test_reach_budget: 120,
             changed_test_budget: 5,
             test_commands: vec![],
             python: None,
@@ -563,8 +563,8 @@ mod tests {
     }
 
     #[test]
-    fn the_test_reach_budget_is_300_seconds_unless_gate_toml_sets_it() {
-        assert_eq!(read("").unwrap().test_reach_budget, 300);
+    fn the_test_reach_budget_is_120_seconds_unless_gate_toml_sets_it() {
+        assert_eq!(read("").unwrap().test_reach_budget, 120);
         assert_eq!(read("[budgets]\ntest-reach = 45\n").unwrap().test_reach_budget, 45);
     }
 

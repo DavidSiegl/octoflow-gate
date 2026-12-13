@@ -875,9 +875,8 @@ most 60 seconds, its stop included; what each survivor changes is read from the 
 reads it, with no process started. So the check takes at most the budget and 75 seconds; when readying the run outlasts
 the budget, mutmut does not start, and the check takes as long as readying did, with a `budget-reached` finding saying
 so. The defaults were set for octoflow, whose orchestrator gives a quality build 1200 seconds (its `QUALITY_TIMEOUT`):
-with the flaky-tests check's three minutes, passes-at-base's two and the test run, such a build stayed inside them when
-Jenkins started it without a wait in the queue. misses-change's five minutes (`budgets.test-reach`) take the budgets'
-sum to the whole of that limit before the test run, so a build there needs a smaller budget or a longer limit (TODO.md).
+with the flaky-tests check's three minutes, passes-at-base's two, misses-change's two and the test run, such a build
+stays inside them when Jenkins starts it without a wait in the queue.
 
 A table can keep mutmut off texts that no test reads word for word, such as argparse's help and descriptions:
 `do_not_mutate_patterns = ['\bhelp=', '\bdescription=']`. mutmut matches each pattern against each source line and
@@ -1058,33 +1057,37 @@ as for untested-edit. A test is judged by that language's changed code alone, an
   parameter set, count together. Without it, the changed tests run once more, once for each pytest configuration they
   fall under (as for passes-at-base), in a copy of the working tree, by the project's Python with pytest-cov
   (`--cov=<copy> --cov-context=test`) and coverage.py's `ctrace` core, which records each line for every test that runs
-  it; a project without pytest-cov gets a `not-run` finding saying so;
+  it, with the copy and its `src/` ahead of an editable install on `PYTHONPATH`, as for passes-at-base; a project
+  without pytest-cov gets a `not-run` finding at each test saying so;
 - Go: one `go test -json -count=1 -coverprofile=<file> -coverpkg=<module>/... -run '^TestX$' .` per changed test, from
   its package's directory in the copy, so that the profile counts every package of the test's module;
 - Rust: one `cargo llvm-cov nextest --ignore-run-fail` per changed test and Cargo target that builds it, the target
   found as passes-at-base finds it, filtered to the test (`-E 'test(=path::name)'`), `--locked` where the copy holds the
-  workspace's `Cargo.lock`, with its LCOV report read as `--coverage` reads one, a target directory and a nextest store
-  outside the copy.
+  workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member given to
+  `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside the copy
+  that every run builds in (`--no-clean`).
 
 The runs share one copy of the working tree, made only when a language has tests to run, so a coverage file a run
 writes never replaces the build's. They run in turn, Python's, Rust's, then Go's, within one budget,
-`--test-reach-budget SECONDS`, else the settings' `budgets.test-reach`, 300 by default, counted from the check's start;
+`--test-reach-budget SECONDS`, else the settings' `budgets.test-reach`, 120 by default, counted from the check's start;
 quality.json's `timings` gives the check's `budget` with each language's seconds. A test that fails still ran its
 lines, and is judged. The findings:
 
 - `misses-change`: a test whose coverage reaches none of its language's changed lines of code, at its `def`, `fn` or
   `func`, naming the files of that code;
-- `budget-reached`: the budget stopped a run or left no time to start it, at the test it was running for Rust and Go,
-  and naming the configuration's tests for Python;
-- `not-run`: a test the budget left unrun, each at its line (each configuration after the stopped one, for Python); a
-  test its run skipped or did not report, or that `--test-contexts` records no context of; a test whose coverage could
-  not be collected or read: the tool could not start or failed, as on a compile error or a package whose tests do not
-  build, its report or data file did not parse, or its Cargo target cannot be told; `--test-contexts` that cannot tell
-  the tests' reach, for the reasons surviving-mutants gives; a changed test file that could not be read or parsed; or
-  the copy could not be made. Never a `misses-change` in its place;
+- `budget-reached`: the budget stopped a run or left no time to start it, at each test the run was for;
+- `not-run`, each at its test: a test the budget left unrun; a test its run skipped or did not report, or that
+  `--test-contexts` records no context of; a test whose coverage could not be collected or read: the tool could not
+  start or failed, as on a compile error or a package whose tests do not build, its report or data file did not parse,
+  or its Cargo target cannot be told; `--test-contexts` that cannot tell the tests' reach, for the reasons
+  surviving-mutants gives; a test that reaches none of the changed lines its coverage measured while it measured none
+  of another changed file, as one the project's coverage settings omit or a Rust package the test's target does not
+  build, naming that file. A changed test file that could not be read or parsed is one on the file, and a copy that
+  could not be made one with no place. Never a `misses-change` in its place;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 
-A changed file of code the coverage never measured, as one no test imports, counts as reached by no test.
+A changed Python file that no test imports is measured all the same, as `--cov` measures a file under it, so a test
+that reaches nothing of it misses it.
 
 **Vague names** lists the names a change binds that tell a reader nothing about what they hold: `data`, `info`, `value`,
 `status`, `handle` and `manager` (`VAGUE_WORDS` in `crates/checks`), in any case, or a name ending in one after an
@@ -1640,7 +1643,7 @@ trailing `/**` for all below.
 | `linters.<name>` | the table above | the globs of the files that linter reads, for `ruff`, `mypy`, `pymarkdown`, `shellcheck`, `actionlint`, `clippy`, `golangci-lint`, `gitleaks`, `rustfmt`, `ruff-format` or `gofmt`; `[]` runs it on none. gofmt still leaves out the files the go tool does (above), whatever its globs say. Clippy lints the workspaces of the `Cargo.toml` files among its files, and golangci-lint the modules of the `go.mod` files, so their globs must take those in |
 | `budgets.mutation` | 600 | seconds, as `--mutation-budget`, which replaces it |
 | `budgets.base-run` | 120 | seconds, as `--base-run-budget`, which replaces it |
-| `budgets.test-reach` | 300 | seconds misses-change's runs may take, as `--test-reach-budget`, which replaces it |
+| `budgets.test-reach` | 120 | seconds misses-change's runs may take, as `--test-reach-budget`, which replaces it |
 | `budgets.changed-test` | 5 | seconds a test the change adds or edits may run before slow-tests weighs it, a whole number, at least 1 |
 | `licenses.allow` | none, the check off | the SPDX ids of the licenses [the licenses check](#licenses) takes, at least one, as `["MIT", "Apache-2.0"]` |
 | `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |

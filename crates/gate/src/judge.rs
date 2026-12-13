@@ -211,10 +211,11 @@ struct Budgets {
 /// doc-references, doc-names, never-ran and slow-tests, both judging by `cases`, the cases of the JUnit reports read,
 /// and run only when they are given, flaky-tests, surviving-mutants, passes-at-base and misses-change, the last three's
 /// runs within the seconds `budgets` gives, mutmut set up as `mutmut` says, whose `test_contexts` misses-change reads
-/// too, vague-names, untested-edit, generated-edit and declared-dependencies. Appends to `conditions` import-layers' failed conditions on rules that can
-/// forbid nothing, then a failed condition for each check with findings of severity "error", in that order, to `issues`
-/// those findings, and to `steps` the time of each check that ran; returns the others, to weigh, and the change's
-/// metrics, from what surviving-mutants and duplicated-blocks found and from `sources` (metrics::Metrics). Errs as
+/// too, vague-names, untested-edit, generated-edit and declared-dependencies. Appends to `conditions` import-layers'
+/// failed conditions on rules that can forbid nothing, then a failed condition for each check with findings of severity
+/// "error", in that order, to `issues` those findings, and to `steps` the time of each check that ran; returns the
+/// others, to weigh, and the change's metrics, from what surviving-mutants and duplicated-blocks found and from
+/// `sources` (metrics::Metrics). Errs as
 /// [`dependency_cycles`], [`import_layers`], [`duplicated_blocks`], [`doc_references`], [`doc_names`],
 /// [`changed_cases`] and [`declared_dependencies`] do, having appended nothing to `conditions` and `issues`.
 fn judge_checks(

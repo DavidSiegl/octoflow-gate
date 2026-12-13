@@ -5,16 +5,16 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use crate::budget::{run_in_turn, Budget, Turn};
-use crate::copies::{failed, finding, OnCopy, ScratchCopy};
+use crate::budget::{Budget, Turn};
+use crate::copies::{failed, OnCopy, ScratchCopy};
 use crate::diff::ChangedLines;
 use crate::junit::{junit_outcomes, Outcome};
-use crate::pytest::{self, changed_tests, junit_case, labels, node_parts, Group, Tests};
+use crate::pytest::{self, changed_tests, junit_case, node_parts, Group, Tests};
 use crate::report::Finding;
 use crate::sources::PythonChange;
 use crate::test_contexts::{self, Recorded};
 
-use super::{budget_reached, changed_code, misses, not_reached, unjudged, unread_not_run};
+use super::{budget_reached, changed_code, judged, not_reached, unjudged, unread_not_run};
 
 /// What the runs under coverage are doing, as their problems name it.
 const RUNNING: &str = "running the changed tests under coverage";
@@ -24,20 +24,21 @@ const RUNNING: &str = "running the changed tests under coverage";
 ///
 /// When the change adds or edits lines of Python code under test (mod.rs's changed_code), judges each Python test it
 /// touched (pytest::changed_tests) by the lines of that code coverage.py records it running, as pytest-cov's
-/// `--cov-context=test` records each test's lines under its node id, every parameter set of it counted.
+/// `--cov-context=test` records each test's lines under its node id, every parameter set of it counted, and as mod.rs's
+/// judged weighs them: a changed file the data did not measure leaves a test that runs none of the others `not-run`.
 ///
 /// With `test_contexts`, the absolute path of such a data file of the tree's test run, the record is that file, read
-/// as test_contexts::read reads it, and no test runs: a file that cannot tell it is one `not-run` finding saying why,
-/// and a test it records no context of a `not-run` finding at its def.
+/// as test_contexts::read_suite reads it, and no test runs: a file that cannot tell it, and a test it records no
+/// context of, are each a `not-run` finding at the test's def.
 ///
 /// Without it, the changed tests run in the check's copy, once for each pytest configuration they fall under
 /// (pytest::groups), by the judged project's Python (change::Change::python), with pytest-cov measuring the copy into
 /// a data file of the run's own, under coverage.py's ctrace core, which records each line for every test that runs it.
-/// They run until `budget`'s deadline; a stop there is a `budget-reached` finding saying when, and the configurations
-/// after it are each a `not-run` finding. A test the run skipped or did not report is a `not-run` finding at its def;
-/// a pytest that cannot start or fails otherwise, as one without pytest-cov does on its options, a report it does not
-/// write and a data file that cannot be read are each one `not-run` finding on the configuration's tests. A changed
-/// test file that cannot be read or parsed is a `not-run` finding too.
+/// They run until `budget`'s deadline; a stop there is a `budget-reached` finding at each test of the run it stopped,
+/// and each test of the configurations after it a `not-run` one. A test the run skipped or did not report is a
+/// `not-run` finding at its def, and so is each test of a run whose pytest cannot start or fails otherwise, as one
+/// without pytest-cov does on its options, writes no report, or writes a data file that cannot be read. A changed test
+/// file that cannot be read or parsed is a `not-run` finding on the file.
 pub(super) fn python_reach<'a>(
     python: &'a PythonChange,
     test_contexts: Option<&'a Path>,
@@ -60,12 +61,9 @@ pub(super) fn python_reach<'a>(
     let change = python.change;
     let spans = spans(&code);
     let paths: Vec<&OsStr> = spans.iter().map(|(path, _, _)| *path).collect();
-    match test_contexts::read(&change.python, &change.root, data_file, &spans) {
-        Ok(recorded) => out.extend(recorded_findings(&recorded, &paths, &tests, &code)),
-        Err(why) => {
-            let message = format!("`--test-contexts` could not tell the changed Python tests' reach: {why}.");
-            out.push(finding(None, None, "not-run", message));
-        }
+    match test_contexts::read_suite(&change.python, &change.root, data_file, &spans) {
+        Ok(recorded) => out.extend(recorded_findings(&recorded, &paths, &tests, &code, false)),
+        Err(why) => out.extend(each_unjudged(&tests, &format!("`--test-contexts` could not tell its reach: {why}"))),
     }
     (out, None)
 }
@@ -86,10 +84,16 @@ fn spans(code: &ChangedLines) -> Vec<(&OsStr, u32, u32)> {
 }
 
 /// The findings on `tests`, keyed by their paths as the node ids `recorded` holds name them, by what `recorded`, the
-/// record of the spans whose files are `paths`, from the tree's top, says of each: `misses-change` when it records
-/// the test running none of `code`, and `not-run` when it records no context of it. Their paths are as `tests` keys
-/// them.
-fn recorded_findings(recorded: &Recorded, paths: &[&OsStr], tests: &Tests, code: &ChangedLines) -> Vec<Finding> {
+/// record of the spans whose files are `paths`, from the tree's top, says of each, as mod.rs's judged judges it; their
+/// paths are as `tests` keys them. A test `recorded` holds no context of is a `not-run` finding, unless `ran`, which
+/// says a run's report has each of `tests` running: then it ran none of the lines the file measured.
+fn recorded_findings(
+    recorded: &Recorded,
+    paths: &[&OsStr],
+    tests: &Tests,
+    code: &ChangedLines,
+    ran: bool,
+) -> Vec<Finding> {
     let mut out = vec![];
     for ((path, name), line) in tests {
         let ids: BTreeSet<&String> = (recorded.tests.iter())
@@ -98,25 +102,33 @@ fn recorded_findings(recorded: &Recorded, paths: &[&OsStr], tests: &Tests, code:
                 id_path == *path && id_name == *name
             })
             .collect();
-        if ids.is_empty() {
+        if ids.is_empty() && !ran {
             out.push(unjudged(path, *line, name, "the coverage data records no context of it"));
             continue;
         }
         let mut reached = ChangedLines::new();
         for (file, span_tests) in paths.iter().zip(&recorded.reached) {
-            if span_tests.as_ref().is_some_and(|span_tests| span_tests.iter().any(|id| ids.contains(id))) {
+            let Some(span_tests) = span_tests else { continue };
+            let lines = reached.entry(file.to_os_string()).or_default();
+            if span_tests.iter().any(|id| ids.contains(id)) {
                 // The span's lines are all lines of code the change adds: reaching one of them is enough.
-                reached.entry(file.to_os_string()).or_default().extend(&code[*file]);
+                lines.extend(&code[*file]);
             }
         }
-        out.extend(misses(path, *line, name, code, &reached));
+        out.extend(judged(path, *line, name, code, &reached));
     }
     out
 }
 
+/// A `not-run` finding on each of `tests`, at its def, whose reach `why`, a clause, kept from being judged.
+fn each_unjudged(tests: &Tests, why: &str) -> Vec<Finding> {
+    tests.iter().map(|((path, name), line)| unjudged(path, *line, name, why)).collect()
+}
+
 /// [`python_reach`]'s findings on `tests`, run under coverage in `copy`, within `budget` for all the runs, and judged
 /// by `code`: once for each pytest configuration the changed test files take there, one after another while the
-/// budget lasts, with each run's TMPDIR, JUnit report and data file in the copy's scratch directory.
+/// budget lasts, with each run's TMPDIR, JUnit report and data file in the copy's scratch directory, and the copy's
+/// code ahead of an editable install's (pytest::copy_python_path).
 fn run_findings(
     python: &PythonChange,
     copy: &ScratchCopy,
@@ -124,24 +136,26 @@ fn run_findings(
     code: &ChangedLines,
     budget: &Budget,
 ) -> Vec<Finding> {
-    let whole = |why: String| {
-        vec![finding(None, None, "not-run", format!("{why}; the changed Python tests were not run under coverage."))]
-    };
     let (tree, tmp) = (&copy.tree, &copy.scratch);
     let scratch = tmp.join("pytest-tmp");
     if let Err(e) = std::fs::create_dir(&scratch) {
-        return whole(failed("make", &scratch, &e));
+        return each_unjudged(tests, &format!("{}; it was not run under coverage", failed("make", &scratch, &e)));
     }
     let files: BTreeSet<OsString> = tests.keys().map(|(path, _)| path.clone()).collect();
     let groups = match pytest::groups(&python.change.python, tree, tmp, &files) {
         Ok(groups) => groups,
-        Err(e) => return whole(format!("could not write an empty pytest configuration for the runs: {e}")),
+        Err(e) => {
+            let why = format!("could not write an empty pytest configuration for the runs under coverage: {e}");
+            return each_unjudged(tests, &why);
+        }
     };
+    let python_path = pytest::copy_python_path(tree, &[]);
     // No bytecode: a test that imports through a tracked link out of the tree would write it there.
     let env = [
         ("TMPDIR", scratch.as_os_str()),
         ("PYTHONDONTWRITEBYTECODE", OsStr::new("1")),
         ("COVERAGE_CORE", OsStr::new("ctrace")),
+        ("PYTHONPATH", python_path.as_os_str()),
     ];
     let spans = spans(code);
     let paths: Vec<&OsStr> = spans.iter().map(|(path, _, _)| *path).collect();
@@ -149,11 +163,25 @@ fn run_findings(
     let in_copy: Vec<(&OsStr, u32, u32)> =
         in_copy.iter().zip(&spans).map(|(path, (_, first, last))| (path.as_os_str(), *first, *last)).collect();
     let run = Run { tree, tmp, env: &env, spans: &in_copy, paths: &paths, code, budget };
-    run_in_turn(
-        groups.iter().zip(labels(&groups)).enumerate(),
-        |(n, (group, label))| run.group_findings(n, group, &group.own(tests), label.as_deref()),
-        |(_, (later, _))| not_reached(budget, &later.label(), None),
-    )
+    // As budget::run_in_turn runs projects, but each test of a group the budget leaves unrun is a finding of its own.
+    let (mut out, mut stopped) = (vec![], false);
+    for (n, group) in groups.iter().enumerate() {
+        let own = group.own(tests);
+        if stopped {
+            let unrun =
+                own.iter().map(|((path, name), line)| not_reached(budget, &format!("`{name}`"), Some((path, *line))));
+            out.extend(unrun.map(|f| group.in_tree(f)));
+            continue;
+        }
+        match run.group_findings(n, group, &own) {
+            Turn::Finished(found) => out.extend(found),
+            Turn::Stopped(found) => {
+                out.extend(found);
+                stopped = true;
+            }
+        }
+    }
+    out
 }
 
 /// What every group's run under coverage shares.
@@ -177,16 +205,17 @@ struct Run<'a> {
 impl Run<'_> {
     /// The findings on `tests`, the `n`th group's, keyed by their paths from `group`'s directory, run under coverage
     /// by `group`'s configuration; the findings' paths are from the tree's top (pytest::Group::in_tree).
-    /// [`Turn::Stopped`] when the budget stopped the run, or left no time to start it. `label` names the group's tests
-    /// in a finding about all of them (pytest::labels).
-    fn group_findings(&self, n: usize, group: &Group, tests: &Tests, label: Option<&str>) -> Turn {
-        let which = label.unwrap_or("the changed Python tests");
+    /// [`Turn::Stopped`] when the budget stopped the run, or left no time to start it.
+    fn group_findings(&self, n: usize, group: &Group, tests: &Tests) -> Turn {
+        let in_tree = |found: Vec<Finding>| found.into_iter().map(|f| group.in_tree(f)).collect::<Vec<_>>();
         let reached = |when: &str| {
-            Turn::Stopped(vec![budget_reached(self.budget, "pytest", &format!("{when} {which} under coverage"), None)])
+            let each = tests.iter().map(|((path, name), line)| {
+                let when = format!("{when} `{name}` under coverage");
+                budget_reached(self.budget, "pytest", &when, Some((path, *line)))
+            });
+            Turn::Stopped(in_tree(each.collect()))
         };
-        let not_run = |why: String| {
-            Turn::Finished(vec![finding(None, None, "not-run", format!("{why}; the reach of {which} was not judged."))])
-        };
+        let not_run = |why: String| Turn::Finished(in_tree(each_unjudged(tests, &why)));
         let left = self.budget.left();
         if left.is_zero() {
             return reached("before it ran");
@@ -233,24 +262,22 @@ impl Run<'_> {
         for (((path, name), line), id) in tests.iter().zip(&ids) {
             match ran_test(id) {
                 true => _ = judged.insert((path.clone(), name.clone()), *line),
-                false => out.push(group.in_tree(unjudged(
-                    path,
-                    *line,
-                    name,
-                    "the run under coverage skipped it or did not report it",
-                ))),
+                false => {
+                    out.push(unjudged(path, *line, name, "the run under coverage skipped it or did not report it"))
+                }
             }
         }
-        if judged.is_empty() {
-            return Turn::Finished(out);
+        if !judged.is_empty() {
+            // pytest-cov ran at the copy's top; the node ids are from the configuration's directory.
+            let setup = &group.setup;
+            match test_contexts::read(&setup.python, &data_file, self.spans, &setup.top, &setup.root) {
+                Ok(recorded) => out.extend(recorded_findings(&recorded, self.paths, &judged, self.code, true)),
+                Err(why) => {
+                    out.extend(each_unjudged(&judged, &format!("the run under coverage could not tell it: {why}")))
+                }
+            }
         }
-        let recorded = match test_contexts::read(&group.setup.python, &group.setup.root, &data_file, self.spans) {
-            Ok(recorded) => recorded,
-            Err(why) => return not_run(format!("the run under coverage could not tell it: {why}")),
-        };
-        let found = recorded_findings(&recorded, self.paths, &judged, self.code);
-        out.extend(found.into_iter().map(|f| group.in_tree(f)));
-        Turn::Finished(out)
+        Turn::Finished(in_tree(out))
     }
 }
 

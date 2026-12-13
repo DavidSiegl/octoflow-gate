@@ -26,7 +26,7 @@ const UNDER_RECORDED_SHARE: usize = 10;
 /// rather than its SQLite schema; the file itself says what it takes and prints.
 const PROGRAM: &str = include_str!("_test_contexts.py");
 
-/// What a data file records of the spans [`read`] was given.
+/// What a data file records of the spans [`read`] or [`read_suite`] was given.
 #[derive(Debug, serde::Deserialize)]
 pub struct Recorded {
     /// The node ids of every test the file records a context of, as pytest names them from the rootdir of the run that
@@ -40,23 +40,58 @@ pub struct Recorded {
     busiest: usize,
 }
 
+/// What `data_file`, the absolute path of a coverage.py data file of a whole test run with a context per test, as
+/// `pytest --cov-context=test` writes it, records of `spans`, as [`read`] reads it, the run having been made at
+/// `root`, the tree's top, and its tests named from there.
+///
+/// Errs as [`read`] does, and when the file records too few tests on each line ([`UNDER_RECORDED_SHARE`]), as the
+/// whole run of a suite, whose tests share lines, never does.
+pub fn read_suite(
+    python: &Path,
+    root: &Path,
+    data_file: &Path,
+    spans: &[(&OsStr, u32, u32)],
+) -> Result<Recorded, String> {
+    let found = read(python, data_file, spans, root, root)?;
+    if found.busiest.saturating_mul(UNDER_RECORDED_SHARE) < found.tests.len() {
+        let named = text::one_line(&text::shown_path(data_file.as_os_str()));
+        return Err(format!(
+            "`{named}` records {} tests but none of its lines for more than {}, as a coverage core that records each \
+             line for its first tests alone writes it; pin the ctrace core, with `[tool.coverage.run] core = \
+             \"ctrace\"`",
+            found.tests.len(),
+            found.busiest
+        ));
+    }
+    Ok(found)
+}
+
 /// What `data_file`, the absolute path of a coverage.py data file with a context per test, as `pytest
-/// --cov-context=test` writes it, records of `spans`, each a file of `root`'s tree by its path from the tree's top and
-/// its first and last line, both included. coverage.py reads the file, run by `python` at `root`.
+/// --cov-context=test` writes it, records of `spans`, each a file by its path from `ran_in` or absolute, with its
+/// first and last line, both included. `ran_in` is the directory the run that wrote the file ran in, which a path
+/// the file holds relative is taken from, and `named_from` the directory its tests' node ids are named from, pytest's
+/// rootdir; both are in the tree, the second at or below the first. coverage.py reads the file, run by `python` at
+/// `ran_in`.
 ///
 /// Errs with why the file cannot tell it, a clause naming the file as `data_file` is shown: coverage.py cannot be
-/// started, read it or did so in more than [`READ_TIMEOUT`] seconds; it holds no test's context; it records too few
-/// tests on each line ([`UNDER_RECORDED_SHARE`]); or it names none of its tests from `root` ([`rooted_elsewhere`]).
-pub fn read(python: &Path, root: &Path, data_file: &Path, spans: &[(&OsStr, u32, u32)]) -> Result<Recorded, String> {
+/// started, read it or did so in more than [`READ_TIMEOUT`] seconds; it holds no test's context; or it names none of
+/// its tests from `named_from` ([`rooted_elsewhere`]).
+pub fn read(
+    python: &Path,
+    data_file: &Path,
+    spans: &[(&OsStr, u32, u32)],
+    ran_in: &Path,
+    named_from: &Path,
+) -> Result<Recorded, String> {
     let named = text::one_line(&text::shown_path(data_file.as_os_str()));
     let spans_json = spans
         .iter()
-        .map(|(path, first, last)| json!([crate::paths::real_path(&root.join(path)).to_string_lossy(), first, last]));
+        .map(|(path, first, last)| json!([crate::paths::real_path(&ran_in.join(path)).to_string_lossy(), first, last]));
     let spans_json = Value::Array(spans_json.collect()).to_string();
-    // -I: the program runs in root, whose own modules, such as a json.py, must not stand in for the ones it imports.
+    // -I: the program runs in ran_in, whose own modules, such as a json.py, must not stand in for the ones it imports.
     let argv = [python.as_os_str(), "-I".as_ref(), "-c".as_ref(), PROGRAM.as_ref()];
     let argv = [&argv[..], &[data_file.as_os_str(), spans_json.as_ref()]].concat();
-    let done = process::run(&argv, root, Duration::from_secs(READ_TIMEOUT)).map_err(|e| {
+    let done = process::run(&argv, ran_in, Duration::from_secs(READ_TIMEOUT)).map_err(|e| {
         let python = text::shown_path(python.as_os_str());
         format!("coverage.py could not be started with the Python `{python}` to read `{named}`: {e}")
     })?;
@@ -76,16 +111,7 @@ pub fn read(python: &Path, root: &Path, data_file: &Path, spans: &[(&OsStr, u32,
     if found.tests.is_empty() {
         return Err(format!("`{named}` records no test's context, as `pytest --cov-context=test` writes them"));
     }
-    if found.busiest.saturating_mul(UNDER_RECORDED_SHARE) < found.tests.len() {
-        return Err(format!(
-            "`{named}` records {} tests but none of its lines for more than {}, as a coverage core that records each \
-             line for its first tests alone writes it; pin the ctrace core, with `[tool.coverage.run] core = \
-             \"ctrace\"`",
-            found.tests.len(),
-            found.busiest
-        ));
-    }
-    match rooted_elsewhere(root, &found.tests) {
+    match rooted_elsewhere(named_from, &found.tests) {
         Some(why) => Err(why),
         None => Ok(found),
     }

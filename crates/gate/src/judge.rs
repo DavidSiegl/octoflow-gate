@@ -25,6 +25,7 @@ use crate::never_ran::never_ran;
 use crate::tool::JudgedFiles;
 use crate::surviving_mutants::surviving_mutants;
 use crate::metrics::{Duplication, Metrics, Size};
+use crate::misses_change::misses_change;
 use crate::parser_checks::{
     added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, import_layers, too_complex, vague_names,
     weakened_tests,
@@ -59,11 +60,14 @@ pub struct Given {
     pub mutation_budget: Option<u64>,
     /// Seconds the passes-at-base check's runs may take, in place of gate.toml's `budgets.base-run`.
     pub base_run_budget: Option<u64>,
+    /// Seconds the misses-change check's runs may take, in place of gate.toml's `budgets.test-reach`.
+    pub test_reach_budget: Option<u64>,
     /// The judged project's Python, in place of gate.toml's `python`: a path, absolute or relative to the current
     /// directory, or a name without a slash, which PATH finds.
     pub python: Option<PathBuf>,
     /// A coverage.py data file of the tree's test run with a context per test, by which the surviving-mutants check
-    /// narrows mutmut's tests (surviving_mutants::Mutmut::test_contexts): absolute or relative to the current directory.
+    /// narrows mutmut's tests (surviving_mutants::Mutmut::test_contexts) and misses-change reads the changed Python
+    /// tests' reach (misses_change::misses_change): absolute or relative to the current directory.
     pub test_contexts: Option<PathBuf>,
 }
 
@@ -145,10 +149,11 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         conditions.push(stray_line_end_condition(&path, n, end));
     }
     conditions.extend(stale_locks);
-    let budgets = (
-        given.mutation_budget.unwrap_or(change.settings.mutation_budget),
-        given.base_run_budget.unwrap_or(change.settings.base_run_budget),
-    );
+    let budgets = Budgets {
+        mutation: given.mutation_budget.unwrap_or(change.settings.mutation_budget),
+        base_run: given.base_run_budget.unwrap_or(change.settings.base_run_budget),
+        test_reach: given.test_reach_budget.unwrap_or(change.settings.test_reach_budget),
+    };
     let test_contexts = given.test_contexts.as_deref().map(crate::paths::abs_path);
     let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
     // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
@@ -191,12 +196,22 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     })
 }
 
+/// The seconds each budgeted check's runs may take, from the command line, else gate.toml.
+struct Budgets {
+    /// surviving-mutants'.
+    mutation: u64,
+    /// passes-at-base's.
+    base_run: u64,
+    /// misses-change's.
+    test_reach: u64,
+}
+
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, test-sleeps, cognitive-complexity,
 /// dependency-cycles, import-layers, run only when the settings hold `[layers]` rules, duplicated-blocks,
 /// doc-references, doc-names, never-ran and slow-tests, both judging by `cases`, the cases of the JUnit reports read,
-/// and run only when they are given, flaky-tests, surviving-mutants and passes-at-base, the last two's runs within the
-/// seconds `budgets` gives, (mutation, base run), mutmut set up as `mutmut` says, vague-names, untested-edit,
-/// generated-edit and declared-dependencies. Appends to `conditions` import-layers' failed conditions on rules that can
+/// and run only when they are given, flaky-tests, surviving-mutants, passes-at-base and misses-change, the last three's
+/// runs within the seconds `budgets` gives, mutmut set up as `mutmut` says, whose `test_contexts` misses-change reads
+/// too, vague-names, untested-edit, generated-edit and declared-dependencies. Appends to `conditions` import-layers' failed conditions on rules that can
 /// forbid nothing, then a failed condition for each check with findings of severity "error", in that order, to `issues`
 /// those findings, and to `steps` the time of each check that ran; returns the others, to weigh, and the change's
 /// metrics, from what surviving-mutants and duplicated-blocks found and from `sources` (metrics::Metrics). Errs as
@@ -206,7 +221,7 @@ fn judge_checks(
     sources: &Sources,
     cases: Option<&[Case]>,
     mutmut: &Mutmut,
-    (mutation_budget, base_run_budget): (u64, u64),
+    budgets: Budgets,
     conditions: &mut Vec<String>,
     issues: &mut Vec<Finding>,
     steps: &mut Vec<Step>,
@@ -241,10 +256,12 @@ fn judge_checks(
         ran("slow-tests", slow_tests(&changed, sources.change.settings.changed_test_budget), None);
     }
     ran("flaky-tests", named("flaky-tests", flaky_tests(sources)), None);
-    let (mutants, spent, mutation) = surviving_mutants(sources, mutmut, mutation_budget);
+    let (mutants, spent, mutation) = surviving_mutants(sources, mutmut, budgets.mutation);
     ran("surviving-mutants", named("surviving-mutants", mutants), Some(spent));
-    let (at_base, spent) = passes_at_base(sources, base_run_budget);
+    let (at_base, spent) = passes_at_base(sources, budgets.base_run);
     ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
+    let (missing, spent) = misses_change(sources, mutmut.test_contexts, budgets.test_reach);
+    ran("misses-change", named("misses-change", missing), Some(spent));
     ran("vague-names", vague_names(sources), None);
     ran("untested-edit", untested_edit(sources), None);
     ran("generated-edit", generated_edits(sources), None);

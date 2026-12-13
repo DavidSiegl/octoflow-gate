@@ -76,6 +76,8 @@ pub struct Settings {
     pub mutation_budget: u64,
     /// The seconds the passes-at-base check's runs may take (`budgets.base-run`); `--base-run-budget` replaces it.
     pub base_run_budget: u64,
+    /// The seconds the misses-change check's runs may take (`budgets.test-reach`); `--test-reach-budget` replaces it.
+    pub test_reach_budget: u64,
     /// The seconds a test the change adds or edits may run, in its longest case, before the slow-tests check weighs
     /// it; at least 1.
     pub changed_test_budget: u64,
@@ -153,6 +155,7 @@ impl Default for Settings {
             linters: vec![],
             mutation_budget: 600,
             base_run_budget: 120,
+            test_reach_budget: 300,
             changed_test_budget: 5,
             test_commands: vec![],
             python: None,
@@ -220,6 +223,7 @@ impl Settings {
         let budget = |key: &str, seconds, default| at_least_one(key, seconds, default, " of seconds").map_err(invalid);
         settings.mutation_budget = budget("budgets.mutation", budgets.mutation, settings.mutation_budget)?;
         settings.base_run_budget = budget("budgets.base-run", budgets.base_run, settings.base_run_budget)?;
+        settings.test_reach_budget = budget("budgets.test-reach", budgets.test_reach, settings.test_reach_budget)?;
         settings.changed_test_budget =
             budget("budgets.changed-test", budgets.changed_test, settings.changed_test_budget)?;
         settings.advisories = file.advisories.map(|a| a.database);
@@ -455,6 +459,8 @@ struct Budgets {
     mutation: Option<i64>,
     #[serde(rename = "base-run")]
     base_run: Option<i64>,
+    #[serde(rename = "test-reach")]
+    test_reach: Option<i64>,
     #[serde(rename = "changed-test")]
     changed_test: Option<i64>,
 }
@@ -557,6 +563,12 @@ mod tests {
     }
 
     #[test]
+    fn the_test_reach_budget_is_300_seconds_unless_gate_toml_sets_it() {
+        assert_eq!(read("").unwrap().test_reach_budget, 300);
+        assert_eq!(read("[budgets]\ntest-reach = 45\n").unwrap().test_reach_budget, 45);
+    }
+
+    #[test]
     fn build_config_keeps_the_file_s_order() {
         let settings = read("[build-config]\nz = \"Z.\"\na = \"A.\"\n").unwrap();
         assert_eq!(settings.build_config, [("z".into(), "Z.".into()), ("a".into(), "A.".into())]);
@@ -573,6 +585,8 @@ mod tests {
             ("[budgets]\nmutation = 0\n", "<path>: `budgets.mutation` must be a whole number of seconds, at least 1"),
             ("[budgets]\nmutation = true\n", ""),
             ("[budgets]\nchanged-test = 0\n", "<path>: `budgets.changed-test` must be a whole number of seconds"),
+            ("[budgets]\ntest-reach = 0\n", "<path>: `budgets.test-reach` must be a whole number of seconds"),
+            ("[budgets]\ntest_reach = 60\n", "unknown field `test_reach`"),
             ("[duplicated-blocks]\nmin-tokens = 0\n", "<path>: `duplicated-blocks.min-tokens` must be a whole number"),
             ("[duplicated-blocks]\nmin_tokens = 30\n", "unknown field `min_tokens`"),
             ("[complexity]\ngrowth = 0\n", "<path>: `complexity.growth` must be a whole number, at least 1, not 0"),

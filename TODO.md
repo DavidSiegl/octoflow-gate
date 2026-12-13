@@ -126,6 +126,16 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   After `<textarea><!-- paste here</textarea>`, nothing later in the page is checked." `html_destinations` in
   `xtask/src/main.rs` says so. No shipped doc has such an element. Closes with the check skipping such an element's
   contents, up to its end tag, before it looks for a comment.
+- **The budgeted checks' defaults now fill octoflow's whole quality-build limit.** misses-change's
+  `budgets.test-reach`, 300 seconds by default (gate-additions/07), with `budgets.mutation`'s 600, flaky-tests' 180 and
+  `budgets.base-run`'s 120, adds up to the 1200 seconds octoflow's `QUALITY_TIMEOUT` gives a build, before the test run
+  (docs/quality-gate.md, under surviving-mutants' budget). Closes with smaller defaults, octoflow passing smaller
+  budgets, or a longer limit there.
+- **misses-change's Rust runs build the workspace afresh, instrumented, in their copy.** Its copy of the working tree
+  has no `target/`, and `CARGO_LLVM_COV_TARGET_DIR` points into the copy's scratch directory, so the first `cargo
+  llvm-cov` run compiles every dependency again within `budgets.test-reach`, as passes-at-base's do (todo/73), though
+  the build's own `cargo llvm-cov` run has just built the same thing in the tree. Closes with the runs reusing the
+  tree's instrumented build, or measured as cheap enough.
 - **agent-estate's template, as rendered here at 12fa358, has these flaws to fix there, not here** (`copier update`
   rewrites these files; cross-review 99). Auto-merge's update-branch can rebuild a pull request that keeps falling
   behind main without end, starving the slowest one, and nothing bounds or says so (R2). Its "updating it failed (a

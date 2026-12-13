@@ -70,10 +70,11 @@ enum StepKind {
     Check,
 }
 
-/// How a check with a budget, surviving-mutants or passes-at-base, spent it.
+/// How a check with a budget, surviving-mutants, passes-at-base or misses-change, spent it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BudgetSpent {
-    /// The budget given, in whole seconds, as `--mutation-budget` or `--base-run-budget` or gate.toml gave it.
+    /// The budget given, in whole seconds, as `--mutation-budget`, `--base-run-budget` or `--test-reach-budget`, or
+    /// gate.toml, gave it.
     pub seconds: u64,
     /// Whether the check raised a `budget-reached` finding, as nearly every stop by the budget, or by a language's
     /// share of it, does (budget::BUDGET_REACHED describes the exceptions).

@@ -47,6 +47,7 @@ mod linters;
 mod lock_files;
 mod lock_edits;
 mod metrics;
+mod misses_change;
 mod never_ran;
 mod osv_scanner;
 mod parser_checks;

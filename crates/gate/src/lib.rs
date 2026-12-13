@@ -20,6 +20,7 @@
 mod advisories;
 mod budget;
 mod cargo_manifest;
+mod cargo_targets;
 mod change;
 mod changed_cases;
 mod changed_tests;
@@ -63,6 +64,7 @@ mod sources;
 mod suppressions;
 mod surviving_mutants;
 mod test_commands;
+mod test_contexts;
 mod text;
 mod timings;
 mod tool;

@@ -129,6 +129,28 @@ pub fn new_coverage(
     })
 }
 
+/// The lines of `lines` that the coverage report at `report` covers, a line any of its entries ran, by path: of each
+/// path of `lines` the report lists a line of, those of its lines the report covers, none perhaps; a path the report
+/// lists none of, as one it did not measure, is left out. `root` is the tree the report was written in, and `lines`
+/// are by their paths from its top. The report is read as [`new_coverage`] reads one.
+///
+/// Errs with why, naming the report, as [`new_coverage`] errs on it.
+pub fn covered_lines(
+    report: &Path,
+    root: &Path,
+    lines: &BTreeMap<OsString, BTreeSet<u32>>,
+) -> Result<BTreeMap<OsString, BTreeSet<u32>>, String> {
+    let entries = changed_line_coverage(report, root, &real_path(root), lines, &OnceCell::new()).map_err(|e| e.0)?;
+    let mut out: BTreeMap<OsString, BTreeSet<u32>> = BTreeMap::new();
+    for entry in entries {
+        let covered = out.entry(entry.at.0).or_default();
+        if entry.hit {
+            covered.insert(entry.at.1);
+        }
+    }
+    Ok(out)
+}
+
 /// A changed line as one report covers it or not.
 struct LineCoverage {
     /// The path, a key of the change's added lines, and the line.

@@ -106,7 +106,8 @@ fn the_file_of_a_passing_change_is_golden() {
 }
 
 /// The golden files hold no finding worded by pytest, whose words are the host's: flaky-tests has one finding to
-/// weigh, of the test the change skips, which is taken out of both files before they are held to the golden ones.
+/// weigh, of the test the change skips, which is taken out of both files before they are held to the golden ones, and
+/// so is misses-change's `not-run` finding on that test, which golden_reports.rs's report of the same name lacks.
 #[test]
 fn the_file_of_a_failing_change_is_golden() {
     let repo = repo();
@@ -128,12 +129,19 @@ fn the_file_of_a_failing_change_is_golden() {
     assert_eq!(done.status.code(), Some(1), "{}", String::from_utf8_lossy(&done.stderr));
 
     let skipped = "`tests/test_f.py:5` warning flaky-tests not-rerun: `test_one` ";
+    let unjudged = "`tests/test_f.py:5` warning misses-change not-run: ";
     let (before, rest) = file.split_once(&format!("4. {skipped}")).unwrap_or_else(|| panic!("{file}"));
+    let rest = rest.split_once('\n').unwrap().1;
+    let rest = rest.strip_prefix(&format!("5. {unjudged}")).unwrap_or_else(|| panic!("{file}"));
     let file = format!("{before}{}", rest.split_once('\n').unwrap().1);
-    let (findings, rest) = json.split_once("\n  ],\n  \"findings_total\": 4,").unwrap_or_else(|| panic!("{json}"));
-    let (kept, last) = findings.rsplit_once(",\n    {\n").unwrap();
-    assert!(last.contains("\"rule\": \"flaky-tests not-rerun\""), "{last}");
-    let json = format!("{kept}\n  ],\n  \"findings_total\": 3,{rest}");
+    let (findings, rest) = json.split_once("\n  ],\n  \"findings_total\": 5,").unwrap_or_else(|| panic!("{json}"));
+    let blocks: Vec<&str> = findings.split(",\n    {\n").collect();
+    let taken_out = |block: &str| {
+        block.contains("\"rule\": \"flaky-tests not-rerun\"") || block.contains("\"rule\": \"misses-change not-run\"")
+    };
+    assert_eq!(blocks.iter().filter(|block| taken_out(block)).count(), 2, "{findings}");
+    let kept: Vec<&str> = blocks.into_iter().filter(|block| !taken_out(block)).collect();
+    let json = format!("{}\n  ],\n  \"findings_total\": 3,{rest}", kept.join(",\n    {\n"));
     assert_golden("gate_error", [file, json], &[(base, "<base>"), (head, "<head>")]);
 }
 
@@ -147,7 +155,7 @@ fn quality_json_times_each_step_the_gate_ran() {
     repo.put("gate.toml", b"[[test]]\nname = \"unit\"\njunit = [\"results.xml\"]\n\
                             command = [\"sh\", \"-c\", \
                                        \"echo '<testsuite><testcase name=\\\"t\\\"/></testsuite>' > results.xml\"]\n");
-    let budgets = ["--mutation-budget", "60", "--base-run-budget", "60"];
+    let budgets = ["--mutation-budget", "60", "--base-run-budget", "60", "--test-reach-budget", "60"];
     let out = repo.outside.join("quality.md");
     let mut gate = repo.gate_command("HEAD");
     gate.args(budgets).arg("--out").arg(&out);
@@ -169,6 +177,7 @@ fn quality_json_times_each_step_the_gate_ran() {
         "flaky-tests",
         "surviving-mutants",
         "passes-at-base",
+        "misses-change",
         "vague-names",
         "untested-edit",
         "generated-edit",
@@ -187,7 +196,7 @@ fn quality_json_times_each_step_the_gate_ran() {
     }
     let spent: Vec<&serde_json::Value> = steps.iter().filter_map(|s| s.get("budget")).collect();
     let none_run = serde_json::json!({"seconds": 60, "reached": false, "languages": {}});
-    assert_eq!(spent, [&none_run, &none_run]);
+    assert_eq!(spent, [&none_run, &none_run, &none_run]);
 }
 
 #[test]

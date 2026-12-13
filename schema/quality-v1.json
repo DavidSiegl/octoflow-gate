@@ -207,11 +207,11 @@
                 "minimum": 0
               },
               "budget": {
-                "description": "How a check with a budget, surviving-mutants or passes-at-base, spent it; absent for any other step.",
+                "description": "How a check with a budget, surviving-mutants, passes-at-base or misses-change, spent it; absent for any other step.",
                 "type": "object",
                 "required": ["seconds", "reached", "languages"],
                 "properties": {
-                  "seconds": {"description": "The budget given, --mutation-budget or --base-run-budget or gate.toml's.", "type": "integer", "minimum": 1},
+                  "seconds": {"description": "The budget given, --mutation-budget, --base-run-budget or --test-reach-budget, or gate.toml's.", "type": "integer", "minimum": 1},
                   "reached": {"description": "Whether the check has a budget-reached finding, which nearly every stop by the budget, or by a language's share of it, raises.", "type": "boolean"},
                   "languages": {
                     "description": "For each language the check ran its tool for (python, rust, go), the seconds that run took; making the check's copy of the tree, and readying a run, count in the step's seconds alone.",

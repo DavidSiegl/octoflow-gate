@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--out FILE] [--json FILE]
-//!      [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-contexts COVERAGE] [--python PATH]
+//!      [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
+//!      [--test-contexts COVERAGE] [--python PATH]
 //! gate --version
 //! ```
 //!
@@ -28,23 +29,23 @@ mod scratch;
 const EXIT_UNJUDGED: u8 = 2;
 
 const USAGE: &str = "usage: gate --base REV [--config FILE] [--coverage XML] [--tests XML] [--out FILE] [--json FILE]
-            [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-contexts COVERAGE]
-            [--python PATH] [--help] [--version]";
+            [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
+            [--test-contexts COVERAGE] [--python PATH] [--help] [--version]";
 
 const HELP: &str = "
 Judges the change the git working tree around the current directory makes since --base: by ruff, mypy, pymarkdown,
 shellcheck, actionlint, clippy, golangci-lint, gitleaks and the formatters rustfmt, ruff format and gofmt over the files
 the repository tracks, the checks test-integrity, test-sleeps, cognitive-complexity, vague-names, duplicated-blocks,
-never-ran, slow-tests, surviving-mutants, passes-at-base, untested-edit and generated-edit over Python, Rust and Go,
-flaky-tests over Python and Go, dependency-cycles, and import-layers when gate.toml has [layers], over Python and Rust,
-declared-dependencies over pyproject.toml and Cargo.toml with deptry and cargo-machete, doc-references over Markdown,
-doc-names over Markdown and the doc comments of Python, Rust and Go, advisories and licenses over Cargo.lock, uv.lock
-and go.mod when gate.toml turns them on, gate.toml's [[test]] commands, the tests and coverage they report, files
-committed under mutmut's mutants/, stray line ends, uv.lock, go.mod and go.sum out of step, suppressions added and
-edited build configuration. It writes the quality file: GATE: OK or GATE: ERROR on its first line, then the failed
-conditions, the findings on lines added since --base, failing tests, coverage of new code, suppressions added and
-edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, writing nothing. --out FILE
-also writes quality.json, the same report as data.
+never-ran, slow-tests, surviving-mutants, passes-at-base, misses-change, untested-edit and generated-edit over Python,
+Rust and Go, flaky-tests over Python and Go, dependency-cycles, and import-layers when gate.toml has [layers], over
+Python and Rust, declared-dependencies over pyproject.toml and Cargo.toml with deptry and cargo-machete, doc-references
+over Markdown, doc-names over Markdown and the doc comments of Python, Rust and Go, advisories and licenses over
+Cargo.lock, uv.lock and go.mod when gate.toml turns them on, gate.toml's [[test]] commands, the tests and coverage they
+report, files committed under mutmut's mutants/, stray line ends, uv.lock, go.mod and go.sum out of step, suppressions
+added and edited build configuration. It writes the quality file: GATE: OK or GATE: ERROR on its first line, then the
+failed conditions, the findings on lines added since --base, failing tests, coverage of new code, suppressions added
+and edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, writing nothing.
+--out FILE also writes quality.json, the same report as data.
 
 options:
   --help                  show this help and exit
@@ -67,10 +68,14 @@ options:
   --base-run-budget SECONDS
                           the seconds the passes-at-base check may run the changed tests at the base for, in place
                           of gate.toml's budgets.base-run
+  --test-reach-budget SECONDS
+                          the seconds the misses-change check may run the changed tests under coverage for, in place
+                          of gate.toml's budgets.test-reach
   --test-contexts COVERAGE
                           a coverage.py data file of the tree's test run with a context per test, as
                           `pytest --cov-context=test` writes it: the surviving-mutants check then has mutmut run
-                          only the tests it records reaching the changed functions
+                          only the tests it records reaching the changed functions, and the misses-change check
+                          reads the changed Python tests' coverage from it rather than running them
   --python PATH           the Python of the judged project, in which its pytest, pytest-randomly and mutmut are
                           installed, in place of gate.toml's python: a path, or a name without a slash for PATH to
                           find. Without either, python3";
@@ -205,6 +210,9 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
             "--json" => json = Some(PathBuf::from(value()?)),
             "--base-run-budget" => {
                 given.base_run_budget = Some(seconds(&value()?).map_err(|e| format!("argument {name}: {e}"))?);
+            }
+            "--test-reach-budget" => {
+                given.test_reach_budget = Some(seconds(&value()?).map_err(|e| format!("argument {name}: {e}"))?);
             }
             "--mutation-budget" => {
                 given.mutation_budget = Some(seconds(&value()?).map_err(|e| format!("argument {name}: {e}"))?);
@@ -365,6 +373,9 @@ mod tests {
                    "argument --base-run-budget: expected a whole number of seconds, not '1.5'");
         assert_eq!(run(&["--base", "m", "--base-run-budget", "7"]).given.base_run_budget, Some(7));
         assert_eq!(run(&["--base", "m", "--mutation-budget", "5"]).given.mutation_budget, Some(5));
+        assert_eq!(run(&["--base", "m", "--test-reach-budget", "9"]).given.test_reach_budget, Some(9));
+        assert_eq!(parse(&["--base", "m", "--test-reach-budget", "0"]).unwrap_err(),
+                   "argument --test-reach-budget: must be at least 1, not 0");
         assert_eq!(run(&["--base", "m", "--python=.venv/bin/python"]).given.python, Some(".venv/bin/python".into()));
         assert_eq!(parse(&["--base", "m", "--python", " "]).unwrap_err(),
                    "argument --python: must be the path or the name of a Python");

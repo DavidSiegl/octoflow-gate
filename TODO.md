@@ -5,6 +5,12 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
 
 ## Open issues
 
+- **Under `cargo llvm-cov --no-rustc-wrapper`, binaries a gate tool builds write `default_*.profraw` into their cwd.**
+  In that mode cargo-llvm-cov 0.9.1 instruments through `RUSTFLAGS`, which `process::tool_env` keeps, while it leaves
+  out `LLVM_PROFILE_FILE` (todo/78, case 2; the user chose on 2026-12-13 to fix only the wrapper). The outer nextest's
+  `NEXTEST_*` variables (`NEXTEST_PROFILE=ci` among them) also reach every tool, and `crates/gate/tests/python_files.rs`
+  removes them by hand. Closes with tool_env taking back what an outer coverage or test runner adds to `RUSTFLAGS` and
+  `NEXTEST_*`, or with a decision that only CI's mode is supported.
 - **A test file git diffs as binary is judged as if the change added and removed none of its lines.** As
   cross-review 107 put it (R1-1, 2026-12-12): `change_diff` (`crates/gate/src/diff.rs`) runs `git diff -U0` without
   `--text`, so a file marked `-diff` or `binary` in `.gitattributes` comes out as "Binary files … differ", with no

@@ -79,11 +79,14 @@ impl Finished {
 /// a `Mutants/` that is not mutmut's.
 ///
 /// A cargo-llvm-cov runs the gate when it measures the gate's own tests, and marks what it runs with CARGO_LLVM_COV.
-/// There, cargo-llvm-cov's variables, LLVM_PROFILE_FILE among them, are left out, and RUSTC_WRAPPER, which names
-/// cargo-llvm-cov, is the wrapper it set aside (`__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING`), or none. Inherited, the
-/// wrapper builds the project's crates through the outer cargo-llvm-cov, and a cargo-llvm-cov the gate starts, as
-/// misses-change does, calls itself as rustc's wrapper without end (cargo-llvm-cov 0.9.1): processes pile up until
-/// none can start, and every test the gate's suite runs meanwhile fails to build.
+/// There, cargo-llvm-cov's variables, LLVM_PROFILE_FILE among them, are left out. When it builds through its rustc
+/// wrapper, as it does unless given `--no-rustc-wrapper`, RUSTC_WRAPPER names cargo-llvm-cov and becomes the wrapper
+/// it set aside (`__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING`), or none. Inherited, that wrapper builds the project's
+/// crates through the outer cargo-llvm-cov, and a cargo-llvm-cov the gate starts, as misses-change does, calls itself
+/// as rustc's wrapper without end (cargo-llvm-cov 0.9.1): processes pile up until none can start, and every test the
+/// gate's suite runs meanwhile fails to build. Under `--no-rustc-wrapper` RUSTC_WRAPPER is the caller's own and stays.
+/// An environment exported by `cargo llvm-cov show-env` reads as a cargo-llvm-cov running the gate, so a test command
+/// that relies on it for its coverage loses that; the gate does not support running under one.
 pub fn tool_env() -> Vec<(OsString, OsString)> {
     tool_env_from(std::env::vars_os())
 }
@@ -105,6 +108,7 @@ fn tool_env_from(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsStr
     let vars: Vec<(OsString, OsString)> = vars.collect();
     let value = |wanted: &str| vars.iter().find(|(name, _)| name == wanted).map(|(_, value)| value.clone());
     let under_coverage = value("CARGO_LLVM_COV").is_some();
+    let through_wrapper = value("__CARGO_LLVM_COV_RUSTC_WRAPPER").is_some();
     let set_aside = value("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING").filter(|wrapper| !wrapper.is_empty());
     let mut out = vec![];
     for (name, value) in vars.iter().cloned() {
@@ -116,7 +120,7 @@ fn tool_env_from(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsStr
             if COVERAGE_RUN.contains(&shown.as_ref()) || shown.starts_with("__CARGO_LLVM_COV_") {
                 continue;
             }
-            if shown == "RUSTC_WRAPPER" {
+            if shown == "RUSTC_WRAPPER" && through_wrapper {
                 out.extend(set_aside.clone().map(|wrapper| (name, wrapper)));
                 continue;
             }
@@ -522,6 +526,20 @@ mod tests {
         let mut kept = vars(&outer);
         kept.push(("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING".into(), "sccache".into()));
         assert_eq!(tool_env_from(kept.into_iter()), vars(&[("RUSTC_WRAPPER", "sccache"), ("PATH", "/bin")]));
+        // Under `cargo llvm-cov --no-rustc-wrapper` the caller's wrapper is its own and stays, as cargo-llvm-cov
+        // 0.9.1's show-env gives that mode.
+        let unwrapped = vars(&[
+            ("CARGO_LLVM_COV", "1"),
+            ("CARGO_LLVM_COV_TARGET_DIR", "/w/target"),
+            ("LLVM_PROFILE_FILE", "/w/target/w-%p-%10m.profraw"),
+            ("RUSTFLAGS", "-C instrument-coverage --cfg=coverage"),
+            ("RUSTC_WRAPPER", "sccache"),
+            ("PATH", "/bin"),
+        ]);
+        assert_eq!(
+            tool_env_from(unwrapped.into_iter()),
+            vars(&[("RUSTFLAGS", "-C instrument-coverage --cfg=coverage"), ("RUSTC_WRAPPER", "sccache"), ("PATH", "/bin")])
+        );
         // Without cargo-llvm-cov, a wrapper and cargo-llvm-cov's settings of the caller's own stay.
         let own = vars(&[("RUSTC_WRAPPER", "sccache"), ("CARGO_LLVM_COV_TARGET_DIR", "/t"), ("PATH", "/bin")]);
         assert_eq!(tool_env_from(own.clone().into_iter()), own);

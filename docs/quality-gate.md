@@ -1080,14 +1080,15 @@ lines, and is judged. The findings:
   `--test-contexts` records no context of; a test whose coverage could not be collected or read: the tool could not
   start or failed, as on a compile error or a package whose tests do not build, its report or data file did not parse,
   or its Cargo target cannot be told; `--test-contexts` that cannot tell the tests' reach, for the reasons
-  surviving-mutants gives; a test that reaches none of the changed lines its coverage measured while it measured none
-  of another changed file, as one the project's coverage settings omit or a Rust package the test's target does not
-  build, naming that file. A changed test file that could not be read or parsed is one on the file, and a copy that
-  could not be made one with no place. Never a `misses-change` in its place;
+  surviving-mutants gives; a test whose coverage data measured none of its language's changed files, as when the
+  project's coverage settings omit them all. A changed test file that could not be read or parsed is one on the file,
+  and a copy that could not be made one with no place. Never a `misses-change` in its place;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 
-A changed Python file that no test imports is measured all the same, as `--cov` measures a file under it, so a test
-that reaches nothing of it misses it.
+The files the data measured decide: a changed file it did not measure, beside one it did, counts as run by none of
+the test, as a file of another Go module or of a Rust package the test's program does not hold is. A changed Python
+file that no test imports is measured all the same, as `--cov` measures a file under it. A Rust report also lists the
+files of each workspace member whose test binaries an earlier run left in the shared target directory.
 
 **Vague names** lists the names a change binds that tell a reader nothing about what they hold: `data`, `info`, `value`,
 `status`, `handle` and `manager` (`VAGUE_WORDS` in `crates/checks`), in any case, or a name ending in one after an

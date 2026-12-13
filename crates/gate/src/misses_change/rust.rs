@@ -29,9 +29,9 @@ const NEXTEST_PROFILE: &str = "gate-reach";
 /// it (cargo_targets::CrateLayout::targets), as `cargo llvm-cov nextest` filtered to that test, with an LCOV report of
 /// its whole workspace, `--locked` when the copy holds its workspace's Cargo.lock, with one target directory for all
 /// the runs, outside the copy, so that a run rebuilds nothing an earlier one built. It judges the test by the lines of
-/// that code the reports of its targets cover (coverage::covered_lines), as mod.rs's judged weighs them: a changed
-/// file no report measured, as one of a package the test's targets do not build, leaves a test that runs none of the
-/// others `not-run`. A test that fails still ran its lines, and is judged.
+/// that code the reports of its targets cover (coverage::covered_lines), as mod.rs's judged weighs them. A report
+/// lists the files of every workspace member whose binaries the target directory holds, an earlier run's included.
+/// A test that fails still ran its lines, and is judged.
 ///
 /// The runs go on until `budget`'s deadline; a test whose run the budget stops, or leaves no time to start, is a
 /// `budget-reached` finding at its fn, and each test after it a `not-run` one. A test no run reported, or each run

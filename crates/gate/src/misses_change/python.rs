@@ -25,7 +25,7 @@ const RUNNING: &str = "running the changed tests under coverage";
 /// When the change adds or edits lines of Python code under test (mod.rs's changed_code), judges each Python test it
 /// touched (pytest::changed_tests) by the lines of that code coverage.py records it running, as pytest-cov's
 /// `--cov-context=test` records each test's lines under its node id, every parameter set of it counted, and as mod.rs's
-/// judged weighs them: a changed file the data did not measure leaves a test that runs none of the others `not-run`.
+/// judged weighs them.
 ///
 /// With `test_contexts`, the absolute path of such a data file of the tree's test run, the record is that file, read
 /// as test_contexts::read_suite reads it, and no test runs: a file that cannot tell it, and a test it records no

@@ -74,9 +74,14 @@ fn python_repo() -> Repo {
     Repo::with(&[common::NO_PYTHON_LINTERS, ("pyproject.toml", b"[tool.ruff]\n"), ("calc.py", CALC_PY.as_bytes())])
 }
 
+/// [`CALC_PY`] with `sub` fixed.
+fn fixed_py() -> String {
+    CALC_PY.replace("return a + b\n", "return a - b\n").replacen("return a - b", "return a + b", 1)
+}
+
 /// Fixes `sub` in the working tree of a [`python_repo`] and adds [`TEST_CALC_PY`].
 fn change_python(repo: &Repo) {
-    repo.put("calc.py", CALC_PY.replace("return a + b\n", "return a - b\n").replacen("return a - b", "return a + b", 1).as_bytes());
+    repo.put("calc.py", fixed_py().as_bytes());
     repo.put("test_calc.py", TEST_CALC_PY.as_bytes());
 }
 
@@ -172,7 +177,7 @@ fn a_pytest_without_pytest_cov_leaves_each_python_test_not_run_with_why() {
 }
 
 #[test]
-fn a_changed_file_the_coverage_data_does_not_measure_leaves_the_python_tests_not_run() {
+fn changed_code_the_coverage_data_measures_none_of_leaves_the_python_tests_not_run() {
     let repo = Repo::with(&[
         common::NO_PYTHON_LINTERS,
         ("pyproject.toml", b"[tool.ruff]\n\n[tool.coverage.run]\nomit = [\"calc.py\"]\n"),
@@ -181,7 +186,7 @@ fn a_changed_file_the_coverage_data_does_not_measure_leaves_the_python_tests_not
     change_python(&repo);
     let python = python();
     let found = judge(&repo, &["--python".as_ref(), python.as_os_str()], None).found;
-    let why = "the coverage data did not measure `calc.py`";
+    let why = "the coverage data measured none of `calc.py`";
     assert_eq!(found, [unjudged("test_calc.py", 4, "test_add", why), unjudged("test_calc.py", 8, "test_sub", why)]);
 }
 
@@ -192,7 +197,7 @@ fn a_src_layout_s_code_is_imported_from_the_copy_under_coverage() {
         ("pyproject.toml", b"[tool.ruff]\n"),
         ("src/calc.py", CALC_PY.as_bytes()),
     ]);
-    repo.put("src/calc.py", CALC_PY.replace("return a + b\n", "return a - b\n").replacen("return a - b", "return a + b", 1).as_bytes());
+    repo.put("src/calc.py", fixed_py().as_bytes());
     repo.put("tests/test_calc.py", TEST_CALC_PY.as_bytes());
     let python = python();
     let found = judge(&repo, &["--python".as_ref(), python.as_os_str()], None).found;
@@ -268,6 +273,22 @@ fn a_go_test_whose_coverage_cannot_be_collected_is_not_run_with_why() {
 }
 
 #[test]
+fn changed_code_in_another_go_module_counts_as_run_by_none_of_the_tests() {
+    let repo = go_repo("", "");
+    let mul = "package other\n\n// Mul is a*b.\nfunc Mul(a, b int) int {\n\treturn a + b\n}\n";
+    repo.put("other/go.mod", b"module example.com/other\n\ngo 1.22\n");
+    repo.put("other/mul.go", mul.as_bytes());
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "other"]);
+    repo.put("other/mul.go", mul.replace("a + b", "a * b").as_bytes());
+    repo.put("calc.go", fixed_go().as_bytes());
+    repo.put("calc_test.go", CALC_TEST_GO.as_bytes());
+    // The profile of a test of the top module lists none of other/'s files, which its program does not hold.
+    let judged = judge(&repo, &[], None);
+    assert_eq!(judged.found, [misses("calc_test.go", 5, "TestAdd", "`calc.go` and `other/mul.go`")]);
+}
+
+#[test]
 fn a_change_to_go_tests_alone_misses_nothing() {
     let repo = go_repo("", "");
     repo.put("calc_test.go", CALC_TEST_GO.as_bytes());
@@ -318,7 +339,8 @@ fn gate_toml_sets_the_budget_and_the_flag_replaces_it() {
 // Rust.
 
 /// src/lib.rs, `sub` wrong at the base.
-const LIB_RS: &str = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn sub(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+const LIB_RS: &str =
+    "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn sub(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
 
 /// A test of `add` alone, its fn on line 2, and one of `sub`, on line 7.
 const CALC_RS: &str = "#[test]\nfn adds() {\n    assert_eq!(calc::add(1, 2), 3);\n}\n\n#[test]\nfn subtracts() {\n    \
@@ -331,7 +353,8 @@ fn fixed_rs() -> String {
 
 #[test]
 fn a_rust_test_that_calls_only_unchanged_code_misses_the_change_and_one_that_calls_the_changed_code_does_not() {
-    let repo = Repo::calc_package(&[("src/lib.rs", LIB_RS)], &[("src/lib.rs", &fixed_rs()), ("tests/calc.rs", CALC_RS)]);
+    let fixed = fixed_rs();
+    let repo = Repo::calc_package(&[("src/lib.rs", LIB_RS)], &[("src/lib.rs", &fixed), ("tests/calc.rs", CALC_RS)]);
     let judged = judge(&repo, &[], None);
     assert_eq!(judged.found, [misses("tests/calc.rs", 2, "adds", "`src/lib.rs`")]);
     assert!(spent(&judged.report)["languages"]["rust"].is_number(), "{}", judged.report["timings"]);
@@ -345,7 +368,8 @@ fn a_change_to_rust_tests_alone_misses_nothing() {
 
 #[test]
 fn a_cargo_llvm_cov_that_fails_leaves_each_rust_test_not_run_with_its_reason() {
-    let repo = Repo::calc_package(&[("src/lib.rs", LIB_RS)], &[("src/lib.rs", &fixed_rs()), ("tests/calc.rs", CALC_RS)]);
+    let fixed = fixed_rs();
+    let repo = Repo::calc_package(&[("src/lib.rs", LIB_RS)], &[("src/lib.rs", &fixed), ("tests/calc.rs", CALC_RS)]);
     // cargo as it is, but for `cargo llvm-cov`, which fails; the stub's directory is first on PATH.
     let bin = repo.stub(
         "cargo",

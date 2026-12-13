@@ -148,8 +148,7 @@ impl Run<'_> {
             return Reach::Stopped;
         }
         let junit = self.store.join(NEXTEST_PROFILE).join("junit.xml");
-        // cargo-llvm-cov targets this directory, not `--target-dir`, and it replaces the one a cargo-llvm-cov run of
-        // the gate itself passes down.
+        // cargo-llvm-cov targets this directory, not `--target-dir`.
         let target_dir = self.scratch.join("cargo-target");
         if let Err(why) = remove_earlier_reports(&junit, &target_dir) {
             return Reach::NotRun(why);

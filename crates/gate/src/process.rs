@@ -39,14 +39,19 @@ pub struct Finished {
 impl Finished {
     /// What a tool that went wrong, such as cargo, said about it, in a line cut as text::shortened cuts one: the
     /// exception of a pytest internal error, else the exception that ended it when it printed a traceback, else the
-    /// first line of its standard error, else the last line of its output; "nothing" when it printed nothing. Only
-    /// `\n` ends a line, so a path in it stays whole.
+    /// first line of its standard error not an `info: ` notice, or the first notice when that is all it holds, else
+    /// the last line of its output; "nothing" when it printed nothing. Only `\n` ends a line, so a path in it stays
+    /// whole.
     pub fn said(&self) -> String {
         let lines = |printed: &[u8]| -> Vec<String> {
             let printed = crate::text::lossless(printed);
             printed.split('\n').map(crate::text::py_strip).filter(|l| !l.is_empty()).map(String::from).collect()
         };
-        let (err, out) = (lines(&self.stderr), lines(&self.stdout));
+        let (mut err, out) = (lines(&self.stderr), lines(&self.stdout));
+        // A notice, as cargo-llvm-cov's of the cfg it sets, says nothing of what went wrong when a line follows it.
+        if err.iter().any(|l| !l.starts_with("info: ")) {
+            err.retain(|l| !l.starts_with("info: "));
+        }
         let internal = out.iter().filter_map(|l| l.strip_prefix("INTERNALERROR>")).next_back();
         let internal = internal.map(crate::text::py_strip);
         let traceback = self.stderr.windows(9).any(|w| w == b"Traceback");
@@ -62,8 +67,8 @@ impl Finished {
 }
 
 /// The environment for every process the gate starts, git, a linter or a test command: the gate's own, without the
-/// variables whose names end in `_TOKEN`, `_PASSWORD`, `_SECRET` or `_API_KEY`, without UPDATE_GOLDEN, and without
-/// git's switches for how it reads every pathspec.
+/// variables whose names end in `_TOKEN`, `_PASSWORD`, `_SECRET` or `_API_KEY`, without UPDATE_GOLDEN, without git's
+/// switches for how it reads every pathspec, and without what a cargo-llvm-cov that runs the gate added to it.
 ///
 /// So a test the change brings never inherits a CI's or a service's tokens when the gate runs where they are set. A
 /// golden test that rewrites its file under UPDATE_GOLDEN=1 instead of comparing with it could not fail in the
@@ -72,16 +77,53 @@ impl Finished {
 /// change::Change::from_tree's exclude match nothing, under GIT_NOGLOB_PATHSPECS the globs match nothing, under
 /// GIT_GLOB_PATHSPECS `*.py` matches only the top level's files, and under GIT_ICASE_PATHSPECS the exclude leaves out
 /// a `Mutants/` that is not mutmut's.
+///
+/// A cargo-llvm-cov runs the gate when it measures the gate's own tests, and marks what it runs with CARGO_LLVM_COV.
+/// There, cargo-llvm-cov's variables, LLVM_PROFILE_FILE among them, are left out, and RUSTC_WRAPPER, which names
+/// cargo-llvm-cov, is the wrapper it set aside (`__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING`), or none. Inherited, the
+/// wrapper builds the project's crates through the outer cargo-llvm-cov, and a cargo-llvm-cov the gate starts, as
+/// misses-change does, calls itself as rustc's wrapper without end (cargo-llvm-cov 0.9.1): processes pile up until
+/// none can start, and every test the gate's suite runs meanwhile fails to build.
 pub fn tool_env() -> Vec<(OsString, OsString)> {
+    tool_env_from(std::env::vars_os())
+}
+
+/// [`tool_env`] made from `vars`, an environment as `std::env::vars_os` gives one, in its order.
+fn tool_env_from(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
     const LEFT_OUT: [&str; 5] =
         ["UPDATE_GOLDEN", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
     const CREDENTIAL_NAME_ENDINGS: [&str; 4] = ["_TOKEN", "_PASSWORD", "_SECRET", "_API_KEY"];
-    std::env::vars_os()
-        .filter(|(name, _)| {
-            let name = name.to_string_lossy();
-            !LEFT_OUT.contains(&name.as_ref()) && !CREDENTIAL_NAME_ENDINGS.iter().any(|end| name.ends_with(end))
-        })
-        .collect()
+    // What cargo-llvm-cov 0.9.1 sets for what it runs; its variables a caller sets to configure it, as
+    // CARGO_LLVM_COV_FLAGS, stay.
+    const COVERAGE_RUN: [&str; 5] = [
+        "CARGO_LLVM_COV",
+        "CARGO_LLVM_COV_TARGET_DIR",
+        "CARGO_LLVM_COV_BUILD_DIR",
+        "CARGO_LLVM_COV_SHOW_ENV",
+        "LLVM_PROFILE_FILE",
+    ];
+    let vars: Vec<(OsString, OsString)> = vars.collect();
+    let value = |wanted: &str| vars.iter().find(|(name, _)| name == wanted).map(|(_, value)| value.clone());
+    let under_coverage = value("CARGO_LLVM_COV").is_some();
+    let set_aside = value("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING").filter(|wrapper| !wrapper.is_empty());
+    let mut out = vec![];
+    for (name, value) in vars.iter().cloned() {
+        let shown = name.to_string_lossy();
+        if LEFT_OUT.contains(&shown.as_ref()) || CREDENTIAL_NAME_ENDINGS.iter().any(|end| shown.ends_with(end)) {
+            continue;
+        }
+        if under_coverage {
+            if COVERAGE_RUN.contains(&shown.as_ref()) || shown.starts_with("__CARGO_LLVM_COV_") {
+                continue;
+            }
+            if shown == "RUSTC_WRAPPER" {
+                out.extend(set_aside.clone().map(|wrapper| (name, wrapper)));
+                continue;
+            }
+        }
+        out.push((name, value));
+    }
+    out
 }
 
 /// `argv` run in `cwd` with [`tool_env`] as its whole environment and no input, in a process group of its own,
@@ -433,6 +475,10 @@ mod tests {
         assert_eq!(said("out", "\n first\nsecond\n"), "first");
         assert_eq!(said("", "Traceback (most recent call last):\n  x\nValueError: no\n"), "ValueError: no");
         assert_eq!(said("INTERNALERROR> a\nINTERNALERROR>  KeyError: k\n", "err"), "KeyError: k");
+        // cargo-llvm-cov's notice of the cfg it sets comes before the error.
+        let banner = "info: cargo-llvm-cov currently setting cfg(coverage)\nerror: no rustc\n";
+        assert_eq!(said("", banner), "error: no rustc");
+        assert_eq!(said("", "info: only a notice\n"), "info: only a notice");
         let long = said("", &"é".repeat(200));
         assert_eq!((long.chars().count(), long.ends_with("é…")), (160, true));
     }
@@ -452,5 +498,32 @@ mod tests {
         let names: Vec<OsString> = tool_env().into_iter().map(|(name, _)| name).collect();
         assert!(!names.contains(&OsString::from("GATE_TEST_API_KEY")));
         assert!(names.contains(&OsString::from("GATE_TEST_TOKENIZER")));
+    }
+
+    #[test]
+    fn what_a_cargo_llvm_cov_running_the_gate_adds_is_taken_back() {
+        let vars = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+            pairs.iter().map(|(name, value)| (name.into(), value.into())).collect()
+        };
+        // As cargo-llvm-cov 0.9.1 gives them to the tests it runs, the gate's among them.
+        let outer = [
+            ("CARGO_LLVM_COV", "1"),
+            ("CARGO_LLVM_COV_TARGET_DIR", "/w/target"),
+            ("CARGO_LLVM_COV_BUILD_DIR", "/w/target"),
+            ("LLVM_PROFILE_FILE", "/w/target/w-%p-%10m.profraw"),
+            ("RUSTC_WRAPPER", "/bin/cargo-llvm-cov"),
+            ("__CARGO_LLVM_COV_RUSTC_WRAPPER", "1"),
+            ("__CARGO_LLVM_COV_RUSTC_WRAPPER_CRATE_NAMES", "gate,checks"),
+            ("__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS", "-Cinstrument-coverage--cfg=coverage"),
+            ("PATH", "/bin"),
+        ];
+        assert_eq!(tool_env_from(vars(&outer).into_iter()), vars(&[("PATH", "/bin")]));
+        // A wrapper the gate's own caller set, which cargo-llvm-cov keeps aside, is the one its tools get.
+        let mut kept = vars(&outer);
+        kept.push(("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING".into(), "sccache".into()));
+        assert_eq!(tool_env_from(kept.into_iter()), vars(&[("RUSTC_WRAPPER", "sccache"), ("PATH", "/bin")]));
+        // Without cargo-llvm-cov, a wrapper and cargo-llvm-cov's settings of the caller's own stay.
+        let own = vars(&[("RUSTC_WRAPPER", "sccache"), ("CARGO_LLVM_COV_TARGET_DIR", "/t"), ("PATH", "/bin")]);
+        assert_eq!(tool_env_from(own.clone().into_iter()), own);
     }
 }

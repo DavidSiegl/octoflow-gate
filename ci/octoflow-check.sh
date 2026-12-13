@@ -15,12 +15,12 @@
 # that octoflow must follow first gets through.
 #
 # Needs git, curl, sha256sum, tar, openssl and the Rust toolchain octoflow's rust-toolchain.toml pins. octoflow's
-# ci/install-tools.sh puts gitleaks, which the scenario runs for real, in <dir>/tools (with octoflow's CI tools, which
-# the scenario does not use). Each run waits, with no time limit, for octoflow's ci/cargo-lock.sh lock, which every
-# octoflow build on the node takes for its cargo steps, since their compiles share the agent's memory; once it holds
-# the lock, a run that takes longer than OCTOFLOW_CHECK_RUN_LIMIT (timeout(1)'s duration, default 20m: the scenario's
-# cold build and run took 7.5 minutes beside another build) is killed, with every process in its group, and fails the
-# check, whichever tarball it ran on.
+# ci/install-tools.sh puts gitleaks, which the scenario runs for real, in <dir>/tools, and only gitleaks: octoflow's
+# other CI tools are downloads the scenario does not use. Each run waits, with no time limit, for octoflow's
+# ci/cargo-lock.sh lock, which every octoflow build on the node takes for its cargo steps, since their compiles share
+# the agent's memory; once it holds the lock, a run that takes longer than OCTOFLOW_CHECK_RUN_LIMIT (timeout(1)'s
+# duration, default 20m: the scenario's cold build and run took 7.5 minutes beside another build) is killed, with every
+# process in its group, and fails the check, whichever tarball it ran on.
 set -eu
 
 run_limit=${OCTOFLOW_CHECK_RUN_LIMIT:-20m}
@@ -34,7 +34,7 @@ dir=$(cd "$2" && pwd -P)
 
 git clone --quiet --depth 1 --branch main https://github.com/DavidSiegl/octoflow-ai.git "$dir/octoflow"
 echo "octoflow-check.sh: octoflow's main at $(git -C "$dir/octoflow" rev-parse HEAD)"
-"$dir/octoflow/ci/install-tools.sh" "$dir/tools"
+"$dir/octoflow/ci/install-tools.sh" "$dir/tools" gitleaks
 
 cd "$dir/octoflow"
 

@@ -71,6 +71,7 @@ These fail the gate:
 | `slow-tests` | tests the change adds or edits that ran longer than `gate.toml` allows, 5 seconds by default | no |
 | `flaky-tests` | tests the change adds or edits that pass in one order and fail in another | no |
 | `passes-at-base` | tests the change adds or edits that pass without the rest of the change | no |
+| `misses-change` | tests the change adds or edits that run none of the code it adds or edits, by their coverage | no |
 | `surviving-mutants` | mutants of the functions the change edits that no test kills | no |
 | `vague-names` | names the change binds that fit anything, such as `data` or `raw_info` | no |
 | `untested-edit` | code edits with no test added or edited | no |
@@ -92,7 +93,8 @@ and the packages it adds, removes or moves to another version in its lock files.
 
 ```bash
 gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--out FILE] [--json FILE]
-     [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-contexts COVERAGE] [--python PATH]
+     [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
+     [--test-contexts COVERAGE] [--python PATH]
 ```
 
 `--base` names the commit the change is measured from. The change is the working tree of the git repository around
@@ -239,7 +241,8 @@ A `gate.toml` at the project's top level, or the file `--config` names, sets:
 - which files a tool generates, and from which, so that an edit of both is a regeneration (`[generated]`);
 - further files to note as build configuration;
 - the files each linter reads;
-- the time budgets of the mutation and base-run checks, and how long a test may run before slow-tests reports it;
+- the time budgets of the mutation, base-run and test-reach checks (`--mutation-budget`, `--base-run-budget` and
+  `--test-reach-budget` replace them), and how long a test may run before slow-tests reports it;
 - the project's Python;
 - the commands that run the tests;
 - whether advisories are checked, and where their database comes from;

@@ -1,5 +1,6 @@
-//! The budget a check that runs a project's tools runs them within, surviving-mutants' `--mutation-budget` or
-//! passes-at-base's `--base-run-budget`, and the time each language's run took of it.
+//! The budget a check that runs a project's tools runs them within, surviving-mutants' `--mutation-budget`,
+//! passes-at-base's `--base-run-budget` or misses-change's `--test-reach-budget`, and the time each language's run took
+//! of it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use lang_python::Unit;
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::Value;
 use toml::Table;
 
 use crate::budget::{Budget, BUDGET_REACHED};
@@ -27,10 +27,11 @@ use crate::glob::fnmatch;
 use crate::metrics::MutantCounts;
 use crate::change::{Change, MUTMUT_STATE};
 use crate::sources::{python_test, PythonChange};
-use crate::paths::{normpath, real_path};
-use crate::process::{self, run_with, Extras, Finished};
+use crate::paths::normpath;
+use crate::process::{run_with, Extras, Finished};
 use crate::pytest::{self, truthy, Setup};
 use crate::report::Finding;
+use crate::test_contexts;
 use crate::text;
 
 use super::{not_run, unread_not_run, Tally, STOP_GRACE, SURVIVOR_EXAMPLES};
@@ -55,22 +56,8 @@ const MUTMUT_BUDGET_AT_START_VARIABLE: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START"
 /// The seconds listing mutmut's results gets, its stop included.
 const LISTING_TIMEOUT: u64 = 60;
 
-/// The seconds reading which tests `--test-contexts` records gets, and pytest's collection of mutmut's test
-/// selection.
-const TEST_CONTEXTS_TIMEOUT: u64 = 30;
+/// The seconds pytest's collection of mutmut's test selection gets.
 const TEST_COLLECTION_TIMEOUT: u64 = 30;
-
-/// A data file in which no line is recorded for at least one in this many of the tests it records is taken for one a
-/// coverage core wrote that records a line only for the first few tests to run it. Under Python 3.14, coverage
-/// 7.14's default core, sys.monitoring, does that under `--cov-context=test` without a warning. Tests left out that
-/// way could kill mutants that are then reported as survivors. A file recording fewer than this many tests is never
-/// taken for an under-recorded one.
-const UNDER_RECORDED_SHARE: u64 = 10;
-
-/// The program [`recorded_tests`] runs in the project's Python, as the gate runs mutmut, so that it reads a
-/// coverage.py data file through coverage's API rather than its SQLite schema; the file itself says what it takes
-/// and prints.
-const TEST_CONTEXTS_PROGRAM: &str = include_str!("_test_contexts.py");
 
 /// What the collection that narrows mutmut's tests is doing, as its problems name it.
 const COLLECTING: &str = "collecting [tool.mutmut]'s test selection";
@@ -398,10 +385,8 @@ fn unmutatable(unit: &Unit) -> Option<String> {
 /// per test, records running a line of the body of any of `functions`, those in `root`'s working tree; a one-line
 /// function's own line counts as its body. coverage.py reads the file, in `python`.
 ///
-/// Errs with why the file cannot tell them, a clause: coverage.py cannot read it, it holds no test's context, it
-/// records too few tests on each line ([`UNDER_RECORDED_SHARE`]), it did not measure the file of one of
-/// `functions`, which it never does for a path that is not UTF-8, or it names none of the tests from `root`
-/// ([`rooted_elsewhere`]). The node ids are as pytest names the tests from the rootdir of the run that wrote the file,
+/// Errs with why the file cannot tell them, a clause: as test_contexts::read_suite errs, or it did not measure the file
+/// of one of `functions`. The node ids are as pytest names the tests from the rootdir of the run that wrote the file,
 /// which must be `root`, as mutmut runs them in its copy of `root`.
 fn recorded_tests(
     python: &Path,
@@ -409,62 +394,16 @@ fn recorded_tests(
     functions: &[&Function],
     data_file: &Path,
 ) -> Result<BTreeSet<String>, String> {
-    let named = text::one_line(&text::shown_path(data_file.as_os_str()));
-    let span = |f: &Function| {
-        let (line, last) = (f.unit.line, f.unit.lines.last);
-        json!([real_path(&root.join(&f.path)).to_string_lossy(), if last > line { line + 1 } else { line }, last])
-    };
-    let spans = Value::Array(functions.iter().map(|f| span(f)).collect()).to_string();
-    // -I: the program runs in root, whose own modules, such as a json.py, must not stand in for the ones it imports.
-    let argv = [python.as_os_str(), "-I".as_ref(), "-c".as_ref(), TEST_CONTEXTS_PROGRAM.as_ref()];
-    let argv = [&argv[..], &[data_file.as_os_str(), spans.as_ref()]].concat();
-    let read = process::run(&argv, root, Duration::from_secs(TEST_CONTEXTS_TIMEOUT))
-        .map_err(|e| {
-            let python = text::shown_path(python.as_os_str());
-            format!("coverage.py could not be started with the Python `{python}` to read `{named}`: {e}")
-        })?;
-    if read.stopped {
-        return Err(format!("reading `{named}` took longer than {TEST_CONTEXTS_TIMEOUT} seconds"));
-    }
-    if read.status != 0 {
-        return Err(format!("coverage.py could not read `{named}`: {}", read.said()));
-    }
-    let found: Recorded = serde_json::from_slice(&read.stdout)
-        .map_err(|e| format!("reading `{named}` printed what the gate cannot read: {e}"))?;
-    if found.reached.len() != functions.len() {
-        return Err(format!(
-            "reading `{named}` printed what the gate cannot read: not a list of node ids or null for each changed \
-             function"
-        ));
-    }
-    if found.tests == 0 {
-        return Err(format!("`{named}` records no test's context, as `pytest --cov-context=test` writes them"));
-    }
-    if found.busiest.saturating_mul(UNDER_RECORDED_SHARE) < found.tests {
-        return Err(format!(
-            "`{named}` records {} tests but none of its lines for more than {}, as a coverage core that records each \
-             line for its first tests alone writes it; pin the ctrace core, with `[tool.coverage.run] core = \
-             \"ctrace\"`",
-            found.tests, found.busiest
-        ));
-    }
+    let spans: Vec<(&OsStr, u32, u32)> = (functions.iter())
+        .map(|f| (f.path.as_os_str(), f.unit.line, f.unit.lines.last))
+        .map(|(path, line, last)| (path, if last > line { line + 1 } else { line }, last))
+        .collect();
+    let found = test_contexts::read_suite(python, root, data_file, &spans)?;
     if let Some((f, _)) = functions.iter().zip(&found.reached).find(|(_, tests)| tests.is_none()) {
+        let named = text::one_line(&text::shown_path(data_file.as_os_str()));
         return Err(format!("`{named}` did not measure `{}`", text::one_line(&text::shown_path(&f.path))));
     }
-    let tests: BTreeSet<String> = found.reached.into_iter().flatten().flatten().collect();
-    rooted_elsewhere(root, &tests).map_or(Ok(tests), Err)
-}
-
-/// What [`TEST_CONTEXTS_PROGRAM`] prints.
-#[derive(serde::Deserialize)]
-struct Recorded {
-    /// How many tests the file records a context of.
-    tests: u64,
-    /// The most of them it records running any one line.
-    busiest: u64,
-    /// For each span given, the node ids of the tests it records running a line of it; None when the file did not
-    /// measure the span's path.
-    reached: Vec<Option<Vec<String>>>,
+    Ok(found.reached.into_iter().flatten().flatten().collect())
 }
 
 /// A copy of the tree that mutmut runs in.
@@ -675,22 +614,6 @@ fn test_places(tree: &Path, table: &Table, recorded: Option<&BTreeSet<String>>) 
         out.insert(OsString::new());
     }
     out
-}
-
-/// Why `recorded`, pytest node ids, cannot name tests as mutmut's runs in a copy of `root`, the tree, name them, from
-/// its top, a clause; None when there are none or one of them names a file of `root`. pytest names tests from its
-/// rootdir, which, unless `--rootdir` sets it, is the directory of the configuration it finds, so a run started as
-/// `pytest tests/` with a tests/pytest.ini records `test_calc.py::test_x`.
-fn rooted_elsewhere(root: &Path, recorded: &BTreeSet<String>) -> Option<String> {
-    let file = |id: &String| root.join(pytest::node_parts(OsStr::new(id)).0);
-    if recorded.is_empty() || recorded.iter().any(|id| file(id).is_file()) {
-        return None;
-    }
-    let first = recorded.first().map(|id| text::one_line(id)).unwrap_or_default();
-    Some(format!(
-        "none of the tests it records is named from the tree's top, as `{first}` is not: the pytest run that recorded \
-         them had its rootdir elsewhere, which `--rootdir` at the top avoids"
-    ))
 }
 
 /// The problem, a clause, of tests that pytest::groups puts under more than one configuration, `groups`, when mutmut

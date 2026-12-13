@@ -126,6 +126,18 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   After `<textarea><!-- paste here</textarea>`, nothing later in the page is checked." `html_destinations` in
   `xtask/src/main.rs` says so. No shipped doc has such an element. Closes with the check skipping such an element's
   contents, up to its end tag, before it looks for a comment.
+- **misses-change's Rust runs build the workspace afresh, instrumented, in their copy.** Its copy of the working tree
+  has no `target/`, and `CARGO_LLVM_COV_TARGET_DIR` points into the copy's scratch directory, so the first `cargo
+  llvm-cov` run compiles every dependency again within `budgets.test-reach`, as passes-at-base's do (a rebuild accepted
+  for passes-at-base: docs/quality-gate.md, its Rust paragraph), though the build's own `cargo llvm-cov` run has just
+  built the same thing in the tree; the later runs share that build (`--no-clean`). Closes with the runs reusing the
+  tree's instrumented build, or measured as cheap enough.
+- **Which files a misses-change Rust report measures can depend on which tests ran before.** cargo-llvm-cov 0.9.1
+  passes every binary of a workspace member in the target directory as an object (`object_files`, `pkg_hash_re` in
+  its `src/report.rs`), and the runs share one target directory (`--no-clean`), so a member an earlier test's target
+  built is listed, unrun. A test whose own program holds none of the changed Rust files is then `misses-change`
+  rather than `not-run` (docs/quality-gate.md, misses-change); both say it runs none of them. Closes with each run's
+  report limited to the binaries it built, or the difference judged not worth it.
 - **agent-estate's template, as rendered here at 12fa358, has these flaws to fix there, not here** (`copier update`
   rewrites these files; cross-review 99). Auto-merge's update-branch can rebuild a pull request that keeps falling
   behind main without end, starving the slowest one, and nothing bounds or says so (R2). Its "updating it failed (a

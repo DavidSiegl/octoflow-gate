@@ -170,7 +170,7 @@ fn an_error_report_over_the_limit() {
 }
 
 /// gate_error's report, built here and so held to the file whole: gate_cli.rs gets it from a failing change end to
-/// end, with one finding more, which it takes out.
+/// end, with two findings more, which it takes out.
 #[test]
 fn the_report_of_a_failing_change_is_gate_error_s() {
     let error = |path: &str, line: u32, rule: &str, message: &str| Finding {

@@ -68,7 +68,7 @@ impl Finished {
 
 /// The environment for every process the gate starts, git, a linter or a test command: the gate's own, without the
 /// variables whose names end in `_TOKEN`, `_PASSWORD`, `_SECRET` or `_API_KEY`, without UPDATE_GOLDEN, without git's
-/// switches for how it reads every pathspec, and without what a cargo-llvm-cov that runs the gate added to it.
+/// switches for how it reads every pathspec, and without the variables a cargo-llvm-cov that runs the gate set.
 ///
 /// So a test the change brings never inherits a CI's or a service's tokens when the gate runs where they are set. A
 /// golden test that rewrites its file under UPDATE_GOLDEN=1 instead of comparing with it could not fail in the
@@ -79,11 +79,15 @@ impl Finished {
 /// a `Mutants/` that is not mutmut's.
 ///
 /// A cargo-llvm-cov runs the gate when it measures the gate's own tests, and marks what it runs with CARGO_LLVM_COV.
-/// There, cargo-llvm-cov's variables, LLVM_PROFILE_FILE among them, are left out, and RUSTC_WRAPPER, which names
-/// cargo-llvm-cov, is the wrapper it set aside (`__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING`), or none. Inherited, the
-/// wrapper builds the project's crates through the outer cargo-llvm-cov, and a cargo-llvm-cov the gate starts, as
-/// misses-change does, calls itself as rustc's wrapper without end (cargo-llvm-cov 0.9.1): processes pile up until
-/// none can start, and every test the gate's suite runs meanwhile fails to build.
+/// There, cargo-llvm-cov's variables, LLVM_PROFILE_FILE among them, are left out. When it builds through its rustc
+/// wrapper, as it does unless given `--no-rustc-wrapper`, RUSTC_WRAPPER names cargo-llvm-cov and becomes the wrapper
+/// it set aside (`__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING`), or none. Inherited, that wrapper builds the project's
+/// crates through the outer cargo-llvm-cov, and a cargo-llvm-cov the gate starts, as misses-change does, calls itself
+/// as rustc's wrapper without end (cargo-llvm-cov 0.9.1): processes pile up until none can start, and every test the
+/// gate's suite runs meanwhile fails to build. Under `--no-rustc-wrapper` RUSTC_WRAPPER is the caller's own and stays,
+/// and so does the instrumentation cargo-llvm-cov adds to the rustc flags there (TODO.md).
+/// An environment exported by `cargo llvm-cov show-env` reads as a cargo-llvm-cov running the gate, so a test command
+/// that relies on it for its coverage loses that; the gate does not support running under one.
 pub fn tool_env() -> Vec<(OsString, OsString)> {
     tool_env_from(std::env::vars_os())
 }
@@ -105,6 +109,7 @@ fn tool_env_from(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsStr
     let vars: Vec<(OsString, OsString)> = vars.collect();
     let value = |wanted: &str| vars.iter().find(|(name, _)| name == wanted).map(|(_, value)| value.clone());
     let under_coverage = value("CARGO_LLVM_COV").is_some();
+    let through_wrapper = value("__CARGO_LLVM_COV_RUSTC_WRAPPER").is_some();
     let set_aside = value("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING").filter(|wrapper| !wrapper.is_empty());
     let mut out = vec![];
     for (name, value) in vars.iter().cloned() {
@@ -116,7 +121,7 @@ fn tool_env_from(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsStr
             if COVERAGE_RUN.contains(&shown.as_ref()) || shown.starts_with("__CARGO_LLVM_COV_") {
                 continue;
             }
-            if shown == "RUSTC_WRAPPER" {
+            if shown == "RUSTC_WRAPPER" && through_wrapper {
                 out.extend(set_aside.clone().map(|wrapper| (name, wrapper)));
                 continue;
             }
@@ -522,6 +527,18 @@ mod tests {
         let mut kept = vars(&outer);
         kept.push(("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING".into(), "sccache".into()));
         assert_eq!(tool_env_from(kept.into_iter()), vars(&[("RUSTC_WRAPPER", "sccache"), ("PATH", "/bin")]));
+        // Under `cargo llvm-cov --no-rustc-wrapper`, which sets no __CARGO_LLVM_COV_RUSTC_WRAPPER, the caller's
+        // wrapper is its own and stays.
+        let unwrapped = vars(&[
+            ("CARGO_LLVM_COV", "1"),
+            ("CARGO_LLVM_COV_TARGET_DIR", "/w/target"),
+            ("LLVM_PROFILE_FILE", "/w/target/w-%p-%10m.profraw"),
+            ("RUSTFLAGS", "-C instrument-coverage --cfg=coverage"),
+            ("RUSTC_WRAPPER", "sccache"),
+            ("PATH", "/bin"),
+        ]);
+        let wrapper = tool_env_from(unwrapped.into_iter()).into_iter().find(|(name, _)| name == "RUSTC_WRAPPER");
+        assert_eq!(wrapper, Some(("RUSTC_WRAPPER".into(), "sccache".into())));
         // Without cargo-llvm-cov, a wrapper and cargo-llvm-cov's settings of the caller's own stay.
         let own = vars(&[("RUSTC_WRAPPER", "sccache"), ("CARGO_LLVM_COV_TARGET_DIR", "/t"), ("PATH", "/bin")]);
         assert_eq!(tool_env_from(own.clone().into_iter()), own);

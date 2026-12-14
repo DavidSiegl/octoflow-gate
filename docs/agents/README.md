@@ -40,16 +40,16 @@ header says what it checks and what CI expects of it. Fix what it reports.
 Don't run it locally, before pushing or at any other time: CI runs it on every pull request (see "CI and merging"),
 and CI's verdict is the one that counts. Push the branch once it is whole, then read the report on the pull request
 and push the fixes.
-The report is the `quality.md` archived with the build its status links to; when the gate could not judge and wrote
-none, the build's log says why.
+The report is the `quality.md` the gate writes, kept with the build its status links to as the repo's own
+`Jenkinsfile` decides; when the gate could not judge and wrote none, the build's log says why.
 Two things may still run locally: a test you are writing or fixing, on its own, and `scripts/gate` itself while you
 are writing or changing that script.
 
 ## CI and merging
 
-Jenkins builds every pull request and `main` with the `Jenkinsfile`, running `scripts/gate` over a pull request since
-its merge base and over `main` since its last successful build, and reports `continuous-integration/jenkins/pr-head`
-on each pull request through its GitHub App.
+Jenkins builds every pull request and `main` with the repo's own `Jenkinsfile`, which decides what each build runs
+and how it judges a change; `copier update` leaves it alone. It reports `continuous-integration/jenkins/pr-head` on
+each pull request through its GitHub App.
 
 Once that passes on a pull request's head commit, `.github/workflows/automerge.yml` merges it into `main` with a merge
 commit and deletes its branch: opening a pull request is handing it over. To keep one for a human, open it as a draft

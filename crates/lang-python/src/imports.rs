@@ -67,9 +67,8 @@ impl Resolver<'_> {
     /// [`ROOTS`] in turn.
     fn absolute(&self, dotted: &str) -> Option<PathBuf> {
         let segments: Vec<&str> = dotted.split('.').collect();
-        let deepest = |root: &&str| {
-            (1..=segments.len()).rev().find_map(|n| self.module(Path::new(root), &segments[..n]))
-        };
+        let deepest =
+            |root: &&str| (1..=segments.len()).rev().find_map(|n| self.module(Path::new(root), &segments[..n]));
         ROOTS.iter().find_map(deepest)
     }
 
@@ -140,10 +139,7 @@ fn from_import(node: Node, text: Text, resolver: &Resolver, deferred: bool, out:
     let named_ones: Vec<(Option<&str>, u32)> = if names.is_empty() {
         vec![(None, line(node))]
     } else {
-        names
-            .iter()
-            .map(|n| (Some(text.of(n.child_by_field_name("name").unwrap_or(*n))), line(*n)))
-            .collect()
+        names.iter().map(|n| (Some(text.of(n.child_by_field_name("name").unwrap_or(*n))), line(*n))).collect()
     };
     for (name, at) in named_ones {
         let submodule = |dir: &PathBuf| {

@@ -52,11 +52,8 @@ pub fn doc_references(change: &Change) -> Result<Vec<Finding>, Unjudged> {
         .filter(|before| !put.contains(before))
         .collect();
     let now = Tree::of(change.judged.iter().filter(|p| !left.contains(p.as_os_str())).map(|p| p.as_bytes()));
-    let base_path: HashMap<&OsStr, &OsStr> = change
-        .files
-        .iter()
-        .filter_map(|f| Some((f.after.as_deref()?, f.before.as_deref()?)))
-        .collect();
+    let base_path: HashMap<&OsStr, &OsStr> =
+        change.files.iter().filter_map(|f| Some((f.after.as_deref()?, f.before.as_deref()?))).collect();
     let mut out = vec![];
     for path in markdown {
         let bytes = std::fs::read(change.root.join(path))

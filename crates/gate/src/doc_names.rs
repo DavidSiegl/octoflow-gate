@@ -206,11 +206,12 @@ fn code_spans(doc: &Doc) -> Vec<(u32, String)> {
         doc.line.saturating_add(n)
     };
     let events = Parser::new_ext(&doc.text, Options::empty()).into_offset_iter();
-    events.filter_map(|(event, span)| match event {
-        Event::Code(code) => Some((line_of(span.start), code.to_string())),
-        _ => None,
-    })
-    .collect()
+    events
+        .filter_map(|(event, span)| match event {
+            Event::Code(code) => Some((line_of(span.start), code.to_string())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The parts of the name of code a code span `written` holds, as [`doc_names`] defines it, with the joint between

@@ -51,10 +51,10 @@ fn a_sleep_outside_test_code_is_not_found() {
 #[test]
 fn a_sleep_added_in_test_support_is_found() {
     let fixture = "import pytest, time\n\n@pytest.fixture\ndef server():\n    time.sleep(3)\n    yield\n";
-    assert_eq!(found(&[added("tests/conftest.py", fixture), added("conftest.py", fixture)]), [
-        ("tests/conftest.py".into(), 5),
-        ("conftest.py".into(), 5)
-    ]);
+    assert_eq!(
+        found(&[added("tests/conftest.py", fixture), added("conftest.py", fixture)]),
+        [("tests/conftest.py".into(), 5), ("conftest.py".into(), 5)]
+    );
 }
 
 #[test]

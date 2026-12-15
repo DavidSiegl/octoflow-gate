@@ -48,7 +48,8 @@ const STATE: &str = "tests/test_state.py";
 const PAIRS: usize = 8;
 
 /// What every `mixed-results` message ends with.
-const DEPENDS: &str = "it depends on the order the tests run in, or on state or randomness that one run does not share \
+const DEPENDS: &str =
+    "it depends on the order the tests run in, or on state or randomness that one run does not share \
                        with another.";
 
 /// A module-level test like TestRuns.test_alternates, failing on every second run, under `above`, the lines right
@@ -221,10 +222,7 @@ fn a_server_a_test_leaves_holding_the_output_does_not_hold_up_the_reruns() {
     let took = started.elapsed();
     let servers = std::fs::read_to_string(&pids).unwrap_or_default();
     for pid in servers.split_whitespace() {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "cleanup: a server already gone is what the test hopes for"
-        )]
+        #[expect(clippy::let_underscore_must_use, reason = "cleanup: a server already gone is what the test hopes for")]
         let _ = Command::new("kill").args(["-9", pid]).status();
     }
     assert_eq!(found, vec![]);

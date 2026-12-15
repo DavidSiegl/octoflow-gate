@@ -22,15 +22,15 @@ use serde_json::Value;
 use toml::Table;
 
 use crate::budget::{Budget, BUDGET_REACHED};
+use crate::change::{Change, MUTMUT_STATE};
 use crate::copies::{finding, remove_entry, OnCopy, ScratchCopy};
 use crate::glob::fnmatch;
 use crate::metrics::MutantCounts;
-use crate::change::{Change, MUTMUT_STATE};
-use crate::sources::{python_test, PythonChange};
 use crate::paths::normpath;
 use crate::process::{run_with, Extras, Finished};
 use crate::pytest::{self, truthy, Setup};
 use crate::report::Finding;
+use crate::sources::{python_test, PythonChange};
 use crate::test_contexts;
 use crate::text;
 
@@ -293,9 +293,8 @@ fn mutmut_table(rules: &Path) -> Result<Table, String> {
         },
         Some(_) => return Err(unread("its `tool` is not a table".into())),
     };
-    let is_strings = |setting: &toml::Value| {
-        setting.as_array().is_some_and(|items| items.iter().all(toml::Value::is_str))
-    };
+    let is_strings =
+        |setting: &toml::Value| setting.as_array().is_some_and(|items| items.iter().all(toml::Value::is_str));
     if !source_paths(&table).is_some_and(|sources| truthy(sources) && is_strings(sources)) {
         return Err(format!(
             "[tool.mutmut] in {named} names no source_paths as a list of paths, so what mutmut mutates is unknown"
@@ -788,9 +787,8 @@ fn use_mutmut_table(tree: &Path, table: &Table) -> Result<(), String> {
 /// read back as `table`, as when the file defines the table other than under a `[tool.mutmut]` header.
 fn with_table(own: &str, table: &Table) -> Result<String, String> {
     /// A line that opens a table or an array of tables, with the name captured.
-    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s*\[\[?\s*([^\[\],=#]+?)\s*\]\]?\s*(?:#.*)?$").expect("a regex")
-    });
+    static HEADER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*\[\[?\s*([^\[\],=#]+?)\s*\]\]?\s*(?:#.*)?$").expect("a regex"));
     let own = own.replace("\r\n", "\n").replace('\r', "\n");
     let (mut kept, mut inside) = (vec![], false);
     for line in own.split('\n') {
@@ -817,13 +815,7 @@ fn with_table(own: &str, table: &Table) -> Result<String, String> {
 /// `run` is how it ended, stopped by the budget of `seconds` or not, and `table` the `[tool.mutmut]` it ran by. Counts
 /// the mutants of `functions` ([`counted`]) unless the run failed, its results could not be listed, or it finished
 /// without listing a mutant of them.
-fn mutmut_findings(
-    copy: &TreeCopy,
-    functions: &[&Function],
-    run: &Finished,
-    seconds: u64,
-    table: &Table,
-) -> Ran {
+fn mutmut_findings(copy: &TreeCopy, functions: &[&Function], run: &Finished, seconds: u64, table: &Table) -> Ran {
     /// The line mutmut 3.8.0 prints, exiting with status 1 before it tries any mutant, when no test calls any
     /// function it mutated, or it made no mutant at all; the mutants it made are then left not checked. Only the
     /// whole line counts: the output of a failing test, which mutmut prints before its own, may hold its words.
@@ -858,8 +850,7 @@ fn mutmut_findings(
         copy.state().join(save).exists()
     };
     let unlisted = (0..functions.len()).filter(|k| !mutants.iter().any(|(owner, _)| owner == k)).map(|k| functions[k]);
-    let (unreached, unmade): (Vec<&Function>, Vec<&Function>) =
-        unlisted.partition(|f| run.stopped && !saved(f));
+    let (unreached, unmade): (Vec<&Function>, Vec<&Function>) = unlisted.partition(|f| run.stopped && !saved(f));
     let mut out: Vec<Finding> = unmade
         .iter()
         .map(|f| {
@@ -1388,8 +1379,10 @@ mod tests {
 
     #[test]
     fn a_mutant_s_change_is_read_at_its_function_s_line_from_the_module_mutmut_wrote() {
-        let tree = units("import os\n\n\ndef f(a, b):\n    # why\n    return b * a\n\n\n\
-                          class Box:\n    @staticmethod\n    def size():\n        return 3\n");
+        let tree = units(
+            "import os\n\n\ndef f(a, b):\n    # why\n    return b * a\n\n\n\
+                          class Box:\n    @staticmethod\n    def size():\n        return 3\n",
+        );
         let mutated = units(MUTATED);
         let found = example(&tree[0], &mutated, "calc.x_f__mutmut_1");
         assert_eq!(found.as_deref(), Some("line 6, `return b * a` became `return b / a`"));
@@ -1401,8 +1394,10 @@ mod tests {
     fn a_mutant_of_the_def_line_is_read_with_the_function_s_own_name() {
         // mutmut 3.8.0 mutates a default that is a name, number or string (file_mutation.py:314-321).
         let tree = units("def scale(x, factor=2):\n    return x * factor\n");
-        let mutated = units("def x_scale__mutmut_orig(x, factor=2):\n    return x * factor\n\
-                             def x_scale__mutmut_1(x, factor=3):\n    return x * factor\n");
+        let mutated = units(
+            "def x_scale__mutmut_orig(x, factor=2):\n    return x * factor\n\
+                             def x_scale__mutmut_1(x, factor=3):\n    return x * factor\n",
+        );
         let found = example(&tree[0], &mutated, "calc.x_scale__mutmut_1");
         assert_eq!(found.as_deref(), Some("line 1, `def scale(x, factor=2):` became `def scale(x, factor=3):`"));
     }

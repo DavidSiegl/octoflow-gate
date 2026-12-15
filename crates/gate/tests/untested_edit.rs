@@ -7,12 +7,14 @@ use common::Repo;
 
 mod common;
 
-const CALC: &str = "\"\"\"Arithmetic.\"\"\"\n\n\ndef add(a, b):\n    # the sum\n    return a + b\n\n\ndef sub(a, b):\n    \
+const CALC: &str =
+    "\"\"\"Arithmetic.\"\"\"\n\n\ndef add(a, b):\n    # the sum\n    return a + b\n\n\ndef sub(a, b):\n    \
                     return a - b\n";
 const TEST_CALC: &str = "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n";
 
 const MANIFEST: &str = "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
-const LIB: &str = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    \
+const LIB: &str =
+    "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    \
                    #[test]\n    fn adds() {\n        assert_eq!(add(1, 2), 3);\n    }\n}\n";
 
 /// A repository of calc.py and its test, tests/test_calc.py, and `more`, committed as the base.
@@ -127,7 +129,8 @@ fn a_function_moved_unchanged_to_another_file_or_within_one_is_not_found() {
     repo.put("arith.py", b"def sub(a, b):\n    # moved\n    return a - b\n");
     assert_eq!(found(&repo), []);
     let repo = python(&[]);
-    let reordered = "\"\"\"Arithmetic.\"\"\"\n\n\ndef sub(a, b):\n    return a - b\n\n\ndef add(a, b):\n    # the sum\n    \
+    let reordered =
+        "\"\"\"Arithmetic.\"\"\"\n\n\ndef sub(a, b):\n    return a - b\n\n\ndef add(a, b):\n    # the sum\n    \
                      return a + b\n";
     repo.put("calc.py", reordered.as_bytes());
     assert_eq!(found(&repo), []);
@@ -180,7 +183,8 @@ fn a_rust_function_moved_with_an_attribute_added_is_found() {
 }
 
 /// A Go constant, type and method, the method using `fmt`; `{fields}` stands for the type's fields.
-const GO_PAIR: &str = "// Max is the largest sum.\nconst Max = 10\n\n// Pair holds two numbers.\ntype Pair struct {\n\t\
+const GO_PAIR: &str =
+    "// Max is the largest sum.\nconst Max = 10\n\n// Pair holds two numbers.\ntype Pair struct {\n\t\
                        {fields} int\n}\n\n// String shows the pair.\nfunc (p Pair) String() string {\n\t\
                        return fmt.Sprintf(\"%d+%d\", p.A, p.B)\n}\n";
 const GO_ADD: &str = "// Add adds.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n";

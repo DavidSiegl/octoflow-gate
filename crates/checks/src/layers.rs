@@ -92,7 +92,10 @@ mod tests {
     #[test]
     fn a_finding_lies_at_the_first_added_line_of_the_statement_where_the_import_s_own_is_not() {
         let mut now = ImportGraph::new();
-        now.insert("a/x.py".into(), vec![Import { module: "b/y.py".into(), line: 4, statement: 2..=4, deferred: true }]);
+        now.insert(
+            "a/x.py".into(),
+            vec![Import { module: "b/y.py".into(), line: 4, statement: 2..=4, deferred: true }],
+        );
         let found = found(&ImportGraph::new(), &now, &[("a/x.py", 3)]);
         assert_eq!(found.iter().map(|f| f.1).collect::<Vec<_>>(), [3]);
     }

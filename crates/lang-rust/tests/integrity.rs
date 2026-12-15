@@ -103,7 +103,11 @@ fn a_removed_test_is_found_at_its_line_at_the_base() {
 #[test]
 fn a_test_moved_into_another_file_under_another_name_is_not_removed() {
     let lib = edit(LIB, "    #[test]\n    fn adds_large() {\n        assert_eq!(add(10, 20), 30);\n    }\n", "");
-    let it = edit(IT, "use tiny::add;\n", "use tiny::add;\n\n#[test]\nfn large() {\n        assert_eq!(add(10,20),30);\n}\n");
+    let it = edit(
+        IT,
+        "use tiny::add;\n",
+        "use tiny::add;\n\n#[test]\nfn large() {\n        assert_eq!(add(10,20),30);\n}\n",
+    );
     assert_eq!(check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, IT, &it)]), vec![]);
 }
 
@@ -111,9 +115,19 @@ fn a_test_moved_into_another_file_under_another_name_is_not_removed() {
 fn a_test_moved_with_the_skips_it_had_adds_none_but_a_skip_added_on_the_way_is_found() {
     let large = "    #[test]\n    fn adds_large() {\n        assert_eq!(add(10, 20), 30);\n    }\n";
     let moved = |attributes: &str| {
-        edit(IT, "use tiny::add;\n", &format!("use tiny::add;\n\n#[test]\n{attributes}fn large() {{\n    assert_eq!(add(10, 20), 30);\n}}\n"))
+        edit(
+            IT,
+            "use tiny::add;\n",
+            &format!("use tiny::add;\n\n#[test]\n{attributes}fn large() {{\n    assert_eq!(add(10, 20), 30);\n}}\n"),
+        )
     };
-    let had = |attributes: &str| edit(LIB, large, &format!("    #[test]\n{attributes}    fn adds_large() {{\n        assert_eq!(add(10, 20), 30);\n    }}\n"));
+    let had = |attributes: &str| {
+        edit(
+            LIB,
+            large,
+            &format!("    #[test]\n{attributes}    fn adds_large() {{\n        assert_eq!(add(10, 20), 30);\n    }}\n"),
+        )
+    };
     let lib = edit(LIB, large, "");
     let check_move = |base: &str, it: &str| check(&[edited(LIB_PATH, base, &lib), edited(IT_PATH, IT, it)]);
     for attributes in ["#[cfg(unix)]\n", "#[ignore]\n", "#[cfg(unix)]\n#[ignore]\n"] {
@@ -133,7 +147,9 @@ fn a_test_moved_with_the_skips_it_had_adds_none_but_a_skip_added_on_the_way_is_f
 
 #[test]
 fn a_kept_test_carries_its_skips_but_not_one_whose_condition_changed() {
-    let with = |attributes: &str| edit(LIB, "    #[test]\n    fn adds_large", &format!("    #[test]\n{attributes}    fn adds_large"));
+    let with = |attributes: &str| {
+        edit(LIB, "    #[test]\n    fn adds_large", &format!("    #[test]\n{attributes}    fn adds_large"))
+    };
     let base = with("    #[ignore]\n    #[cfg(unix)]\n");
     let reordered = with("    #[cfg(unix)]\n    #[ignore]\n");
     assert_eq!(check(&[edited(LIB_PATH, &base, &reordered)]), vec![]);
@@ -151,20 +167,31 @@ fn a_discard_is_its_whole_statement_a_swallowed_closure_s_body_included() {
     let with = |body: &str| edit(LIB, "        assert_eq!(add(10, 20), 30);\n", body);
     let found = |base: &str, now: &str| wheres(&check(&[edited(LIB_PATH, base, now)]));
     // rustfmt's wraps of a long `let` and of a method chain, each made a discard on a line the value is not on.
-    let kept = with("        let r =\n            std::panic::catch_unwind(|| assert_eq!(add(1, 1), 2));\n        r.unwrap();\n");
+    let kept = with(
+        "        let r =\n            std::panic::catch_unwind(|| assert_eq!(add(1, 1), 2));\n        r.unwrap();\n",
+    );
     assert_eq!(found(&kept, &edit(&kept, "let r =", "let _ =")), vec![at(LIB_PATH, Some(17), "swallowed-error")]);
     let kept = with("        std::panic::catch_unwind(|| {\n            assert_eq!(add(1, 1), 2);\n        })\n        .unwrap();\n");
     assert_eq!(found(&kept, &edit(&kept, ".unwrap();", ".ok();")), vec![at(LIB_PATH, Some(20), "swallowed-error")]);
     // An assertion added inside a swallowed closure can never fail.
-    let base = with("        let _ = std::panic::catch_unwind(|| {\n            assert_eq!(add(1, 1), 2);\n        });\n");
+    let base =
+        with("        let _ = std::panic::catch_unwind(|| {\n            assert_eq!(add(1, 1), 2);\n        });\n");
     let more = edit(&base, "        });", "            assert_eq!(add(2, 2), 4);\n        });");
     assert_eq!(found(&base, &more), vec![at(LIB_PATH, Some(19), "swallowed-error")]);
 }
 
 #[test]
 fn an_attribute_misread_in_a_string_reaches_no_further_than_its_line() {
-    let base = edit(LIB, "        assert_eq!(add(10, 20), 30);\n", "        #[cfg(unix)] let s = \"#[cfg(windows\";\n        assert_eq!(add(10, 20), 30);\n");
-    let more = edit(&base, "        assert_eq!(add(10, 20), 30);\n", "        assert_eq!(add(10, 20), 30);\n        assert_eq!(add(1, 2), 3);\n");
+    let base = edit(
+        LIB,
+        "        assert_eq!(add(10, 20), 30);\n",
+        "        #[cfg(unix)] let s = \"#[cfg(windows\";\n        assert_eq!(add(10, 20), 30);\n",
+    );
+    let more = edit(
+        &base,
+        "        assert_eq!(add(10, 20), 30);\n",
+        "        assert_eq!(add(10, 20), 30);\n        assert_eq!(add(1, 2), 3);\n",
+    );
     assert_eq!(wheres(&check(&[edited(LIB_PATH, &base, &more)])), vec![]);
 }
 
@@ -204,7 +231,11 @@ fn added_skips_are_found_at_their_lines() {
     let it = edit(&it, "#[test]\nfn negative", "#[test]\n#[ignore]\nfn negative");
     let it = edit(&it, "#[tokio::test]\n", "#[tokio::test] #[cfg_attr(miri, ignore)]\n");
     let lib = edit(LIB, "#[cfg(test)]\n", "#[cfg(test)]\n#[cfg(miri)]\n");
-    let lib = edit(&lib, "        assert_eq!(add(10, 20), 30);\n", "        #[cfg(any())]\n        assert_eq!(add(10, 20), 30);\n");
+    let lib = edit(
+        &lib,
+        "        assert_eq!(add(10, 20), 30);\n",
+        "        #[cfg(any())]\n        assert_eq!(add(10, 20), 30);\n",
+    );
     let found = check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, IT, &it)]);
     assert_eq!(
         wheres(&found),
@@ -229,7 +260,11 @@ fn a_platform_cfg_on_a_test_its_module_or_its_file_is_weighed_not_a_skip() {
         "#[tokio::test]\n#[cfg(all(test, any(target_os = \"linux\", target_os = \"macos\")))]\n",
     );
     // As rustfmt wraps a long one.
-    let lib = edit(LIB, "#[cfg(test)]\n", "#[cfg(test)]\n#[cfg(any(\n    target_os = \"linux\",\n    target_os = \"macos\"\n))]\n");
+    let lib = edit(
+        LIB,
+        "#[cfg(test)]\n",
+        "#[cfg(test)]\n#[cfg(any(\n    target_os = \"linux\",\n    target_os = \"macos\"\n))]\n",
+    );
     let lib = edit(&lib, "    #[test]\n    fn adds_small", "    #[test]\n    #[cfg(unix)]\n    fn adds_small");
     let found = check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, IT, &it)]);
     assert_eq!(
@@ -270,9 +305,16 @@ fn a_platform_cfg_with_another_condition_or_inside_a_test_is_a_skip() {
     // A skip after a wrapped platform cfg's closing bracket, at its own line, the platform cfg weighed at its.
     let lib = edit(LIB, "#[cfg(test)]\n", "#[cfg(test)]\n#[cfg(any(\n    unix,\n))] #[cfg(miri)]\n");
     let lib = edit(&lib, "    #[test]\n    fn adds_small", "    #[test] #[cfg(unix)] #[ignore]\n    fn adds_small");
-    let lib =
-        edit(&lib, "    #[test]\n    fn adds_large", "    #[test]\n    #[cfg(all(test, feature = \"slow\"))]\n    fn adds_large");
-    let lib = edit(&lib, "        assert_eq!(add(10, 20), 30);\n", "        #[cfg(unix)]\n        assert_eq!(add(10, 20), 30);\n");
+    let lib = edit(
+        &lib,
+        "    #[test]\n    fn adds_large",
+        "    #[test]\n    #[cfg(all(test, feature = \"slow\"))]\n    fn adds_large",
+    );
+    let lib = edit(
+        &lib,
+        "        assert_eq!(add(10, 20), 30);\n",
+        "        #[cfg(unix)]\n        assert_eq!(add(10, 20), 30);\n",
+    );
     let found = check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, IT, &it)]);
     assert_eq!(
         wheres(&found),
@@ -299,7 +341,8 @@ fn a_new_test_module_and_attributes_that_skip_nothing_are_not_skips() {
         "#[test]\nfn negative() {",
         "#[test]\n#[cfg_attr(feature = \"ignore-me\", allow(dead_code))] fn negative() { let _ignore = 1;",
     );
-    let more = "#[cfg(test)]\nmod tests {\n    #[test]\n    #[should_panic(expected = \"x\")]\n    fn panics() {\n        \
+    let more =
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    #[should_panic(expected = \"x\")]\n    fn panics() {\n        \
                 panic!(\"x\");\n    }\n}\n";
     let files = [edited(LIB_PATH, LIB, &lib), edited(IT_PATH, IT, &it), added("crate/src/more.rs", more)];
     assert_eq!(check(&files), vec![]);
@@ -307,7 +350,11 @@ fn a_new_test_module_and_attributes_that_skip_nothing_are_not_skips() {
 
 #[test]
 fn a_helper_removed_from_a_test_module_is_no_removed_test() {
-    let base = edit(LIB, "    #[test]\n    fn adds_small", "    fn one() -> i32 {\n        1\n    }\n\n    #[test]\n    fn adds_small");
+    let base = edit(
+        LIB,
+        "    #[test]\n    fn adds_small",
+        "    fn one() -> i32 {\n        1\n    }\n\n    #[test]\n    fn adds_small",
+    );
     assert_eq!(check(&[edited(LIB_PATH, &base, LIB)]), vec![]);
 }
 
@@ -331,8 +378,11 @@ fn swallowed_errors_are_found() {
         "    let _ = std::panic::catch_unwind(|| assert_eq!(add(-1, -1), -2));\n",
     );
     let it = edit(&it, "#[tokio::test]\n", "#[tokio::test]\n#[should_panic]\n");
-    let it =
-        edit(&it, "    assert!(add(0, 0) == 0);\n", "    assert!(add(0, 0) == 0);\n    _ = std::panic::catch_unwind(|| add(1, 1));\n");
+    let it = edit(
+        &it,
+        "    assert!(add(0, 0) == 0);\n",
+        "    assert!(add(0, 0) == 0);\n    _ = std::panic::catch_unwind(|| add(1, 1));\n",
+    );
     let lib = edit(
         LIB,
         "        assert_eq!(add(10, 20), 30);\n",
@@ -595,7 +645,8 @@ fn an_edited_const_or_static_an_assertion_reads_is_an_expected_value_changed() {
     let lib = edit(&code, "const EXPECTED: i32 = 30;", "const EXPECTED: i32 = 31;");
     let lib = edit(&lib, "static SMALL: i32 = 3;", "static SMALL: i32 = 4;");
     let found = check(&[edited(LIB_PATH, HELD, &lib)]);
-    let expected = vec![at(LIB_PATH, Some(15), "expected-value-changed"), at(LIB_PATH, Some(20), "expected-value-changed")];
+    let expected =
+        vec![at(LIB_PATH, Some(15), "expected-value-changed"), at(LIB_PATH, Some(20), "expected-value-changed")];
     assert_eq!(wheres(&found), expected);
     assert_eq!(
         found[1].message,
@@ -616,13 +667,20 @@ fn a_const_that_calls_is_bound_twice_or_is_shadowed_by_the_test_is_not_followed(
     let base = edit(HELD, "const EXPECTED: i32 = 30;", "const EXPECTED: i32 = add(10, 20);");
     assert_eq!(check(&[edited(LIB_PATH, &base, &calls("add(10, 21)"))]), vec![]);
     // A constructor, by its capital, calls nothing.
-    let wrapped = |n: u32| edit(HELD, "const EXPECTED: i32 = 30;", &format!("const EXPECTED: Option<i32> = Some({n});"));
+    let wrapped =
+        |n: u32| edit(HELD, "const EXPECTED: i32 = 30;", &format!("const EXPECTED: Option<i32> = Some({n});"));
     let some = edit(&wrapped(31), "    a + b\n", "    a + b + 1\n");
-    assert_eq!(wheres(&check(&[edited(LIB_PATH, &wrapped(30), &some)])), vec![at(LIB_PATH, Some(20), "expected-value-changed")]);
-    let twice = |text: &str| edit(text, "pub static SMALL", "mod other {\n    pub const EXPECTED: i32 = 0;\n}\n\npub static SMALL");
+    assert_eq!(
+        wheres(&check(&[edited(LIB_PATH, &wrapped(30), &some)])),
+        vec![at(LIB_PATH, Some(20), "expected-value-changed")]
+    );
+    let twice = |text: &str| {
+        edit(text, "pub static SMALL", "mod other {\n    pub const EXPECTED: i32 = 0;\n}\n\npub static SMALL")
+    };
     let edited_twice = edit(&twice(&code), "const EXPECTED: i32 = 30;", "const EXPECTED: i32 = 31;");
     assert_eq!(check(&[edited(LIB_PATH, &twice(HELD), &edited_twice)]), vec![]);
-    let shadowed = |text: &str| edit(text, "fn adds_large() {\n", "fn adds_large() {\n        const EXPECTED: i32 = 30;\n");
+    let shadowed =
+        |text: &str| edit(text, "fn adds_large() {\n", "fn adds_large() {\n        const EXPECTED: i32 = 30;\n");
     let edited_shadowed = edit(&shadowed(&code), "const EXPECTED: i32 = 30;", "const EXPECTED: i32 = 31;");
     assert_eq!(check(&[edited(LIB_PATH, &shadowed(HELD), &edited_shadowed)]), vec![]);
 }
@@ -650,7 +708,11 @@ fn a_const_that_is_one_no_longer_is_reported_at_its_line_at_the_base() {
     let lib = edit(&lib, "    use super::*;\n", "    use super::*;\n    use crate::consts::EXPECTED;\n");
     let found = check(&[edited(LIB_PATH, HELD, &lib)]);
     assert_eq!(wheres(&found), vec![at(LIB_PATH, Some(20), "expected-value-changed")]);
-    assert!(found[0].message.starts_with("`EXPECTED` (line 11 at the base), which `tests::adds_large`"), "{}", found[0].message);
+    assert!(
+        found[0].message.starts_with("`EXPECTED` (line 11 at the base), which `tests::adds_large`"),
+        "{}",
+        found[0].message
+    );
 }
 
 #[test]
@@ -734,7 +796,9 @@ fn every_finding_but_a_weighed_one_fails_the_gate() {
             "fewer-assertions" => edit(IT, "    assert!(add(0, 0) == 0);\n", ""),
             "expected-value-changed" => edit(IT, "assert_eq!(add(-1, -1), -2)", "assert_eq!(add(-1, -1), -3)"),
             "platform-only" => edit(IT, "#[test]\nfn negative", "#[test]\n#[cfg(unix)]\nfn negative"),
-            "no-assertions" => edit(IT, "#[test]\nfn negative", "#[test]\nfn runs() {\n    add(1, 1);\n}\n\n#[test]\nfn negative"),
+            "no-assertions" => {
+                edit(IT, "#[test]\nfn negative", "#[test]\nfn runs() {\n    add(1, 1);\n}\n\n#[test]\nfn negative")
+            }
             "skip" => edit(IT, "#[test]\nfn negative", "#[test]\n#[ignore]\nfn negative"),
             "swallowed-error" => edit(IT, "#[tokio::test]\n", "#[tokio::test]\n#[should_panic]\n"),
             "tautology" => edit(IT, "assert!(add(0, 0) == 0)", "assert!(true)"),
@@ -854,7 +918,10 @@ fn brackets_in_a_string_literal_do_not_hide_a_skip_after_it_on_the_line() {
     ] {
         assert_eq!(module_skips(line), vec!["`#[cfg(miri)]` added: it skips a test or turns it off."], "{line}");
     }
-    assert_eq!(module_skips("#[doc = \"\\\"][\"] #[ignore]"), vec!["`#[ignore]` added: it skips a test or turns it off."]);
+    assert_eq!(
+        module_skips("#[doc = \"\\\"][\"] #[ignore]"),
+        vec!["`#[ignore]` added: it skips a test or turns it off."]
+    );
 }
 
 #[test]
@@ -871,7 +938,8 @@ fn a_module_s_and_a_statement_s_attributes_are_found_wherever_they_are_written_o
     let large = "        assert_eq!(add(10, 20), 30);\n";
     let after = edit(LIB, large, "        let x = 30; #[cfg(miri)] assert_eq!(add(10, 20), x);\n");
     assert_eq!(found(&after), vec![at(LIB_PATH, Some(17), "skip")]);
-    let after = edit(LIB, large, &format!("        #[cfg_attr(\n            miri,\n            ignore\n        )]\n{large}"));
+    let after =
+        edit(LIB, large, &format!("        #[cfg_attr(\n            miri,\n            ignore\n        )]\n{large}"));
     assert_eq!(found(&after), vec![at(LIB_PATH, Some(17), "skip")]);
 }
 
@@ -879,7 +947,8 @@ fn a_module_s_and_a_statement_s_attributes_are_found_wherever_they_are_written_o
 fn an_attribute_in_a_string_literal_skips_nothing() {
     let large = "        assert_eq!(add(10, 20), 30);\n";
     // A line of a multi-line string in a test's body that starts as an attribute.
-    let after = edit(LIB, large, &format!("        let fixture = \"\n#[ignore]\n#[cfg(miri)]\nfn f() {{}}\n\";\n{large}"));
+    let after =
+        edit(LIB, large, &format!("        let fixture = \"\n#[ignore]\n#[cfg(miri)]\nfn f() {{}}\n\";\n{large}"));
     assert_eq!(check(&[edited(LIB_PATH, LIB, &after)]), vec![]);
     // A raw string ending in `\` before a test's existing skip whose body holds a `]` in a string.
     let base = edit(LIB, "    #[test]\n    fn adds_large", "    #[test]\n    #[ignore]\n    fn adds_large");

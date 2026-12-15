@@ -7,9 +7,9 @@ use std::path::Path;
 
 use checks::Finding;
 
+use crate::budget::{run_in_turn, Budget, Turn};
 use crate::cargo_targets::{write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
 use crate::changed_tests::{changed_tests, ChangedTest};
-use crate::budget::{run_in_turn, Budget, Turn};
 use crate::copies::{finding, OnCopy, ScratchCopy};
 use crate::junit::{junit_outcomes, nextest_case, Outcome};
 use crate::process::{run_with, Extras};
@@ -74,16 +74,20 @@ fn base_run_findings(copy: &ScratchCopy, tests: &[ChangedTest], budget: &Budget)
     let (tree, dir) = (&copy.tree, &copy.scratch);
     let (config, store) = (dir.join("nextest.toml"), dir.join("nextest"));
     if let Err(e) = write_nextest_config(&config, &store, NEXTEST_PROFILE) {
-        let message = format!("could not configure nextest for the run at the base: {e}; the changed Rust tests were \
-                               not run there.");
+        let message = format!(
+            "could not configure nextest for the run at the base: {e}; the changed Rust tests were \
+                               not run there."
+        );
         return vec![finding(None, None, "not-run", message)];
     }
     let mut out = vec![];
     let layout = match CrateLayout::of(tree, budget, CopyOf::Base) {
         Ok(layout) => layout,
         Err(e) => {
-            let message = format!("could not read the copy of the base's Rust files: {e}; the changed Rust tests were \
-                                   not run there.");
+            let message = format!(
+                "could not read the copy of the base's Rust files: {e}; the changed Rust tests were \
+                                   not run there."
+            );
             out.push(finding(None, None, "not-run", message));
             return out;
         }
@@ -312,8 +316,14 @@ mod tests {
             Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let Ran::NotRun(found) = run_target(&run, &target, &["adds"], &budget) else { panic!("the run started") };
-        assert!(found.message.starts_with("could not start cargo nextest to run the changed Rust tests of `--test \
-                                           calc` of the package at the top level at the base: "), "{}", found.message);
+        assert!(
+            found.message.starts_with(
+                "could not start cargo nextest to run the changed Rust tests of `--test \
+                                           calc` of the package at the top level at the base: "
+            ),
+            "{}",
+            found.message
+        );
     }
 
     #[test]
@@ -324,8 +334,17 @@ mod tests {
             Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
         let budget = Budget::ending_in(1, Duration::ZERO);
         let Ran::Stopped(found) = run_target(&run, &target, &["adds"], &budget) else { panic!("the run went on") };
-        assert_eq!(found, finding(None, None, "budget-reached", "cargo nextest was stopped at 1 seconds \
+        assert_eq!(
+            found,
+            finding(
+                None,
+                None,
+                "budget-reached",
+                "cargo nextest was stopped at 1 seconds \
             (`--base-run-budget`) before it built `--test calc` of the package at the top level, so none of them was \
-            judged.".into()));
+            judged."
+                    .into()
+            )
+        );
     }
 }

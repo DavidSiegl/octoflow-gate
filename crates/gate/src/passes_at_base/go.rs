@@ -6,8 +6,8 @@ use std::path::Path;
 use checks::Finding;
 
 use crate::budget::{run_in_turn, Budget, Turn};
-use crate::copies::{finding, OnCopy, ScratchCopy};
 use crate::changed_tests::ChangedTest;
+use crate::copies::{finding, OnCopy, ScratchCopy};
 use crate::gotest::{self, Packages, Ran};
 use crate::junit::Outcome;
 use crate::sources::GoChange;
@@ -36,8 +36,8 @@ pub(super) fn go_at_base<'a>(go: &'a GoChange, budget: &'a Budget) -> (Vec<Findi
     }
     let (packages, unread) = gotest::changed_tests(go);
     let out = unread.into_iter().map(unread_not_run).collect();
-    let run = (!packages.is_empty())
-        .then(|| -> OnCopy { Box::new(move |copy| base_run_findings(copy, &packages, budget)) });
+    let run =
+        (!packages.is_empty()).then(|| -> OnCopy { Box::new(move |copy| base_run_findings(copy, &packages, budget)) });
     (out, run)
 }
 
@@ -76,4 +76,3 @@ fn package_findings(dir: &Path, label: &str, tests: &[ChangedTest], budget: &Bud
     });
     Turn::Finished(passed.collect())
 }
-

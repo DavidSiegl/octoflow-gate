@@ -152,12 +152,7 @@ enum Item<'t> {
 /// escapes in strings, the spelling of a number, redundant parentheses.
 ///
 /// `left_out` says of a node whether to leave it out with all it holds, as if it were not written.
-pub fn tokens<'t>(
-    root: Node<'t>,
-    text: Text<'t>,
-    left_out: &dyn Fn(Node) -> bool,
-    emit: &mut dyn FnMut(Token<'t>),
-) {
+pub fn tokens<'t>(root: Node<'t>, text: Text<'t>, left_out: &dyn Fn(Node) -> bool, emit: &mut dyn FnMut(Token<'t>)) {
     // A stack rather than recursion: a sum of a few thousand terms is that deep.
     let mut todo = vec![Item::Node(root)];
     while let Some(item) = todo.pop() {

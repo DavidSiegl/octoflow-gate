@@ -15,8 +15,8 @@ use std::path::Path;
 use crate::change::{still_held, Change};
 use crate::glob::Globs;
 use crate::golangci::linted_module;
-use crate::tool::tool_process;
 use crate::text;
+use crate::tool::tool_process;
 
 /// The failed conditions for the lock files `change` leaves out of step, in path order, uv's first: one for each
 /// that is, naming it, and one for each check that could not run, naming the lock file it was for and quoting the
@@ -32,20 +32,11 @@ pub fn stale_lock_files(change: &Change) -> Vec<String> {
     // A project or module the change deleted without staging is no longer there to check.
     let judged: HashSet<&[u8]> =
         change.judged.iter().filter(|p| still_held(&change.root, p)).map(|p| p.as_bytes()).collect();
-    let touched: Vec<&[u8]> = change
-        .files
-        .iter()
-        .flat_map(|f| [&f.before, &f.after])
-        .flatten()
-        .map(|p| p.as_bytes())
-        .collect();
+    let touched: Vec<&[u8]> =
+        change.files.iter().flat_map(|f| [&f.before, &f.after]).flatten().map(|p| p.as_bytes()).collect();
     let (uv_locks, go_mods) = locks_to_check(&touched, &judged, &change.settings.test_support);
-    let uv = uv_locks
-        .iter()
-        .filter_map(|lock| uv_condition(&change.root, OsStr::from_bytes(lock)));
-    let go = go_mods
-        .iter()
-        .filter_map(|module| go_condition(&change.root, OsStr::from_bytes(module)));
+    let uv = uv_locks.iter().filter_map(|lock| uv_condition(&change.root, OsStr::from_bytes(lock)));
+    let go = go_mods.iter().filter_map(|module| go_condition(&change.root, OsStr::from_bytes(module)));
     uv.chain(go).collect()
 }
 
@@ -68,9 +59,7 @@ fn locks_to_check(
             uv_locks.extend(lock.filter(|l| !test_support.matches(OsStr::from_bytes(l))));
         }
         let manifest = name == b"go.mod" || name == b"go.sum";
-        if lang_go::is_go(path)
-            || (manifest && linted_module(OsStr::from_bytes(&[dir, b"go.mod"].concat())))
-        {
+        if lang_go::is_go(path) || (manifest && linted_module(OsStr::from_bytes(&[dir, b"go.mod"].concat()))) {
             let module = nearest(path, b"go.mod", judged);
             go_mods.extend(module.filter(|m| linted_module(OsStr::from_bytes(m))));
         }
@@ -110,10 +99,7 @@ fn uv_condition(root: &Path, lock: &OsStr) -> Option<String> {
     // uv 0.12 says "The lockfile at `uv.lock` needs to be updated" for a stale lock file, and exits 1 for any error;
     // another wording of it is still a failed condition, quoting uv.
     let stderr = text::lossless(&done.stderr);
-    let error = stderr
-        .lines()
-        .find_map(|l| l.strip_prefix("error: "))
-        .map(text::shortened);
+    let error = stderr.lines().find_map(|l| l.strip_prefix("error: ")).map(text::shortened);
     match error {
         Some(error) if error.contains("needs to be updated") => Some(format!(
             "`{shown}` is out of step with its project's `pyproject.toml`: `uv lock --check` says it needs to be \
@@ -145,21 +131,12 @@ fn go_condition(root: &Path, manifest: &OsStr) -> Option<String> {
     };
     let rewritten: Vec<String> = tidy_rewrites(&done.stdout)
         .into_iter()
-        .map(|name| {
-            format!(
-                "`{}`",
-                text::shown_path(module.join(OsString::from_vec(name)).as_os_str())
-            )
-        })
+        .map(|name| format!("`{}`", text::shown_path(module.join(OsString::from_vec(name)).as_os_str())))
         .collect();
     if rewritten.is_empty() {
         // go prints what it looked up as it goes; the error that stopped it is its last line.
         let stderr = text::lossless(&done.stderr);
-        let error = stderr
-            .lines()
-            .map(text::py_strip)
-            .rfind(|l| !l.is_empty())
-            .map(text::shortened);
+        let error = stderr.lines().map(text::py_strip).rfind(|l| !l.is_empty()).map(text::shortened);
         return Some(format!(
             "`{shown}` could not be checked: `go mod tidy -diff` failed with exit status {}: {}",
             done.status,
@@ -186,25 +163,13 @@ fn in_workspace(dir: &Path) -> Result<bool, String> {
     if gowork.is_empty() || gowork == "off" {
         return Ok(false);
     }
-    let printed = go_output(
-        &[
-            OsStr::new("work"),
-            OsStr::new("edit"),
-            OsStr::new("-json"),
-            gowork,
-        ],
-        dir,
-    )?;
-    let work: serde_json::Value = serde_json::from_slice(&printed)
-        .map_err(|e| format!("`go work edit -json` printed what is not JSON: {e}"))?;
+    let printed = go_output(&[OsStr::new("work"), OsStr::new("edit"), OsStr::new("-json"), gowork], dir)?;
+    let work: serde_json::Value =
+        serde_json::from_slice(&printed).map_err(|e| format!("`go work edit -json` printed what is not JSON: {e}"))?;
     // A use directive's path is relative to the go.work's directory, or absolute; one that does not exist is no module.
     let work_dir = Path::new(gowork).parent().unwrap_or(Path::new("/"));
-    let module = std::fs::canonicalize(dir)
-        .map_err(|e| format!("its directory could not be resolved: {e}"))?;
-    let uses = work["Use"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let module = std::fs::canonicalize(dir).map_err(|e| format!("its directory could not be resolved: {e}"))?;
+    let uses = work["Use"].as_array().map(Vec::as_slice).unwrap_or_default();
     Ok(uses
         .iter()
         .filter_map(|u| u["DiskPath"].as_str())
@@ -215,21 +180,11 @@ fn in_workspace(dir: &Path) -> Result<bool, String> {
 /// What `go` with `args`, run in `dir`, printed to standard output; Err is a sentence quoting it when it could not
 /// run or exited other than 0.
 fn go_output(args: &[&OsStr], dir: &Path) -> Result<Vec<u8>, String> {
-    let argv: Vec<&OsStr> = std::iter::once(OsStr::new("go"))
-        .chain(args.iter().copied())
-        .collect();
+    let argv: Vec<&OsStr> = std::iter::once(OsStr::new("go")).chain(args.iter().copied()).collect();
     let done = tool_process("go", &argv, dir)?;
     if done.status != 0 {
-        let shown: Vec<String> = argv
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        return Err(format!(
-            "`{}` failed with exit status {}: {}",
-            shown.join(" "),
-            done.status,
-            done.said()
-        ));
+        let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        return Err(format!("`{}` failed with exit status {}: {}", shown.join(" "), done.status, done.said()));
     }
     Ok(done.stdout)
 }
@@ -254,46 +209,22 @@ mod tests {
         let judged: HashSet<&[u8]> = judged.iter().map(|p| p.as_bytes()).collect();
         let support = Globs::new(&["**/tests/**"]);
         let (uv, go) = locks_to_check(&touched, &judged, &support);
-        let shown = |paths: BTreeSet<Vec<u8>>| {
-            paths
-                .into_iter()
-                .map(|p| String::from_utf8(p).unwrap())
-                .collect()
-        };
+        let shown = |paths: BTreeSet<Vec<u8>>| paths.into_iter().map(|p| String::from_utf8(p).unwrap()).collect();
         (shown(uv), shown(go))
     }
 
     #[test]
     fn a_manifest_is_checked_against_the_nearest_uv_lock_at_or_above_it() {
-        let judged = [
-            "uv.lock",
-            "pyproject.toml",
-            "app/pyproject.toml",
-            "lib/uv.lock",
-            "lib/pyproject.toml",
-        ];
+        let judged = ["uv.lock", "pyproject.toml", "app/pyproject.toml", "lib/uv.lock", "lib/pyproject.toml"];
         assert_eq!(checked(&["app/pyproject.toml"], &judged).0, ["uv.lock"]);
-        assert_eq!(
-            checked(&["lib/pyproject.toml", "lib/uv.lock"], &judged).0,
-            ["lib/uv.lock"]
-        );
-        assert_eq!(
-            checked(&["pyproject.toml", "lib/pyproject.toml"], &judged).0,
-            ["lib/uv.lock", "uv.lock"]
-        );
+        assert_eq!(checked(&["lib/pyproject.toml", "lib/uv.lock"], &judged).0, ["lib/uv.lock"]);
+        assert_eq!(checked(&["pyproject.toml", "lib/pyproject.toml"], &judged).0, ["lib/uv.lock", "uv.lock"]);
     }
 
     #[test]
     fn a_project_with_no_uv_lock_and_other_files_are_not_checked_by_uv() {
         let judged = ["pyproject.toml", "poetry.lock", "requirements.txt", "a.py"];
-        assert_eq!(
-            checked(
-                &["pyproject.toml", "poetry.lock", "requirements.txt", "a.py"],
-                &judged
-            )
-            .0,
-            [""; 0]
-        );
+        assert_eq!(checked(&["pyproject.toml", "poetry.lock", "requirements.txt", "a.py"], &judged).0, [""; 0]);
         // A lock file the change removes leaves nothing to check.
         assert_eq!(checked(&["uv.lock"], &["pyproject.toml"]).0, [""; 0]);
     }
@@ -302,65 +233,35 @@ mod tests {
     fn go_source_go_mod_and_go_sum_are_checked_in_their_nearest_module() {
         let judged = ["go.mod", "a.go", "sub/go.mod", "sub/go.sum", "sub/pkg/b.go"];
         assert_eq!(checked(&["a.go"], &judged).1, ["go.mod"]);
-        assert_eq!(
-            checked(&["sub/pkg/b.go", "sub/go.sum"], &judged).1,
-            ["sub/go.mod"]
-        );
-        assert_eq!(
-            checked(&["sub/go.mod", "lone.go"], &judged).1,
-            ["go.mod", "sub/go.mod"]
-        );
+        assert_eq!(checked(&["sub/pkg/b.go", "sub/go.sum"], &judged).1, ["sub/go.mod"]);
+        assert_eq!(checked(&["sub/go.mod", "lone.go"], &judged).1, ["go.mod", "sub/go.mod"]);
         assert_eq!(checked(&["gone/c.go"], &["x.go"]).1, [""; 0]);
     }
 
     #[test]
     fn go_the_go_tool_leaves_out_is_not_checked() {
         let judged = ["go.mod", "testdata/m/go.mod", "testdata/m/go.sum"];
-        for touched in [
-            "testdata/m/go.sum",
-            "testdata/m/a.go",
-            "vendor/x/y.go",
-            "_tools/t.go",
-            "go.work",
-            "a_go",
-        ] {
+        for touched in ["testdata/m/go.sum", "testdata/m/a.go", "vendor/x/y.go", "_tools/t.go", "go.work", "a_go"] {
             assert_eq!(checked(&[touched], &judged).1, [""; 0], "{touched}");
         }
     }
 
     #[test]
     fn a_fixture_project_s_uv_lock_is_not_checked() {
-        let judged = [
-            "uv.lock",
-            "tests/fixtures/proj/uv.lock",
-            "tests/fixtures/proj/pyproject.toml",
-        ];
-        assert_eq!(
-            checked(&["tests/fixtures/proj/pyproject.toml"], &judged).0,
-            [""; 0]
-        );
+        let judged = ["uv.lock", "tests/fixtures/proj/uv.lock", "tests/fixtures/proj/pyproject.toml"];
+        assert_eq!(checked(&["tests/fixtures/proj/pyproject.toml"], &judged).0, [""; 0]);
     }
 
     #[test]
     fn a_go_sum_in_a_directory_the_go_tool_leaves_out_does_not_check_the_module_above() {
-        assert_eq!(
-            checked(
-                &["testdata/fixture/go.sum"],
-                &["go.mod", "testdata/fixture/go.sum"]
-            )
-            .1,
-            [""; 0]
-        );
+        assert_eq!(checked(&["testdata/fixture/go.sum"], &["go.mod", "testdata/fixture/go.sum"]).1, [""; 0]);
     }
 
     #[test]
     fn tidy_rewrites_are_the_files_of_go_s_diff_headers() {
         let printed = b"diff current/go.mod tidy/go.mod\n--- current/go.mod\n+++ tidy/go.mod\n@@ -1 +1,2 @@\n \
                         +require x v1\n\ndiff current/go.sum tidy/go.sum\n--- current/go.sum\n";
-        assert_eq!(
-            tidy_rewrites(printed),
-            [b"go.mod".to_vec(), b"go.sum".to_vec()]
-        );
+        assert_eq!(tidy_rewrites(printed), [b"go.mod".to_vec(), b"go.sum".to_vec()]);
         assert_eq!(tidy_rewrites(b""), Vec::<Vec<u8>>::new());
     }
 }

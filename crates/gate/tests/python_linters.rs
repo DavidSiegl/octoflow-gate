@@ -51,7 +51,8 @@ fn ruff_and_mypy_are_given_the_rules_and_every_python_file_where_the_rules_name_
 fn mypy_is_given_the_rules_alone_where_they_name_its_files_packages_or_modules() {
     let repo = repo();
     let rules = repo.repo.join("pyproject.toml");
-    let given = ["--config-file", rules.to_str().unwrap(), "--show-column-numbers", "--no-error-summary", "--cache-dir"];
+    let given =
+        ["--config-file", rules.to_str().unwrap(), "--show-column-numbers", "--no-error-summary", "--cache-dir"];
     for (k, named) in ["files = [\"f.py\"]", "packages = [\"p\"]", "modules = \"m\""].iter().enumerate() {
         repo.commit(&[("pyproject.toml", format!("[tool.mypy]\n{named}\n").as_bytes())], named);
         repo.put("f.py", &appended(format!("new{k} = {k}\n").as_bytes()));
@@ -157,8 +158,11 @@ fn pymarkdown_runs_in_a_directory_of_its_own_on_absolute_paths() {
 fn mypy_s_error_on_an_added_line_fails_the_gate_and_its_note_does_not() {
     let repo = repo();
     repo.put("f.py", &appended(b"tokens = []\n"));
-    repo.says("mypy", b"f.py:4:1: error: Need type annotation for \"tokens\"  [var-annotated]\n\
-                        f.py:4:1: note: See https://x\n");
+    repo.says(
+        "mypy",
+        b"f.py:4:1: error: Need type annotation for \"tokens\"  [var-annotated]\n\
+                        f.py:4:1: note: See https://x\n",
+    );
     let (status, file) = gate(&repo, &[]);
     assert_eq!(status, Some(1));
     assert!(file.contains("- 1 findings on lines the change added; each is listed below.\n"), "{file}");

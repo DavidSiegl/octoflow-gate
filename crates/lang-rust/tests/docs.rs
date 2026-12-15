@@ -37,13 +37,16 @@ fn definitions_are_named_by_crate_module_holders_and_own_name_in_the_order_they_
         definitions(Path::new(path), source.as_bytes()).iter().map(|d| d.name.join("::")).collect()
     };
     let names = named("crates/geo-lib/src/shapes/mod.rs", SOURCE);
-    assert_eq!(names, [
-        "geo_lib::shapes::Point",
-        "geo_lib::shapes::Point::fmt",
-        "geo_lib::shapes::Shape",
-        "geo_lib::shapes::Shape::area",
-        "geo_lib::shapes::inner::Kind",
-    ]);
+    assert_eq!(
+        names,
+        [
+            "geo_lib::shapes::Point",
+            "geo_lib::shapes::Point::fmt",
+            "geo_lib::shapes::Shape",
+            "geo_lib::shapes::Shape::area",
+            "geo_lib::shapes::inner::Kind",
+        ]
+    );
     assert_eq!(named("tests/cli.rs", "fn run() {}"), ["tests::cli::run"]);
     assert_eq!(named("tests/common/mod.rs", "fn run() {}"), ["tests::common::run"]);
 }
@@ -58,11 +61,14 @@ fn a_definition_renamed_unchanged_keeps_its_body_and_an_edited_one_does_not() {
 #[test]
 fn doc_comments_are_runs_of_line_docs_and_block_docs_with_their_markers_removed() {
     let docs: Vec<(u32, String)> = doc_comments(SOURCE.as_bytes()).into_iter().map(|d| (d.line, d.text)).collect();
-    assert_eq!(docs, [
-        (1, "The crate's doc,\non two lines.".to_string()),
-        (4, "A point.".to_string()),
-        (15, "Its area. ".to_string()),
-    ]);
+    assert_eq!(
+        docs,
+        [
+            (1, "The crate's doc,\non two lines.".to_string()),
+            (4, "A point.".to_string()),
+            (15, "Its area. ".to_string()),
+        ]
+    );
 }
 
 #[test]
@@ -87,20 +93,21 @@ fn f() {
     pub use x::Nested;
 }
 ";
-    let names: Vec<String> = re_exports(Path::new("crates/geo-lib/src/shapes.rs"), source.as_bytes())
-        .iter()
-        .map(|n| n.join("::"))
-        .collect();
-    assert_eq!(names, [
-        "geo_lib::shapes::markdown",
-        "geo_lib::shapes::page",
-        "geo_lib::shapes::render",
-        "geo_lib::shapes::plain",
-        "geo_lib::shapes::texts",
-        "geo_lib::shapes::Thing",
-        "geo_lib::shapes::type",
-        "geo_lib::shapes::serde",
-        "geo_lib::shapes::inner::md",
-    ]);
+    let names: Vec<String> =
+        re_exports(Path::new("crates/geo-lib/src/shapes.rs"), source.as_bytes()).iter().map(|n| n.join("::")).collect();
+    assert_eq!(
+        names,
+        [
+            "geo_lib::shapes::markdown",
+            "geo_lib::shapes::page",
+            "geo_lib::shapes::render",
+            "geo_lib::shapes::plain",
+            "geo_lib::shapes::texts",
+            "geo_lib::shapes::Thing",
+            "geo_lib::shapes::type",
+            "geo_lib::shapes::serde",
+            "geo_lib::shapes::inner::md",
+        ]
+    );
     assert!(re_exports(Path::new("src/lib.rs"), b"pub use \xff::x;\n").is_empty());
 }

@@ -189,7 +189,8 @@ fn an_xfail_or_expected_failure_is_told_from_a_skip_and_a_case_marked_with_both_
 #[test]
 fn an_xfail_that_does_not_run_its_test_is_a_skip_and_a_skip_passed_to_an_xfail_is_none() {
     use model::WeakeningKind::{ExpectedFailure, Skip};
-    let tests = "import unittest\n\nimport pytest\n\n\n@pytest.mark.xfail(run=False, reason='needs db')\ndef test_a():\n    \
+    let tests =
+        "import unittest\n\nimport pytest\n\n\n@pytest.mark.xfail(run=False, reason='needs db')\ndef test_a():\n    \
                  assert run()\n\n\n@pytest.mark.xfail(raises=unittest.SkipTest)\ndef test_b():\n    assert run()\n\n\n\
                  def test_c():\n    pytest.xfail('no db')\n    assert run()\n";
     let source = lang_python::read(tests.as_bytes(), std::path::Path::new(OTHER_PATH), true).unwrap();
@@ -227,7 +228,8 @@ fn a_test_moved_with_the_decorators_it_had_adds_no_skip_but_one_added_on_the_way
 
 #[test]
 fn a_kept_test_s_mark_moved_to_another_parametrized_case_is_found() {
-    let base = "import pytest\n\n\n@pytest.mark.parametrize('n', [\n    pytest.param(1, marks=pytest.mark.xfail),\n    \
+    let base =
+        "import pytest\n\n\n@pytest.mark.parametrize('n', [\n    pytest.param(1, marks=pytest.mark.xfail),\n    \
                 pytest.param(2),\n])\ndef test_b(n):\n    assert n\n";
     let moved = base
         .replace("pytest.param(1, marks=pytest.mark.xfail)", "pytest.param(1)")
@@ -256,7 +258,8 @@ fn a_test_moved_with_a_case_s_marks_rewrapped_adds_no_skip() {
     );
     assert_eq!(found(&[deleted(OTHER_PATH, base), added("tests/test_new.py", &wrapped)]).0, []);
     // A mark added on its own line among them is found there.
-    let more = wrapped.replace("        pytest.mark.xfail,\n", "        pytest.mark.xfail,\n        pytest.mark.skip,\n");
+    let more =
+        wrapped.replace("        pytest.mark.xfail,\n", "        pytest.mark.xfail,\n        pytest.mark.skip,\n");
     assert_eq!(found(&[edited("tests/test_new.py", &wrapped, &more)]).0, [at("tests/test_new.py", 7, "skip")]);
 }
 
@@ -276,9 +279,10 @@ fn a_kept_test_s_skip_with_another_condition_or_a_second_one_stacked_above_is_fo
 
 #[test]
 fn a_skip_is_a_name_python_reads_not_one_it_binds_or_passes_by_keyword() {
-    let other =
-        format!("{OTHER_TESTS}\n\nfrom unittest import skip as skipIf\n\n\ndef test_c(xfail=1):\n\
-                 \x20   assert run(skip=xfail)\n");
+    let other = format!(
+        "{OTHER_TESTS}\n\nfrom unittest import skip as skipIf\n\n\ndef test_c(xfail=1):\n\
+                 \x20   assert run(skip=xfail)\n"
+    );
     let (place, messages) = found(&[edited(OTHER_PATH, OTHER_TESTS, &other)]);
     assert_eq!(place, [at(OTHER_PATH, 13, "skip")]);
     assert_eq!(messages, ["`xfail` added: it skips a test or expects it to fail."]);
@@ -339,7 +343,8 @@ fn an_added_test_with_no_assertion_is_found_and_one_with_an_assertion_not() {
         "`test_calls` holds no assertion the gate counts, so it may check only that the code it runs does not fail."
     );
     let renamed = edited(OTHER_PATH, OTHER_TESTS, &OTHER_TESTS.replace("test_b", "test_bee"));
-    let emptied = edited(CALC_PATH, CALC_TESTS, &replaced(CALC_TESTS, "    assert add(2, 2) == 4\n", "    add(2, 2)\n"));
+    let emptied =
+        edited(CALC_PATH, CALC_TESTS, &replaced(CALC_TESTS, "    assert add(2, 2) == 4\n", "    add(2, 2)\n"));
     let (place, _) = found(&[renamed, emptied]);
     assert_eq!(place, [at(CALC_PATH, 24, "fewer-assertions")], "a kept or renamed test has none of its own");
     let fixed = edited("tests/test_fixed.py", "def test_smoke(:\n    run()\n", "def test_smoke():\n    run()\n");
@@ -359,7 +364,10 @@ fn an_assertion_that_cannot_fail_on_an_added_line_is_found() {
     let lines = [5, 6, 7, 11, 12, 13, 22, 23];
     assert_eq!(place, lines.map(|n| at(new, n, "tautology")));
     assert_eq!(messages[3], "`assert x == x` added: it holds whatever the code under test does.");
-    let calc = calc_tests_with("        assert add(10, 20) == 30\n", "        assert add(10, 20) == 30\n        assert True\n");
+    let calc = calc_tests_with(
+        "        assert add(10, 20) == 30\n",
+        "        assert add(10, 20) == 30\n        assert True\n",
+    );
     assert_eq!(found(&[calc]).0, [at(CALC_PATH, 13, "tautology")], "a kept test's added assertion");
 }
 
@@ -591,9 +599,10 @@ fn two_tests_asserting_against_one_edited_constant_are_one_finding_each() {
 
 #[test]
 fn a_function_s_local_of_the_constant_s_name_leaves_it_a_constant() {
-    let tests =
-        format!("{GOLDEN_TESTS}\n\ntry:\n    import json\nexcept ImportError:\n    def helper():\n\
-                 \x20       GOLDEN = 1\n");
+    let tests = format!(
+        "{GOLDEN_TESTS}\n\ntry:\n    import json\nexcept ImportError:\n    def helper():\n\
+                 \x20       GOLDEN = 1\n"
+    );
     assert_eq!(golden_edited(&tests), changed_at_10());
 }
 

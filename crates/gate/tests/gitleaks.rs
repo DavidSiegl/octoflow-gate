@@ -125,7 +125,10 @@ fn an_edited_gitleaks_toml_is_named_as_its_configuration() {
     repo.git(&["add", ".gitleaks.toml"]);
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 0, "{out}");
-    assert!(out.contains("`.gitleaks.toml`, which gitleaks takes its rules or the findings it leaves out from"), "{out}");
+    assert!(
+        out.contains("`.gitleaks.toml`, which gitleaks takes its rules or the findings it leaves out from"),
+        "{out}"
+    );
 }
 
 #[test]

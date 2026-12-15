@@ -23,12 +23,19 @@ by_path = {}
 for measured in recorded.measured_files():
     by_path[os.path.realpath(measured)] = {
         line: {c.rpartition("|")[0] for c in contexts if c.rpartition("|")[2] in ("setup", "run", "teardown")}
-        for line, contexts in recorded.contexts_by_lineno(measured).items()}
+        for line, contexts in recorded.contexts_by_lineno(measured).items()
+    }
 by_line = [tests for lines in by_path.values() for tests in lines.values()]
 reached = []
 for path, first, last in json.loads(sys.argv[2]):
     lines = by_path.get(path)
-    reached.append(None if lines is None else
-                   sorted(set().union(*(tests for line, tests in lines.items() if first <= line <= last))))
-print(json.dumps({"tests": sorted(set().union(*by_line)), "busiest": max(map(len, by_line), default=0),
-                  "reached": reached}))
+    reached.append(
+        None
+        if lines is None
+        else sorted(set().union(*(tests for line, tests in lines.items() if first <= line <= last)))
+    )
+print(
+    json.dumps(
+        {"tests": sorted(set().union(*by_line)), "busiest": max(map(len, by_line), default=0), "reached": reached}
+    )
+)

@@ -189,11 +189,8 @@ fn a_class_or_function_named_by_a_vague_word_is_found_at_its_keyword() {
 
 #[test]
 fn every_file_s_findings_are_listed_by_path_then_line_an_unparsable_one_as_not_read() {
-    let files = [
-        added("c.py", "status = 1\n"),
-        added("b_broken.py", "def broken(:\n"),
-        added("a.py", "\n\nraw_data = 1\n"),
-    ];
+    let files =
+        [added("c.py", "status = 1\n"), added("b_broken.py", "def broken(:\n"), added("a.py", "\n\nraw_data = 1\n")];
     let found = found(&files);
     let place: Vec<_> = found.iter().map(|f| (f.path.clone().unwrap(), f.line, f.rule.as_str())).collect();
     assert_eq!(

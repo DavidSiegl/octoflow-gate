@@ -3,11 +3,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use model::{first_line, zero, Function, Item, Lines, SourceFile, Sleep, Unreadable};
+use model::{first_line, zero, Function, Item, Lines, Sleep, SourceFile, Unreadable};
 use tree_sitter::{Node, Parser};
 
-mod code_tokens;
 mod binds;
+mod code_tokens;
 mod constraint;
 mod docs;
 mod flow;
@@ -114,9 +114,8 @@ fn sleeps(root: Node, text: Text) -> Vec<Sleep> {
             callee.kind() == "selector_expression" && part("operand") == Some("time") && part("field") == Some("Sleep");
         let args = node.child_by_field_name("arguments").map(named).unwrap_or_default();
         let mut args = args.into_iter().filter(|a| a.kind() != "comment");
-        let no_wait = args
-            .next()
-            .is_some_and(|a| matches!(a.kind(), "int_literal" | "float_literal") && zero(text.of(a)));
+        let no_wait =
+            args.next().is_some_and(|a| matches!(a.kind(), "int_literal" | "float_literal") && zero(text.of(a)));
         if waits && !no_wait {
             out.push(Sleep { lines: Lines { first: line(node), last: end_line(node) }, call: text.of(node).into() });
         }

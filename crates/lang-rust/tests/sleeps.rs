@@ -41,12 +41,15 @@ fn a_sleep_added_in_a_cfg_test_module_is_found_and_one_outside_it_is_not() {
          self::sleep(D);\n    }\n",
     );
     let now = now.replace("    std::thread::sleep(std::time::Duration::from_secs(1));\n", "    thread::sleep(D);\n");
-    assert_eq!(found(&[edited("src/calc.rs", CALC, &now)]), [
-        ("src/calc.rs".into(), 15),
-        ("src/calc.rs".into(), 16),
-        ("src/calc.rs".into(), 17),
-        ("src/calc.rs".into(), 19)
-    ]);
+    assert_eq!(
+        found(&[edited("src/calc.rs", CALC, &now)]),
+        [
+            ("src/calc.rs".into(), 15),
+            ("src/calc.rs".into(), 16),
+            ("src/calc.rs".into(), 17),
+            ("src/calc.rs".into(), 19)
+        ]
+    );
 }
 
 #[test]

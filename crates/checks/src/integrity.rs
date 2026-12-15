@@ -141,9 +141,8 @@ fn unreadable_test_file(file: &ChangedFile, test_code: bool) -> Option<Finding> 
 /// tests whole, is the caller's to tell.
 pub fn edits_code(file: &ChangedFile) -> bool {
     let (Some(before), Some(after)) = (&file.before, &file.after) else { return true };
-    let outside = |source: Option<&SourceFile>, line: u32| {
-        source.is_none_or(|s| !s.test_lines.iter().any(|l| l.holds(line)))
-    };
+    let outside =
+        |source: Option<&SourceFile>, line: u32| source.is_none_or(|s| !s.test_lines.iter().any(|l| l.holds(line)));
     before.path != after.path
         || file.added.iter().any(|&n| outside(file.now(), n))
         || file.removed.iter().any(|&n| outside(file.base(), n))
@@ -425,9 +424,8 @@ fn first_added(file: &ChangedFile, w: &Weakening) -> Option<u32> {
 /// edit beside an added assertion of its shape is reported against whichever of the two comes first. An assertion
 /// without literals takes no part: it has none to change, and paired it could only keep others from being paired.
 fn changed_literals<'a>(was: &'a [Assertion], now: &'a [Assertion]) -> Vec<(&'a Assertion, &'a Assertion)> {
-    let with_literals = |side: &'a [Assertion]| -> Vec<&'a Assertion> {
-        side.iter().filter(|a| !a.literals.is_empty()).collect()
-    };
+    let with_literals =
+        |side: &'a [Assertion]| -> Vec<&'a Assertion> { side.iter().filter(|a| !a.literals.is_empty()).collect() };
     let (was, now) = (with_literals(was), with_literals(now));
     let best = best_alignments(&was, &now);
     let mut out = vec![];

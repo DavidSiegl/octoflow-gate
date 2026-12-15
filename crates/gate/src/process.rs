@@ -223,7 +223,13 @@ pub fn run_to_stderr(argv: &[&OsStr], cwd: &Path) -> std::io::Result<i32> {
 /// `argv` started in `cwd` with [`tool_env`] and `extras.env` as its whole environment, a pipe for its input when
 /// `extras.input` holds any and none otherwise, and the given output, in a session, and so a process group, of its
 /// own, which the second value kills when dropped; with SIGINT's default disposition when `extras` has a soft stop.
-fn start(argv: &[&OsStr], cwd: &Path, stdout: Stdio, stderr: Stdio, extras: &Extras) -> std::io::Result<(Child, Group)> {
+fn start(
+    argv: &[&OsStr],
+    cwd: &Path,
+    stdout: Stdio,
+    stderr: Stdio,
+    extras: &Extras,
+) -> std::io::Result<(Child, Group)> {
     use std::os::unix::process::CommandExt;
     let (program, args) = argv.split_first().ok_or_else(|| std::io::Error::other("no program to run"))?;
     let mut command = Command::new(program);
@@ -242,9 +248,7 @@ fn start(argv: &[&OsStr], cwd: &Path, stdout: Stdio, stderr: Stdio, extras: &Ext
     #[allow(unsafe_code, reason = "setsid(2) and signal(2) between fork and exec have no safe wrapper in std")]
     unsafe {
         command.pre_exec(move || {
-            if libc::setsid() == -1
-                || (default_sigint && libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR)
-            {
+            if libc::setsid() == -1 || (default_sigint && libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR) {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -452,11 +456,15 @@ mod tests {
     fn a_soft_stop_interrupts_first_and_kills_after_the_grace() {
         // `wait` returns to run the trap at once, where a foreground sleep would hold it; the sleep is bounded, as
         // in the other fixtures, because a child of a killed test binary is left running in its own session.
-        let argv: Vec<&OsStr> = ["sh", "-c", "trap 'echo interrupted; exit 7' INT; echo $GATE_TEST_EXTRA; \
-                                  sleep 30 & wait"]
-            .into_iter()
-            .map(OsStr::new)
-            .collect();
+        let argv: Vec<&OsStr> = [
+            "sh",
+            "-c",
+            "trap 'echo interrupted; exit 7' INT; echo $GATE_TEST_EXTRA; \
+                                  sleep 30 & wait",
+        ]
+        .into_iter()
+        .map(OsStr::new)
+        .collect();
         let env = [("GATE_TEST_EXTRA", OsStr::new("set"))];
         let extras = Extras { env: &env, soft_stop: Some(Duration::from_secs(5)), ..Extras::default() };
         let done = run_with(&argv, Path::new("."), Duration::from_millis(300), &extras).unwrap();

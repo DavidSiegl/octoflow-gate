@@ -154,10 +154,8 @@ fn a_file_that_does_not_parse_is_a_finding_at_the_line_it_fails_on() {
 #[test]
 fn a_file_the_change_adds_no_line_to_is_not_read_nor_one_it_deletes() {
     let unparsable = "fn broken( {\n";
-    let files = [
-        common::edited("src/lib.rs", unparsable, unparsable),
-        common::deleted("src/gone.rs", "struct RunInfo;\n"),
-    ];
+    let files =
+        [common::edited("src/lib.rs", unparsable, unparsable), common::deleted("src/gone.rs", "struct RunInfo;\n")];
     assert_eq!(found(&files), vec![]);
 }
 

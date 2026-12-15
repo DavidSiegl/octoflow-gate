@@ -144,10 +144,13 @@ fn a_test_that_passes_at_the_base_is_found_at_its_fn_and_one_that_fails_there_is
     let tests = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn is_one() {\n        assert_eq!(super::one(), 1);\n\
                  \x20   }\n}\n";
     repo.put("src/other.rs", format!("{OTHER}{tests}").as_bytes());
-    assert_eq!(found(&repo), vec![
-        at("src/other.rs", fn_line(&repo, "src/other.rs", "is_one"), "passes-at-base"),
-        at("tests/calc.rs", fn_line(&repo, "tests/calc.rs", "adds"), "passes-at-base"),
-    ]);
+    assert_eq!(
+        found(&repo),
+        vec![
+            at("src/other.rs", fn_line(&repo, "src/other.rs", "is_one"), "passes-at-base"),
+            at("tests/calc.rs", fn_line(&repo, "tests/calc.rs", "adds"), "passes-at-base"),
+        ]
+    );
 }
 
 #[test]
@@ -156,16 +159,22 @@ fn a_test_file_that_does_not_compile_at_the_base_counts_as_failing() {
     repo.put("src/lib.rs", format!("{}\npub fn triple(a: u32) -> u32 {{\n    a * 3\n}}\n", fixed_lib()).as_bytes());
     // a_triple.rs's target runs first, and the one after it is run all the same; cargo's errors are read
     // uncoloured, whatever CARGO_TERM_COLOR the gate runs under.
-    repo.put("tests/a_triple.rs", b"#[test]\nfn triples() {\n    assert_eq!(calc::triple(2), 6);\n}\n\n\
-                                    #[test]\nfn adds_too() {\n    assert_eq!(calc::add(1, 1), 2);\n}\n");
+    repo.put(
+        "tests/a_triple.rs",
+        b"#[test]\nfn triples() {\n    assert_eq!(calc::triple(2), 6);\n}\n\n\
+                                    #[test]\nfn adds_too() {\n    assert_eq!(calc::add(1, 1), 2);\n}\n",
+    );
     repo.put("tests/calc.rs", ADDS.as_bytes());
     let how = Gate { env: vec![("CARGO_TERM_COLOR", "always".into())], ..Gate::default() };
-    assert_eq!(findings(&repo, how), vec![(
-        Some("tests/calc.rs".into()),
-        Some(fn_line(&repo, "tests/calc.rs", "adds")),
-        "passes-at-base".into(),
-        "`adds` passes without the change, so it does not test it.".into(),
-    )]);
+    assert_eq!(
+        findings(&repo, how),
+        vec![(
+            Some("tests/calc.rs".into()),
+            Some(fn_line(&repo, "tests/calc.rs", "adds")),
+            "passes-at-base".into(),
+            "`adds` passes without the change, so it does not test it.".into(),
+        )]
+    );
 }
 
 #[test]
@@ -177,7 +186,9 @@ fn a_test_in_an_inline_module_of_a_file_the_change_edits_outside_it_is_not_run()
     // tests/calc.rs's test runs at the base all the same.
     repo.put("tests/calc.rs", ADDS.as_bytes());
     let found = findings(&repo, Gate::default());
-    assert_eq!(found, vec![
+    assert_eq!(
+        found,
+        vec![
         (
             Some("src/lib.rs".into()),
             Some(fn_line(&repo, "src/lib.rs", "doubles")),
@@ -192,7 +203,8 @@ fn a_test_in_an_inline_module_of_a_file_the_change_edits_outside_it_is_not_run()
             "passes-at-base".into(),
             "`adds` passes without the change, so it does not test it.".into(),
         ),
-    ]);
+    ]
+    );
 }
 
 #[test]
@@ -200,14 +212,17 @@ fn no_room_for_the_run_at_the_base_is_a_finding() {
     let repo = calc(&[]);
     repo.put("tests/calc.rs", ADDS.as_bytes());
     let how = Gate { env: vec![("TMPDIR", repo.outside.join("missing").into())], ..Gate::default() };
-    assert_eq!(findings(&repo, how), vec![(
+    assert_eq!(
+        findings(&repo, how),
+        vec![(
         None,
         None,
         "not-run".into(),
         "could not make a directory to copy the base into: No such file or directory (os error 2); the changed tests \
          were not run at the base."
             .into(),
-    )]);
+    )]
+    );
 }
 
 #[test]
@@ -244,7 +259,9 @@ fn a_run_stopped_by_the_budget_is_a_finding() {
     // the stop ends it; a run the stop missed ends with it, and fails the assertion, after two minutes.
     let bin = nextest_stub(&repo, "exec sleep 120");
     let how = Gate { budget: 20, env: vec![("PATH", path_after(&bin))] };
-    assert_eq!(findings(&repo, how), vec![
+    assert_eq!(
+        findings(&repo, how),
+        vec![
         (
             None,
             None,
@@ -254,7 +271,8 @@ fn a_run_stopped_by_the_budget_is_a_finding() {
                 .into(),
         ),
         not_reached(20, "more"),
-    ]);
+    ]
+    );
 }
 
 #[test]
@@ -327,11 +345,14 @@ fn a_changed_test_file_that_does_not_parse_is_not_run_and_the_others_are() {
     repo.put("tests/calc.rs", ADDS.as_bytes());
     let found = findings(&repo, Gate::default());
     let places: Vec<_> = found.iter().map(|(path, line, rule, _)| (path.clone(), *line, rule.clone())).collect();
-    assert_eq!(places, vec![
-        at("src/other.rs", 4, "not-run"),
-        at("tests/a_broken.rs", 2, "not-run"),
-        at("tests/calc.rs", fn_line(&repo, "tests/calc.rs", "adds"), "passes-at-base"),
-    ]);
+    assert_eq!(
+        places,
+        vec![
+            at("src/other.rs", 4, "not-run"),
+            at("tests/a_broken.rs", 2, "not-run"),
+            at("tests/calc.rs", fn_line(&repo, "tests/calc.rs", "adds"), "passes-at-base"),
+        ]
+    );
     for (_, _, _, message) in &found[..2] {
         assert!(message.starts_with("does not parse as Rust ("), "{message}");
         assert!(message.ends_with("), so its tests were not run at the base."), "{message}");
@@ -353,14 +374,17 @@ fn a_base_that_cannot_be_copied_is_a_finding() {
     repo.put("tests/calc.rs", ADDS.as_bytes());
     let bin = repo.stub("tar", "echo 'tar: no space' >&2; exit 2");
     let found = findings(&repo, Gate { env: vec![("PATH", path_after(&bin))], ..Gate::default() });
-    assert_eq!(found, vec![(
-        None,
-        None,
-        "not-run".into(),
-        "could not copy the base: tar could not unpack the base: tar: no space; the changed tests were not run at \
+    assert_eq!(
+        found,
+        vec![(
+            None,
+            None,
+            "not-run".into(),
+            "could not copy the base: tar could not unpack the base: tar: no space; the changed tests were not run at \
          the base."
-            .into(),
-    )]);
+                .into(),
+        )]
+    );
 }
 
 /// Adds a submodule at each of `names` to `repo`, all of one repository outside it whose one file is notes.txt, and
@@ -375,8 +399,18 @@ fn add_submodules(repo: &Repo, names: &[&str], more: &[(&str, &str)]) {
     git(&["init", "--quiet", "-b", "main"]);
     std::fs::write(lib.join("notes.txt"), "notes\n").unwrap();
     git(&["add", "notes.txt"]);
-    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet",
-          "-m", "lib"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "lib",
+    ]);
     for name in names {
         let lib = lib.to_str().unwrap();
         repo.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, name]);
@@ -390,15 +424,18 @@ fn empty_submodules_are_one_finding() {
     add_submodules(&repo, &["vendor/a", "vendor/b"], &[]);
     repo.git(&["submodule", "--quiet", "deinit", "--force", "--all"]);
     repo.put("tests/calc.rs", ADDS.as_bytes());
-    assert_eq!(findings(&repo, Gate::default())[0], (
-        None,
-        None,
-        "not-run".into(),
-        "the copy of the base leaves submodules empty, so a changed test that needs one of them, if any does, was \
+    assert_eq!(
+        findings(&repo, Gate::default())[0],
+        (
+            None,
+            None,
+            "not-run".into(),
+            "the copy of the base leaves submodules empty, so a changed test that needs one of them, if any does, was \
          not judged: `vendor/a`, which is not initialised in the working tree; `vendor/b`, which is not initialised \
          in the working tree."
-            .into(),
-    ));
+                .into(),
+        )
+    );
 }
 
 #[test]
@@ -451,14 +488,17 @@ fn a_submodule_beside_the_tests_not_initialised_in_the_working_tree_is_one_findi
     // The change records another commit, which the working tree has no checkout of.
     repo.git(&["update-index", "--cacheinfo", &format!("160000,{},tests/fixture", "2".repeat(40))]);
     repo.put("tests/calc.rs", ADDS.as_bytes());
-    assert_eq!(findings(&repo, Gate::default())[0], (
-        None,
-        None,
-        "not-run".into(),
-        "the copy of the base leaves a submodule empty, so a changed test that needs it, if any does, was not \
+    assert_eq!(
+        findings(&repo, Gate::default())[0],
+        (
+            None,
+            None,
+            "not-run".into(),
+            "the copy of the base leaves a submodule empty, so a changed test that needs it, if any does, was not \
          judged: `tests/fixture`, which is not initialised in the working tree."
-            .into(),
-    ));
+                .into(),
+        )
+    );
 }
 
 #[test]
@@ -481,14 +521,17 @@ fn a_submodule_without_the_base_s_commit_is_one_finding() {
     repo.git(&["update-index", "--cacheinfo", &format!("160000,{},vendor/lib", "1".repeat(40))]);
     repo.git(&["commit", "--quiet", "-m", "unknown submodule commit"]);
     repo.put("tests/calc.rs", ADDS.as_bytes());
-    assert_eq!(findings(&repo, Gate::default())[0], (
-        None,
-        None,
-        "not-run".into(),
-        "the copy of the base leaves a submodule empty, so a changed test that needs it, if any does, was not \
+    assert_eq!(
+        findings(&repo, Gate::default())[0],
+        (
+            None,
+            None,
+            "not-run".into(),
+            "the copy of the base leaves a submodule empty, so a changed test that needs it, if any does, was not \
          judged: `vendor/lib`, whose repository in the working tree does not have the base's commit 111111111111."
-            .into(),
-    ));
+                .into(),
+        )
+    );
 }
 
 #[test]
@@ -514,14 +557,17 @@ fn a_directory_of_the_tests_the_change_makes_a_file_is_replaced_in_the_copy() {
 fn a_test_no_cargo_target_builds_is_not_run() {
     let repo = calc(&[]);
     repo.put("tests/common/mod.rs", ADDS.replace("fn adds", "fn shared").as_bytes());
-    assert_eq!(findings(&repo, Gate::default()), vec![(
-        Some("tests/common/mod.rs".into()),
-        Some(2),
-        "not-run".into(),
-        "`shared` was not run at the base: no Cargo target at the base is built from its crate root \
+    assert_eq!(
+        findings(&repo, Gate::default()),
+        vec![(
+            Some("tests/common/mod.rs".into()),
+            Some(2),
+            "not-run".into(),
+            "`shared` was not run at the base: no Cargo target at the base is built from its crate root \
          `tests/common/mod.rs`."
-            .into(),
-    )]);
+                .into(),
+        )]
+    );
 }
 
 #[test]
@@ -553,10 +599,13 @@ fn a_test_target_a_manifest_places_and_a_module_of_the_binary_are_run_in_their_t
     let tests = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn names() {\n\
                  \x20       assert_eq!(super::name(), \"calc\");\n    }\n}\n";
     repo.put("src/cli.rs", format!("pub fn name() -> &'static str {{\n    \"calc\"\n}}\n{tests}").as_bytes());
-    assert_eq!(found(&repo), vec![
-        at("checks/cli.rs", 2, "passes-at-base"),
-        at("src/cli.rs", fn_line(&repo, "src/cli.rs", "names"), "passes-at-base"),
-    ]);
+    assert_eq!(
+        found(&repo),
+        vec![
+            at("checks/cli.rs", 2, "passes-at-base"),
+            at("src/cli.rs", fn_line(&repo, "src/cli.rs", "names"), "passes-at-base"),
+        ]
+    );
 }
 
 #[test]
@@ -571,8 +620,11 @@ fn a_package_below_the_top_runs_its_tests_in_its_own_directory() {
     // Its tests' data, under its own tests directory, is the change's too.
     rebase(&repo, &[("engine/tests/data.txt", "one\n")], "the package's tests' data");
     repo.put("engine/tests/data.txt", b"two\n");
-    repo.put("engine/tests/one.rs", b"#[test]\nfn is_one() {\n    assert_eq!(engine::one(), 1);\n\
-                                      \x20   assert_eq!(include_str!(\"data.txt\"), \"two\\n\");\n}\n");
+    repo.put(
+        "engine/tests/one.rs",
+        b"#[test]\nfn is_one() {\n    assert_eq!(engine::one(), 1);\n\
+                                      \x20   assert_eq!(include_str!(\"data.txt\"), \"two\\n\");\n}\n",
+    );
     assert_eq!(found(&repo), vec![at("engine/tests/one.rs", 2, "passes-at-base")]);
 }
 

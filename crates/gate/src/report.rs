@@ -131,9 +131,11 @@ impl QualityReport {
         }
         if !self.suppressions.is_empty() {
             out.extend([String::new(), "## Suppressions added".into(), String::new()]);
-            out.extend(self.suppressions.iter().map(|(path, line, text)| {
-                one_line(&format!("- `{}:{line}` `{text}`", text::shown_path(path)))
-            }));
+            out.extend(
+                self.suppressions
+                    .iter()
+                    .map(|(path, line, text)| one_line(&format!("- `{}:{line}` `{text}`", text::shown_path(path)))),
+            );
         }
         let config = self.config_items();
         if !config.is_empty() {
@@ -160,9 +162,10 @@ impl QualityReport {
             failed_conditions: self.conditions.iter().map(|c| one_line(c)).collect(),
             findings_total: findings.len(),
             findings,
-            failing_tests: self.failing_tests.as_ref().map(|tests| {
-                tests.iter().map(|(name, detail)| JsonTest { name, detail }).collect()
-            }),
+            failing_tests: self
+                .failing_tests
+                .as_ref()
+                .map(|tests| tests.iter().map(|(name, detail)| JsonTest { name, detail }).collect()),
             coverage: self.coverage.as_ref().map(|c| JsonCoverage {
                 lines: c.lines,
                 covered_lines: c.covered_lines,
@@ -201,16 +204,19 @@ impl QualityReport {
         let edited = |name: &str| self.edited_config.iter().any(|p| p == name);
         let mut out = Vec::new();
         if edited(RULES_FILE) {
-            out.push(ConfigItem::of(RULES_FILE, match &self.rules_from {
-                Some(rules) => format!(
-                    "The change edits `{RULES_FILE}`. The gate took its rules from {rules}, so the edit did not \
+            out.push(ConfigItem::of(
+                RULES_FILE,
+                match &self.rules_from {
+                    Some(rules) => format!(
+                        "The change edits `{RULES_FILE}`. The gate took its rules from {rules}, so the edit did not \
                      change how the change was judged."
-                ),
-                None => format!(
-                    "The change edits `{RULES_FILE}`, which holds the gate's rules; the change was judged by the \
+                    ),
+                    None => format!(
+                        "The change edits `{RULES_FILE}`, which holds the gate's rules; the change was judged by the \
                      edited rules."
-                ),
-            }));
+                    ),
+                },
+            ));
         }
         if edited("uv.lock") {
             out.push(ConfigItem::of(
@@ -219,16 +225,19 @@ impl QualityReport {
             ));
         }
         if edited(SETTINGS_FILE) {
-            out.push(ConfigItem::of(SETTINGS_FILE, match &self.settings_from {
-                Some(settings) => format!(
+            out.push(ConfigItem::of(
+                SETTINGS_FILE,
+                match &self.settings_from {
+                    Some(settings) => format!(
                     "The change edits `{SETTINGS_FILE}`. The gate took its settings from {settings}, so the edit did \
                      not change how the change was judged."
                 ),
-                None => format!(
+                    None => format!(
                     "The change edits `{SETTINGS_FILE}`, which holds the gate's settings; the change was judged by \
                      the edited settings."
                 ),
-            }));
+                },
+            ));
         }
         out.extend(
             (self.config_notes.iter())
@@ -423,9 +432,12 @@ fn tests_section(tests: &[(String, String)]) -> Vec<String> {
     if tests.is_empty() {
         out.push("None.".into());
     }
-    out.extend(tests.iter().take(QUALITY_FINDINGS_LIMIT).map(|(name, detail)| {
-        one_line(&format!("- `{name}`: {}", failure_summary(detail)))
-    }));
+    out.extend(
+        tests
+            .iter()
+            .take(QUALITY_FINDINGS_LIMIT)
+            .map(|(name, detail)| one_line(&format!("- `{name}`: {}", failure_summary(detail)))),
+    );
     if tests.len() > QUALITY_FINDINGS_LIMIT {
         out.push(format!("- and {} more.", tests.len() - QUALITY_FINDINGS_LIMIT));
     }

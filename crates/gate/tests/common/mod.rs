@@ -40,8 +40,11 @@ impl Repo {
     /// The repository with `files`, (path, contents), committed as "base".
     pub fn with(files: &[(&str, &[u8])]) -> Repo {
         static MADE: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir()
-            .join(format!("gate-test-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::SeqCst)));
+        let dir = std::env::temp_dir().join(format!(
+            "gate-test-{}-{}",
+            std::process::id(),
+            MADE.fetch_add(1, Ordering::SeqCst)
+        ));
         let (repo, outside) = (dir.join("repo"), dir.join("outside"));
         std::fs::create_dir_all(&outside).unwrap();
         let made = Repo { dir, repo, outside };

@@ -76,8 +76,10 @@ fn a_function_whose_mutants_survive_is_found_and_one_no_test_runs_is_untested() 
     let found = findings(&repo, None, &[]);
     let places: Vec<_> = found.iter().map(|(path, line, rule, _)| (path.as_deref(), *line, rule.as_str())).collect();
     assert_eq!(places, [(Some("calc.go"), Some(14), "survived"), (Some("calc.go"), Some(19), "untested")], "{found:?}");
-    assert!(found[0].3.starts_with("2 of 2 mutants of `Unchecked` survived its tests: line 15, column 11: "),
-            "{found:?}");
+    assert!(
+        found[0].3.starts_with("2 of 2 mutants of `Unchecked` survived its tests: line 15, column 11: "),
+        "{found:?}"
+    );
     assert_eq!(found[1].3, "2 mutants of `Untested` are on lines no test runs, so none of them can make one fail.");
 }
 
@@ -116,11 +118,17 @@ fn a_function_whose_edit_only_removes_lines_is_mutated_in_a_module_below_the_top
     // Clamp's guard clause goes; what is left, a > 3, no test checks.
     let clamp = "\n// Clamp says whether a is big.\nfunc Clamp(a int) bool {\n\tif a < 0 {\n\t\treturn false\n\t}\n\
                  \treturn a > 3\n}\n";
-    repo.commit(&[
-        ("calc/calc.go", format!("{CALC}{clamp}").as_bytes()),
-        ("calc/clamp_test.go", b"package calc\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\
-                                 \tClamp(1)\n}\n"),
-    ], "a guard");
+    repo.commit(
+        &[
+            ("calc/calc.go", format!("{CALC}{clamp}").as_bytes()),
+            (
+                "calc/clamp_test.go",
+                b"package calc\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\
+                                 \tClamp(1)\n}\n",
+            ),
+        ],
+        "a guard",
+    );
     let unguarded = clamp.replace("\tif a < 0 {\n\t\treturn false\n\t}\n", "");
     repo.put("calc/calc.go", format!("{CALC}{unguarded}").as_bytes());
     let found = findings(&repo, None, &[]);
@@ -153,10 +161,13 @@ fn a_function_whose_signature_alone_changes_is_mutated() {
     let repo = repo("");
     // Sub's parameters swap and its body stays; its test calls it and checks nothing.
     let sub = |params: &str| format!("{CALC}\n// Sub subtracts.\nfunc Sub({params} int) int {{\n\treturn a - b\n}}\n");
-    repo.commit(&[
-        ("calc.go", sub("a, b").as_bytes()),
-        ("sub_test.go", b"package calc\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {\n\tSub(3, 1)\n}\n"),
-    ], "Sub");
+    repo.commit(
+        &[
+            ("calc.go", sub("a, b").as_bytes()),
+            ("sub_test.go", b"package calc\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {\n\tSub(3, 1)\n}\n"),
+        ],
+        "Sub",
+    );
     repo.put("calc.go", sub("b, a").as_bytes());
     let found = findings(&repo, None, &[]);
     let places: Vec<_> = found.iter().map(|(path, line, rule, _)| (path.as_deref(), *line, rule.as_str())).collect();
@@ -173,8 +184,13 @@ fn a_module_whose_tests_fail_is_not_run() {
     assert_eq!(found.len(), 1, "{found:?}");
     let (path, line, rule, message) = &found[0];
     assert_eq!((path.as_deref(), *line, rule.as_str()), (None, None, "not-run"), "{message}");
-    assert!(message.starts_with("gremlins failed in the module at `.`, exiting with status 1: failed to gather \
-                                 coverage"), "{message}");
+    assert!(
+        message.starts_with(
+            "gremlins failed in the module at `.`, exiting with status 1: failed to gather \
+                                 coverage"
+        ),
+        "{message}"
+    );
     assert!(message.ends_with("; the change's Go was not mutation-tested."), "{message}");
 }
 
@@ -200,18 +216,37 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
     let found = findings(&repo, Some(18), &env);
     let rules: Vec<&str> = found.iter().map(|f| f.2.as_str()).collect();
     assert_eq!(rules, ["budget-reached", "survived"], "{found:?}");
-    assert_eq!(found[0].3, "budget reached after 1 of the mutants gremlins made of the module at `calc`: it was \
+    assert_eq!(
+        found[0].3,
+        "budget reached after 1 of the mutants gremlins made of the module at `calc`: it was \
                             stopped at 18 seconds (`--mutation-budget`), so the mutants it did not try may survive \
-                            too.");
-    assert_eq!(found[1].3, "1 of 1 mutants of `Unchecked` survived its tests: line 15, column 11: \
-                            CONDITIONALS_BOUNDARY.");
+                            too."
+    );
+    assert_eq!(
+        found[1].3,
+        "1 of 1 mutants of `Unchecked` survived its tests: line 15, column 11: \
+                            CONDITIONALS_BOUNDARY."
+    );
     let recorded = std::fs::read_to_string(&record).unwrap();
     let lines: Vec<&str> = recorded.lines().collect();
     assert!(std::path::Path::new(lines[0]).ends_with("tree/calc"), "{recorded}");
     let base = repo.git(&["rev-parse", "HEAD"]);
     let argv = [
-        "unleash", "--silent=false", "--output-statuses", "lctkvsre", "--threshold-efficacy", "0", "--threshold-mcover",
-        "0", "--timeout-coefficient", "10", "--diff", base.trim(), "--coverpkg", "./...", "--integration",
+        "unleash",
+        "--silent=false",
+        "--output-statuses",
+        "lctkvsre",
+        "--threshold-efficacy",
+        "0",
+        "--threshold-mcover",
+        "0",
+        "--timeout-coefficient",
+        "10",
+        "--diff",
+        base.trim(),
+        "--coverpkg",
+        "./...",
+        "--integration",
     ];
     assert_eq!(lines[1..16], argv);
     assert!(lines[16].starts_with("color=1 token=unset goflags=") && lines[16].ends_with(" -count=1"), "{recorded}");
@@ -231,7 +266,9 @@ fn each_module_runs_in_turn_until_the_budget_runs_out() {
     for dir in ["a/", "b/"] {
         repo.put(format!("{dir}calc.go"), format!("{CALC}{ADDED}").as_bytes());
     }
-    assert_eq!(findings(&repo, Some(1), &[]), vec![
+    assert_eq!(
+        findings(&repo, Some(1), &[]),
+        vec![
         (
             None,
             None,
@@ -247,7 +284,8 @@ fn each_module_runs_in_turn_until_the_budget_runs_out() {
             "the budget ran out before gremlins reached the module at `b`; the change's Go was not mutation-tested."
                 .into(),
         ),
-    ]);
+    ]
+    );
 }
 
 #[test]
@@ -261,11 +299,14 @@ fn a_gremlins_that_is_missing_is_not_run() {
     std::fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink(git.trim(), bin.join("git")).unwrap();
     let found = findings(&repo, None, &[("PATH", bin.into_os_string())]);
-    assert_eq!(found, vec![(
+    assert_eq!(
+        found,
+        vec![(
         None,
         None,
         "not-run".into(),
         "could not start gremlins: No such file or directory (os error 2); the change's Go was not mutation-tested."
             .into(),
-    )]);
+    )]
+    );
 }

@@ -47,11 +47,7 @@ pub fn new_cycles(
 
 /// The files of a shortest chain of imports from `start` to `end` in `edges`, both included; None when there is
 /// none. Of two chains of one length, the one through the files first by path.
-fn shortest_path<'g>(
-    edges: &Edges<'g>,
-    start: &'g OsStr,
-    end: &'g OsStr,
-) -> Option<Vec<&'g OsStr>> {
+fn shortest_path<'g>(edges: &Edges<'g>, start: &'g OsStr, end: &'g OsStr) -> Option<Vec<&'g OsStr>> {
     let mut came_from: HashMap<&OsStr, &OsStr> = HashMap::new();
     let mut queue = VecDeque::from([start]);
     let mut seen = HashSet::from([start]);
@@ -157,8 +153,14 @@ mod tests {
         now.insert("a.py".into(), vec![Import { module: "b.py".into(), line: 5, statement: 5..=5, deferred: true }]);
         let found = found(&ImportGraph::new(), &now, &[("a.py", 5)]);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].2.ends_with("The import is deferred, inside a function, but the modules depend on each other \
-                                      all the same."), "{}", found[0].2);
+        assert!(
+            found[0].2.ends_with(
+                "The import is deferred, inside a function, but the modules depend on each other \
+                                      all the same."
+            ),
+            "{}",
+            found[0].2
+        );
     }
 
     #[test]

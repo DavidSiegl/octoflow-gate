@@ -269,8 +269,14 @@ fn unpack_commit(
     output.push(archive);
     let args = [OsStr::new("archive"), OsStr::new("--format=tar"), &output, OsStr::new(commit)];
     git::output(repo, &args).map_err(|Unjudged(e)| e)?;
-    let argv = [OsStr::new("tar"), OsStr::new("-x"), OsStr::new("-f"), archive.as_os_str(), OsStr::new("-C"),
-                dest.as_os_str()];
+    let argv = [
+        OsStr::new("tar"),
+        OsStr::new("-x"),
+        OsStr::new("-f"),
+        archive.as_os_str(),
+        OsStr::new("-C"),
+        dest.as_os_str(),
+    ];
     let timeout = std::time::Duration::from_secs(crate::process::TOOL_TIMEOUT);
     match crate::process::run(&argv, Path::new("."), timeout) {
         Err(e) => return Err(format!("cannot run tar to unpack the base: {e}")),
@@ -420,8 +426,14 @@ mod tests {
         );
         let two = [one[0].clone(), ("vendor/x".to_string(), "why".to_string())];
         let found = submodules_left_empty(&two, "not-run").unwrap();
-        assert!(found.message.starts_with("the copy of the base leaves submodules empty, so a changed test that needs \
-                                           one of them,"), "{}", found.message);
+        assert!(
+            found.message.starts_with(
+                "the copy of the base leaves submodules empty, so a changed test that needs \
+                                           one of them,"
+            ),
+            "{}",
+            found.message
+        );
         assert!(found.message.ends_with(": `lib`, which is not initialised in the working tree; `vendor/x`, why."));
     }
 
@@ -431,9 +443,10 @@ mod tests {
         let made = std::process::Command::new("mkfifo").arg(dir.join("pipe")).status().unwrap();
         assert!(made.success());
         let copied = copy(&dir.join("pipe"), &dir.join("copy"));
-        let expected = format!("cannot copy {}: it is no regular file, link or directory", text::shown_path(
-            dir.join("pipe").as_os_str()
-        ));
+        let expected = format!(
+            "cannot copy {}: it is no regular file, link or directory",
+            text::shown_path(dir.join("pipe").as_os_str())
+        );
         assert_eq!(copied, Err(expected));
     }
 

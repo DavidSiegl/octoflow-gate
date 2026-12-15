@@ -71,9 +71,8 @@ fn a_file_that_does_not_parse_has_no_tokens() {
 
 #[test]
 fn a_match_arm_or_a_field_marked_for_tests_is_left_out_whole() {
-    let shapes = |source: &str| -> Vec<u64> {
-        lang_rust::code_tokens(source.as_bytes()).into_iter().map(|t| t.shape).collect()
-    };
+    let shapes =
+        |source: &str| -> Vec<u64> { lang_rust::code_tokens(source.as_bytes()).into_iter().map(|t| t.shape).collect() };
     // The comma after a field is its list's, not the field's.
     let marked = "\
 fn f(x: u8) -> P {

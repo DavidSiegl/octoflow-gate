@@ -43,10 +43,8 @@ pub fn copied_blocks(
     let shapes: Vec<Vec<u64>> = files.iter().map(|(_, tokens)| tokens.iter().map(|t| t.shape).collect()).collect();
     let ours: Vec<Vec<bool>> = files.iter().map(|(path, tokens)| changes_windows(tokens, added.get(path), n)).collect();
     // Only a window that hashes as one of the change's can match one, so only those are indexed.
-    let wanted: HashSet<u64> = window_hashes(&shapes, n)
-        .filter(|&(f, i, _)| ours[f][i])
-        .map(|(_, _, hash)| hash)
-        .collect();
+    let wanted: HashSet<u64> =
+        window_hashes(&shapes, n).filter(|&(f, i, _)| ours[f][i]).map(|(_, _, hash)| hash).collect();
     let mut index: HashMap<u64, Vec<Place>> = HashMap::new();
     for (f, i, hash) in window_hashes(&shapes, n).filter(|(_, _, hash)| wanted.contains(hash)) {
         index.entry(hash).or_default().push(Place { file: f, start: i });
@@ -181,12 +179,8 @@ fn runs(
         let later_copy = |p: &Place| ours[p.file][p.start] && (&files[p.file].0, p.start) > (&files[f].0, i);
         let elsewhere = |p: &&Place| (p.file != f || p.start.abs_diff(i) >= n) && !later_copy(p);
         let Some(all) = index.get(&hash).filter(|all| all.len() <= MOST_PLACES) else { continue };
-        let places: Vec<Place> = all
-            .iter()
-            .filter(elsewhere)
-            .filter(|p| shapes[p.file][p.start..p.start + n] == *window)
-            .copied()
-            .collect();
+        let places: Vec<Place> =
+            all.iter().filter(elsewhere).filter(|p| shapes[p.file][p.start..p.start + n] == *window).copied().collect();
         if places.is_empty() {
             continue;
         }
@@ -316,11 +310,28 @@ mod tests {
     #[test]
     fn the_lines_covered_are_those_of_each_reported_run_once() {
         // a.rs's lines 2 to 6 repeat b.rs's.
-        assert_eq!(lines_covered(&[("a.rs", &[9, 1, 2, 3, 4, 5, 9]), ("b.rs", &[8, 8, 1, 2, 3, 4, 5])], &[("a.rs", 2, 6)]), 5);
+        assert_eq!(
+            lines_covered(&[("a.rs", &[9, 1, 2, 3, 4, 5, 9]), ("b.rs", &[8, 8, 1, 2, 3, 4, 5])], &[("a.rs", 2, 6)]),
+            5
+        );
         // A block added twice counts at the later copy alone.
-        assert_eq!(lines_covered(&[("a.rs", &[1, 2, 3, 4]), ("b.rs", &[1, 2, 3, 4])], &[("a.rs", 1, 4), ("b.rs", 1, 4)]), 4);
+        assert_eq!(
+            lines_covered(&[("a.rs", &[1, 2, 3, 4]), ("b.rs", &[1, 2, 3, 4])], &[("a.rs", 1, 4), ("b.rs", 1, 4)]),
+            4
+        );
         // Two tokens on one line count it once.
-        let one_line = vec![(OsString::from("a.rs"), vec![CodeToken { shape: 1, line: 1 }, CodeToken { shape: 2, line: 1 }, CodeToken { shape: 3, line: 2 }, CodeToken { shape: 4, line: 2 }]), (OsString::from("b.rs"), tokens(&[1, 2, 3, 4]))];
+        let one_line = vec![
+            (
+                OsString::from("a.rs"),
+                vec![
+                    CodeToken { shape: 1, line: 1 },
+                    CodeToken { shape: 2, line: 1 },
+                    CodeToken { shape: 3, line: 2 },
+                    CodeToken { shape: 4, line: 2 },
+                ],
+            ),
+            (OsString::from("b.rs"), tokens(&[1, 2, 3, 4])),
+        ];
         assert_eq!(copied_blocks(&one_line, &added(&[("a.rs", 1, 2)]), 4).lines, 2);
         assert_eq!(lines_covered(&[("a.rs", &[1, 2, 3, 7]), ("b.rs", &[1, 2, 3, 8])], &[("a.rs", 1, 4)]), 0);
     }

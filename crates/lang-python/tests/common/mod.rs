@@ -65,8 +65,7 @@ fn diff(a: &[&str], b: &[&str]) -> (BTreeSet<u32>, BTreeSet<u32>) {
     let mut common = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
-            common[i][j] =
-                if a[i] == b[j] { common[i + 1][j + 1] + 1 } else { common[i + 1][j].max(common[i][j + 1]) };
+            common[i][j] = if a[i] == b[j] { common[i + 1][j + 1] + 1 } else { common[i + 1][j].max(common[i][j + 1]) };
         }
     }
     let number = |k: usize| u32::try_from(k + 1).expect("a test's file has fewer than 2^32 lines");

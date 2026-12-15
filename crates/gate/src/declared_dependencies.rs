@@ -59,26 +59,15 @@ pub fn declared_dependencies(sources: &Sources) -> Result<Vec<Finding>, Unjudged
     let projects = python_projects(sources, pyprojects.manifests, &pyprojects.unreadable);
     let cargo_tomls = judged_manifests(sources, CARGO_TOML, &cargo_dependencies)?;
     out.extend(cargo_tomls.not_run);
-    let crates: Vec<Manifest> = cargo_tomls
-        .manifests
-        .into_iter()
-        .filter(|c| !c.added.is_empty())
-        .collect();
+    let crates: Vec<Manifest> = cargo_tomls.manifests.into_iter().filter(|c| !c.added.is_empty()).collect();
     let mut runs: Vec<OnCopy> = vec![];
     if !projects.is_empty() {
-        runs.push(Box::new(|copy: &ScratchCopy| {
-            python_findings(change, &projects, copy)
-        }));
+        runs.push(Box::new(|copy: &ScratchCopy| python_findings(change, &projects, copy)));
     }
     if !crates.is_empty() {
         runs.push(Box::new(|copy: &ScratchCopy| crate_findings(&crates, copy)));
     }
-    out.extend(in_working_tree_copy(
-        change,
-        "not-run",
-        "the dependencies the change adds were not judged",
-        runs,
-    ));
+    out.extend(in_working_tree_copy(change, "not-run", "the dependencies the change adds were not judged", runs));
     sort_by_place(&mut out);
     Ok(out)
 }
@@ -185,34 +174,17 @@ struct ManifestsRead {
 /// The manifests named `name` in the working tree of `sources`' change, outside settings' `test-files.support`, each
 /// read by `declared`, with the dependencies the change adds to each as [`declared_dependencies`] says. Errs as
 /// sources::Sources::trees does.
-fn judged_manifests(
-    sources: &Sources,
-    name: &[u8],
-    declared: &Declared,
-) -> Result<ManifestsRead, Unjudged> {
+fn judged_manifests(sources: &Sources, name: &[u8], declared: &Declared) -> Result<ManifestsRead, Unjudged> {
     let change = sources.change;
     let (base, now) = sources.trees(name)?;
     let named = |path: &OsStr| {
-        Path::new(path)
-            .file_name()
-            .is_some_and(|n| n.as_bytes() == name)
-            && !change.settings.test_support.matches(path)
+        Path::new(path).file_name().is_some_and(|n| n.as_bytes() == name) && !change.settings.test_support.matches(path)
     };
-    let base: HashMap<&OsStr, &[u8]> = base
-        .iter()
-        .map(|(p, b)| (p.as_os_str(), b.as_slice()))
-        .collect();
+    let base: HashMap<&OsStr, &[u8]> = base.iter().map(|(p, b)| (p.as_os_str(), b.as_slice())).collect();
     // The base path of each of the change's files the working tree holds: None for one it adds.
-    let before: HashMap<&OsStr, Option<&OsStr>> = change
-        .files
-        .iter()
-        .filter_map(|f| Some((f.after.as_deref()?, f.before.as_deref())))
-        .collect();
-    let mut read = ManifestsRead {
-        manifests: vec![],
-        unreadable: vec![],
-        not_run: vec![],
-    };
+    let before: HashMap<&OsStr, Option<&OsStr>> =
+        change.files.iter().filter_map(|f| Some((f.after.as_deref()?, f.before.as_deref()))).collect();
+    let mut read = ManifestsRead { manifests: vec![], unreadable: vec![], not_run: vec![] };
     for (path, bytes) in now.iter().filter(|(path, _)| named(path)) {
         let head = match declared(bytes) {
             Ok(Some(head)) => head,
@@ -261,8 +233,7 @@ fn pyproject_dependencies(bytes: &[u8]) -> Result<Option<Vec<(String, usize)>>, 
     let named = project.dependencies.into_iter().filter_map(|requirement| {
         let start = requirement.span().start;
         let written = requirement.get_ref().trim_start();
-        let end =
-            written.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')));
+        let end = written.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')));
         let name = &written[..end.unwrap_or(written.len())];
         (!name.is_empty()).then(|| (name.to_string(), start))
     });
@@ -283,12 +254,7 @@ fn cargo_dependencies(bytes: &[u8]) -> Result<Option<Vec<(String, usize)>>, Stri
     if read.package.is_none() {
         return Ok(None);
     }
-    Ok(Some(
-        read.dependencies
-            .into_keys()
-            .map(|name| (name.get_ref().clone(), name.span().start))
-            .collect(),
-    ))
+    Ok(Some(read.dependencies.into_keys().map(|name| (name.get_ref().clone(), name.span().start)).collect()))
 }
 
 /// A Python project the check judges: its manifest, and the lines the change adds to its code.
@@ -306,17 +272,8 @@ struct PythonProject {
 /// file of code belongs to the nearest project above it, of `manifests` or of the pyproject.toml files at `unreadable`,
 /// which judge none of theirs, so that a `pyproject.toml` with no `[project]`, as one of tools' settings alone, takes
 /// no file from the project around it, and one that does not read gives none to it.
-fn python_projects(
-    sources: &Sources,
-    manifests: Vec<Manifest>,
-    unreadable: &[OsString],
-) -> Vec<PythonProject> {
-    let dir = |path: &OsStr| {
-        Path::new(path)
-            .parent()
-            .unwrap_or(Path::new(""))
-            .to_path_buf()
-    };
+fn python_projects(sources: &Sources, manifests: Vec<Manifest>, unreadable: &[OsString]) -> Vec<PythonProject> {
+    let dir = |path: &OsStr| Path::new(path).parent().unwrap_or(Path::new("")).to_path_buf();
     // Every project's directory, with its place in `manifests`; None for an unreadable one's.
     let boundaries: Vec<(PathBuf, Option<usize>)> = (manifests.iter().enumerate())
         .map(|(k, m)| (m.dir().to_path_buf(), Some(k)))
@@ -331,15 +288,11 @@ fn python_projects(
                 .filter(|below| !below.as_os_str().is_empty())
                 .map(Path::to_path_buf)
                 .collect();
-            PythonProject {
-                manifest,
-                added_code: BTreeMap::new(),
-                nested,
-            }
+            PythonProject { manifest, added_code: BTreeMap::new(), nested }
         })
         .collect();
-    let code = (sources.change.changed.iter())
-        .filter(|(path, lines)| !lines.is_empty() && sources.python.is_code(path));
+    let code =
+        (sources.change.changed.iter()).filter(|(path, lines)| !lines.is_empty() && sources.python.is_code(path));
     for (path, lines) in code {
         let nearest = (boundaries.iter())
             .filter(|(dir, _)| Path::new(path).starts_with(dir))
@@ -354,18 +307,12 @@ fn python_projects(
 
 /// The findings of deptry, run in `change`'s Python in `copy` on each of `projects`, as [`declared_dependencies`]
 /// says.
-fn python_findings(
-    change: &Change,
-    projects: &[PythonProject],
-    copy: &ScratchCopy,
-) -> Vec<Finding> {
+fn python_findings(change: &Change, projects: &[PythonProject], copy: &ScratchCopy) -> Vec<Finding> {
     let mut out = vec![];
     for (k, project) in projects.iter().enumerate() {
         let report = copy.scratch.join(format!("{DEPTRY}-{k}.json"));
         match deptry(change, &copy.tree, project, &report) {
-            Ok(violations) => {
-                out.extend(violations.iter().filter_map(|v| python_finding(project, v)))
-            }
+            Ok(violations) => out.extend(violations.iter().filter_map(|v| python_finding(project, v))),
             Err(why) => out.push(project.manifest.not_run(&why)),
         }
     }
@@ -375,21 +322,11 @@ fn python_findings(
 /// What deptry, run in `change`'s Python on `project` in `tree`, a copy of the working tree, finds there, but in its
 /// nested projects' files ([`exclude_nested`]), its report written to `report`; Err with a clause or a sentence saying
 /// why it gave none.
-fn deptry(
-    change: &Change,
-    tree: &Path,
-    project: &PythonProject,
-    report: &Path,
-) -> Result<Vec<Violation>, String> {
+fn deptry(change: &Change, tree: &Path, project: &PythonProject, report: &Path) -> Result<Vec<Violation>, String> {
     exclude_nested(tree, &project.manifest.path, &project.nested)?;
-    let mut argv: Vec<OsString> = [
-        change.python.as_os_str(),
-        OsStr::new("-m"),
-        OsStr::new(DEPTRY),
-        OsStr::new("."),
-    ]
-    .map(OsStr::to_os_string)
-    .into();
+    let mut argv: Vec<OsString> = [change.python.as_os_str(), OsStr::new("-m"), OsStr::new(DEPTRY), OsStr::new(".")]
+        .map(OsStr::to_os_string)
+        .into();
     argv.extend(["--no-ansi", "--json-output"].map(OsString::from));
     argv.push(report.as_os_str().to_os_string());
     let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
@@ -397,23 +334,13 @@ fn deptry(
     // 0 means it found nothing, 1 that it found something or failed, which the report's absence tells apart.
     let read = match done.status {
         0 | 1 => std::fs::read(report),
-        _ => {
-            return Err(format!(
-                "`{DEPTRY}` failed with exit status {}: {}",
-                done.status,
-                done.said()
-            ))
-        }
+        _ => return Err(format!("`{DEPTRY}` failed with exit status {}: {}", done.status, done.said())),
     };
     // The report's path is the scratch directory's, a new one each run, so the finding does not name it.
     let bytes = read.map_err(|_| {
-        format!(
-            "`{DEPTRY}` wrote no report, as when the project's Python does not have it: {}",
-            done.said()
-        )
+        format!("`{DEPTRY}` wrote no report, as when the project's Python does not have it: {}", done.said())
     })?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| format!("`{DEPTRY}` wrote a report the gate could not read: {e}."))
+    serde_json::from_slice(&bytes).map_err(|e| format!("`{DEPTRY}` wrote a report the gate could not read: {e}."))
 }
 
 /// Adds to `[tool.deptry] extend_exclude` of the pyproject.toml at `manifest`, from the top of `tree`, a copy of the
@@ -428,39 +355,24 @@ fn exclude_nested(tree: &Path, manifest: &OsStr, nested: &[PathBuf]) -> Result<(
     // Named by its path in the tree, not the copy's, which is a new one each run.
     let shown = format!("`{}`", text::shown_path(manifest));
     let manifest = tree.join(manifest);
-    let unread = |e: &dyn std::fmt::Display| {
-        format!("could not read {shown} to leave its nested projects out: {e}")
-    };
+    let unread = |e: &dyn std::fmt::Display| format!("could not read {shown} to leave its nested projects out: {e}");
     let text = std::fs::read_to_string(&manifest).map_err(|e| unread(&e))?;
     let mut table: toml::Table = toml::from_str(&text).map_err(|e| unread(&e))?;
     // Each table on the way, made where the project has none; a value of another kind is the project's error.
     let mut level = &mut table;
     for key in ["tool", "deptry"] {
-        let entry = level
-            .entry(key)
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-        level = entry
-            .as_table_mut()
-            .ok_or_else(|| unread(&format!("`{key}` is not a table")))?;
+        let entry = level.entry(key).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        level = entry.as_table_mut().ok_or_else(|| unread(&format!("`{key}` is not a table")))?;
     }
-    let patterns = level
-        .entry("extend_exclude")
-        .or_insert_with(|| toml::Value::Array(vec![]));
-    let patterns = patterns
-        .as_array_mut()
-        .ok_or_else(|| unread(&"`extend_exclude` is not an array"))?;
+    let patterns = level.entry("extend_exclude").or_insert_with(|| toml::Value::Array(vec![]));
+    let patterns = patterns.as_array_mut().ok_or_else(|| unread(&"`extend_exclude` is not an array"))?;
     // deptry matches each pattern, a Python regular expression, against a file's path from the directory it runs in.
     for dir in nested {
-        patterns.push(toml::Value::String(format!(
-            "^{}/",
-            regex::escape(&dir.to_string_lossy())
-        )));
+        patterns.push(toml::Value::String(format!("^{}/", regex::escape(&dir.to_string_lossy()))));
     }
     let written = toml::to_string(&table).map_err(|e| unread(&e))?;
     // Removed first: the copy keeps the file's mode, which may not let it be written over.
-    let unwritten = |e: std::io::Error| {
-        format!("could not write {shown} to leave its nested projects out: {e}")
-    };
+    let unwritten = |e: std::io::Error| format!("could not write {shown} to leave its nested projects out: {e}");
     std::fs::remove_file(&manifest).map_err(unwritten)?;
     std::fs::write(&manifest, written).map_err(unwritten)
 }
@@ -496,29 +408,17 @@ fn python_finding(project: &PythonProject, violation: &Violation) -> Option<Find
     let manifest = &project.manifest;
     let shown = text::shown_path(manifest.path.as_os_str());
     let installed = match violation.error.code.as_str() {
-        "DEP002" => {
-            return manifest.unused(
-                &violation.module,
-                "no file of the project imports, as deptry reads it",
-            )
-        }
+        "DEP002" => return manifest.unused(&violation.module, "no file of the project imports, as deptry reads it"),
         "DEP001" => "",
         "DEP003" => ": it is installed only as another package's dependency",
         _ => return None,
     };
     let path = normpath(&manifest.dir().join(&violation.location.file)).into_os_string();
     let line = violation.location.line?;
-    if !project
-        .added_code
-        .get(&path)
-        .is_some_and(|lines| lines.contains(&line))
-    {
+    if !project.added_code.get(&path).is_some_and(|lines| lines.contains(&line)) {
         return None;
     }
-    let message = format!(
-        "`{}` is imported, but `{shown}` does not declare it{installed}.",
-        violation.module
-    );
+    let message = format!("`{}` is imported, but `{shown}` does not declare it{installed}.", violation.module);
     Some(finding(Some(&path), Some(line), "undeclared", message))
 }
 
@@ -529,11 +429,7 @@ fn crate_findings(crates: &[Manifest], copy: &ScratchCopy) -> Vec<Finding> {
     let mut out = vec![];
     for manifest in crates {
         match machete(&copy.tree.join(manifest.dir())) {
-            Ok(unused) => out.extend(
-                unused
-                    .iter()
-                    .filter_map(|name| manifest.unused(name, never)),
-            ),
+            Ok(unused) => out.extend(unused.iter().filter_map(|name| manifest.unused(name, never))),
             Err(why) => out.push(manifest.not_run(&why)),
         }
     }
@@ -549,19 +445,12 @@ fn machete(dir: &Path) -> Result<Vec<String>, String> {
     let done = tool_process(CARGO_MACHETE, &argv, dir)?;
     // 0 means it found nothing unused, 1 something (`cargo-machete --help`).
     if !matches!(done.status, 0 | 1) {
-        return Err(format!(
-            "`{CARGO_MACHETE}` failed with exit status {}: {}",
-            done.status,
-            done.said()
-        ));
+        return Err(format!("`{CARGO_MACHETE}` failed with exit status {}: {}", done.status, done.said()));
     }
     let report: MacheteReport = serde_json::from_slice(&done.stdout)
         .map_err(|e| format!("`{CARGO_MACHETE}` printed no report the gate could read: {e}."))?;
     // It walks the directory for every crate below it, so it reports the nested crates too.
-    let own = report
-        .crates
-        .into_iter()
-        .find(|c| normpath(Path::new(&c.manifest_path)) == Path::new("Cargo.toml"));
+    let own = report.crates.into_iter().find(|c| normpath(Path::new(&c.manifest_path)) == Path::new("Cargo.toml"));
     Ok(own.map(|c| c.unused).unwrap_or_default())
 }
 
@@ -596,14 +485,9 @@ mod tests {
     fn a_pyproject_declares_each_requirement_s_name_at_its_line() {
         let text = "[project]\nname = \"p\"\ndependencies = [\n  \"PyYAML>=6\",\n  \" requests[socks] ; os_name == 'nt'\",\n  \"\",\n]\n";
         let read = pyproject_dependencies(text.as_bytes()).unwrap().unwrap();
-        let lines: Vec<(String, u32)> = read
-            .into_iter()
-            .map(|(name, offset)| (name, line_of(text.as_bytes(), offset)))
-            .collect();
-        assert_eq!(
-            lines,
-            [("PyYAML".to_string(), 4), ("requests".to_string(), 5)]
-        );
+        let lines: Vec<(String, u32)> =
+            read.into_iter().map(|(name, offset)| (name, line_of(text.as_bytes(), offset))).collect();
+        assert_eq!(lines, [("PyYAML".to_string(), 4), ("requests".to_string(), 5)]);
         assert_eq!(pyproject_dependencies(b"[tool.ruff]\n").unwrap(), None);
         assert!(pyproject_dependencies(b"[project\n").is_err());
         assert!(pyproject_dependencies(b"[project]\ndependencies = 3\n").is_err());
@@ -614,22 +498,10 @@ mod tests {
         let text = "[package]\nname = \"c\"\n\n[dependencies]\nregex = \"1\"\nalias = { package = \"serde\" }\n\n\
                     [dependencies.libc]\nversion = \"0.2\"\n\n[dev-dependencies]\nproptest = \"1\"\n";
         let read = cargo_dependencies(text.as_bytes()).unwrap().unwrap();
-        let mut lines: Vec<(String, u32)> = read
-            .into_iter()
-            .map(|(name, offset)| (name, line_of(text.as_bytes(), offset)))
-            .collect();
+        let mut lines: Vec<(String, u32)> =
+            read.into_iter().map(|(name, offset)| (name, line_of(text.as_bytes(), offset))).collect();
         lines.sort();
-        assert_eq!(
-            lines,
-            [
-                ("alias".to_string(), 6),
-                ("libc".to_string(), 8),
-                ("regex".to_string(), 5)
-            ]
-        );
-        assert_eq!(
-            cargo_dependencies(b"[workspace]\nmembers = []\n").unwrap(),
-            None
-        );
+        assert_eq!(lines, [("alias".to_string(), 6), ("libc".to_string(), 8), ("regex".to_string(), 5)]);
+        assert_eq!(cargo_dependencies(b"[workspace]\nmembers = []\n").unwrap(), None);
     }
 }

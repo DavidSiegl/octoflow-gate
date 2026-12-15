@@ -68,11 +68,14 @@ def markdown():
 #[test]
 fn docstrings_are_listed_at_their_line_without_quotes_their_shared_indentation_removed() {
     let docs: Vec<(u32, String)> = doc_comments(SOURCE.as_bytes()).into_iter().map(|d| (d.line, d.text)).collect();
-    assert_eq!(docs, [
-        (1, "The module.".to_string()),
-        (5, "Renders.\n\n    Indented more.\nBack.\n".to_string()),
-        (13, "Not listed: a nested def.".to_string()),
-    ]);
+    assert_eq!(
+        docs,
+        [
+            (1, "The module.".to_string()),
+            (5, "Renders.\n\n    Indented more.\nBack.\n".to_string()),
+            (13, "Not listed: a nested def.".to_string()),
+        ]
+    );
 }
 
 #[test]
@@ -102,17 +105,20 @@ class C:
 ";
     let names: Vec<String> =
         re_exports(Path::new("pkg/report.py"), source.as_bytes()).iter().map(|n| n.join(".")).collect();
-    assert_eq!(names, [
-        "pkg.report.markdown",
-        "pkg.report.page",
-        "pkg.report.render",
-        "pkg.report.os",
-        "pkg.report.j",
-        "pkg.report.sys",
-        "pkg.report.Parser",
-        "pkg.report.Parser",
-        "pkg.report.Never",
-    ]);
+    assert_eq!(
+        names,
+        [
+            "pkg.report.markdown",
+            "pkg.report.page",
+            "pkg.report.render",
+            "pkg.report.os",
+            "pkg.report.j",
+            "pkg.report.sys",
+            "pkg.report.Parser",
+            "pkg.report.Parser",
+            "pkg.report.Never",
+        ]
+    );
     let package = re_exports(Path::new("pkg/__init__.py"), b"from .report import markdown\n");
     let package: Vec<String> = package.iter().map(|n| n.join(".")).collect();
     assert_eq!(package, ["pkg.markdown"]);

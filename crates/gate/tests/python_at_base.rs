@@ -195,12 +195,15 @@ fn a_test_of_code_the_change_left_alone_passes_at_the_base() {
     let found = findings(&repo, Gate::default());
     let text = std::fs::read_to_string(repo.repo.join("tests/test_calc.py")).unwrap();
     let line = text.lines().position(|line| line == "def test_mul_again(n, three):").unwrap() + 1;
-    assert_eq!(found, vec![(
-        Some("tests/test_calc.py".into()),
-        Some(u32::try_from(line).unwrap()),
-        "passes-at-base".into(),
-        "`test_mul_again` passes without the change, so it does not test it.".into(),
-    )]);
+    assert_eq!(
+        found,
+        vec![(
+            Some("tests/test_calc.py".into()),
+            Some(u32::try_from(line).unwrap()),
+            "passes-at-base".into(),
+            "`test_mul_again` passes without the change, so it does not test it.".into(),
+        )]
+    );
     assert_eq!(repo.git(&["status", "--porcelain"]), status);
 }
 
@@ -524,7 +527,9 @@ fn a_budget_spent_on_one_configuration_says_the_later_ones_were_not_run() {
     let python = fake_pytest(&repo, "exec sleep 30", "exit 0");
     let found = findings(&repo, Gate { budget: 1, ..Gate::with_python(python) });
     let found: Vec<(&str, &str)> = found.iter().map(|(_, _, rule, said)| (rule.as_str(), said.as_str())).collect();
-    assert_eq!(found, vec![
+    assert_eq!(
+        found,
+        vec![
         (
             "budget-reached",
             "pytest was stopped at 1 seconds (`--base-run-budget`) while it collected the changed tests configured by \
@@ -535,7 +540,8 @@ fn a_budget_spent_on_one_configuration_says_the_later_ones_were_not_run() {
             "the run at the base used its 1 seconds (`--base-run-budget`) before it reached the changed tests \
              configured by b/pytest.ini, so they were not run there."
         ),
-    ]);
+    ]
+    );
 }
 
 #[test]
@@ -550,14 +556,17 @@ fn a_run_past_the_budget_says_how_many_test_cases_ran() {
     // Collection takes from the budget, and at a load average of about 45 (2026-12-08) it took all of a 1-second one,
     // so the finding was about collecting. The run sleeps past the budget, so the stop ends it.
     let found = findings(&repo, Gate { budget: 20, ..Gate::with_python(python) });
-    assert_eq!(found, vec![(
+    assert_eq!(
+        found,
+        vec![(
         None,
         None,
         "budget-reached".into(),
         "pytest was stopped at 20 seconds (`--base-run-budget`) after 1 of the 2 test cases it was given, before it \
          reported them, so none of them was judged."
             .into(),
-    )]);
+    )]
+    );
 }
 
 #[test]
@@ -567,10 +576,13 @@ fn a_collection_past_the_budget_is_a_finding() {
     let python = fake_pytest(&repo, "exec sleep 30", "exit 0");
     let found = findings(&repo, Gate { budget: 1, ..Gate::with_python(python) });
     let messages: Vec<&str> = found.iter().map(|(_, _, _, message)| message.as_str()).collect();
-    assert_eq!(messages, vec![
+    assert_eq!(
+        messages,
+        vec![
         "pytest was stopped at 1 seconds (`--base-run-budget`) while it collected the changed tests, so none of them \
          was judged."
-    ]);
+    ]
+    );
 }
 
 #[test]
@@ -732,8 +744,18 @@ fn add_submodule(repo: &Repo) -> String {
     git(&["init", "--quiet", "-b", "main"]);
     std::fs::write(lib.join("helper.py"), "ONE = 1\n").unwrap();
     git(&["add", "helper.py"]);
-    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet",
-          "-m", "lib"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "lib",
+    ]);
     let url = lib.to_str().unwrap().to_string();
     repo.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &url, "vendor/lib"]);
     repo.commit(&[("pytest.ini", b"[pytest]\npythonpath = . vendor/lib\n")], "submodule");
@@ -866,12 +888,15 @@ fn an_unparsable_test_file_is_a_finding() {
     repo.put("tests/test_calc.py", format!("{TESTS}def test_new(:\n").as_bytes());
     // At the broken def, the line after TESTS'.
     let line = u32::try_from(TESTS.lines().count() + 1).unwrap();
-    assert_eq!(findings(&repo, Gate::default()), vec![(
-        Some("tests/test_calc.py".into()),
-        Some(line),
-        "not-run".into(),
-        "does not parse as Python, so its tests were not run at the base.".into(),
-    )]);
+    assert_eq!(
+        findings(&repo, Gate::default()),
+        vec![(
+            Some("tests/test_calc.py".into()),
+            Some(line),
+            "not-run".into(),
+            "does not parse as Python, so its tests were not run at the base.".into(),
+        )]
+    );
 }
 
 #[test]
@@ -880,10 +905,13 @@ fn an_unparsable_test_file_leaves_the_others_judged() {
     repo.put("calc.py", fixed_calc("").as_bytes());
     repo.put("tests/test_calc.py", format!("{TESTS}{MUL_AGAIN}").as_bytes());
     repo.put("tests/test_broken.py", b"def test_new(:\n");
-    assert_eq!(found(&repo), vec![
-        (Some("tests/test_broken.py".into()), Some(1), "not-run".into()),
-        at("tests/test_calc.py", 8, "passes-at-base"),
-    ]);
+    assert_eq!(
+        found(&repo),
+        vec![
+            (Some("tests/test_broken.py".into()), Some(1), "not-run".into()),
+            at("tests/test_calc.py", 8, "passes-at-base"),
+        ]
+    );
 }
 
 #[test]

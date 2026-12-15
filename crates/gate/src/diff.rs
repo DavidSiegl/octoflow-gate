@@ -188,9 +188,8 @@ fn header_path(out: &mut ChangedLines, path: Option<OsString>, line: &[u8]) -> O
 /// The path of a `diff --git` line's `a/<path> b/<path>`; None when the two differ, as for a rename, which later
 /// lines name.
 fn diff_git_path(names: &[u8]) -> Option<OsString> {
-    static QUOTED_PAIR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?s-u)^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$"#).expect("a valid regex")
-    });
+    static QUOTED_PAIR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?s-u)^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$"#).expect("a valid regex"));
     let (a, b) = match QUOTED_PAIR.captures(names) {
         Some(m) => (unquote(&m[1]).into_vec(), unquote(&m[2]).into_vec()),
         None => {

@@ -24,8 +24,7 @@ fn found(base: &[(&str, &str)], now: &[(&str, &str)], added: &[(&str, &[u32])]) 
     let added: BTreeMap<OsString, BTreeSet<u32>> =
         added.iter().map(|&(path, lines)| (path.into(), lines.iter().copied().collect())).collect();
     let exempt = |path: &std::ffi::OsStr| path.to_string_lossy().starts_with("tests/");
-    let found =
-        new_cycles(&lang_python::imports(&tree(base)), &lang_python::imports(&tree(now)), &added, &exempt);
+    let found = new_cycles(&lang_python::imports(&tree(base)), &lang_python::imports(&tree(now)), &added, &exempt);
     let cycle = |message: &str| message.split(", ").nth(1).unwrap().split(':').next().unwrap().replace('`', "");
     let at = |f: checks::Finding| (f.path.unwrap().to_string_lossy().into_owned(), f.line.unwrap(), cycle(&f.message));
     found.into_iter().map(at).collect()
@@ -100,10 +99,7 @@ fn a_change_closing_a_cycle_of_two_or_of_three_modules_is_found_at_the_closing_i
     ];
     assert_eq!(
         found(&base, &now, &[("b.py", &[2]), ("e.py", &[1])]),
-        [
-            ("b.py".into(), 2, "b.py → a.py → b.py".into()),
-            ("e.py".into(), 1, "e.py → c.py → d.py → e.py".into())
-        ]
+        [("b.py".into(), 2, "b.py → a.py → b.py".into()), ("e.py".into(), 1, "e.py → c.py → d.py → e.py".into())]
     );
 }
 

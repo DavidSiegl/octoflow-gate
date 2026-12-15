@@ -1,6 +1,6 @@
 # The gate's settings for judging this repository (docs/quality-gate.md, "The gate's settings"): the defaults, but
-# for the command that runs its tests. scripts/gate judges a change by main's copy of this file, so an edit here
-# takes effect once it is on main.
+# for the command that runs its tests, the release notes doc-references reads and how long a changed test may run.
+# scripts/gate judges a change by main's copy of this file, so an edit here takes effect once it is on main.
 
 # The workspace's tests, with line coverage, xtask's among them, which hold the golden reports to the schema.
 # --ignore-run-fail writes the coverage report whatever tests fail and exits 0 for them; ci/nextest.toml's ci
@@ -11,3 +11,15 @@ command = ["cargo", "llvm-cov", "nextest", "--locked", "--workspace", "--ignore-
            "--profile", "ci", "--config-file", "ci/nextest.toml", "--cobertura", "--output-path", "coverage-gate.xml"]
 junit = ["target/nextest/ci/junit.xml"]
 coverage = ["coverage-gate.xml"]
+
+# The release notes name the files and code of their own release, as v0.24.0.md names `Calc::add`, and stay as written
+# when later changes rename those: doc-references and doc-names would otherwise judge each such rename against them.
+# This list replaces the default, the changelogs, which this repository has none of.
+[doc-references]
+exempt = ["docs/releases/**"]
+
+# This repository's integration tests build and run the gate on a scratch project, 10 to 40 seconds each on a loaded
+# build host (over 60 for about 1 in 100), where slow-tests' default of 5 would weigh nearly every test a change adds or
+# edits. At 60, slow-tests weighs only the outliers.
+[budgets]
+changed-test = 60

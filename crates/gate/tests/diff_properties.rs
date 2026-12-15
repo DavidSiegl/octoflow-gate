@@ -21,8 +21,11 @@ struct Repo(PathBuf);
 impl Repo {
     fn new() -> Repo {
         static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir()
-            .join(format!("gate-diff-properties-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let dir = std::env::temp_dir().join(format!(
+            "gate-diff-properties-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a former run's directory, usually missing; create_dir_all reports what stays"
@@ -113,10 +116,11 @@ impl Drop for Repo {
 fn file_names() -> impl Strategy<Value = String> {
     let special = prop::sample::select(vec![' ', '"', '\\', '\t', '\n', '\u{e9}', '\u{1}', '-']);
     let any = any::<char>().prop_filter("no / or NUL", |&c| c != '/' && c != '\0');
-    prop::collection::vec(prop_oneof![special, any], 1..=12).prop_map(String::from_iter).prop_filter(
-        "a name git and the file system take",
-        |n| !matches!(n.as_str(), "." | ".." | "sub dir") && !n.starts_with(".git") && n.len() <= 255,
-    )
+    prop::collection::vec(prop_oneof![special, any], 1..=12)
+        .prop_map(String::from_iter)
+        .prop_filter("a name git and the file system take", |n| {
+            !matches!(n.as_str(), "." | ".." | "sub dir") && !n.starts_with(".git") && n.len() <= 255
+        })
 }
 
 fn paths() -> impl Strategy<Value = String> {
@@ -301,4 +305,3 @@ fn a_character_above_0x7f_unquotes_from_its_bytes() {
     // Quoted as two octal escapes, one per byte of its UTF-8, which became two characters.
     check_unquote("\u{80}").unwrap();
 }
-

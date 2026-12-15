@@ -80,9 +80,9 @@ impl PackageManifest {
         file == Path::new("src/lib.rs")
             || file == Path::new("src/main.rs")
             || self.table.get("lib").is_some_and(named)
-            || TARGET_KINDS.iter().any(|kind| {
-                found_name(&file, Path::new(kind.dir)).is_some() || self.listed(kind).iter().any(named)
-            })
+            || TARGET_KINDS
+                .iter()
+                .any(|kind| found_name(&file, Path::new(kind.dir)).is_some() || self.listed(kind).iter().any(named))
     }
 
     /// Whether `file`, a path from the package's directory with no `.` component, is the library's crate root.

@@ -53,7 +53,14 @@ impl Finding {
 
     /// A finding of the check named `check`, of its own `rule` ("" for none): one that fails the gate when `fails`,
     /// else one the gate lists for the change's reviewer to weigh, as what a spec may have asked for.
-    fn of(check: &str, rule: &str, fails: bool, path: Option<&OsString>, line: Option<u32>, message: String) -> Finding {
+    fn of(
+        check: &str,
+        rule: &str,
+        fails: bool,
+        path: Option<&OsString>,
+        line: Option<u32>,
+        message: String,
+    ) -> Finding {
         Finding {
             path: path.cloned(),
             line,

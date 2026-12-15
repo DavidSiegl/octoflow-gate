@@ -53,7 +53,10 @@ fn skip(n: u32, attributes: &[&Attr], weighed: bool) -> Weakening {
                 holds_here: each.iter().flatten().fold(here(), |k, oses| k & oses) != 0,
             },
             code,
-            message: format!("`{}` added: it turns a test off on the other platforms.", first_line(&attributes[0].text)),
+            message: format!(
+                "`{}` added: it turns a test off on the other platforms.",
+                first_line(&attributes[0].text)
+            ),
         },
     }
 }
@@ -133,7 +136,8 @@ const MAX_DEPTH: usize = 64;
 /// an empty `any()` or `all()`; and for text this reads no closing `]` in.
 fn platform_oses(attribute: &str) -> Option<Oses> {
     let tokens = cfg_tokens(attribute);
-    let opening: &[&str] = if attribute.starts_with("#!") { &["#", "!", "[", "cfg", "("] } else { &["#", "[", "cfg", "("] };
+    let opening: &[&str] =
+        if attribute.starts_with("#!") { &["#", "!", "[", "cfg", "("] } else { &["#", "[", "cfg", "("] };
     if tokens.len() < opening.len() || tokens[..opening.len()] != *opening {
         return None;
     }
@@ -240,7 +244,11 @@ fn combined_oses(tokens: &[&str], i: usize, outermost: bool, depth: usize) -> Op
 
 /// The oses of [`TARGET_OSES`] in the target family `family`; none for a family it does not know.
 fn family_oses(family: &str) -> Oses {
-    TARGET_OSES.iter().enumerate().filter(|(_, (_, families))| families.contains(&family)).fold(0, |a, (k, _)| a | 1 << k)
+    TARGET_OSES
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, families))| families.contains(&family))
+        .fold(0, |a, (k, _)| a | 1 << k)
 }
 
 #[cfg(test)]

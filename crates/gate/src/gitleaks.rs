@@ -52,7 +52,9 @@ struct Leak {
 pub fn run(name: &str, root: &Path, files: &[OsString], judged: &JudgedFiles) -> (Vec<Finding>, Vec<String>) {
     let dir = match ScratchDirectory::new(&std::env::temp_dir()) {
         Ok(dir) => dir,
-        Err(e) => return (vec![], vec![format!("`{name}` did not run: could not make a directory to run it in: {e}.")]),
+        Err(e) => {
+            return (vec![], vec![format!("`{name}` did not run: could not make a directory to run it in: {e}.")])
+        }
     };
     let (found, mut conditions) = match scan(name, root, files, judged, dir.path()) {
         Ok(found) => (found, vec![]),

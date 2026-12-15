@@ -150,8 +150,14 @@ impl UntrackedAdded {
         copy_index(&own, Path::new(&index))?;
         let input: Vec<u8> = added.iter().flat_map(|n| [n.as_bytes(), b"\0"]).flatten().copied().collect();
         // --sparse: outside a sparse checkout's cone git lists untracked files but refuses to add them without it.
-        let args = ["--literal-pathspecs", "add", "--intent-to-add", "--sparse", "--pathspec-from-file=-",
-                    "--pathspec-file-nul"];
+        let args = [
+            "--literal-pathspecs",
+            "add",
+            "--intent-to-add",
+            "--sparse",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ];
         output_fed(root, &args, &Fed { input: &input, index: Some(&index), ..Fed::default() })?;
         Ok(UntrackedAdded { root: root.to_path_buf(), index: Some((index, dir)) })
     }
@@ -168,9 +174,8 @@ impl UntrackedAdded {
 /// from one whose recorded state it may trust (https://git-scm.com/docs/racy-git); none at `own`, as in a repository
 /// with nothing added yet, copies nothing, which git reads as an empty index. Errs when the copy cannot be made.
 fn copy_index(own: &Path, copy: &Path) -> Result<(), Unjudged> {
-    let failed = |e: std::io::Error| {
-        Unjudged(format!("could not copy git's index {}: {e}", text::shown_path(own.as_os_str())))
-    };
+    let failed =
+        |e: std::io::Error| Unjudged(format!("could not copy git's index {}: {e}", text::shown_path(own.as_os_str())));
     let modified = match std::fs::metadata(own) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         meta => meta.and_then(|m| m.modified()).map_err(failed)?,

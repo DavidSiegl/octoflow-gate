@@ -75,13 +75,8 @@ fn osv_scanner(repo: &Repo, reported: &[Reported], exit_status: u8) -> PathBuf {
 fn report(repo: &Repo, bin: &std::path::Path) -> serde_json::Value {
     repo.git(&["add", "-A"]);
     let path = format!("{}:{}", bin.display(), repo.stub_linters());
-    let done = repo
-        .gate_command("HEAD")
-        .arg("--out")
-        .arg(repo.outside.join("quality.md"))
-        .env("PATH", path)
-        .output()
-        .unwrap();
+    let done =
+        repo.gate_command("HEAD").arg("--out").arg(repo.outside.join("quality.md")).env("PATH", path).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
     serde_json::from_slice(&std::fs::read(repo.outside.join("quality.json")).unwrap()).unwrap()
 }
@@ -102,10 +97,7 @@ fn licenses(report: &serde_json::Value) -> Vec<(String, String, String, bool)> {
 /// which `uv lock --check` cannot pass (tests/lock_files.rs judges that check).
 fn failed_conditions(report: &serde_json::Value) -> Vec<String> {
     let conditions = report["failed_conditions"].as_array().unwrap().iter();
-    conditions
-        .map(|c| c.as_str().unwrap().to_string())
-        .filter(|c| !c.contains("`uv lock --check`"))
-        .collect()
+    conditions.map(|c| c.as_str().unwrap().to_string()).filter(|c| !c.contains("`uv lock --check`")).collect()
 }
 
 /// Whether `report` times a step of the licenses check.
@@ -164,9 +156,7 @@ fn a_package_the_change_adds_or_moves_under_a_license_off_the_list_is_a_finding_
 
     let report = report(&repo, &bin);
     assert_eq!(failed_conditions(&report), Vec::<String>::new());
-    let finding = |path: &str, message: &str| {
-        (path.to_string(), "licenses".to_string(), message.to_string(), false)
-    };
+    let finding = |path: &str, message: &str| (path.to_string(), "licenses".to_string(), message.to_string(), false);
     assert_eq!(
         licenses(&report),
         [
@@ -239,9 +229,6 @@ fn osv_scanner_failing_is_a_failed_condition() {
     let bin = osv_scanner(&repo, &[], 127);
 
     let report = report(&repo, &bin);
-    assert_eq!(
-        failed_conditions(&report),
-        ["`osv-scanner` failed with exit status 127: osv-scanner says why"]
-    );
+    assert_eq!(failed_conditions(&report), ["`osv-scanner` failed with exit status 127: osv-scanner says why"]);
     assert_eq!(licenses(&report), []);
 }

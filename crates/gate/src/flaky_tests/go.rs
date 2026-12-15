@@ -53,8 +53,10 @@ fn go_rerun_findings(copy: &ScratchCopy, packages: &Packages) -> Vec<Finding> {
             let doing = format!("rerunning them under seed {seed}");
             match gotest::run(&dir, &names, &[&format!("-shuffle={seed}")], run_timeout(), &doing) {
                 Ok(Ran::Outcomes(outcomes)) => Ok(outcomes),
-                Ok(Ran::Unbuilt) => Err(format!("go test, {doing}, could not build the package's tests in the copy \
-                                                 of the working tree")),
+                Ok(Ran::Unbuilt) => Err(format!(
+                    "go test, {doing}, could not build the package's tests in the copy \
+                                                 of the working tree"
+                )),
                 Err(problem) => Err(problem.clause),
             }
         });

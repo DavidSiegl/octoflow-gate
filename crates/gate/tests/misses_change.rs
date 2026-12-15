@@ -302,13 +302,18 @@ fn a_budget_that_runs_out_leaves_the_remaining_go_tests_not_run_and_never_judged
     let repo = go_repo("", "");
     repo.put("calc.go", fixed_go().as_bytes());
     // A first test that outlives the budget whatever the build takes; flaky-tests reruns it five times.
-    let slow = CALC_TEST_GO.replace("import \"testing\"", "import (\n\t\"testing\"\n\t\"time\"\n)")
-        .replacen("\tif Add(1, 2) != 3 {", "\ttime.Sleep(3 * time.Second)\n\tif Add(1, 2) != 3 {", 1);
+    let slow = CALC_TEST_GO.replace("import \"testing\"", "import (\n\t\"testing\"\n\t\"time\"\n)").replacen(
+        "\tif Add(1, 2) != 3 {",
+        "\ttime.Sleep(3 * time.Second)\n\tif Add(1, 2) != 3 {",
+        1,
+    );
     repo.put("calc_test.go", slow.as_bytes());
     let judged = judge(&repo, &["--test-reach-budget".as_ref(), "1".as_ref()], None);
-    let ours = judged.report["findings"].as_array().unwrap().iter().filter(|f| {
-        f["rule"].as_str().unwrap().starts_with("misses-change ")
-    });
+    let ours = judged.report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["rule"].as_str().unwrap().starts_with("misses-change "));
     let ours: Vec<(&str, u64, &str)> = ours
         .map(|f| (f["rule"].as_str().unwrap(), f["line"].as_u64().unwrap(), f["message"].as_str().unwrap()))
         .collect();

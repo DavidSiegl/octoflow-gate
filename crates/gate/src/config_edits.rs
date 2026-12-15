@@ -68,7 +68,10 @@ pub fn tool_config(root: &Path, touched: &BTreeSet<OsString>, cargo_home: Option
         (clippy, "clippy takes its rules or its toolchain from; it judged the change by the edited ones"),
         (rustfmt, "rustfmt takes its rules from; it judged the change by the edited ones"),
         (go, "the go tool builds a module by or with, as a vendored dependency, or golangci-lint takes its rules from"),
-        (gitleaks, "gitleaks takes its rules or the findings it leaves out from; it judged the change by the edited ones"),
+        (
+            gitleaks,
+            "gitleaks takes its rules or the findings it leaves out from; it judged the change by the edited ones",
+        ),
     ]
     .into_iter()
     .filter(|(files, _)| !files.is_empty())
@@ -190,12 +193,10 @@ mod tests {
                      --- a/vendor/example.com/old/y.s\n--- a/web/vendor/lib.php\n--- a/svc/vendored/z.go\n";
         let found = tool_config(&root, &touched_paths(diff, &Default::default()), None);
         let files: Vec<&OsStr> = found[0].files.iter().map(OsString::as_os_str).collect();
-        assert_eq!(files, [
-            "go.mod",
-            "svc/vendor/example.com/dep/x.go",
-            "svc/vendor/modules.txt",
-            "vendor/example.com/old/y.s"
-        ]);
+        assert_eq!(
+            files,
+            ["go.mod", "svc/vendor/example.com/dep/x.go", "svc/vendor/modules.txt", "vendor/example.com/old/y.s"]
+        );
     }
 
     #[test]

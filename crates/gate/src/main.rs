@@ -184,9 +184,8 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
             unrecognized.push(shown_path(&name));
             continue;
         };
-        let mut value = || {
-            inline.clone().or_else(|| argv.next()).ok_or_else(|| format!("argument {name}: expected one argument"))
-        };
+        let mut value =
+            || inline.clone().or_else(|| argv.next()).ok_or_else(|| format!("argument {name}: expected one argument"));
         match name.as_str() {
             "--help" | "-h" => return Ok(Asked::Help),
             "--version" => return Ok(Asked::Version),
@@ -358,8 +357,10 @@ mod tests {
         assert_eq!(args.json, Some("q.json".into()));
         assert_eq!(run(&["--base", "m", "--out", "q.txt"]).json, Some("q.txt.json".into()));
         assert_eq!(run(&["--base", "m"]).json, None);
-        assert_eq!(parse(&["--base", "m", "--out", "q.md", "--json", "./q.md"]).unwrap_err(),
-                   "--json names the file --out writes");
+        assert_eq!(
+            parse(&["--base", "m", "--out", "q.md", "--json", "./q.md"]).unwrap_err(),
+            "--json names the file --out writes"
+        );
     }
 
     #[test]
@@ -367,23 +368,35 @@ mod tests {
         assert_eq!(parse(&[]).unwrap_err(), "the following arguments are required: --base");
         assert_eq!(parse(&["--base"]).unwrap_err(), "argument --base: expected one argument");
         assert_eq!(parse(&["--base", "m", "--bogus"]).unwrap_err(), "unrecognized arguments: --bogus");
-        assert_eq!(parse(&["--base", "m", "--mutation-budget", "0"]).unwrap_err(),
-                   "argument --mutation-budget: must be at least 1, not 0");
-        assert_eq!(parse(&["--base", "m", "--base-run-budget", "1.5"]).unwrap_err(),
-                   "argument --base-run-budget: expected a whole number of seconds, not '1.5'");
+        assert_eq!(
+            parse(&["--base", "m", "--mutation-budget", "0"]).unwrap_err(),
+            "argument --mutation-budget: must be at least 1, not 0"
+        );
+        assert_eq!(
+            parse(&["--base", "m", "--base-run-budget", "1.5"]).unwrap_err(),
+            "argument --base-run-budget: expected a whole number of seconds, not '1.5'"
+        );
         assert_eq!(run(&["--base", "m", "--base-run-budget", "7"]).given.base_run_budget, Some(7));
         assert_eq!(run(&["--base", "m", "--mutation-budget", "5"]).given.mutation_budget, Some(5));
         assert_eq!(run(&["--base", "m", "--test-reach-budget", "9"]).given.test_reach_budget, Some(9));
-        assert_eq!(parse(&["--base", "m", "--test-reach-budget", "0"]).unwrap_err(),
-                   "argument --test-reach-budget: must be at least 1, not 0");
+        assert_eq!(
+            parse(&["--base", "m", "--test-reach-budget", "0"]).unwrap_err(),
+            "argument --test-reach-budget: must be at least 1, not 0"
+        );
         assert_eq!(run(&["--base", "m", "--python=.venv/bin/python"]).given.python, Some(".venv/bin/python".into()));
-        assert_eq!(parse(&["--base", "m", "--python", " "]).unwrap_err(),
-                   "argument --python: must be the path or the name of a Python");
-        assert_eq!(parse(&["--base", "m", "--python="]).unwrap_err(),
-                   "argument --python: must be the path or the name of a Python");
+        assert_eq!(
+            parse(&["--base", "m", "--python", " "]).unwrap_err(),
+            "argument --python: must be the path or the name of a Python"
+        );
+        assert_eq!(
+            parse(&["--base", "m", "--python="]).unwrap_err(),
+            "argument --python: must be the path or the name of a Python"
+        );
         assert_eq!(run(&["--base", "m", "--test-contexts", ".coverage"]).given.test_contexts, Some(".coverage".into()));
-        assert_eq!(parse(&["--base", "m", "--rust-syntax", "x"]).unwrap_err(),
-                   "unrecognized arguments: --rust-syntax x");
+        assert_eq!(
+            parse(&["--base", "m", "--rust-syntax", "x"]).unwrap_err(),
+            "unrecognized arguments: --rust-syntax x"
+        );
         assert_eq!(parse(&["--base", "m", "-x", "y"]).unwrap_err(), "unrecognized arguments: -x y");
         assert_eq!(parse(&["--base", "m", "x=y"]).unwrap_err(), "unrecognized arguments: x=y");
         assert_eq!(parse(&["--bogus", "--help"]), Ok(Asked::Help));

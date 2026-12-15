@@ -35,11 +35,7 @@ use crate::text::series;
 /// osv-scanner missing, failing, as it does without the network or for an id that is not SPDX's, not finishing within
 /// process::TOOL_TIMEOUT seconds or printing no report the gate can read is a failed condition, as is a lock file that
 /// cannot be written into the directory it runs in.
-pub fn licenses(
-    locks: &[LockFile],
-    edits: &[LockEdit],
-    allowed: Option<&[String]>,
-) -> (Vec<Finding>, Vec<String>) {
+pub fn licenses(locks: &[LockFile], edits: &[LockEdit], allowed: Option<&[String]>) -> (Vec<Finding>, Vec<String>) {
     let Some(allowed) = allowed else {
         return (vec![], vec![]);
     };
@@ -116,9 +112,7 @@ fn scan(dir: &Path, scanned: &[Scanned], allowed: &[String]) -> Result<Vec<Findi
     let mut found = vec![];
     for lock in scanned {
         let path = tree.join(lock.path);
-        let packages = (report.results.iter())
-            .filter(|r| r.source.path == path)
-            .flat_map(|r| &r.packages);
+        let packages = (report.results.iter()).filter(|r| r.source.path == path).flat_map(|r| &r.packages);
         found.extend(off_the_list(lock, packages));
     }
     Ok(found)
@@ -238,11 +232,7 @@ mod tests {
     /// for osv-scanner's report `packages`, each (name, version, license violations).
     fn messages(added: &[(&str, &[&str])], packages: &[(&str, &str, &[&str])]) -> Vec<String> {
         let path = OsString::from("Cargo.lock");
-        let lock = Scanned {
-            path: &path,
-            bytes: b"",
-            added: added.iter().map(|(n, v)| (*n, v.to_vec())).collect(),
-        };
+        let lock = Scanned { path: &path, bytes: b"", added: added.iter().map(|(n, v)| (*n, v.to_vec())).collect() };
         let packages: Vec<Licensed> = packages
             .iter()
             .map(|(name, version, violations)| {
@@ -255,10 +245,9 @@ mod tests {
             })
             .collect();
         let found = off_the_list(&lock, packages.iter());
-        assert!(found.iter().all(|f| f.path == Some(path.clone())
-            && f.line.is_none()
-            && f.severity == "warning"
-            && f.rule.is_empty()));
+        assert!(found
+            .iter()
+            .all(|f| f.path == Some(path.clone()) && f.line.is_none() && f.severity == "warning" && f.rule.is_empty()));
         found.into_iter().map(|f| f.message).collect()
     }
 
@@ -285,24 +274,17 @@ mod tests {
     fn a_package_the_change_left_at_its_version_or_on_the_list_is_none() {
         // `kept` is locked at 1.0.0 on both sides; `moved` moved to 2.0.0 and is also locked at 1.0.0 on both.
         let added: &[(&str, &[&str])] = &[("moved", &["2.0.0"]), ("allowed", &["1.0.0"])];
-        let reported: &[(&str, &str, &[&str])] = &[
-            ("kept", "1.0.0", &["GPL-3.0"]),
-            ("moved", "1.0.0", &["GPL-3.0"]),
-            ("allowed", "1.0.0", &[]),
-        ];
+        let reported: &[(&str, &str, &[&str])] =
+            &[("kept", "1.0.0", &["GPL-3.0"]), ("moved", "1.0.0", &["GPL-3.0"]), ("allowed", "1.0.0", &[])];
         assert_eq!(messages(added, reported), Vec::<String>::new());
     }
 
     #[test]
     fn a_version_is_matched_without_its_source_or_go_s_v() {
-        let added: &[(&str, &[&str])] = &[
-            ("golang.org/x/text", &["v0.14.0"]),
-            ("forked", &["1.2.0 (git+https://example.com/forked)"]),
-        ];
-        let reported: &[(&str, &str, &[&str])] = &[
-            ("golang.org/x/text", "0.14.0", &["BSD-3-Clause"]),
-            ("forked", "1.2.0", &["GPL-3.0"]),
-        ];
+        let added: &[(&str, &[&str])] =
+            &[("golang.org/x/text", &["v0.14.0"]), ("forked", &["1.2.0 (git+https://example.com/forked)"])];
+        let reported: &[(&str, &str, &[&str])] =
+            &[("golang.org/x/text", "0.14.0", &["BSD-3-Clause"]), ("forked", "1.2.0", &["GPL-3.0"])];
         assert_eq!(
             messages(added, reported),
             [
@@ -316,10 +298,8 @@ mod tests {
     #[test]
     fn a_module_go_mod_replaces_is_judged_by_the_one_that_replaces_it() {
         // `example.com/kept` is required at v2.0.0 with no replace; `example.com/other-fork` replaces nothing listed.
-        let added: &[(&str, &[&str])] = &[
-            ("example.com/lib", &["v1.0.0 (=> example.com/gpl-fork v1.3.0)"]),
-            ("example.com/kept", &["v2.0.0"]),
-        ];
+        let added: &[(&str, &[&str])] =
+            &[("example.com/lib", &["v1.0.0 (=> example.com/gpl-fork v1.3.0)"]), ("example.com/kept", &["v2.0.0"])];
         let reported: &[(&str, &str, &[&str])] = &[
             ("example.com/gpl-fork", "1.3.0", &["GPL-3.0"]),
             ("example.com/other-fork", "1.0.0", &["GPL-3.0"]),
@@ -394,10 +374,8 @@ mod tests {
             base: Ok(None),
             head: Err("is not a regular file in the working tree".into()),
         };
-        let edit = LockEdit {
-            path: "Cargo.lock".into(),
-            packages: Err("is not a regular file in the working tree".into()),
-        };
+        let edit =
+            LockEdit { path: "Cargo.lock".into(), packages: Err("is not a regular file in the working tree".into()) };
         let (found, problems) = licenses(&[lock], &[edit], Some(&["MIT".to_string()]));
         assert_eq!(problems, Vec::<String>::new());
         let found: Vec<(Option<OsString>, String, String)> =

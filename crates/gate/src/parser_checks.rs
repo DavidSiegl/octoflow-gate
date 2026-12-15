@@ -88,7 +88,8 @@ pub fn too_complex(sources: &Sources) -> Vec<Finding> {
 pub fn complexity_sums(sources: &Sources) -> Sums {
     let settings = &sources.change.settings;
     let exempt = |path: &OsStr| settings.complexity_exempt.matches(path);
-    let each = [&sources.python.files, &sources.rust.files, &sources.go.files].map(|files| complexity::sums(files, &exempt));
+    let each =
+        [&sources.python.files, &sources.rust.files, &sources.go.files].map(|files| complexity::sums(files, &exempt));
     Sums {
         base: each.iter().map(|s| s.base).sum(),
         now: each.iter().map(|s| s.now).sum(),
@@ -309,7 +310,6 @@ fn toml_string(text: &str) -> String {
 /// A front end's reading of a tree's files into the imports between them, as lang_python::imports.
 type ReadImports = fn(&[(OsString, Vec<u8>)]) -> ImportGraph;
 
-
 /// The duplicated-blocks check's findings on `sources`, by path and line, on each of Python, Rust and Go where the
 /// change adds a line to a file the check judges: each language's tokens read (lang_python::code_tokens,
 /// lang_rust::code_tokens, lang_go::code_tokens) over the working tree's judged files outside mutmut's state that
@@ -349,7 +349,6 @@ fn by_path_and_line(mut findings: Vec<Finding>) -> Vec<Finding> {
     findings.sort_by(|a, b| (&a.path, a.line.unwrap_or(0)).cmp(&(&b.path, b.line.unwrap_or(0))));
     findings
 }
-
 
 /// A test-integrity expected-value-changed finding, on the whole file, for each golden file (Settings::golden) that
 /// `change` edits or deletes, by path, which the gate weighs as it does a changed literal in an assertion.
@@ -436,11 +435,15 @@ mod tests {
         };
         let found: Vec<(String, String)> = changed_golden_files(&change)
             .into_iter()
-            .map(|f| (crate::text::shown_path(f.path.as_deref().unwrap()), f.message.split(" in a change").next().unwrap().into()))
+            .map(|f| {
+                (
+                    crate::text::shown_path(f.path.as_deref().unwrap()),
+                    f.message.split(" in a change").next().unwrap().into(),
+                )
+            })
             .collect();
-        let expected = |name: &str, what: &str| {
-            (golden(name), format!("a golden file, the expected output of a test, {what}"))
-        };
+        let expected =
+            |name: &str, what: &str| (golden(name), format!("a golden file, the expected output of a test, {what}"));
         assert_eq!(found, vec![expected("cut", "changed"), expected("edited", "changed"), expected("gone", "deleted")]);
     }
 }

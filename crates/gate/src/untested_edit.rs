@@ -2,8 +2,8 @@
 //! enough new lines (coverage.rs), so below that nothing else says that a behaviour changed untested.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::hash::Hash;
 use std::ffi::OsStr;
+use std::hash::Hash;
 
 use checks::{ChangedFile, Side};
 use model::{Lines, SourceFile};

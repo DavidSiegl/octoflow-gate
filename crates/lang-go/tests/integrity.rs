@@ -266,17 +266,23 @@ fn a_call_of_a_helper_of_the_file_that_fails_the_test_it_is_passed_is_an_asserti
     let asserted: Vec<(&str, Vec<&str>)> = (file.tests.iter())
         .map(|t| (t.name.as_str(), t.assertions.iter().map(|a| a.text.as_str()).collect()))
         .collect();
-    assert_eq!(asserted, [
-        ("TestAdd", vec![
-            "check(t, Add(1, 2), 3)",
-            "checkAll(t, Add(2, 2), 4)",
-            "ok(t, Add(4, 4), 8)",
-            "check(t, Add(0, 0), 0)",
-            "ok(t, Add(5, 5), 10)",
-            "both(t, Add(0, 1), Add(1, 1))",
-        ]),
-        ("TestAdd/negative", vec!["check(t, Add(-1, -1), -2)"]),
-    ]);
+    assert_eq!(
+        asserted,
+        [
+            (
+                "TestAdd",
+                vec![
+                    "check(t, Add(1, 2), 3)",
+                    "checkAll(t, Add(2, 2), 4)",
+                    "ok(t, Add(4, 4), 8)",
+                    "check(t, Add(0, 0), 0)",
+                    "ok(t, Add(5, 5), 10)",
+                    "both(t, Add(0, 1), Add(1, 1))",
+                ]
+            ),
+            ("TestAdd/negative", vec!["check(t, Add(-1, -1), -2)"]),
+        ]
+    );
     let fewer = edit(HELPER_TEST, "\tcheck(t, Add(1, 2), 3)\n", "");
     assert_eq!(wheres(&check(&[edited(TEST_PATH, HELPER_TEST, &fewer)])), [at(5, "fewer-assertions")]);
     let changed = edit(HELPER_TEST, "Add(1, 2), 3)", "Add(1, 2), 4)");
@@ -317,10 +323,13 @@ fn an_example_with_its_output_is_a_test_whose_assertion_is_that_output() {
     let asserted: Vec<(u32, &str, &[String])> = (file.tests.iter().flat_map(|t| &t.assertions))
         .map(|a| (a.line, a.text.as_str(), a.literals.as_slice()))
         .collect();
-    assert_eq!(asserted, [
-        (7, "// Output: 3", &["3".to_string()][..]),
-        (13, "// Unordered output:\n\t// 4\n\t// 2", &["4\n2".to_string()][..]),
-    ]);
+    assert_eq!(
+        asserted,
+        [
+            (7, "// Output: 3", &["3".to_string()][..]),
+            (13, "// Unordered output:\n\t// 4\n\t// 2", &["4\n2".to_string()][..]),
+        ]
+    );
     let add = "func ExampleAdd() {\n\tfmt.Println(Add(1, 2)) // prints the sum\n\t// Output: 3\n}\n\n";
     let removed = edit(EXAMPLE_TEST, add, "");
     assert_eq!(wheres(&check(&[edited(TEST_PATH, EXAMPLE_TEST, &removed)])), [at(5, "removed-test")]);
@@ -365,7 +374,8 @@ fn a_test_renamed_with_its_body_is_not_removed_and_a_deleted_test_file_is_one_fi
 
 #[test]
 fn a_test_moved_with_its_skip_adds_none() {
-    let skipped = "package calc\n\nimport \"testing\"\n\nfunc TestNetwork(t *testing.T) {\n\tt.Skip(\"needs network\")\n\t\
+    let skipped =
+        "package calc\n\nimport \"testing\"\n\nfunc TestNetwork(t *testing.T) {\n\tt.Skip(\"needs network\")\n\t\
                    if Add(1, 2) != 3 {\n\t\tt.Fatal(\"no\")\n\t}\n}\n";
     let moved = [deleted(TEST_PATH, skipped), added("calc/network_test.go", skipped)];
     assert_eq!(check(&moved), vec![]);
@@ -579,9 +589,8 @@ fn only_a_literal_ranged_over_is_a_table_and_its_cases_are_quoted_whole() {
 fn a_constant_keying_a_map_is_read() {
     let base = format!("{CALC_TEST}{LITERALS_TEST}");
     let calc = edit(CALC, "a + b", "a + b + 1");
-    let changed = |test: &str| {
-        check(&[edited(CALC_PATH, CALC, &calc), edited(TEST_PATH, test, &edit(test, "\"a\"", "\"b\""))])
-    };
+    let changed =
+        |test: &str| check(&[edited(CALC_PATH, CALC, &calc), edited(TEST_PATH, test, &edit(test, "\"a\"", "\"b\""))]);
     assert_eq!(wheres(&changed(&base)), [at(43, "expected-value-changed")], "a table's key");
     let unkeyed = edit(&base, "\t\tkeyA: {", "\t\t\"x\": {");
     assert_eq!(wheres(&changed(&unkeyed)), [at(55, "expected-value-changed")], "an assertion's map");
@@ -719,7 +728,11 @@ func BenchmarkAdd(b *testing.B) {
         "`TestCalls` holds no assertion the gate counts, so it may check only that the code it runs does not fail."
     );
     assert_eq!(found[1].message, "`assert.Equal(t, x, x)` added: it holds whatever the code under test does.");
-    let kept = edit(CALC_TEST, "\t\trequire.Equal(t, -2, Add(-1, -1))\n", "\t\trequire.Equal(t, -2, Add(-1, -1))\n\t\trequire.Equal(t, -2, -2)\n");
+    let kept = edit(
+        CALC_TEST,
+        "\t\trequire.Equal(t, -2, Add(-1, -1))\n",
+        "\t\trequire.Equal(t, -2, Add(-1, -1))\n\t\trequire.Equal(t, -2, -2)\n",
+    );
     assert_eq!(wheres(&check(&[edited(TEST_PATH, CALC_TEST, &kept)])), [at(15, "tautology")]);
 }
 

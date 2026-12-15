@@ -174,12 +174,7 @@ impl Formatter {
     /// it is given: rustfmt one for each pair of edition ([`edition`]) and configuration ([`rustfmt_config`]) among
     /// the files, the others one for all. Err with each file, once, that may decide a file's edition or configuration
     /// and cannot be stat'ed, as those functions say.
-    fn runs<'a>(
-        self,
-        root: &Path,
-        rules: Option<&Path>,
-        files: &'a [OsString],
-    ) -> Result<Runs<'a>, BTreeSet<String>> {
+    fn runs<'a>(self, root: &Path, rules: Option<&Path>, files: &'a [OsString]) -> Result<Runs<'a>, BTreeSet<String>> {
         let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
         match self {
             Formatter::Rustfmt => {

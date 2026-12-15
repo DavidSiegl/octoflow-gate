@@ -6,11 +6,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use model::{zero, Binding, Function, Item, Lines, SourceFile, Sleep, Unreadable};
+use model::{zero, Binding, Function, Item, Lines, Sleep, SourceFile, Unreadable};
 use tree_sitter::{Node, Parser, Tree};
 
-mod code_tokens;
 mod binds;
+mod code_tokens;
 mod decode;
 mod docs;
 mod flow;
@@ -65,9 +65,11 @@ pub fn read(source: &[u8], path: &Path, among_tests: bool) -> Result<SourceFile,
         sleeps: sleeps(root, text),
         items: items(root, text),
         // tree-sitter-python keeps the text between a string's escapes in no node, so a string is one token.
-        code_lines: parse_tree::code_lines(root, |n| n.kind() == "comment" || docstring(n, text), |n| {
-            n.kind() == "string"
-        }),
+        code_lines: parse_tree::code_lines(
+            root,
+            |n| n.kind() == "comment" || docstring(n, text),
+            |n| n.kind() == "string",
+        ),
         ..SourceFile::default()
     };
     if among_tests {

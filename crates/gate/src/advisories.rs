@@ -59,30 +59,20 @@ pub fn advisories(
     in_scratch_directory(OSV_SCANNER, |dir| {
         let scanned = base_configs(dir, change, locks).and_then(|(configs, notes)| {
             let base = scan(dir, change, locks, &configs, database, true)?;
-            Ok((
-                notes,
-                base,
-                scan(dir, change, locks, &configs, database, false)?,
-            ))
+            Ok((notes, base, scan(dir, change, locks, &configs, database, false)?))
         });
         let (notes, base, head) = match scanned {
             Ok(scanned) => scanned,
             Err(problem) => return (vec![], vec![problem]),
         };
-        let found = locks
-            .iter()
-            .zip(base)
-            .zip(head)
-            .flat_map(|((lock, base), head)| {
-                let fetched = |affected: Vec<Affected>, at_base| {
-                    let own = own_packages(lock, at_base);
-                    let fetched = affected
-                        .into_iter()
-                        .filter(|a| !own.contains(&a.package.name));
-                    fetched.collect::<Vec<Affected>>()
-                };
-                brought_in(&lock.path, &fetched(base, true), &fetched(head, false))
-            });
+        let found = locks.iter().zip(base).zip(head).flat_map(|((lock, base), head)| {
+            let fetched = |affected: Vec<Affected>, at_base| {
+                let own = own_packages(lock, at_base);
+                let fetched = affected.into_iter().filter(|a| !own.contains(&a.package.name));
+                fetched.collect::<Vec<Affected>>()
+            };
+            brought_in(&lock.path, &fetched(base, true), &fetched(head, false))
+        });
         (notes.into_iter().chain(found).collect(), vec![])
     })
 }
@@ -101,11 +91,7 @@ type Config = Option<Vec<u8>>;
 /// read, by path, a finding to weigh on that file, of the rule `config-not-read`, saying why. osv-scanner judges
 /// the files in `dir`. Err with the failed condition when git cannot show the base's files, one cannot be written
 /// to judge, or osv-scanner could not say.
-fn base_configs(
-    dir: &Path,
-    change: &Change,
-    locks: &[LockFile],
-) -> Result<(Vec<Config>, Vec<Finding>), String> {
+fn base_configs(dir: &Path, change: &Change, locks: &[LockFile]) -> Result<(Vec<Config>, Vec<Finding>), String> {
     let paths: Vec<Option<OsString>> = (locks.iter())
         .map(|lock| {
             let dir = Path::new(&lock.base_path).parent().unwrap_or(Path::new(""));
@@ -140,9 +126,7 @@ fn base_configs(
             }),
         }
     }
-    let configs = paths
-        .iter()
-        .map(|path| path.as_ref().and_then(|p| read.get(p)).map(|b| b.to_vec()));
+    let configs = paths.iter().map(|path| path.as_ref().and_then(|p| read.get(p)).map(|b| b.to_vec()));
     Ok((configs.collect(), notes))
 }
 
@@ -151,39 +135,22 @@ fn base_configs(
 /// not, and a lock file of no package to scan. Err with the failed condition when the files cannot be written or
 /// osv-scanner could not say.
 fn rejection(dir: &Path, bytes: &[u8]) -> Result<Option<String>, String> {
-    let (config, lock) = (
-        dir.join("config").join(CONFIG),
-        dir.join("config/Cargo.lock"),
-    );
+    let (config, lock) = (dir.join("config").join(CONFIG), dir.join("config/Cargo.lock"));
     put_copy(&config, Some(bytes))
         .and_then(|()| put_copy(&lock, Some(b"version = 4\n")))
-        .map_err(|e| {
-            not_run(&format!(
-                "could not write the base's `{CONFIG}` to check: {e}"
-            ))
-        })?;
-    let options = [
-        OsString::from("--offline"),
-        "--config".into(),
-        config.into(),
-    ];
+        .map_err(|e| not_run(&format!("could not write the base's `{CONFIG}` to check: {e}")))?;
+    let options = [OsString::from("--offline"), "--config".into(), config.into()];
     let argv = osv_scanner_argv(&options, [lock.as_path()]);
     let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
     let done = tool_process(OSV_SCANNER, &argv, dir)?;
     let stderr = text::lossless(&done.stderr);
-    let why = stderr
-        .lines()
-        .find_map(|line| line.strip_prefix("Failed to read config file: "));
+    let why = stderr.lines().find_map(|line| line.strip_prefix("Failed to read config file: "));
     // 128 says the lock file locks no package, which osv-scanner learns only after reading the configuration; 127 is
     // its general error, a configuration it could not read among them (osv-scanner 2.7.1's return codes).
     match (done.status, why) {
         (128, _) => Ok(None),
         (127, Some(why)) => Ok(Some(text::py_strip(why).to_string())),
-        _ => Err(format!(
-            "`{OSV_SCANNER}` failed with exit status {}: {}",
-            done.status,
-            done.said()
-        )),
+        _ => Err(format!("`{OSV_SCANNER}` failed with exit status {}: {}", done.status, done.said())),
     }
 }
 
@@ -213,9 +180,7 @@ fn scan(
         return Ok(out);
     };
     for scanned in report.results {
-        let side = sides
-            .iter()
-            .find(|side| tree.join(&side.path) == scanned.source.path);
+        let side = sides.iter().find(|side| tree.join(&side.path) == scanned.source.path);
         if let Some(side) = side {
             out[side.lock].extend(scanned.packages);
         }
@@ -250,12 +215,7 @@ fn sides<'a>(locks: &'a [LockFile], configs: &'a [Config], at_base: bool) -> Vec
         };
         if let Ok(Some(bytes)) = bytes {
             let config = configs.get(lock).and_then(Option::as_deref);
-            out.push(Side {
-                lock,
-                path,
-                bytes,
-                config,
-            });
+            out.push(Side { lock, path, bytes, config });
         }
     }
     out
@@ -266,12 +226,7 @@ fn sides<'a>(locks: &'a [LockFile], configs: &'a [Config], at_base: bool) -> Vec
 /// the Go call analysis; then in either, each side written at its path, and beside it its `config` in place of any
 /// `osv-scanner.toml` the copy holds there, or none where it has none, or where two sides in one directory have
 /// different ones. Err with the failed condition when it cannot be made.
-fn scanned_tree(
-    dir: &Path,
-    change: &Change,
-    sides: &[Side],
-    at_base: bool,
-) -> Result<PathBuf, String> {
+fn scanned_tree(dir: &Path, change: &Change, sides: &[Side], at_base: bool) -> Result<PathBuf, String> {
     let (what, tree) = match at_base {
         true => ("base's lock files", dir.join("base")),
         false => ("working tree", dir.join("head")),
@@ -289,8 +244,7 @@ fn scanned_tree(
         }
     }
     let write = |side: &Side| put_copy(&tree.join(&side.path), Some(side.bytes));
-    let place =
-        |(dir, config): (&&Path, &Option<&[u8]>)| put_copy(&tree.join(dir).join(CONFIG), *config);
+    let place = |(dir, config): (&&Path, &Option<&[u8]>)| put_copy(&tree.join(dir).join(CONFIG), *config);
     code.and_then(|()| sides.iter().try_for_each(write))
         .and_then(|()| configs.iter().try_for_each(place))
         .and_then(|()| tree.canonicalize().map_err(|e| failed("resolve", &tree, &e)))
@@ -343,33 +297,19 @@ fn brought_in(path: &OsString, base: &[Affected], head: &[Affected]) -> Vec<Find
         .iter()
         .flat_map(|affected| affected.groups.iter().map(move |group| (affected, group)))
         .filter(|(_, group)| group.called())
-        .filter(|(affected, group)| {
-            !group
-                .names()
-                .any(|id| known.contains(&(affected.package.name.as_str(), id)))
-        })
+        .filter(|(affected, group)| !group.names().any(|id| known.contains(&(affected.package.name.as_str(), id))))
         .collect();
     found.sort_by(|(a, g), (b, h)| {
-        (&a.package.name, &a.package.version, &g.ids).cmp(&(
-            &b.package.name,
-            &b.package.version,
-            &h.ids,
-        ))
+        (&a.package.name, &a.package.version, &g.ids).cmp(&(&b.package.name, &b.package.version, &h.ids))
     });
-    found
-        .into_iter()
-        .map(|(affected, group)| finding(path, affected, group))
-        .collect()
+    found.into_iter().map(|(affected, group)| finding(path, affected, group)).collect()
 }
 
 /// The finding, on the lock file at `path`, that `group`, one advisory under all its ids, affects `affected`. Its rule
 /// names the advisory by its first id, so its message does not.
 fn finding(path: &OsString, affected: &Affected, group: &Group) -> Finding {
     let id = group.ids.first().map_or("", String::as_str);
-    let mut message = format!(
-        "`{}` {} is affected",
-        affected.package.name, affected.package.version
-    );
+    let mut message = format!("`{}` {} is affected", affected.package.name, affected.package.version);
     let summary = (affected.vulnerabilities.iter())
         .filter(|v| group.ids.contains(&v.id))
         .map(|v| text::py_strip(&v.summary))
@@ -382,13 +322,7 @@ fn finding(path: &OsString, affected: &Affected, group: &Group) -> Finding {
         let others: Vec<String> = others.into_iter().map(String::from).collect();
         message += &format!(" (also {})", series(&others, None));
     }
-    Finding {
-        path: Some(path.clone()),
-        line: None,
-        severity: "warning".into(),
-        rule: id.to_string(),
-        message,
-    }
+    Finding { path: Some(path.clone()), line: None, severity: "warning".into(), rule: id.to_string(), message }
 }
 
 /// osv-scanner's JSON report, the part the check reads (<https://google.github.io/osv-scanner/output/>).
@@ -484,8 +418,7 @@ mod tests {
             .map(|(name, version, groups)| {
                 let vulnerabilities: Vec<serde_json::Value> = (groups.iter())
                     .flat_map(|(ids, _, summary)| {
-                        ids.iter()
-                            .map(move |id| serde_json::json!({"id": id, "summary": summary}))
+                        ids.iter().map(move |id| serde_json::json!({"id": id, "summary": summary}))
                     })
                     .collect();
                 let groups: Vec<serde_json::Value> = groups
@@ -507,71 +440,39 @@ mod tests {
         let read = |v| serde_json::from_value::<Scanned>(v).unwrap();
         let (base, head) = (read(base), read(head));
         let findings = brought_in(&"Cargo.lock".into(), &base.packages, &head.packages);
-        assert!(findings.iter().all(|f| f.path == Some("Cargo.lock".into())
-            && f.line.is_none()
-            && f.severity == "warning"));
+        assert!(findings
+            .iter()
+            .all(|f| f.path == Some("Cargo.lock".into()) && f.line.is_none() && f.severity == "warning"));
         findings.into_iter().map(|f| (f.rule, f.message)).collect()
     }
 
     #[test]
     fn an_advisory_the_base_s_package_had_under_any_of_its_names_is_not_brought_in() {
-        let base = result(
-            "/t/0-base/Cargo.lock",
-            &[(
-                "smallvec",
-                "1.6.0",
-                &[(&["RUSTSEC-1"], &["CVE-1"], "Old flaw")],
-            )],
-        );
+        let base =
+            result("/t/0-base/Cargo.lock", &[("smallvec", "1.6.0", &[(&["RUSTSEC-1"], &["CVE-1"], "Old flaw")])]);
         let head = result(
             "/t/0-head/Cargo.lock",
             &[
-                (
-                    "smallvec",
-                    "1.6.1",
-                    &[
-                        (&["GHSA-1"], &["CVE-1"], "Old flaw"),
-                        (&["RUSTSEC-2"], &[], "New flaw"),
-                    ],
-                ),
-                (
-                    "other",
-                    "1.0.0",
-                    &[(&["RUSTSEC-1"], &["CVE-1"], "Old flaw")],
-                ),
+                ("smallvec", "1.6.1", &[(&["GHSA-1"], &["CVE-1"], "Old flaw"), (&["RUSTSEC-2"], &[], "New flaw")]),
+                ("other", "1.0.0", &[(&["RUSTSEC-1"], &["CVE-1"], "Old flaw")]),
             ],
         );
         assert_eq!(
             found(base, head),
             [
-                (
-                    "RUSTSEC-1".to_string(),
-                    "`other` 1.0.0 is affected: Old flaw (also CVE-1)".to_string()
-                ),
-                (
-                    "RUSTSEC-2".into(),
-                    "`smallvec` 1.6.1 is affected: New flaw".into()
-                ),
+                ("RUSTSEC-1".to_string(), "`other` 1.0.0 is affected: Old flaw (also CVE-1)".to_string()),
+                ("RUSTSEC-2".into(), "`smallvec` 1.6.1 is affected: New flaw".into()),
             ]
         );
     }
 
     #[test]
     fn an_advisory_under_several_ids_is_one_finding_by_its_first() {
-        let head = result(
-            "/t/0-head/Cargo.lock",
-            &[(
-                "a",
-                "1.0.0",
-                &[(&["RUSTSEC-9", "GHSA-9"], &["CVE-9", "GHSA-9"], "")],
-            )],
-        );
+        let head =
+            result("/t/0-head/Cargo.lock", &[("a", "1.0.0", &[(&["RUSTSEC-9", "GHSA-9"], &["CVE-9", "GHSA-9"], "")])]);
         assert_eq!(
             found(result("/t/0-base/Cargo.lock", &[]), head),
-            [(
-                "RUSTSEC-9".to_string(),
-                "`a` 1.0.0 is affected (also CVE-9 and GHSA-9)".to_string()
-            )]
+            [("RUSTSEC-9".to_string(), "`a` 1.0.0 is affected (also CVE-9 and GHSA-9)".to_string())]
         );
     }
 
@@ -581,22 +482,16 @@ mod tests {
         let side = |path: &str, groups: &[(&[&str], &[Option<bool>])]| {
             let groups: Vec<serde_json::Value> = (groups.iter())
                 .map(|(ids, called)| {
-                    let analysis: serde_json::Map<String, serde_json::Value> =
-                        (ids.iter().zip(called.iter()))
-                            .filter_map(|(id, called)| {
-                                Some((id.to_string(), serde_json::json!({"called": (*called)?})))
-                            })
-                            .collect();
+                    let analysis: serde_json::Map<String, serde_json::Value> = (ids.iter().zip(called.iter()))
+                        .filter_map(|(id, called)| Some((id.to_string(), serde_json::json!({"called": (*called)?}))))
+                        .collect();
                     serde_json::json!({"ids": ids, "experimental_analysis": analysis})
                 })
                 .collect();
             let package = serde_json::json!({"package": {"name": "smallvec", "version": "1.0.0"}, "groups": groups});
             serde_json::json!({"source": {"path": path}, "packages": [package]})
         };
-        let base = side(
-            "/t/base/Cargo.lock",
-            &[(&["A"], &[Some(false)]), (&["B"], &[Some(true)])],
-        );
+        let base = side("/t/base/Cargo.lock", &[(&["A"], &[Some(false)]), (&["B"], &[Some(true)])]);
         let head = side(
             "/t/head/Cargo.lock",
             &[
@@ -609,10 +504,7 @@ mod tests {
                 (&["F", "F2"], &[Some(false), Some(false)]),
             ],
         );
-        let rules: Vec<String> = found(base, head)
-            .into_iter()
-            .map(|(rule, _)| rule)
-            .collect();
+        let rules: Vec<String> = found(base, head).into_iter().map(|(rule, _)| rule).collect();
         assert_eq!(rules, ["D", "E"]);
     }
 
@@ -662,14 +554,7 @@ mod tests {
             head: Ok(Some(b"version = 4\n".to_vec())),
         }];
         for (at_base, what) in [(true, "base's lock files"), (false, "working tree")] {
-            let Err(problem) = scan(
-                dir,
-                &change,
-                &locks,
-                &[None],
-                AdvisoryDatabase::Local,
-                at_base,
-            ) else {
+            let Err(problem) = scan(dir, &change, &locks, &[None], AdvisoryDatabase::Local, at_base) else {
                 panic!("the {what} was copied below {}", dir.display());
             };
             let start = format!("`osv-scanner` did not run: could not copy the {what} to scan: ");

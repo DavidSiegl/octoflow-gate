@@ -9,13 +9,13 @@ use std::sync::LazyLock;
 
 use regex::bytes::Regex;
 
-use crate::glob::Globs;
-use crate::scratch_directory::in_scratch_directory;
 use crate::change::{still_held, under_mutmut_state};
 use crate::diff::ChangedLines;
 use crate::formatters::Formatter;
+use crate::glob::Globs;
 use crate::pytest::truthy;
 use crate::report::Finding;
+use crate::scratch_directory::in_scratch_directory;
 use crate::settings::Settings;
 use crate::text;
 use crate::tool::{tool_process, JudgedFiles};
@@ -148,12 +148,7 @@ pub static LINTERS: [Linter; 11] = [
     // The go tool, whose parser golangci-lint's linters share, numbers lines at "\n" alone and reads a "\r" as
     // whitespace (https://go.dev/ref/spec#Tokens). Its go.mod files are among its files only to say which modules it
     // lints.
-    Linter {
-        name: "golangci-lint",
-        globs: &["**/*.go", "**/go.mod"],
-        line_ends: &[],
-        kind: Kind::GolangciLint,
-    },
+    Linter { name: "golangci-lint", globs: &["**/*.go", "**/go.mod"], line_ends: &[], kind: Kind::GolangciLint },
     // gitleaks numbers lines at "\n" alone: observed with gitleaks 8.30.1, whose finding below a line holding a "\r",
     // NEL, U+2028 and U+2029 was on git's line.
     Linter { name: "gitleaks", globs: &["**/*"], line_ends: &[], kind: Kind::Gitleaks },

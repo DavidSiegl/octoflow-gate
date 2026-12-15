@@ -169,7 +169,11 @@ mod tests {
             |p| {
                 ran.push(p.to_string());
                 let found = vec![finding(None, None, "ran", p.to_string())];
-                if *p == stop_at { Turn::Stopped(found) } else { Turn::Finished(found) }
+                if *p == stop_at {
+                    Turn::Stopped(found)
+                } else {
+                    Turn::Finished(found)
+                }
             },
             |p| finding(None, None, "unreached", p.to_string()),
         );

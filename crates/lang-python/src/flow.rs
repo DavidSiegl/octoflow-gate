@@ -68,9 +68,8 @@ pub fn flow(nodes: Vec<Node>, owner: Option<&str>, text: Text) -> Vec<Flow> {
             }
             "match_statement" => {
                 let cases = fields(node, "body").into_iter().flat_map(|body| of_kind(body, "case_clause"));
-                let held: Vec<Node> = cases
-                    .flat_map(|case| [fields(case, "guard"), fields(case, "consequence")].concat())
-                    .collect();
+                let held: Vec<Node> =
+                    cases.flat_map(|case| [fields(case, "guard"), fields(case, "consequence")].concat()).collect();
                 out.push(Flow::Increment { nesting: true, level: part(node, "subject"), nested: within(held) });
             }
             "conditional_expression" => {
@@ -217,9 +216,8 @@ pub fn callees<'a>(function: Node<'a>, cls: Option<&str>, enclosing: &BTreeSet<S
             _ => read(children(node), scope, &owner),
         }
     }
-    let resolved = |(called, scope, owner): (Node, usize, Option<Rc<str>>)| {
-        scopes.callee(called, scope, owner.as_deref(), text)
-    };
+    let resolved =
+        |(called, scope, owner): (Node, usize, Option<Rc<str>>)| scopes.callee(called, scope, owner.as_deref(), text);
     calls.into_iter().filter_map(resolved).collect()
 }
 

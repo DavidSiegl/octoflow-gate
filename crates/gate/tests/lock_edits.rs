@@ -10,43 +10,19 @@ mod common;
 /// the quality file.
 fn lock_items(repo: &Repo) -> (Vec<(Vec<String>, String, serde_json::Value)>, String) {
     repo.git(&["add", "-A"]);
-    let (json, md) = (
-        repo.outside.join("quality.json"),
-        repo.outside.join("quality.md"),
-    );
+    let (json, md) = (repo.outside.join("quality.json"), repo.outside.join("quality.md"));
     let mut command = repo.gate_command("HEAD");
-    command
-        .arg("--out")
-        .arg(&md)
-        .env("PATH", repo.stub_linters());
+    command.arg("--out").arg(&md).env("PATH", repo.stub_linters());
     let done = command.output().unwrap();
-    assert!(
-        matches!(done.status.code(), Some(0 | 1)),
-        "{}",
-        String::from_utf8_lossy(&done.stderr)
-    );
+    assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
-    let items = report["build_config"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|item| {
-            let text = item["text"].as_str().unwrap();
-            text.starts_with("The change to ")
-                || text.contains("whose packages could not be listed")
-        });
+    let items = report["build_config"].as_array().unwrap().iter().filter(|item| {
+        let text = item["text"].as_str().unwrap();
+        text.starts_with("The change to ") || text.contains("whose packages could not be listed")
+    });
     let items = items.map(|item| {
-        let files = item["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|f| f.as_str().unwrap().to_string())
-            .collect();
-        (
-            files,
-            item["text"].as_str().unwrap().to_string(),
-            item["packages"].clone(),
-        )
+        let files = item["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
+        (files, item["text"].as_str().unwrap().to_string(), item["packages"].clone())
     });
     (items.collect(), std::fs::read_to_string(&md).unwrap())
 }
@@ -75,10 +51,7 @@ fn uv_lock(packages: &[(&str, &str)]) -> String {
 }
 
 fn go_mod(requires: &[(&str, &str)]) -> String {
-    let lines: String = requires
-        .iter()
-        .map(|(m, v)| format!("\t{m} {v}\n"))
-        .collect();
+    let lines: String = requires.iter().map(|(m, v)| format!("\t{m} {v}\n")).collect();
     format!("module example.com/svc\n\ngo 1.22\n\nrequire (\n{lines})\n")
 }
 
@@ -88,44 +61,28 @@ fn each_lock_file_lists_the_packages_the_change_adds_moves_and_removes() {
         NO_PYTHON_LINTERS,
         (
             "Cargo.lock",
-            cargo_lock(&[
-                ("app", "0.1.0", false),
-                ("old", "0.3.0", true),
-                ("serde", "1.0.1", true),
-            ])
-            .as_bytes(),
+            cargo_lock(&[("app", "0.1.0", false), ("old", "0.3.0", true), ("serde", "1.0.1", true)]).as_bytes(),
         ),
         ("uv.lock", uv_lock(&[("requests", "2.31.0")]).as_bytes()),
-        (
-            "svc/go.mod",
-            go_mod(&[("example.com/a", "v1.0.0")]).as_bytes(),
-        ),
+        ("svc/go.mod", go_mod(&[("example.com/a", "v1.0.0")]).as_bytes()),
     ]);
     repo.put(
         "Cargo.lock",
-        cargo_lock(&[
-            ("app", "0.2.0", false),
-            ("new", "2.0.0", true),
-            ("serde", "1.0.2", true),
-        ])
-        .as_bytes(),
+        cargo_lock(&[("app", "0.2.0", false), ("new", "2.0.0", true), ("serde", "1.0.2", true)]).as_bytes(),
     );
-    repo.put(
-        "uv.lock",
-        uv_lock(&[("requests", "2.32.0"), ("urllib3", "2.2.0")]).as_bytes(),
-    );
-    repo.put(
-        "svc/go.mod",
-        go_mod(&[("example.com/a", "v1.1.0")]).as_bytes(),
-    );
+    repo.put("uv.lock", uv_lock(&[("requests", "2.32.0"), ("urllib3", "2.2.0")]).as_bytes());
+    repo.put("svc/go.mod", go_mod(&[("example.com/a", "v1.1.0")]).as_bytes());
 
     let (items, md) = lock_items(&repo);
     let texts: Vec<&str> = items.iter().map(|(_, text, _)| text.as_str()).collect();
-    assert_eq!(texts, [
-        "The change to `Cargo.lock` adds `new` 2.0.0, removes `old` 0.3.0 and moves `serde` from 1.0.1 to 1.0.2.",
-        "The change to `svc/go.mod` moves `example.com/a` from v1.0.0 to v1.1.0.",
-        "The change to `uv.lock` moves `requests` from 2.31.0 to 2.32.0 and adds `urllib3` 2.2.0.",
-    ]);
+    assert_eq!(
+        texts,
+        [
+            "The change to `Cargo.lock` adds `new` 2.0.0, removes `old` 0.3.0 and moves `serde` from 1.0.1 to 1.0.2.",
+            "The change to `svc/go.mod` moves `example.com/a` from v1.0.0 to v1.1.0.",
+            "The change to `uv.lock` moves `requests` from 2.31.0 to 2.32.0 and adds `urllib3` 2.2.0.",
+        ]
+    );
     assert_eq!(items[0].0, ["Cargo.lock"]);
     assert_eq!(
         items[0].2,
@@ -144,23 +101,14 @@ fn each_lock_file_lists_the_packages_the_change_adds_moves_and_removes() {
 fn a_lock_file_added_or_deleted_lists_every_package_and_one_whose_packages_stay_lists_none() {
     let repo = Repo::with(&[
         NO_PYTHON_LINTERS,
-        (
-            "Cargo.lock",
-            cargo_lock(&[("app", "0.1.0", false), ("serde", "1.0.1", true)]).as_bytes(),
-        ),
+        ("Cargo.lock", cargo_lock(&[("app", "0.1.0", false), ("serde", "1.0.1", true)]).as_bytes()),
         ("a/uv.lock", uv_lock(&[("requests", "2.31.0")]).as_bytes()),
     ]);
     // The tree's own crate alone moves.
-    repo.put(
-        "Cargo.lock",
-        cargo_lock(&[("app", "0.2.0", false), ("serde", "1.0.1", true)]).as_bytes(),
-    );
+    repo.put("Cargo.lock", cargo_lock(&[("app", "0.2.0", false), ("serde", "1.0.1", true)]).as_bytes());
     // The added lock file is of another kind, so that git does not take the pair for a move.
     repo.git(&["rm", "--quiet", "a/uv.lock"]);
-    repo.put(
-        "b/go.mod",
-        go_mod(&[("example.com/x", "v1.0.0")]).as_bytes(),
-    );
+    repo.put("b/go.mod", go_mod(&[("example.com/x", "v1.0.0")]).as_bytes());
 
     let (items, _) = lock_items(&repo);
     let texts: Vec<&str> = items.iter().map(|(_, text, _)| text.as_str()).collect();
@@ -175,21 +123,14 @@ fn a_lock_file_added_or_deleted_lists_every_package_and_one_whose_packages_stay_
 
 #[test]
 fn a_lock_file_that_does_not_parse_says_so_and_lists_no_package() {
-    let repo = Repo::with(&[
-        NO_PYTHON_LINTERS,
-        (
-            "Cargo.lock",
-            cargo_lock(&[("serde", "1.0.1", true)]).as_bytes(),
-        ),
-    ]);
+    let repo = Repo::with(&[NO_PYTHON_LINTERS, ("Cargo.lock", cargo_lock(&[("serde", "1.0.1", true)]).as_bytes())]);
     repo.put("Cargo.lock", b"<<<<<<< HEAD\n");
 
     let (items, _) = lock_items(&repo);
     assert_eq!(items.len(), 1);
     let (files, text, packages) = &items[0];
     assert_eq!(files, &["Cargo.lock"]);
-    let unparsed =
-        "The change edits `Cargo.lock`, whose packages could not be listed: it does not parse: ";
+    let unparsed = "The change edits `Cargo.lock`, whose packages could not be listed: it does not parse: ";
     assert!(text.starts_with(unparsed), "{text}");
     assert!(packages.is_null());
 }
@@ -197,30 +138,19 @@ fn a_lock_file_that_does_not_parse_says_so_and_lists_no_package() {
 #[test]
 fn a_lock_file_whose_base_does_not_parse_says_it_is_the_base_s() {
     let repo = Repo::with(&[NO_PYTHON_LINTERS, ("Cargo.lock", b"<<<<<<< HEAD\n")]);
-    repo.put(
-        "Cargo.lock",
-        cargo_lock(&[("serde", "1.0.1", true)]).as_bytes(),
-    );
+    repo.put("Cargo.lock", cargo_lock(&[("serde", "1.0.1", true)]).as_bytes());
 
     let (items, _) = lock_items(&repo);
     assert_eq!(items.len(), 1);
     let text = &items[0].1;
-    let unparsed =
-        "`Cargo.lock`, whose packages could not be listed: it does not parse at the base: ";
-    assert!(
-        text.starts_with(&format!("The change edits {unparsed}")),
-        "{text}"
-    );
+    let unparsed = "`Cargo.lock`, whose packages could not be listed: it does not parse at the base: ";
+    assert!(text.starts_with(&format!("The change edits {unparsed}")), "{text}");
 }
 
 #[test]
 fn a_lock_file_made_a_symlink_is_not_read_as_one_with_no_packages() {
     let lock = cargo_lock(&[("serde", "1.0.1", true)]);
-    let repo = Repo::with(&[
-        NO_PYTHON_LINTERS,
-        ("Cargo.lock", lock.as_bytes()),
-        ("svc/Cargo.lock", lock.as_bytes()),
-    ]);
+    let repo = Repo::with(&[NO_PYTHON_LINTERS, ("Cargo.lock", lock.as_bytes()), ("svc/Cargo.lock", lock.as_bytes())]);
     std::fs::remove_file(repo.repo.join("svc/Cargo.lock")).unwrap();
     std::os::unix::fs::symlink("../Cargo.lock", repo.repo.join("svc/Cargo.lock")).unwrap();
 
@@ -244,16 +174,14 @@ fn a_lock_file_renamed_to_another_kind_is_one_deleted_and_one_added() {
     let texts: Vec<&str> = items.iter().map(|(_, text, _)| text.as_str()).collect();
     assert_eq!(
         texts,
-        [
-            "The change to `Cargo.lock` removes `serde` 1.0.1.",
-            "The change to `uv.lock` adds `serde` 1.0.1."
-        ]
+        ["The change to `Cargo.lock` removes `serde` 1.0.1.", "The change to `uv.lock` adds `serde` 1.0.1."]
     );
 }
 
 #[test]
 fn a_lock_file_a_test_command_rewrites_is_listed_as_the_change_left_it() {
-    let gate_toml = [NO_PYTHON_LINTERS.1, b"\n[[test]]\nname = \"relock\"\ncommand = [\"cp\", \"relocked\", \"Cargo.lock\"]\n"];
+    let gate_toml =
+        [NO_PYTHON_LINTERS.1, b"\n[[test]]\nname = \"relock\"\ncommand = [\"cp\", \"relocked\", \"Cargo.lock\"]\n"];
     let repo = Repo::with(&[
         ("gate.toml", &gate_toml.concat()),
         ("Cargo.lock", cargo_lock(&[("serde", "1.0.1", true)]).as_bytes()),

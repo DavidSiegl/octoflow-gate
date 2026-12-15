@@ -110,8 +110,12 @@ exit 1"#;
         let done = repo.gate_command("HEAD").env("PATH", path).arg("--json").arg(&json).output().unwrap();
         assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
         let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
-        let found: Vec<&serde_json::Value> = report["findings"].as_array().unwrap().iter()
-            .filter(|f| f["rule"].as_str().unwrap().starts_with("passes-at-base ")).collect();
+        let found: Vec<&serde_json::Value> = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["rule"].as_str().unwrap().starts_with("passes-at-base "))
+            .collect();
         assert_eq!(found, Vec::<&serde_json::Value>::new(), "{go_1_23}");
     }
 }

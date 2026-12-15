@@ -86,7 +86,10 @@ impl Lines {
 pub enum Holder {
     Mod(String),
     /// An `impl`: its type and its trait, each as written, without the spaces Rust allows around punctuation.
-    Impl { ty: String, trait_: Option<String> },
+    Impl {
+        ty: String,
+        trait_: Option<String>,
+    },
     Trait(String),
     Fn(String),
     Const(String),
@@ -648,7 +651,8 @@ impl FlowWalk<'_> {
             "let_declaration" => self.let_else(node, text, out),
             "match_expression" => self.match_flow(node, text, out),
             "loop_expression" | "while_expression" | "for_expression" => {
-                let head = node.child_by_field_name(if node.kind() == "for_expression" { "value" } else { "condition" });
+                let head =
+                    node.child_by_field_name(if node.kind() == "for_expression" { "value" } else { "condition" });
                 let level = head.map(|h| self.part(h, text)).unwrap_or_default();
                 let nested = node.child_by_field_name("body").map(|b| self.part(b, text)).unwrap_or_default();
                 out.push(Flow::Increment { nesting: true, level, nested });
@@ -674,7 +678,10 @@ impl FlowWalk<'_> {
                 self.children(node, text, out);
             }
             "macro_invocation" => self.macro_call(node, text, out),
-            "foreign_mod_item" | "macro_definition" | "attribute_item" | "inner_attribute_item"
+            "foreign_mod_item"
+            | "macro_definition"
+            | "attribute_item"
+            | "inner_attribute_item"
             | "function_signature_item" => {}
             _ => self.children(node, text, out),
         }
@@ -842,7 +849,8 @@ fn logical_operand<'t>(node: Node<'t>, text: Text, ands: &mut Vec<bool>, operand
 /// The path a call's `function` names it by, as written, when it is a path or a method of `self`: `["f"]`,
 /// `["Type", "f"]`, `["self", "f"]`; None for any other callee, such as `<T as Trait>::f` or a closure in a field.
 fn call_path(function: Node, text: Text) -> Option<Vec<String>> {
-    let function = if function.kind() == "generic_function" { function.child_by_field_name("function")? } else { function };
+    let function =
+        if function.kind() == "generic_function" { function.child_by_field_name("function")? } else { function };
     if function.kind() == "field_expression" {
         let receiver = function.child_by_field_name("value")?;
         let method = function.child_by_field_name("field")?;
@@ -973,8 +981,14 @@ fn pattern_names<'t>(pattern: Node<'t>, text: Text) -> Vec<Node<'t>> {
                     out.push(node);
                 }
             }
-            "scoped_identifier" | "scoped_type_identifier" | "generic_type" | "type_identifier" | "macro_invocation"
-            | "range_pattern" | "const_block" | "field_identifier" => {}
+            "scoped_identifier"
+            | "scoped_type_identifier"
+            | "generic_type"
+            | "type_identifier"
+            | "macro_invocation"
+            | "range_pattern"
+            | "const_block"
+            | "field_identifier" => {}
             _ => pending.extend(sub_patterns(node).into_iter().rev()),
         }
     }

@@ -42,7 +42,9 @@ fn named(pairs: &[(&str, u32)]) -> BTreeMap<String, u32> {
 
 #[test]
 fn loops_and_ifs_add_one_and_their_nesting() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def sum_of_primes(top):
     total = 0
     for i in range(1, top + 1):  # +1
@@ -52,12 +54,17 @@ def sum_of_primes(top):
         else:                    # +1
             total += i
     return total
-"#), 7);
+"#
+        ),
+        7
+    );
 }
 
 #[test]
 fn elif_and_else_add_one_and_nest_their_bodies() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def f(a):
     if a == 1:      # +1
         return 1
@@ -68,24 +75,34 @@ def f(a):
         if a:       # +2
             return 3
     return 0
-"#), 7);
+"#
+        ),
+        7
+    );
 }
 
 #[test]
 fn a_while_and_its_else() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def f(n):
     while n:      # +1
         n -= 1
     else:         # +1
         n = 0
     return n
-"#), 2);
+"#
+        ),
+        2
+    );
 }
 
 #[test]
 fn match_adds_one_for_all_its_cases_and_nests_them() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def get_words(n):
     match n:              # +1
         case 1:
@@ -95,12 +112,17 @@ def get_words(n):
         case _:
             if n:         # +2
                 return "lots"
-"#), 3);
+"#
+        ),
+        3
+    );
 }
 
 #[test]
 fn except_adds_one_and_its_nesting_while_try_finally_and_with_add_nothing() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def f(path):
     try:
         with open(path) as f:  # neither try nor with nests
@@ -116,12 +138,17 @@ def f(path):
     finally:
         if path:               # +1
             pass
-"#), 7);
+"#
+        ),
+        7
+    );
 }
 
 #[test]
 fn each_sequence_of_like_boolean_operators_adds_one() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def f(a, b, c, d):
     if a and b and c:       # +1 if, +1 and
         pass
@@ -131,12 +158,17 @@ def f(a, b, c, d):
     y = a or not (b or c)   # +1 or, +1 or: not starts a sequence of its own
     z = (1 if a else 0) or b and c  # +1 or, +1 and, +1 ternary
     return a and (b and c)  # +1: the parentheses do not show in the syntax tree
-"#), 15);
+"#
+        ),
+        15
+    );
 }
 
 #[test]
 fn except_and_match_take_their_nesting_too() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def f(xs):
     for x in xs:            # +1
         try:
@@ -146,22 +178,32 @@ def f(xs):
         match x:            # +2
             case _:
                 pass
-"#), 5);
+"#
+        ),
+        5
+    );
 }
 
 #[test]
 fn a_ternary_adds_one_and_its_nesting_and_nests_what_it_holds() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def f(a, b):
     for x in a:                          # +1
         y = 1 if x else (2 if b else 3)  # +2, +3
     return y
-"#), 6);
+"#
+        ),
+        6
+    );
 }
 
 #[test]
 fn what_a_statement_reads_before_its_body_counts_at_the_statement_s_level() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def f(xs, key=lambda x: 1 if x else 0):  # the judged function's own defaults count for nothing
     for x in (xs if xs else []):         # +1 for, +1 ternary
         while (x if x else 0):           # +2 while, +2 ternary
@@ -180,12 +222,17 @@ def f(xs, key=lambda x: 1 if x else 0):  # the judged function's own defaults co
         return y
     h = lambda y=(1 if xs else 2): y     # +1 ternary
     return g, h
-"#), 19);
+"#
+        ),
+        19
+    );
 }
 
 #[test]
 fn comprehensions_add_nothing_and_lambdas_and_nested_functions_nest() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def f(xs):
     ys = [x for x in xs if x for y in x if not y]
     key = lambda x: 1 if x else 2          # +2
@@ -197,17 +244,25 @@ def f(xs):
         def size(self):
             return 3 if self else 4        # +2
     return sorted(ys, key=key), inner, Box
-"#), 8);
+"#
+        ),
+        8
+    );
 }
 
 #[test]
 fn a_function_that_calls_itself_adds_one() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def walk(node):
     if node is None:                      # +1
         return 0
     return walk(node.left) + walk(node.right)  # +1, once
-"#), 2);
+"#
+        ),
+        2
+    );
 }
 
 #[test]
@@ -230,19 +285,26 @@ class Tree:
 
 #[test]
 fn each_function_in_a_cycle_of_two_scores_the_recursion_point() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def even(n):
     return n == 0 or odd(n - 1)   # +1 or, +1 cycle
 def odd(n):
     return n != 0 and even(n - 1)  # +1 and, +1 cycle
 def unrelated(n):
     return even(n)
-"#), named(&[("even", 2), ("odd", 2), ("unrelated", 0)]));
+"#
+        ),
+        named(&[("even", 2), ("odd", 2), ("unrelated", 0)])
+    );
 }
 
 #[test]
 fn each_function_in_a_cycle_of_three_scores_the_recursion_point_and_one_leading_into_it_none() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def a(x):
     return b(x)
 def b(x):
@@ -251,12 +313,17 @@ def c(x):
     return a(x)
 def enter(x):
     return a(x)
-"#), named(&[("a", 1), ("b", 1), ("c", 1), ("enter", 0)]));
+"#
+        ),
+        named(&[("a", 1), ("b", 1), ("c", 1), ("enter", 0)])
+    );
 }
 
 #[test]
 fn methods_in_a_cycle_through_self_score_the_recursion_point() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 class Parser:
     def x(self, s):
         return self.y(s)
@@ -264,23 +331,33 @@ class Parser:
         return Parser.x(self, s)
     def z(self, s):
         return self.x(s)
-"#), named(&[("Parser.x", 1), ("Parser.y", 1), ("Parser.z", 0)]));
+"#
+        ),
+        named(&[("Parser.x", 1), ("Parser.y", 1), ("Parser.z", 0)])
+    );
 }
 
 #[test]
 fn a_cycle_through_an_alias_is_not_found() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def a(x):
     f = b
     return f(x)
 def b(x):
     return a(x)
-"#), named(&[("a", 0), ("b", 0)]));
+"#
+        ),
+        named(&[("a", 0), ("b", 0)])
+    );
 }
 
 #[test]
 fn a_call_to_a_name_the_function_binds_is_not_a_call_to_the_module_s_function() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def a(b):
     return b()            # the parameter
 def b():
@@ -296,12 +373,17 @@ def e(items):
     return f(items)       # the local
 def f(items):
     return e(items)
-"#), named(&[("a", 0), ("b", 0), ("c", 0), ("d", 0), ("e", 0), ("f", 0)]));
+"#
+        ),
+        named(&[("a", 0), ("b", 0), ("c", 0), ("d", 0), ("e", 0), ("f", 0)])
+    );
 }
 
 #[test]
 fn every_way_of_binding_a_name_shadows_the_module_s_function_but_global() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def a(x):
     import b
     from c import d as e
@@ -328,12 +410,17 @@ def j():
     k = wrap(k)
     return k()            # the module's k, which it has just rebound
 def k(): return j()
-"#), named(&[("a", 2), ("b", 0), ("e", 0), ("f", 0), ("g", 0), ("h", 0), ("i", 0), ("j", 1), ("k", 1)]));
+"#
+        ),
+        named(&[("a", 2), ("b", 0), ("e", 0), ("f", 0), ("g", 0), ("h", 0), ("i", 0), ("j", 1), ("k", 1)])
+    );
 }
 
 #[test]
 fn a_name_bound_only_in_a_nested_scope_leaves_the_function_s_own_call_to_the_module() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def f(x):
     items = [f for f in x]     # the comprehension's own f
     return f(x[1:])            # +1, recursion
@@ -347,12 +434,17 @@ def g(x):
     return h(x)                # +1, the cycle with h
 def h(x):
     return g(x)
-"#), named(&[("f", 1), ("walk", 1), ("g", 1), ("h", 1)]));
+"#
+        ),
+        named(&[("f", 1), ("walk", 1), ("g", 1), ("h", 1)])
+    );
 }
 
 #[test]
 fn a_type_parameter_is_not_the_module_s_function() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def T():
     return build(0)
 def build[T](x):
@@ -362,12 +454,17 @@ class Box[U]:
         return U()            # the class's type parameter
 def U():
     return Box.get(None)
-"#), named(&[("T", 0), ("build", 0), ("Box.get", 0), ("U", 0)]));
+"#
+        ),
+        named(&[("T", 0), ("build", 0), ("Box.get", 0), ("U", 0)])
+    );
 }
 
 #[test]
 fn a_type_parameter_list_in_a_class_body_sees_the_class_s_names() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def f():
     class C:
         def f(): return 1
@@ -384,23 +481,33 @@ def h():
         def m[T](self):
             return h()                # the module's h: a method's body does not see C's names
     return C
-"#), named(&[("f", 0), ("g", 0), ("h", 1)]));
+"#
+        ),
+        named(&[("f", 0), ("g", 0), ("h", 1)])
+    );
 }
 
 #[test]
 fn an_assignment_expression_in_a_comprehension_binds_in_the_function() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def f(handlers, x):
     if any((g := h) for h in handlers):   # +1 if
         return g(x)                       # the g the walrus bound
 def g(x):
     return f([], x)
-"#), named(&[("f", 1), ("g", 0)]));
+"#
+        ),
+        named(&[("f", 1), ("g", 0)])
+    );
 }
 
 #[test]
 fn what_python_reads_outside_a_nested_scope_is_read_in_the_function() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def a(x):
     return [a for a in a(x[1:])]          # +1, the first iterable is read in a's scope
 def b(x, key=lambda b: b):
@@ -418,12 +525,17 @@ def e():
     class C[e]:
         pass
     return C
-"#), named(&[("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 1)]));
+"#
+        ),
+        named(&[("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 1)])
+    );
 }
 
 #[test]
 fn a_global_or_nonlocal_in_a_nested_scope_leaves_the_outer_binding_alone() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def f():
     g = make()
     def reset():
@@ -439,12 +551,17 @@ def m():
     def inner(k):
         return k()
     return inner
-"#), named(&[("f", 0), ("g", 0), ("k", 0), ("m", 0)]));
+"#
+        ),
+        named(&[("f", 0), ("g", 0), ("k", 0), ("m", 0)])
+    );
 }
 
 #[test]
 fn self_in_a_class_nested_in_a_method_is_that_class_s() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 class C:
     def x(self):
         class D:
@@ -453,12 +570,17 @@ class C:
         return D
     def y(self):
         return self.x()
-"#), named(&[("C.x", 0), ("C.y", 0)]));
+"#
+        ),
+        named(&[("C.x", 0), ("C.y", 0)])
+    );
 }
 
 #[test]
 fn methods_of_two_nested_classes_of_one_name_are_told_apart() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 class A:
     class Meta:
         def x(self):
@@ -467,31 +589,46 @@ class B:
     class Meta:
         def y(self):
             return self.x()
-"#), named(&[("A.Meta.x", 0), ("B.Meta.y", 0)]));
+"#
+        ),
+        named(&[("A.Meta.x", 0), ("B.Meta.y", 0)])
+    );
 }
 
 #[test]
 fn a_function_that_calls_itself_and_lies_on_a_cycle_scores_the_point_once() {
-    assert_eq!(scores_of(r#"
+    assert_eq!(
+        scores_of(
+            r#"
 def walk(node):
     return walk(node.left) + visit(node)
 def visit(node):
     return walk(node.right)
 def alone(n):
     return alone(n - 1)
-"#), named(&[("walk", 1), ("visit", 1), ("alone", 1)]));
+"#
+        ),
+        named(&[("walk", 1), ("visit", 1), ("alone", 1)])
+    );
 }
 
 #[test]
 fn a_method_of_a_class_nested_in_the_function_recurses_as_a_method_does() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 def outer():
     class K:
         def m(self):
             return m()       # a module-level m, not this method
     return K
-"#), 0);
-    assert_eq!(score(r#"
+"#
+        ),
+        0
+    );
+    assert_eq!(
+        score(
+            r#"
 def outer():
     class K:
         def m(self):
@@ -499,7 +636,10 @@ def outer():
                 return self.m()  # +1 recursion
             return K.m(self)
     return K
-"#), 3);
+"#
+        ),
+        3
+    );
 }
 
 /// A function of `n` ifs one after the other, so of cognitive complexity `n`, each line indented by `indent`.
@@ -540,8 +680,10 @@ fn a_body_is_the_same_whatever_its_name_layout_comments_and_quotes() {
     assert_eq!(written, body("def g(a):\n    # why\n    if a:  # when\n        return \"x\"\n\n    return [a, 1]\n"));
     assert_eq!(
         written,
-        body("class C:\n    @staticmethod\n    def f(a):\n        if a:\n            return 'x'\n\
-              \x20       return [a, 1]\n")
+        body(
+            "class C:\n    @staticmethod\n    def f(a):\n        if a:\n            return 'x'\n\
+              \x20       return [a, 1]\n"
+        )
     );
 }
 
@@ -593,9 +735,7 @@ type Found = (String, Option<u32>, String);
 fn found(files: &[ChangedFile]) -> (Vec<Found>, Vec<String>) {
     let exempt = |path: &OsStr| path.to_str().is_some_and(|p| p.split('/').any(|part| part == "tests"));
     let found = too_complex(files, &exempt, GROWTH);
-    let place = |f: &checks::Finding| {
-        (f.path.as_ref().unwrap().to_string_lossy().into_owned(), f.line, f.rule.clone())
-    };
+    let place = |f: &checks::Finding| (f.path.as_ref().unwrap().to_string_lossy().into_owned(), f.line, f.rule.clone());
     (found.iter().map(place).collect(), found.into_iter().map(|f| f.message).collect())
 }
 
@@ -1023,7 +1163,11 @@ fn the_sums_leave_out_unchanged_moved_and_renamed_functions_and_exempt_files() {
     let files = [
         edited(CALC, &format!("{kept}\n\n{}", flat("moved", 7, "")), &kept),
         added("other.py", &replaced(&flat("moved", 7, ""), "def moved(", "def renamed(")),
-        edited(CALC.replace("calc", "comments").as_str(), &flat("c", 2, ""), &format!("# a note\n{}", flat("c", 2, ""))),
+        edited(
+            CALC.replace("calc", "comments").as_str(),
+            &flat("c", 2, ""),
+            &format!("# a note\n{}", flat("c", 2, "")),
+        ),
         edited("exempt.py", &format!("{}\n\n{}", flat("e", 1, ""), flat("gone", 5, "")), &flat("e", 9, "")),
     ];
     assert_eq!(sums_of(&files), Sums::default());
@@ -1053,11 +1197,7 @@ fn a_function_moved_unchanged_among_exempt_files_lends_its_base_to_no_copy() {
     let helper = flat("helper", 4, "");
     let kept = flat("kept", 1, "");
     // b.py, before a.py among the files, adds a copy of helper, which a.py moves to exempt.py unchanged.
-    let files = [
-        added("b.py", &helper),
-        edited("a.py", &format!("{kept}\n\n{helper}"), &kept),
-        added("exempt.py", &helper),
-    ];
+    let files =
+        [added("b.py", &helper), edited("a.py", &format!("{kept}\n\n{helper}"), &kept), added("exempt.py", &helper)];
     assert_eq!(sums_of(&files), Sums { base: 0, now: 4, functions: 1 });
 }
-

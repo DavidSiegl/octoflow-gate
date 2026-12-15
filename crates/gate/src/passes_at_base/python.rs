@@ -11,14 +11,14 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 
 use crate::budget::{run_in_turn, Budget, Turn};
-use crate::copies::{failed, finding, OnCopy, ScratchCopy};
 use crate::change::Change;
+use crate::copies::{failed, finding, OnCopy, ScratchCopy};
 use crate::junit::{junit_outcomes, Case, Outcome};
-use crate::sources::PythonChange;
 use crate::paths::{real_path, rel_path};
 use crate::process::Finished;
 use crate::pytest::{self, changed_tests, junit_case, labels, listed_tests, node_parts, Group, Setup, Tests};
 use crate::report::Finding;
+use crate::sources::PythonChange;
 use crate::text;
 
 use super::{budget_reached, unread_not_run};
@@ -58,10 +58,7 @@ const COLLECTING: &str = "collecting the changed tests at the base";
 /// after it are not run, each a `not-run` finding saying so. A pytest that cannot start, stops before it collects,
 /// fails to load a conftest.py through no file the change edits, stops with another usage error, or writes no readable
 /// report, and a changed test file that cannot be read or parsed are `not-run` findings saying so.
-pub(super) fn python_at_base<'a>(
-    python: &'a PythonChange,
-    budget: &'a Budget,
-) -> (Vec<Finding>, Option<OnCopy<'a>>) {
+pub(super) fn python_at_base<'a>(python: &'a PythonChange, budget: &'a Budget) -> (Vec<Finding>, Option<OnCopy<'a>>) {
     if !python.edits_code() {
         return (vec![], None);
     }
@@ -154,13 +151,7 @@ fn write_beside_the_copy(scratch: &Path, plugins: &Path) -> Result<(), String> {
 /// when `base_copy`'s budget stopped it, which leaves no time for another group. `label` names the group's tests in
 /// a finding about all of them (pytest::labels). When the run imported the project's code from the working tree
 /// ([`imported_from_working_tree`]), no test is judged, and one `not-run` finding names it.
-fn group_findings(
-    base_copy: &BaseCopy,
-    group: &Group,
-    tests: &Tests,
-    reports: &Path,
-    label: Option<&str>,
-) -> Turn {
+fn group_findings(base_copy: &BaseCopy, group: &Group, tests: &Tests, reports: &Path, label: Option<&str>) -> Turn {
     let which = label.unwrap_or("the changed tests");
     let reached = |when: String| Turn::Stopped(vec![budget_reached(base_copy.budget, "pytest", &when)]);
     let not_run = |message: String| Turn::Finished(vec![finding(None, None, "not-run", message)]);
@@ -410,12 +401,10 @@ struct FailedConftest {
 /// marked "E". None when `collected` names no such file.
 fn failing_conftest(collected: &Finished, top: &Path) -> Option<FailedConftest> {
     // Bytes, not characters: a path pytest prints need not be UTF-8.
-    static LOADING: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m-u)^ImportError while loading conftest '(.*)'\.$").expect("a valid pattern")
-    });
+    static LOADING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m-u)^ImportError while loading conftest '(.*)'\.$").expect("a valid pattern"));
     static RAISED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m-u)^E\s+(\S.*)$").expect("a valid pattern"));
-    static FRAME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?m-u)^(\S.*?):\d+: in ").expect("a valid pattern"));
+    static FRAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m-u)^(\S.*?):\d+: in ").expect("a valid pattern"));
     let said = [collected.stdout.as_slice(), collected.stderr.as_slice()].concat();
     let found = LOADING.captures(&said)?;
     let (line, after) = (found.get(0)?, found.get(0)?.end());

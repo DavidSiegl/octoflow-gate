@@ -224,8 +224,8 @@ mod tests {
                    "Pos": {"Filename": file, "Offset": 0, "Line": line, "Column": 0}})
         };
         let read = |issue: Value| issue_finding(&issue, Path::new("/top"), &judged);
-        let (found, compile_error) = read(issue("errcheck", "Error return value is not checked", "/top/m/calc.go", 12))
-            .unwrap();
+        let (found, compile_error) =
+            read(issue("errcheck", "Error return value is not checked", "/top/m/calc.go", 12)).unwrap();
         assert!(!compile_error);
         assert_eq!(
             found,
@@ -237,8 +237,12 @@ mod tests {
                 message: "Error return value is not checked".into(),
             }
         );
-        let typecheck = issue("typecheck", ": # example.com/m [example.com/m.test]\n./calc.go:15:28: undefined: nope",
-                              "/top/m/calc.go", 1);
+        let typecheck = issue(
+            "typecheck",
+            ": # example.com/m [example.com/m.test]\n./calc.go:15:28: undefined: nope",
+            "/top/m/calc.go",
+            1,
+        );
         let (found, compile_error) = read(typecheck).unwrap();
         assert!(compile_error);
         assert_eq!(found.message, "./calc.go:15:28: undefined: nope");

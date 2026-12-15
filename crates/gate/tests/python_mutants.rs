@@ -434,10 +434,7 @@ fn a_function_outside_source_paths_is_not_mutated_and_said_so() {
     let found = findings(&repo, Gate::with_python(mutmut_that_tells(&repo)));
     assert!(!ran(&repo).exists());
     assert_eq!(places(&found), at(&[("tools/extra.py", 1, "not-mutated")]));
-    assert_eq!(
-        found[0].3,
-        "`extra` was not mutation-tested: it is outside [tool.mutmut] source_paths (calc.py)."
-    );
+    assert_eq!(found[0].3, "`extra` was not mutation-tested: it is outside [tool.mutmut] source_paths (calc.py).");
 }
 
 #[test]
@@ -448,10 +445,7 @@ fn a_file_do_not_mutate_names_is_not_mutated_and_said_so() {
     let found = findings(&repo, Gate { rules: Some(rules), ..Gate::with_python(mutmut_that_tells(&repo)) });
     assert!(!ran(&repo).exists());
     assert_eq!(places(&found), at(&[("calc.py", 13, "not-mutated")]));
-    assert_eq!(
-        found[0].3,
-        "`orphan` was not mutation-tested: [tool.mutmut] do_not_mutate excludes it (calc*)."
-    );
+    assert_eq!(found[0].3, "`orphan` was not mutation-tested: [tool.mutmut] do_not_mutate excludes it (calc*).");
 }
 
 #[test]
@@ -1024,10 +1018,8 @@ fn a_save_the_stop_cut_off_loses_that_module_s_results_alone() {
          head -c $(($(wc -c < $meta) / 2)) $meta > half; cat half > $meta; exec sleep 300; }}",
         common::python().display()
     );
-    let rules = rules(
-        &repo,
-        "source_paths = [\"calc.py\", \"more.py\"]\npytest_add_cli_args_test_selection = [\"tests/\"]\n",
-    );
+    let rules =
+        rules(&repo, "source_paths = [\"calc.py\", \"more.py\"]\npytest_add_cli_args_test_selection = [\"tests/\"]\n");
     let how = Gate { budget: Some(40), rules: Some(rules), ..Gate::with_python(python_after(&repo, &cut)) };
     let found = findings(&repo, how);
     let mut expected = vec![whole("budget-reached")];

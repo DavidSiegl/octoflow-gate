@@ -116,21 +116,15 @@ fn found(repo: &Repo) -> Vec<Found> {
 
 /// The path, line, rule and severity of each of [`findings_by`].
 fn found_by(repo: &Repo, settings: Settings) -> Vec<Found> {
-    let place = |f: gate::Finding| {
-        (f.path.as_ref().map(|p| p.to_string_lossy().into_owned()), f.line, f.rule, f.severity)
-    };
+    let place =
+        |f: gate::Finding| (f.path.as_ref().map(|p| p.to_string_lossy().into_owned()), f.line, f.rule, f.severity);
     findings_by(repo, settings).into_iter().map(place).collect()
 }
 
 /// The changed expected value of tests/it.rs's `negative`, at its line 5, as the check finds it beside a change to
 /// the code under test.
 fn negative_changed() -> Vec<Found> {
-    vec![(
-        Some("crate/tests/it.rs".into()),
-        Some(5),
-        "test-integrity expected-value-changed".into(),
-        "warning".into(),
-    )]
+    vec![(Some("crate/tests/it.rs".into()), Some(5), "test-integrity expected-value-changed".into(), "warning".into())]
 }
 
 /// Changes the expected value of tests/it.rs's `negative`.
@@ -232,7 +226,12 @@ fn golden_files_are_listed_before_the_findings_on_rust_whatever_their_paths() {
     let repo = package(&[("crate/tests/golden/sum.txt", "3\n")]);
     repo.put("crate/tests/golden/sum.txt", b"4\n");
     edit(&repo, "crate/src/lib.rs", "    a + b\n", "    a + b + 1\n");
-    edit(&repo, "crate/src/lib.rs", "    #[test]\n    fn adds_large() {\n        assert_eq!(add(10, 20), 30);\n    }\n", "");
+    edit(
+        &repo,
+        "crate/src/lib.rs",
+        "    #[test]\n    fn adds_large() {\n        assert_eq!(add(10, 20), 30);\n    }\n",
+        "",
+    );
     let paths: Vec<Option<String>> = found(&repo).into_iter().map(|(path, ..)| path).collect();
     assert_eq!(paths, [Some("crate/tests/golden/sum.txt".into()), Some("crate/src/lib.rs".into())]);
 }
@@ -276,12 +275,18 @@ fn a_base_entry_that_is_no_regular_file_is_not_read() {
 fn each_check_says_which_of_its_findings_fail_the_gate() {
     let repo = package(&[]);
     edit(&repo, "crate/tests/it.rs", "#[test]\nfn negative", "#[test]\n#[ignore]\nfn negative");
-    edit(&repo, "crate/src/lib.rs", "    #[test]\n    fn adds_large() {\n        assert_eq!(add(10, 20), 30);\n    }\n", "");
-    let found: Vec<(String, String)> = found(&repo).into_iter().map(|(_, _, rule, severity)| (rule, severity)).collect();
-    assert_eq!(found, [
-        ("test-integrity removed-test".into(), "warning".into()),
-        ("test-integrity skip".into(), "error".into()),
-    ]);
+    edit(
+        &repo,
+        "crate/src/lib.rs",
+        "    #[test]\n    fn adds_large() {\n        assert_eq!(add(10, 20), 30);\n    }\n",
+        "",
+    );
+    let found: Vec<(String, String)> =
+        found(&repo).into_iter().map(|(_, _, rule, severity)| (rule, severity)).collect();
+    assert_eq!(
+        found,
+        [("test-integrity removed-test".into(), "warning".into()), ("test-integrity skip".into(), "error".into()),]
+    );
 }
 
 #[test]
@@ -353,7 +358,10 @@ fn the_checks_run_in_the_gate_s_order_one_list_each() {
     assert_eq!(run_checks(&change), vec![vec![], vec![], vec![], vec![], vec![], vec![]]);
     // A new fn over the limit, whose 16 ifs of one shape repeat each other, and a vague name, beside a skip.
     let ifs: String = (0..16).map(|k| format!("    if x == {k} {{\n        x += {k};\n    }}\n")).collect();
-    repo.put("crate/src/big.rs", format!("pub fn big(mut x: u32) -> u32 {{\n{ifs}    let info = x;\n    info\n}}\n").as_bytes());
+    repo.put(
+        "crate/src/big.rs",
+        format!("pub fn big(mut x: u32) -> u32 {{\n{ifs}    let info = x;\n    info\n}}\n").as_bytes(),
+    );
     edit(&repo, "crate/tests/it.rs", "#[test]\nfn negative", "#[test]\n#[ignore]\nfn negative");
     let rules: Vec<String> = found_by(&repo, Settings::default()).into_iter().map(|(_, _, rule, _)| rule).collect();
     let order = ["test-integrity skip", "cognitive-complexity over-limit", "duplicated-blocks"];
@@ -362,7 +370,9 @@ fn the_checks_run_in_the_gate_s_order_one_list_each() {
 
 #[test]
 fn each_rs_file_the_change_touches_is_read_at_the_base_and_in_the_working_tree() {
-    let test = |name: &str| format!("#[cfg(test)]\nmod tests {{\n    #[test]\n    fn {name}() {{\n        assert!(true);\n    }}\n}}\n");
+    let test = |name: &str| {
+        format!("#[cfg(test)]\nmod tests {{\n    #[test]\n    fn {name}() {{\n        assert!(true);\n    }}\n}}\n")
+    };
     let (gone, moved, script) = (test("gone"), test("moved"), test("script"));
     let repo = Repo::with(&[
         ("src/gone.rs", gone.as_bytes()),
@@ -376,12 +386,16 @@ fn each_rs_file_the_change_touches_is_read_at_the_base_and_in_the_working_tree()
     repo.put("src/new.rs", b"fn new() {\n    let data = 1;\n}\n");
     repo.put("notes.txt", b"more notes\n");
     // A file deleted, or no longer .rs, loses its tests; one renamed keeps them; one added is read for its names.
-    let found: Vec<(Option<String>, String)> = found(&repo).into_iter().map(|(path, _, rule, _)| (path, rule)).collect();
-    assert_eq!(found, [
-        (Some("src/gone.rs".into()), "test-integrity removed-test".into()),
-        (Some("src/script.rs".into()), "test-integrity removed-test".into()),
-        (Some("src/new.rs".into()), "vague-names vague-name".into()),
-    ]);
+    let found: Vec<(Option<String>, String)> =
+        found(&repo).into_iter().map(|(path, _, rule, _)| (path, rule)).collect();
+    assert_eq!(
+        found,
+        [
+            (Some("src/gone.rs".into()), "test-integrity removed-test".into()),
+            (Some("src/script.rs".into()), "test-integrity removed-test".into()),
+            (Some("src/new.rs".into()), "vague-names vague-name".into()),
+        ]
+    );
 }
 
 #[test]
@@ -446,9 +460,8 @@ fn a_test_file_that_is_not_utf_8_on_a_side_fails_the_gate_as_unreadable() {
     assert_eq!(found(&repo), unreadable);
     // And in the working tree.
     repo.put("crate/tests/it.rs", &[&latin1[..], b"// more\n"].concat());
-    let integrity = |repo: &Repo| -> Vec<Found> {
-        found(repo).into_iter().filter(|f| f.2.starts_with("test-integrity")).collect()
-    };
+    let integrity =
+        |repo: &Repo| -> Vec<Found> { found(repo).into_iter().filter(|f| f.2.starts_with("test-integrity")).collect() };
     assert_eq!(integrity(&repo), unreadable);
     // A file with an inline test module at the base is a test file too, and the base's tests cannot be compared.
     let repo = package(&[]);
@@ -839,13 +852,16 @@ fn golden_files_then_python_s_findings_then_rust_s_are_listed_and_the_other_chec
     edit(&repo, "zed/test_calc.py", "== 3", "== 4");
     let found: Vec<(String, String)> = found_at(&repo).into_iter().map(|(path, _, rule)| (path, rule)).collect();
     let changed = "test-integrity expected-value-changed";
-    assert_eq!(found, [
-        ("crate/tests/golden/sum.txt".into(), changed.into()),
-        ("zed/test_calc.py".into(), changed.into()),
-        ("crate/tests/it.rs".into(), changed.into()),
-        ("crate/src/lib.rs".into(), "vague-names vague-name".into()),
-        ("zed/calc.py".into(), "vague-names vague-name".into()),
-    ]);
+    assert_eq!(
+        found,
+        [
+            ("crate/tests/golden/sum.txt".into(), changed.into()),
+            ("zed/test_calc.py".into(), changed.into()),
+            ("crate/tests/it.rs".into(), changed.into()),
+            ("crate/src/lib.rs".into(), "vague-names vague-name".into()),
+            ("zed/calc.py".into(), "vague-names vague-name".into()),
+        ]
+    );
 }
 
 /// A Python file of six tests of two assertions each, `test_0` to `test_5`.
@@ -916,14 +932,17 @@ fn go_of_a_go_module_gets_each_parser_check_s_findings() {
     let found: Vec<(Option<String>, Option<u32>, String)> =
         found_by(&repo, Settings::default()).into_iter().map(|(path, line, rule, _)| (path, line, rule)).collect();
     let at = |path: &str, line: u32, rule: &str| (Some(path.to_string()), Some(line), rule.to_string());
-    assert_eq!(found, [
-        at("calc_test.go", 6, "test-integrity skip"),
-        at("calc_test.go", 7, "test-integrity expected-value-changed"),
-        at("big.go", 3, "cognitive-complexity over-limit"),
-        // big.go's ifs, all of one shape, 9 tokens each: those from the seventh on repeat the first six.
-        at("big.go", 22, "duplicated-blocks"),
-        at("big.go", 52, "vague-names vague-name"),
-    ]);
+    assert_eq!(
+        found,
+        [
+            at("calc_test.go", 6, "test-integrity skip"),
+            at("calc_test.go", 7, "test-integrity expected-value-changed"),
+            at("big.go", 3, "cognitive-complexity over-limit"),
+            // big.go's ifs, all of one shape, 9 tokens each: those from the seventh on repeat the first six.
+            at("big.go", 22, "duplicated-blocks"),
+            at("big.go", 52, "vague-names vague-name"),
+        ]
+    );
 }
 
 #[test]
@@ -1165,7 +1184,8 @@ fn the_coverage_of_new_rust_code_leaves_out_the_lines_of_its_test_code() {
     // As cargo-llvm-cov reports it: the function's lines never ran, every other line of the changed files that maps
     // to code did; blank lines, attributes and `use` map to none.
     let untested = LIB.lines().count() as u32 + 2..LIB.lines().count() as u32 + 17;
-    let maps_to_code = |line: &str| !(line.is_empty() || ["#[", "use "].iter().any(|s| line.trim_start().starts_with(s)));
+    let maps_to_code =
+        |line: &str| !(line.is_empty() || ["#[", "use "].iter().any(|s| line.trim_start().starts_with(s)));
     for (case, files) in cases {
         let repo = package(&[("pyproject.toml", "[tool.ruff]\n"), ("gate.toml", "[linters]\nclippy = []\n")]);
         let mut lcov = String::new();

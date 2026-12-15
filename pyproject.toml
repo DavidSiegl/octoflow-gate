@@ -20,6 +20,11 @@ dev = [
 # judged by (its header says which commit judges). Only findings on lines a change adds count, so the findings already
 # on main do not block.
 
+[tool.ruff]
+# The width ruff's formatter wraps code at, the 120 of the Rust (rustfmt.toml) and of prose (max-doc-length below).
+# With E501 off it decides no lint.
+line-length = 120
+
 [tool.ruff.lint]
 # The defaults, plus bugbear, simplifications, pyupgrade, bandit's security checks, complexity and pylint's errors
 # and warnings, and W505 for comments and docstrings. No E501: code wraps at 120 by eye, since breaking a long

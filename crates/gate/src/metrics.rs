@@ -182,7 +182,10 @@ mod tests {
     fn counts_added_keep_untried_only_where_both_know_it() {
         let mut counts = MutantCounts { killed: 1, survived: 2, untested: 3, untried: Some(0), ..Default::default() };
         counts.add(MutantCounts { killed: 1, untried: Some(4), budget_reached: true, ..Default::default() });
-        assert_eq!(counts, MutantCounts { killed: 2, survived: 2, untested: 3, budget_reached: true, untried: Some(4) });
+        assert_eq!(
+            counts,
+            MutantCounts { killed: 2, survived: 2, untested: 3, budget_reached: true, untried: Some(4) }
+        );
         counts.add(MutantCounts::cut_short());
         assert_eq!((counts.untried, counts.budget_reached), (None, true));
     }

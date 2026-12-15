@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use model::{first_line, Assertion, Function, Lines, SourceFile, Test, TestGroup, Unreadable, Weakening, WeakeningKind};
+use model::{
+    first_line, Assertion, Function, Lines, SourceFile, Test, TestGroup, Unreadable, Weakening, WeakeningKind,
+};
 use tree_sitter::{Node, Parser};
 
 mod code_tokens;
@@ -73,11 +75,7 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
 
 /// The model of a file of `n` lines whose items are `items`, those at its top `top`, and whose code is on `code_lines`.
 fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_lines: BTreeSet<u32>) -> SourceFile {
-    let test_lines: Vec<Lines> = if among_tests {
-        vec![Lines { first: 1, last: n }]
-    } else {
-        items.test_code.clone()
-    };
+    let test_lines: Vec<Lines> = if among_tests { vec![Lines { first: 1, last: n }] } else { items.test_code.clone() };
     let in_tests = |line: u32| test_lines.iter().any(|l| l.holds(line));
     let tests: Vec<&Fn> = items
         .fns
@@ -120,7 +118,11 @@ fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_l
         test_groups: items
             .mods
             .iter()
-            .map(|m| TestGroup { name: m.name.clone(), line: m.line, lines: Lines { first: m.attrs_line, last: m.end } })
+            .map(|m| TestGroup {
+                name: m.name.clone(),
+                line: m.line,
+                lines: Lines { first: m.attrs_line, last: m.end },
+            })
             .collect(),
         test_lines,
         code_lines,
@@ -279,10 +281,16 @@ fn callees(path: &[String], mods: &[String], ty: Option<&String>, trait_: Option
             // A fn outside any impl or trait has no self, and a trait's own fn, whose type is None, no inherent impl.
             None => trait_.map(|t| vec![key(None, Some(t), name)]).unwrap_or_default(),
             Some(ty) => {
-                vec![key(Some(ty), trait_.map(String::as_str), name), key(Some(ty), None, name), key(Some(ty), Some(ANY_TRAIT), name)]
+                vec![
+                    key(Some(ty), trait_.map(String::as_str), name),
+                    key(Some(ty), None, name),
+                    key(Some(ty), Some(ANY_TRAIT), name),
+                ]
             }
         },
-        [named, name] => vec![key(Some(named), None, name), key(Some(named), Some(ANY_TRAIT), name), key(None, Some(named), name)],
+        [named, name] => {
+            vec![key(Some(named), None, name), key(Some(named), Some(ANY_TRAIT), name), key(None, Some(named), name)]
+        }
         _ => vec![],
     }
 }

@@ -450,16 +450,11 @@ pub(crate) type TreeFiles = Vec<(OsString, Vec<u8>)>;
 /// `at_base` being the contents at the base of the change's files that are regular files there, by base path
 /// ([`Stored::at_base`]). A base path is the file's there, which the change may rename. Errs when one of the working
 /// tree's files cannot be read.
-fn trees(
-    change: &Change,
-    at_base: &Blobs,
-    suffix: &[u8],
-) -> Result<(TreeFiles, TreeFiles), Unjudged> {
+fn trees(change: &Change, at_base: &Blobs, suffix: &[u8]) -> Result<(TreeFiles, TreeFiles), Unjudged> {
     let now = working_tree_files(change, |path| path.as_bytes().ends_with(suffix))?;
     // A file the change leaves alone is the same at the base; one it touches is git's there, under its base path.
     let touched: HashSet<&OsStr> = change.files.iter().filter_map(|f| f.after.as_deref()).collect();
-    let mut base: TreeFiles =
-        now.iter().filter(|(path, _)| !touched.contains(path.as_os_str())).cloned().collect();
+    let mut base: TreeFiles = now.iter().filter(|(path, _)| !touched.contains(path.as_os_str())).cloned().collect();
     let changed = at_base.iter().filter(|(path, _)| path.as_bytes().ends_with(suffix));
     base.extend(changed.map(|(path, bytes)| (path.clone(), bytes.to_vec())));
     Ok((base, now))
@@ -723,7 +718,11 @@ fn holds_source(change: &Change, gone: &HashSet<PathBuf>, path: &OsStr, language
         let mut head = vec![];
         let first = |file: std::fs::File| file.take(FIRST_LINE_BYTES as u64).read_to_end(&mut head);
         let read = regular_file(&full).then(|| std::fs::File::open(&full).and_then(first));
-        if matches!(read, Some(Ok(_))) { head } else { vec![] }
+        if matches!(read, Some(Ok(_))) {
+            head
+        } else {
+            vec![]
+        }
     };
     (language.holds)(path.as_bytes(), &head) && in_its_project(change, gone, path, language)
 }

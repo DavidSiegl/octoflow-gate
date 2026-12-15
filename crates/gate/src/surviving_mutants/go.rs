@@ -11,14 +11,14 @@ use std::sync::LazyLock;
 use checks::{ChangedFile, Finding, Side};
 use regex::bytes::Regex;
 
-use crate::change::MUTMUT_STATE;
 use crate::budget::{run_in_turn, Budget, Turn, BUDGET_REACHED};
+use crate::change::MUTMUT_STATE;
 use crate::copies::{finding, remove_entry, ScratchCopy};
-use crate::metrics::MutantCounts;
 use crate::git::shell_quote_bytes;
-use crate::sources::{project_dir, GoChange, GO_MANIFEST};
+use crate::metrics::MutantCounts;
 use crate::paths::rel_path;
 use crate::process::{run_with, Extras, Finished};
+use crate::sources::{project_dir, GoChange, GO_MANIFEST};
 use crate::text;
 
 use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, Tally, STOP_GRACE, SURVIVOR_EXAMPLES};
@@ -70,30 +70,21 @@ pub(super) fn edited_functions(go: &GoChange) -> (Vec<Edited>, Vec<Finding>) {
 /// The functions of `file`, whose working-tree side is `after`, that the change edits, as [`edited_functions`] counts
 /// them, in line order; `removed` is the lines of `after` that lines removed from the base lay between, as
 /// Change::removal_points gives them. Errs with the `not-run` finding for `after` where it cannot be read as Go.
-fn edited_in(
-    go: &GoChange,
-    file: &ChangedFile,
-    after: &Side,
-    removed: &BTreeSet<u32>,
-) -> Result<Vec<Edited>, Finding> {
+fn edited_in(go: &GoChange, file: &ChangedFile, after: &Side, removed: &BTreeSet<u32>) -> Result<Vec<Edited>, Finding> {
     if file.added.is_empty() && removed.is_empty() {
         return Ok(vec![]);
     }
     let source = after.source.as_ref().map_err(|unreadable| unread_not_run(&after.path, unreadable))?;
-    let touched: Vec<(usize, &model::Function)> = (source.functions.iter().enumerate())
-        .filter(|(_, f)| edits(f, &file.added, removed))
-        .collect();
+    let touched: Vec<(usize, &model::Function)> =
+        (source.functions.iter().enumerate()).filter(|(_, f)| edits(f, &file.added, removed)).collect();
     // A body unchanged is the rare case, and only it needs the declarations, which are read anew.
     let base = file.before.as_ref().and_then(|side| side.source.as_ref().ok());
     let same_body = |f: &model::Function| {
         base.is_some_and(|base| base.functions.iter().any(|b| b.name == f.name && b.body == f.body))
     };
-    let unchanged =
-        if touched.iter().any(|(_, f)| same_body(f)) { unchanged_declarations(go, file) } else { vec![] };
+    let unchanged = if touched.iter().any(|(_, f)| same_body(f)) { unchanged_declarations(go, file) } else { vec![] };
     let edited = touched.into_iter().filter(|(k, _)| !unchanged.get(*k).copied().unwrap_or(false));
-    Ok(edited
-        .map(|(_, f)| Edited::of(&after.path, f))
-        .collect())
+    Ok(edited.map(|(_, f)| Edited::of(&after.path, f)).collect())
 }
 
 /// For each function of `file`'s working-tree side, in the order lang_go::read gives them, whether its base side has
@@ -267,7 +258,11 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
             if let Some(counts) = counts {
                 tally.add("go", counts);
             }
-            if done.stopped { Turn::Stopped(found) } else { Turn::Finished(found) }
+            if done.stopped {
+                Turn::Stopped(found)
+            } else {
+                Turn::Finished(found)
+            }
         }
         Err(e) => Turn::Finished(vec![not_run(&format!("could not start gremlins: {e}"), LANGUAGE)]),
     }
@@ -589,12 +584,20 @@ mod tests {
         let big = edited("m/calc.go", "Big", 11, 15);
         let place = "the module at `m`";
         let found = |done: &Finished| run_findings(done, Path::new("m"), &[&big], place, 30).0;
-        let failed = done(1, false, b"--- FAIL: TestNo\n", b"go: no module dependencies to download\n\
-                                                          ERROR: failed to gather coverage: exit status 1\n");
-        assert_eq!(found(&failed), [not_run(
-            "gremlins failed in the module at `m`, exiting with status 1: failed to gather coverage: exit status 1",
-            "Go"
-        )]);
+        let failed = done(
+            1,
+            false,
+            b"--- FAIL: TestNo\n",
+            b"go: no module dependencies to download\n\
+                                                          ERROR: failed to gather coverage: exit status 1\n",
+        );
+        assert_eq!(
+            found(&failed),
+            [not_run(
+                "gremlins failed in the module at `m`, exiting with status 1: failed to gather coverage: exit status 1",
+                "Go"
+            )]
+        );
         let unsaid = done(2, false, b"", b"panic: oh\n");
         let problem = "gremlins failed in the module at `m`, exiting with status 2: panic: oh";
         assert_eq!(found(&unsaid), [not_run(problem, "Go")]);
@@ -602,11 +605,17 @@ mod tests {
         let stopped = done(0, true, printed, b"");
         let rules: Vec<String> = found(&stopped).into_iter().map(|f| f.rule).collect();
         assert_eq!(rules, ["survived", "untested", "budget-reached"]);
-        assert_eq!(found(&stopped)[2].message, "budget reached after 1 of the mutants gremlins made of the module at \
-            `m`: it was stopped at 30 seconds (`--mutation-budget`), so the mutants it did not try may survive too.");
+        assert_eq!(
+            found(&stopped)[2].message,
+            "budget reached after 1 of the mutants gremlins made of the module at \
+            `m`: it was stopped at 30 seconds (`--mutation-budget`), so the mutants it did not try may survive too."
+        );
         let early = found(&done(0, true, b"Starting...\n", b""));
-        assert_eq!(early[0].message, "budget reached before gremlins had tried a mutant of the module at `m`: it was \
-            stopped at 30 seconds (`--mutation-budget`), so the mutants it did not try may survive too.");
+        assert_eq!(
+            early[0].message,
+            "budget reached before gremlins had tried a mutant of the module at `m`: it was \
+            stopped at 30 seconds (`--mutation-budget`), so the mutants it did not try may survive too."
+        );
         assert_eq!(found(&done(0, false, b"Starting...\n", b"")), []);
     }
 

@@ -144,8 +144,7 @@ fn check_links(release: &Path) -> Result<(), String> {
     pages.sort();
     let mut broken = vec![];
     for page in &pages {
-        let text = std::fs::read_to_string(page)
-            .map_err(|e| format!("cannot read {}: {e}", page.display()))?;
+        let text = std::fs::read_to_string(page).map_err(|e| format!("cannot read {}: {e}", page.display()))?;
         let shown = page.strip_prefix(release).unwrap_or(page);
         let dir = shown.parent().unwrap_or(Path::new(""));
         for dest in relative_destinations(&text) {
@@ -158,10 +157,7 @@ fn check_links(release: &Path) -> Result<(), String> {
     }
     match broken.is_empty() {
         true => Ok(()),
-        false => Err(format!(
-            "the release lacks what its Markdown links: {}",
-            broken.join("; ")
-        )),
+        false => Err(format!("the release lacks what its Markdown links: {}", broken.join("; "))),
     }
 }
 
@@ -198,19 +194,11 @@ fn relative_destinations(text: &str) -> Vec<String> {
             html.push_str(piece);
             continue;
         }
-        out.extend(html_destinations(
-            &std::mem::take(&mut html),
-            &mut in_comment,
-        ));
+        out.extend(html_destinations(&std::mem::take(&mut html), &mut in_comment));
         match event {
             _ if in_comment => {}
-            Event::Start(Tag::Link {
-                link_type: LinkType::Email,
-                ..
-            }) => {}
-            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
-                out.push(dest_url.to_string())
-            }
+            Event::Start(Tag::Link { link_type: LinkType::Email, .. }) => {}
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => out.push(dest_url.to_string()),
             _ => {}
         }
     }
@@ -218,9 +206,7 @@ fn relative_destinations(text: &str) -> Vec<String> {
     let url = |dest: &str| {
         dest.split_once(':').is_some_and(|(scheme, _)| {
             scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                && scheme
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+                && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
         })
     };
     out.retain(|dest| !dest.starts_with('#') && !dest.starts_with("//") && !url(dest));
@@ -262,10 +248,7 @@ fn html_destinations(html: &str, in_comment: &mut bool) -> Vec<String> {
 /// The text after the first end of an HTML comment in `text`, `-->` or `--!>`, the latter a parse error that still
 /// ends it; None when `text` holds neither.
 fn after_comment_end(text: &str) -> Option<&str> {
-    let ends = [
-        text.find("-->").map(|i| i + 3),
-        text.find("--!>").map(|i| i + 4),
-    ];
+    let ends = [text.find("-->").map(|i| i + 3), text.find("--!>").map(|i| i + 4)];
     ends.into_iter().flatten().min().map(|end| &text[end..])
 }
 
@@ -290,9 +273,7 @@ fn next_attribute(tag: &str) -> Option<(&str, Option<&str>, &str)> {
     if tag.is_empty() || tag.starts_with('>') {
         return None;
     }
-    let end = tag
-        .find(|c: char| space(c) || "=>/".contains(c))
-        .unwrap_or(tag.len());
+    let end = tag.find(|c: char| space(c) || "=>/".contains(c)).unwrap_or(tag.len());
     let (name, rest) = tag.split_at(end);
     let Some(rest) = rest.trim_start_matches(space).strip_prefix('=') else {
         return Some((name, None, rest));
@@ -304,10 +285,7 @@ fn next_attribute(tag: &str) -> Option<(&str, Option<&str>, &str)> {
             let end = quoted.find(quote).unwrap_or(quoted.len());
             (&quoted[..end], quoted.get(end + 1..).unwrap_or(""))
         }
-        _ => rest.split_at(
-            rest.find(|c: char| space(c) || c == '>')
-                .unwrap_or(rest.len()),
-        ),
+        _ => rest.split_at(rest.find(|c: char| space(c) || c == '>').unwrap_or(rest.len())),
     };
     Some((name, Some(value), after))
 }
@@ -402,7 +380,9 @@ fn check_fixture_project(release: &Path, project: &Path) -> Result<(), String> {
     }
     let conditions = &report["failed_conditions"];
     if *conditions != json!([EXPECTED_CONDITION]) {
-        return Err(format!("the fixture project's failed conditions are {conditions}, not [\"{EXPECTED_CONDITION}\"]"));
+        return Err(format!(
+            "the fixture project's failed conditions are {conditions}, not [\"{EXPECTED_CONDITION}\"]"
+        ));
     }
     Ok(())
 }
@@ -426,8 +406,7 @@ mod tests {
     fn put(root: &Path, files: &[(&str, &str)]) {
         for (path, text) in files {
             let path = root.join(path);
-            std::fs::create_dir_all(path.parent().expect("a file has a parent"))
-                .expect("makes the file's directory");
+            std::fs::create_dir_all(path.parent().expect("a file has a parent")).expect("makes the file's directory");
             std::fs::write(&path, text).expect("writes the file");
         }
     }
@@ -453,10 +432,7 @@ mod tests {
     /// The files [`README`] and the guide it links name.
     const SHIPPED: [(&str, &str); 4] = [
         ("README.md", README),
-        (
-            "docs/guide.md",
-            "Back to [the README](../README.md), on to [the schema](../schema/s.json).\n",
-        ),
+        ("docs/guide.md", "Back to [the README](../README.md), on to [the schema](../schema/s.json).\n"),
         ("docs/logo.svg", "<svg/>"),
         ("schema/s.json", "{}"),
     ];
@@ -477,7 +453,10 @@ mod tests {
         put(
             &release,
             &[
-                ("README.md", &format!("{README}\n[gone](docs/gone.md#x) <img src=\"docs/nologo.svg\"> [dir](schema)\n")),
+                (
+                    "README.md",
+                    &format!("{README}\n[gone](docs/gone.md#x) <img src=\"docs/nologo.svg\"> [dir](schema)\n"),
+                ),
                 ("docs/guide.md", "![lost](lost.png)\n"),
             ],
         );
@@ -492,16 +471,7 @@ mod tests {
     fn a_link_out_of_the_release_fails_though_its_file_is_there() {
         let tmp = scratch("links-outside");
         let release = tmp.join("release");
-        put(
-            &tmp,
-            &[
-                ("outside.md", "outside"),
-                (
-                    "release/README.md",
-                    "[out](../outside.md) [root](/etc/hostname)\n",
-                ),
-            ],
-        );
+        put(&tmp, &[("outside.md", "outside"), ("release/README.md", "[out](../outside.md) [root](/etc/hostname)\n")]);
         let checked = check_links(&release);
         std::fs::remove_dir_all(&tmp).expect("removes the scratch directory");
         let expected = "the release lacks what its Markdown links: README.md links ../outside.md; \
@@ -511,13 +481,9 @@ mod tests {
 
     #[test]
     fn an_html_link_counts_in_any_quoting_case_or_spacing_of_its_attribute() {
-        let text =
-            "<p><img src='single.svg'> <IMG SRC=\"upper.svg\"> <img\nsrc=\"next-line.svg\">\n\
+        let text = "<p><img src='single.svg'> <IMG SRC=\"upper.svg\"> <img\nsrc=\"next-line.svg\">\n\
                     <a href = bare.md>x</a> <img data-src=\"not-an-attribute.svg\"></p>\n";
-        assert_eq!(
-            relative_destinations(text),
-            ["single.svg", "upper.svg", "next-line.svg", "bare.md"]
-        );
+        assert_eq!(relative_destinations(text), ["single.svg", "upper.svg", "next-line.svg", "bare.md"]);
     }
 
     #[test]
@@ -531,25 +497,13 @@ mod tests {
     fn a_comment_hides_what_lies_before_the_end_a_browser_gives_it() {
         for (text, expected) in [
             // Left open across HTML blocks, closed by raw HTML.
-            (
-                "<div><!--\n\n<img src=\"docs/old.svg\">\n-->\n</div>\n\n[after](after.md)\n",
-                &["after.md"][..],
-            ),
+            ("<div><!--\n\n<img src=\"docs/old.svg\">\n-->\n</div>\n\n[after](after.md)\n", &["after.md"][..]),
             // A `-->` in Markdown text reaches the page escaped, `--&gt;`, so the comment stays open to the end.
-            (
-                "<p><!--\n\n[x](old.md)\n\n--></p>\n\n[after](missing.md)\n",
-                &[],
-            ),
+            ("<p><!--\n\n[x](old.md)\n\n--></p>\n\n[after](missing.md)\n", &[]),
             // `<!-->` and `<!--->` are whole, empty comments.
-            (
-                "<p><!--> <img src=\"a.svg\"> <!---> <img src=\"b.svg\"></p>\n",
-                &["a.svg", "b.svg"],
-            ),
+            ("<p><!--> <img src=\"a.svg\"> <!---> <img src=\"b.svg\"></p>\n", &["a.svg", "b.svg"]),
             // `--!>` ends a comment, though as a parse error.
-            (
-                "<div><!-- note --!></div>\n\n[guide](docs/missing.md)\n",
-                &["docs/missing.md"],
-            ),
+            ("<div><!-- note --!></div>\n\n[guide](docs/missing.md)\n", &["docs/missing.md"]),
         ] {
             assert_eq!(relative_destinations(text), expected, "for {text:?}");
         }
@@ -558,13 +512,7 @@ mod tests {
     #[test]
     fn a_percent_encoded_destination_names_the_file_it_decodes_to() {
         let release = scratch("links-percent");
-        put(
-            &release,
-            &[
-                ("README.md", "[spaced](docs/a%20b.md)\n"),
-                ("docs/a b.md", "x"),
-            ],
-        );
+        put(&release, &[("README.md", "[spaced](docs/a%20b.md)\n"), ("docs/a b.md", "x")]);
         let checked = check_links(&release);
         std::fs::remove_dir_all(&release).expect("removes the scratch directory");
         assert_eq!(checked, Ok(()));
@@ -573,10 +521,7 @@ mod tests {
     #[test]
     fn smoke_release_fails_a_tarball_whose_readme_links_a_file_it_does_not_ship() {
         let tmp = scratch("smoke-lacking");
-        put(
-            &tmp,
-            &[("staged/README.md", "See [the guide](docs/guide.md).\n")],
-        );
+        put(&tmp, &[("staged/README.md", "See [the guide](docs/guide.md).\n")]);
         let tarball = tmp.join("release.tar.gz");
         let packed = Command::new("tar")
             .arg("-czf")

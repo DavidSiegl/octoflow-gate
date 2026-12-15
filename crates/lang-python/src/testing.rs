@@ -25,9 +25,8 @@ const XFAIL_NAMES: [&str; 2] = ["xfail", "expectedFailure"];
 /// `spellings` are the module's own dotted names ([`module_spellings`]), by which an assertion can name its
 /// constants.
 pub fn tests(root: Node, spellings: &HashSet<String>, text: Text) -> (Vec<Test>, Vec<TestGroup>) {
-    let is_test = |definition: &Node| {
-        definition.kind() == "function_definition" && name(*definition, text).starts_with("test")
-    };
+    let is_test =
+        |definition: &Node| definition.kind() == "function_definition" && name(*definition, text).starts_with("test");
     let test = |definition: Node, name: String| {
         let whole = decorated(definition);
         Test {
@@ -173,7 +172,8 @@ fn shape_and_literals(assertion: Node, text: Text) -> (String, Vec<String>) {
 
 /// (`a`, `b`) when `node` is the attribute `a.b` of a bare name.
 fn object_and_attribute<'t>(node: Node, text: Text<'t>) -> Option<(&'t str, &'t str)> {
-    let object = node.child_by_field_name("object").filter(|o| node.kind() == "attribute" && o.kind() == "identifier")?;
+    let object =
+        node.child_by_field_name("object").filter(|o| node.kind() == "attribute" && o.kind() == "identifier")?;
     Some((text.of(object), text.of(node.child_by_field_name("attribute")?)))
 }
 
@@ -222,11 +222,13 @@ fn dotted_root<'t>(mut node: Node, text: Text<'t>) -> Option<&'t str> {
 fn is_expression(identifier: Node) -> bool {
     let Some(parent) = identifier.parent() else { return true };
     let field = |name: &str| parent.child_by_field_name(name) == Some(identifier);
-    let in_parameters =
-        |node: Node| matches!(node.kind(), "parameters" | "lambda_parameters" | "typed_parameter");
+    let in_parameters = |node: Node| matches!(node.kind(), "parameters" | "lambda_parameters" | "typed_parameter");
     match parent.kind() {
         "attribute" => !field("attribute"),
-        "keyword_argument" | "default_parameter" | "typed_default_parameter" | "function_definition"
+        "keyword_argument"
+        | "default_parameter"
+        | "typed_default_parameter"
+        | "function_definition"
         | "class_definition" => !field("name"),
         "parameters" | "lambda_parameters" | "dotted_name" | "aliased_import" | "global_statement"
         | "nonlocal_statement" | "splat_pattern" | "keyword_pattern" => false,

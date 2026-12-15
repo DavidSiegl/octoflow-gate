@@ -152,8 +152,16 @@ fn targets<'t>(target: Node, text: Text<'t>) -> Vec<Bound<'t>> {
     while let Some(node) = todo.pop() {
         match node.kind() {
             "identifier" => out.push(Bound::new(text.of(node), node.start_position(), How::Name)),
-            "pattern_list" | "tuple_pattern" | "list_pattern" | "list_splat_pattern" | "list_splat" | "tuple"
-            | "list" | "parenthesized_expression" | "as_pattern_target" | "expression_list" => {
+            "pattern_list"
+            | "tuple_pattern"
+            | "list_pattern"
+            | "list_splat_pattern"
+            | "list_splat"
+            | "tuple"
+            | "list"
+            | "parenthesized_expression"
+            | "as_pattern_target"
+            | "expression_list" => {
                 todo.extend(named(node).into_iter().rev());
             }
             "attribute" => {
@@ -230,8 +238,8 @@ fn captures<'t>(pattern: Node, text: Text<'t>) -> Vec<Bound<'t>> {
         match node.kind() {
             "dotted_name" => {
                 // A dotted name of one part captures; of more, it is a value to compare with, as a class's name is.
-                let is_class = node.parent().is_some_and(|p| p.kind() == "class_pattern")
-                    && node.prev_named_sibling().is_none();
+                let is_class =
+                    node.parent().is_some_and(|p| p.kind() == "class_pattern") && node.prev_named_sibling().is_none();
                 if let ([name], false) = (named(node).as_slice(), is_class) {
                     out.push(name_at(*name, *name));
                 }

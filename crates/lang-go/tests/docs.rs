@@ -32,11 +32,14 @@ fn definitions_are_named_by_package_receiver_and_own_name_in_the_order_they_star
 #[test]
 fn doc_comments_are_the_comments_right_above_a_declaration_without_their_markers() {
     let docs: Vec<(u32, String)> = doc_comments(SOURCE.as_bytes()).into_iter().map(|d| (d.line, d.text)).collect();
-    assert_eq!(docs, [
-        (1, "Package calc sums.".to_string()),
-        (4, " Stack stacks. ".to_string()),
-        (10, "Push pushes.\n\n\tindented".to_string()),
-    ]);
+    assert_eq!(
+        docs,
+        [
+            (1, "Package calc sums.".to_string()),
+            (4, " Stack stacks. ".to_string()),
+            (10, "Push pushes.\n\n\tindented".to_string()),
+        ]
+    );
 }
 
 #[test]

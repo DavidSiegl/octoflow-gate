@@ -8,8 +8,8 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::sources::{go_module_path, project_dir, GO_MANIFEST};
 use crate::paths::{real_path, rel_path};
+use crate::sources::{go_module_path, project_dir, GO_MANIFEST};
 use crate::text::{self, floor_tenth, series};
 use crate::xml;
 use crate::Unjudged;
@@ -507,7 +507,6 @@ fn go_profile_names(
     }
     Ok(out)
 }
-
 
 /// `field`, a field of an LCOV entry, as text; errs, with why, when it is not UTF-8.
 fn utf8(field: &[u8]) -> Result<&str, String> {

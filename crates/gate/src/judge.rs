@@ -18,31 +18,31 @@ use crate::doc_names::doc_names;
 use crate::doc_references::doc_references;
 use crate::flaky_tests::flaky_tests;
 use crate::generated_edit::generated_edits;
+use crate::junit::Case;
+use crate::licenses::licenses;
 use crate::linters::{Linter, LINTERS};
 use crate::lock_edits::{lock_edits, lock_files, LockEdit, LockFile};
 use crate::lock_files::stale_lock_files;
-use crate::never_ran::never_ran;
-use crate::tool::JudgedFiles;
-use crate::surviving_mutants::surviving_mutants;
 use crate::metrics::{Duplication, Metrics, Size};
 use crate::misses_change::misses_change;
+use crate::never_ran::never_ran;
 use crate::parser_checks::{
     added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, import_layers, too_complex, vague_names,
     weakened_tests,
 };
 use crate::passes_at_base::passes_at_base;
 use crate::process::tool_env;
-use crate::surviving_mutants::Mutmut;
 use crate::report::{Finding, QualityReport};
-use crate::sources::Sources;
 use crate::settings::JudgedBy;
 use crate::slow_tests::slow_tests;
+use crate::sources::Sources;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
-use crate::junit::Case;
-use crate::licenses::licenses;
+use crate::surviving_mutants::surviving_mutants;
+use crate::surviving_mutants::Mutmut;
 use crate::test_commands::test_results;
 use crate::text::{self, series};
 use crate::timings::{Laps, Step, Timings};
+use crate::tool::JudgedFiles;
 use crate::untested_edit::untested_edit;
 use crate::{git, Unjudged};
 
@@ -110,8 +110,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         return Err(Unjudged(format!("{base} names no commit in {}", text::shown_path(root.as_os_str()))));
     }
     let base_sha = text::lossless(&git::first_line(done.stdout));
-    let JudgedBy { settings, settings_from, rules, rules_from } =
-        JudgedBy::for_tree(&root, given.settings.as_deref())?;
+    let JudgedBy { settings, settings_from, rules, rules_from } = JudgedBy::for_tree(&root, given.settings.as_deref())?;
     let rules = rules.as_deref();
     let change = Change::from_tree(&root, &base_sha, settings, given.python.as_deref())?;
     let changed = &change.changed;
@@ -272,7 +271,11 @@ fn judge_checks(
     for found in found {
         let (errors, weighed): (Vec<Finding>, Vec<Finding>) = found.into_iter().partition(|f| f.severity == "error");
         if let Some(first) = errors.first() {
-            conditions.push(format!("{} findings of the `{}` check; each is listed below.", errors.len(), first.check()));
+            conditions.push(format!(
+                "{} findings of the `{}` check; each is listed below.",
+                errors.len(),
+                first.check()
+            ));
         }
         issues.extend(errors);
         to_weigh.extend(weighed);

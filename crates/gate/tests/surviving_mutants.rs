@@ -203,11 +203,14 @@ fn cargo_mutants_runs_in_the_copy_uncoloured_on_the_edited_functions_and_is_stop
         ("JENKINS_TOKEN", "secret".into()),
     ];
     // 15 of the 18 seconds are the stop's.
-    assert_eq!(findings(&repo, Some(18), &env), vec![lineless(
+    assert_eq!(
+        findings(&repo, Some(18), &env),
+        vec![lineless(
         "budget-reached",
         "budget reached before cargo-mutants had tested the unmutated baseline of the workspace at `engine`: it was \
          stopped at 18 seconds (`--mutation-budget`), so the mutants it did not try may survive too.",
-    )]);
+    )]
+    );
     let recorded = std::fs::read_to_string(&record).unwrap();
     let lines: Vec<&str> = recorded.lines().collect();
     let (cwd, argv) = (Path::new(lines[0]), &lines[1..]);
@@ -219,10 +222,29 @@ fn cargo_mutants_runs_in_the_copy_uncoloured_on_the_edited_functions_and_is_stop
     let target = format!("--cargo-arg=--target-dir={}", scratch.join("target").display());
     // checked and unchecked, by their lines in the workspace's src/lib.rs.
     let expected = [
-        "mutants", "--in-place", "--no-shuffle", "--dir", dir.to_str().unwrap(), "--re", r"^src/lib\.rs:(?:5|6|7):",
-        "--re", r"^src/lib\.rs:(?:9|10|11):", "--test-tool", "nextest", "--minimum-test-timeout", "60",
-        "--timeout-multiplier", "2", "--output", scratch.to_str().unwrap(), "--colors", "never", &target,
-        "color=never token=unset", "target=unset", "interrupted",
+        "mutants",
+        "--in-place",
+        "--no-shuffle",
+        "--dir",
+        dir.to_str().unwrap(),
+        "--re",
+        r"^src/lib\.rs:(?:5|6|7):",
+        "--re",
+        r"^src/lib\.rs:(?:9|10|11):",
+        "--test-tool",
+        "nextest",
+        "--minimum-test-timeout",
+        "60",
+        "--timeout-multiplier",
+        "2",
+        "--output",
+        scratch.to_str().unwrap(),
+        "--colors",
+        "never",
+        &target,
+        "color=never token=unset",
+        "target=unset",
+        "interrupted",
     ];
     assert_eq!(argv, expected);
 }
@@ -239,26 +261,32 @@ fn each_workspace_runs_in_turn_until_the_budget_runs_out() {
         std::fs::remove_file(repo.repo.join(path)).unwrap();
     }
     let not_reached = |at: &str| {
-        lineless("not-run", &format!(
-            "the budget ran out before cargo-mutants reached the workspace at `{at}`; the change's Rust was not \
-             mutation-tested."
-        ))
-    };
-    assert_eq!(findings(&repo, Some(1), &[]), vec![
         lineless(
-            "budget-reached",
-            "budget reached before cargo-mutants started on the workspace at `a`: the 1 seconds of \
+            "not-run",
+            &format!(
+                "the budget ran out before cargo-mutants reached the workspace at `{at}`; the change's Rust was not \
+             mutation-tested."
+            ),
+        )
+    };
+    assert_eq!(
+        findings(&repo, Some(1), &[]),
+        vec![
+            lineless(
+                "budget-reached",
+                "budget reached before cargo-mutants started on the workspace at `a`: the 1 seconds of \
              `--mutation-budget` left too little to run and stop it, so its mutants were not tried.",
-        ),
-        not_reached("b"),
-        not_reached("c"),
-        (
-            Some("d/src/lib.rs".into()),
-            None,
-            "not-mutated".into(),
-            "was not mutation-tested: no Cargo.toml lies above it.".into(),
-        ),
-    ]);
+            ),
+            not_reached("b"),
+            not_reached("c"),
+            (
+                Some("d/src/lib.rs".into()),
+                None,
+                "not-mutated".into(),
+                "was not mutation-tested: no Cargo.toml lies above it.".into(),
+            ),
+        ]
+    );
 }
 
 #[test]
@@ -266,12 +294,16 @@ fn a_workspace_cargo_cannot_tell_is_not_mutated() {
     let repo = repo(&[]);
     repo.put("src/lib.rs", format!("{LIB}{ADDED}").as_bytes());
     let path = cargo_stub(&repo, "locate-project", "echo 'error: nope' >&2; exit 1");
-    assert_eq!(findings(&repo, None, &[("PATH", path)]), vec![(
-        Some("src/lib.rs".into()),
-        None,
-        "not-mutated".into(),
-        "was not mutation-tested: `cargo-mutants` could not find the workspace of `Cargo.toml`: error: nope.".into(),
-    )]);
+    assert_eq!(
+        findings(&repo, None, &[("PATH", path)]),
+        vec![(
+            Some("src/lib.rs".into()),
+            None,
+            "not-mutated".into(),
+            "was not mutation-tested: `cargo-mutants` could not find the workspace of `Cargo.toml`: error: nope."
+                .into(),
+        )]
+    );
 }
 
 #[test]
@@ -281,24 +313,30 @@ fn a_file_whose_workspace_is_not_above_it_is_not_mutated() {
     // cargo takes a workspace root that a member's `package.workspace` names anywhere, as `tools/ws` with the member
     // `../..`.
     let path = cargo_stub(&repo, "locate-project", "echo tools/ws/Cargo.toml");
-    assert_eq!(findings(&repo, None, &[("PATH", path)]), vec![(
-        Some("src/lib.rs".into()),
-        None,
-        "not-mutated".into(),
-        "was not mutation-tested: its workspace at `tools/ws` is not above it.".into(),
-    )]);
+    assert_eq!(
+        findings(&repo, None, &[("PATH", path)]),
+        vec![(
+            Some("src/lib.rs".into()),
+            None,
+            "not-mutated".into(),
+            "was not mutation-tested: its workspace at `tools/ws` is not above it.".into(),
+        )]
+    );
 }
 
 #[test]
 fn a_file_that_does_not_parse_is_not_run() {
     let repo = repo(&[]);
     repo.put("src/lib.rs", format!("{LIB}\npub fn broken(a: u32 {{\n").as_bytes());
-    assert_eq!(findings(&repo, None, &[]), vec![(
-        Some("src/lib.rs".into()),
-        Some(5),
-        "not-run".into(),
-        "does not parse as Rust (unexpected `pub`), so its functions were not mutation-tested.".into(),
-    )]);
+    assert_eq!(
+        findings(&repo, None, &[]),
+        vec![(
+            Some("src/lib.rs".into()),
+            Some(5),
+            "not-run".into(),
+            "does not parse as Rust (unexpected `pub`), so its functions were not mutation-tested.".into(),
+        )]
+    );
 }
 
 #[test]
@@ -311,12 +349,15 @@ fn a_workspace_cargo_is_missing_to_tell_names_cargo_mutants() {
     let bin = repo.outside.join("git-only");
     std::fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink(git.trim(), bin.join("git")).unwrap();
-    assert_eq!(findings(&repo, None, &[("PATH", bin.into_os_string())]), vec![(
-        Some("src/lib.rs".into()),
-        None,
-        "not-mutated".into(),
-        "was not mutation-tested: `cargo-mutants` is not installed: `cargo` is not on PATH.".into(),
-    )]);
+    assert_eq!(
+        findings(&repo, None, &[("PATH", bin.into_os_string())]),
+        vec![(
+            Some("src/lib.rs".into()),
+            None,
+            "not-mutated".into(),
+            "was not mutation-tested: `cargo-mutants` is not installed: `cargo` is not on PATH.".into(),
+        )]
+    );
 }
 
 #[test]
@@ -350,11 +391,14 @@ fn no_room_for_cargo_mutants_is_a_finding() {
     let repo = repo(&[]);
     repo.put("src/lib.rs", format!("{LIB}{ADDED}").as_bytes());
     let missing: PathBuf = repo.outside.join("missing");
-    assert_eq!(findings(&repo, None, &[("TMPDIR", missing.into())]), vec![lineless(
-        "not-run",
-        "could not make a directory to copy the working tree into: No such file or directory (os error 2); the \
+    assert_eq!(
+        findings(&repo, None, &[("TMPDIR", missing.into())]),
+        vec![lineless(
+            "not-run",
+            "could not make a directory to copy the working tree into: No such file or directory (os error 2); the \
          change's functions were not mutation-tested.",
-    )]);
+        )]
+    );
 }
 
 #[test]

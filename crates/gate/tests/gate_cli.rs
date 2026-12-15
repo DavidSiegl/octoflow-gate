@@ -152,9 +152,12 @@ fn the_file_of_a_failing_change_is_golden() {
 fn quality_json_times_each_step_the_gate_ran() {
     let repo = repo();
     repo.put("f.py", b"line1 = 1\nline2 = 2\nline3 = 3\nnew4 = 4\n");
-    repo.put("gate.toml", b"[[test]]\nname = \"unit\"\njunit = [\"results.xml\"]\n\
+    repo.put(
+        "gate.toml",
+        b"[[test]]\nname = \"unit\"\njunit = [\"results.xml\"]\n\
                             command = [\"sh\", \"-c\", \
-                                       \"echo '<testsuite><testcase name=\\\"t\\\"/></testsuite>' > results.xml\"]\n");
+                                       \"echo '<testsuite><testcase name=\\\"t\\\"/></testsuite>' > results.xml\"]\n",
+    );
     let budgets = ["--mutation-budget", "60", "--base-run-budget", "60", "--test-reach-budget", "60"];
     let out = repo.outside.join("quality.md");
     let mut gate = repo.gate_command("HEAD");
@@ -204,8 +207,11 @@ fn a_finding_on_an_added_line_fails_the_gate_and_the_report_goes_to_standard_out
     let repo = repo();
     // A shell script shellcheck reads, run as a stub that finds something on the line the change adds and the one
     // before it, which only the first counts against.
-    let bin = repo.stub("shellcheck", "echo 'run.sh:1:1: warning: Old. [SC1000]'\n\
-                                       echo 'run.sh:2:1: warning: New. [SC2000]'\nexit 1");
+    let bin = repo.stub(
+        "shellcheck",
+        "echo 'run.sh:1:1: warning: Old. [SC1000]'\n\
+                                       echo 'run.sh:2:1: warning: New. [SC2000]'\nexit 1",
+    );
     repo.put("run.sh", b"#!/bin/sh\n");
     repo.git(&["add", "run.sh"]);
     repo.git(&["commit", "--quiet", "-m", "script"]);
@@ -218,16 +224,24 @@ fn a_finding_on_an_added_line_fails_the_gate_and_the_report_goes_to_standard_out
     assert!(out.contains("- 1 findings on lines the change added; each is listed below.\n"), "{out}");
     assert!(out.contains("1. `run.sh:2` warning shellcheck SC2000: New.\n"), "{out}");
     assert!(!out.contains("SC1000"), "{out}");
-    assert!(out.contains("\n1 other open issues in the project are not on lines this change added, so they are not \
-                          listed.\n"), "{out}");
+    assert!(
+        out.contains(
+            "\n1 other open issues in the project are not on lines this change added, so they are not \
+                          listed.\n"
+        ),
+        "{out}"
+    );
     assert_eq!(done.stderr, b"");
 }
 
 #[test]
 fn an_untracked_file_is_judged_as_an_added_one_an_ignored_one_is_not_and_the_index_stays_as_it_was() {
     let repo = repo();
-    let bin = repo.stub("shellcheck", "echo 'new.sh:2:1: warning: New. [SC2000]'\n\
-                                       echo 'ignored.sh:2:1: warning: Ignored. [SC2001]'\nexit 1");
+    let bin = repo.stub(
+        "shellcheck",
+        "echo 'new.sh:2:1: warning: New. [SC2000]'\n\
+                                       echo 'ignored.sh:2:1: warning: Ignored. [SC2001]'\nexit 1",
+    );
     repo.commit(&[(".gitignore", b"ignored.sh\n")], "ignore");
     repo.put("new.sh", b"#!/bin/sh\necho new\n");
     repo.put("ignored.sh", b"#!/bin/sh\necho ignored\n");
@@ -247,8 +261,11 @@ fn a_file_the_test_commands_write_is_not_judged() {
     let args = repo.outside.join("shellcheck-args");
     let bin = repo.stub("shellcheck", &format!("printf '%s\\n' \"$@\" > '{}'", args.display()));
     repo.put("before.sh", b"#!/bin/sh\n");
-    repo.put("gate.toml", b"[[test]]\nname = \"writes\"\n\
-                           command = [\"sh\", \"-c\", \"echo '#!/bin/sh' > written.sh\"]\n");
+    repo.put(
+        "gate.toml",
+        b"[[test]]\nname = \"writes\"\n\
+                           command = [\"sh\", \"-c\", \"echo '#!/bin/sh' > written.sh\"]\n",
+    );
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let done = repo.gate_command("HEAD").env("PATH", path).output().unwrap();
     assert!(repo.repo.join("written.sh").exists(), "{}", String::from_utf8_lossy(&done.stdout));
@@ -270,8 +287,10 @@ fn a_change_it_cannot_judge_writes_nothing_and_exits_2() {
         (&["--config", unruled.to_str().unwrap()][..], "pyproject.toml is not a file"),
         (&["--base", "no-such-rev"][..], "no-such-rev names no commit in"),
     ] {
-        let done = repo.gate("HEAD", &[args, &["--out", out.to_str().unwrap()]].concat().iter().map(OsStr::new)
-            .collect::<Vec<_>>());
+        let done = repo.gate(
+            "HEAD",
+            &[args, &["--out", out.to_str().unwrap()]].concat().iter().map(OsStr::new).collect::<Vec<_>>(),
+        );
         assert_eq!(done.status.code(), Some(2));
         let err = String::from_utf8_lossy(&done.stderr);
         assert!(err.starts_with("error: ") && err.contains(said), "{err}");
@@ -288,13 +307,19 @@ fn a_change_it_cannot_judge_writes_nothing_and_exits_2() {
 #[test]
 fn sigterm_stops_what_the_gate_started_writes_nothing_and_exits_130() {
     let repo = repo();
-    repo.put("gate.toml", b"[[test]]\nname = \"slow\"\n\
+    repo.put(
+        "gate.toml",
+        b"[[test]]\nname = \"slow\"\n\
                            command = [\"sh\", \"-c\", \"echo $$ > pid; mv pid started; exec sleep 30\"]\n\
-                           junit = [\"results.xml\"]\n");
+                           junit = [\"results.xml\"]\n",
+    );
     let out = repo.outside.join("quality.md");
-    let mut gate = Command::new(env!("CARGO_BIN_EXE_gate")).current_dir(&repo.repo)
-        .args(["--base", "HEAD", "--out"]).arg(&out)
-        .spawn().unwrap();
+    let mut gate = Command::new(env!("CARGO_BIN_EXE_gate"))
+        .current_dir(&repo.repo)
+        .args(["--base", "HEAD", "--out"])
+        .arg(&out)
+        .spawn()
+        .unwrap();
     let start = std::time::Instant::now();
     while !repo.repo.join("started").exists() {
         assert!(start.elapsed() < std::time::Duration::from_secs(30), "the test command never started");
@@ -308,8 +333,11 @@ fn sigterm_stops_what_the_gate_started_writes_nothing_and_exits_130() {
     assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
     assert!(!out.exists() && !repo.outside.join("quality.json").exists());
     // The tool's session is its own process group, whose leader the gate started: none of it is left.
-    let left = Command::new("kill").args(["-0", "--", &format!("-{tool}")]).stderr(std::process::Stdio::null())
-        .status().unwrap();
+    let left = Command::new("kill")
+        .args(["-0", "--", &format!("-{tool}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
     assert!(!left.success(), "a process of the tool's session {tool} is still running");
 }
 
@@ -325,10 +353,7 @@ fn sigterm_or_sighup_while_a_tool_runs_in_a_scratch_directory_leaves_none() {
         repo.stub("pymarkdown", &format!("pwd > '{0}.part'; mv '{0}.part' '{0}'; exec sleep 30", started.display()));
         repo.put("notes.md", b"# Notes\n");
         repo.git(&["add", "notes.md"]);
-        let mut gate = repo.gate_command("HEAD")
-            .env("PATH", path)
-            .env("TMPDIR", &tmp)
-            .spawn().unwrap();
+        let mut gate = repo.gate_command("HEAD").env("PATH", path).env("TMPDIR", &tmp).spawn().unwrap();
         let start = std::time::Instant::now();
         while !started.exists() {
             assert!(start.elapsed() < std::time::Duration::from_secs(30), "pymarkdown never started");
@@ -349,12 +374,18 @@ fn sigterm_or_sighup_while_a_tool_runs_in_a_scratch_directory_leaves_none() {
 #[test]
 fn sighup_with_standard_error_gone_still_exits_130() {
     let repo = repo();
-    repo.put("gate.toml", b"[[test]]\nname = \"slow\"\ncommand = [\"sh\", \"-c\", \"touch started; sleep 30\"]\n\
-                           junit = [\"results.xml\"]\n");
-    let mut gate = Command::new(env!("CARGO_BIN_EXE_gate")).current_dir(&repo.repo)
-        .args(["--base", "HEAD", "--out"]).arg(repo.outside.join("quality.md"))
+    repo.put(
+        "gate.toml",
+        b"[[test]]\nname = \"slow\"\ncommand = [\"sh\", \"-c\", \"touch started; sleep 30\"]\n\
+                           junit = [\"results.xml\"]\n",
+    );
+    let mut gate = Command::new(env!("CARGO_BIN_EXE_gate"))
+        .current_dir(&repo.repo)
+        .args(["--base", "HEAD", "--out"])
+        .arg(repo.outside.join("quality.md"))
         .stderr(std::process::Stdio::piped())
-        .spawn().unwrap();
+        .spawn()
+        .unwrap();
     drop(gate.stderr.take());
     let start = std::time::Instant::now();
     while !repo.repo.join("started").exists() {
@@ -369,14 +400,20 @@ fn sighup_with_standard_error_gone_still_exits_130() {
 #[test]
 fn ctrl_c_writes_nothing_and_exits_130() {
     let repo = repo();
-    repo.put("gate.toml", b"[[test]]\nname = \"slow\"\ncommand = [\"sh\", \"-c\", \"touch started; sleep 30\"]\n\
-                           junit = [\"results.xml\"]\n");
+    repo.put(
+        "gate.toml",
+        b"[[test]]\nname = \"slow\"\ncommand = [\"sh\", \"-c\", \"touch started; sleep 30\"]\n\
+                           junit = [\"results.xml\"]\n",
+    );
     let out = repo.outside.join("quality.md");
     // The gate leaves SIGINT ignored when it starts with it ignored, as a test run under Jenkins does; GNU env's
     // --default-signal gives it the default for this run whatever the test runner had.
-    let mut gate = Command::new("env").current_dir(&repo.repo)
-        .args(["--default-signal=INT", env!("CARGO_BIN_EXE_gate"), "--base", "HEAD", "--out"]).arg(&out)
-        .spawn().unwrap();
+    let mut gate = Command::new("env")
+        .current_dir(&repo.repo)
+        .args(["--default-signal=INT", env!("CARGO_BIN_EXE_gate"), "--base", "HEAD", "--out"])
+        .arg(&out)
+        .spawn()
+        .unwrap();
     let start = std::time::Instant::now();
     while !repo.repo.join("started").exists() {
         assert!(start.elapsed() < std::time::Duration::from_secs(30), "the test command never started");
@@ -399,8 +436,12 @@ fn the_base_files_of_a_change_are_read_by_one_git_process() {
         ("lib.rs", b"pub fn one() -> u32 {\n    1\n}\n"),
     ]);
     // lib.rs, Rust outside a Cargo package, is read by the parser checks and starts no cargo.
-    let edits = [("notes.md", "more notes\n"), ("run", "#!/bin/sh\necho ran\n"), ("tool", "print(2)\n"),
-                 ("lib.rs", "pub fn one() -> u32 {\n    2\n}\n")];
+    let edits = [
+        ("notes.md", "more notes\n"),
+        ("run", "#!/bin/sh\necho ran\n"),
+        ("tool", "print(2)\n"),
+        ("lib.rs", "pub fn one() -> u32 {\n    2\n}\n"),
+    ];
     for (path, contents) in edits {
         repo.put(path, contents.as_bytes());
     }
@@ -409,8 +450,8 @@ fn the_base_files_of_a_change_are_read_by_one_git_process() {
     let git = String::from_utf8(found.stdout).unwrap();
     let bin = repo.stub("git", &format!("echo \"$*\" >> '{}'\nexec '{}' \"$@\"", log.display(), git.trim()));
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let done = repo.gate_command("HEAD").arg("--out").arg(repo.outside.join("quality.md")).env("PATH", path)
-        .output().unwrap();
+    let done =
+        repo.gate_command("HEAD").arg("--out").arg(repo.outside.join("quality.md")).env("PATH", path).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
     let logged = std::fs::read_to_string(&log).unwrap();
     let reads: Vec<&str> = logged.lines().filter(|line| line.contains(" cat-file ")).collect();

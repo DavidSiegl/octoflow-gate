@@ -118,7 +118,10 @@ fn rust_tests_of_undeclared_modules_and_unbuilt_targets_are_found() {
     );
     // No [[test]] builds this file, and no `mod` takes in the next.
     repo.put("tests/unbuilt.rs", b"#[test]\nfn never() {\n    assert_eq!(calc::add(1, 2), 3);\n}\n");
-    repo.put("src/orphan.rs", b"#[cfg(test)]\nmod tests {\n    #[test]\n    fn lost() {\n        assert!(1 < 2);\n    }\n}\n");
+    repo.put(
+        "src/orphan.rs",
+        b"#[cfg(test)]\nmod tests {\n    #[test]\n    fn lost() {\n        assert!(1 < 2);\n    }\n}\n",
+    );
     let (found, said) = findings(&repo);
     assert_eq!(
         found,
@@ -194,7 +197,10 @@ fn mixed_repo(cases: &str) -> Repo {
         ("tools/x.y/tool.go", b"package tool\n"),
     ]);
     repo.put("tests/check_calc.py", b"from calc import add\n\n\ndef test_unseen():\n    assert add(1, 2) == 3\n");
-    repo.put("sub/calc_test.go", b"package calc\n\nimport \"testing\"\n\nfunc TestUnseen(t *testing.T) {\n\tt.Log(1)\n}\n");
+    repo.put(
+        "sub/calc_test.go",
+        b"package calc\n\nimport \"testing\"\n\nfunc TestUnseen(t *testing.T) {\n\tt.Log(1)\n}\n",
+    );
     write_report(&repo, cases.lines());
     repo
 }
@@ -235,9 +241,8 @@ fn a_rust_test_whose_namesake_in_another_target_ran_is_unreported() {
 fn a_rust_test_in_a_file_a_macro_declares_counts_as_run_by_its_path() {
     // The module tree reads no `mod` inside a macro's arguments, so it places src/unix.rs in no target.
     let lib = "macro_rules! items {\n    ($($i:item)*) => { $($i)* };\n}\n\nitems! {\n    mod unix;\n}\n";
-    let test = |body: &str| {
-        format!("#[cfg(test)]\nmod tests {{\n    #[test]\n    fn adds() {{\n        {body}\n    }}\n}}\n")
-    };
+    let test =
+        |body: &str| format!("#[cfg(test)]\nmod tests {{\n    #[test]\n    fn adds() {{\n        {body}\n    }}\n}}\n");
     let (before, after) = (test("assert!(true);"), test("assert!(1 < 2);"));
     let files = [("src/lib.rs", lib), ("src/unix.rs", before.as_str())];
     let (found, said) = rust_findings(&files, &[("src/unix.rs", after.as_str())], &["calc.unix::tests::adds"]);
@@ -295,7 +300,8 @@ fn cases_of_another_runner_or_of_a_nested_go_module_do_not_make_a_test_unreporte
     let repo = mixed_repo("tests.test_calc.test_add\nexample.com/calc/other.TestOther");
     let report = repo.outside.join("junit.xml");
     let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
-    let unreported = [at("sub/calc_test.go", 5, "unreported", "error"), at("tests/check_calc.py", 4, "unreported", "error")];
+    let unreported =
+        [at("sub/calc_test.go", 5, "unreported", "error"), at("tests/check_calc.py", 4, "unreported", "error")];
     assert_eq!(found, unreported, "{said}");
 }
 
@@ -338,9 +344,9 @@ fn a_go_package_that_did_not_build_or_load_leaves_its_tests_unjudged() {
                </testsuite></testsuites>";
     let other = repo.outside.join("other.xml");
     std::fs::write(&other, ran).unwrap();
-    let (found, said) =
-        findings_given(&repo, &["--tests", path.to_str().unwrap(), "--tests", other.to_str().unwrap()]);
-    let unreported = [at("sub/calc_test.go", 5, "unreported", "error"), at("third/third_test.go", 5, "unreported", "error")];
+    let (found, said) = findings_given(&repo, &["--tests", path.to_str().unwrap(), "--tests", other.to_str().unwrap()]);
+    let unreported =
+        [at("sub/calc_test.go", 5, "unreported", "error"), at("third/third_test.go", 5, "unreported", "error")];
     assert_eq!(found, unreported, "{said}");
 }
 
@@ -388,7 +394,8 @@ pytest = true
 #[test]
 fn a_skip_on_a_class_turns_off_its_own_tests_only() {
     let repo = mixed_repo("tests.test_calc.test_add");
-    let tests = "import pytest\n\n\n@pytest.mark.skip\nclass TestOld:\n    def test_old(self):\n        assert True\n\n\n\
+    let tests =
+        "import pytest\n\n\n@pytest.mark.skip\nclass TestOld:\n    def test_old(self):\n        assert True\n\n\n\
                  def test_new():\n    assert True\n";
     repo.put("tests/check_calc.py", tests.as_bytes());
     let report = repo.outside.join("junit.xml");
@@ -428,7 +435,8 @@ fn an_xfail_or_expected_failure_turns_off_no_test_a_skip_does() {
 #[test]
 fn a_skip_on_a_class_that_holds_no_test_turns_off_no_test() {
     let repo = mixed_repo("tests.test_calc.test_add");
-    let tests = "import pytest\n\n\n@pytest.mark.skipif(True, reason=\"db\")\nclass DbCase:\n    def connect(self):\n        \
+    let tests =
+        "import pytest\n\n\n@pytest.mark.skipif(True, reason=\"db\")\nclass DbCase:\n    def connect(self):\n        \
                  return None\n\n\ndef test_new():\n    assert True\n";
     repo.put("tests/check_calc.py", tests.as_bytes());
     let report = repo.outside.join("junit.xml");
@@ -445,7 +453,10 @@ fn a_cargo_toml_that_cannot_be_parsed_leaves_its_package_unjudged() {
     repo.put("crates/x/tests/a.rs", b"#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n");
     let report = repo.outside.join("junit.xml");
     let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
-    assert!(found.contains(&("crates/x/Cargo.toml".into(), 0, "not-run".into(), "warning".into())), "{found:?}\n{said}");
+    assert!(
+        found.contains(&("crates/x/Cargo.toml".into(), 0, "not-run".into(), "warning".into())),
+        "{found:?}\n{said}"
+    );
     assert!(said.contains("cannot parse crates/x/Cargo.toml: "), "{said}");
 }
 

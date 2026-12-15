@@ -105,18 +105,21 @@ fn each_file_is_placed_from_every_crate_root_that_reaches_it() {
         ("src/broken.rs", "fn broken( {\n"),
     ];
     let place = |file: &str, places: &[&str]| (file.to_string(), places.iter().map(|p| p.to_string()).collect());
-    assert_eq!(modules(&files), vec![
-        place("src/broken.rs", &["src/broken.rs: "]),
-        place("src/calc/mod.rs", &["src/lib.rs: calc"]),
-        place("src/calc/tests.rs", &["src/lib.rs: calc::tests"]),
-        place("src/cli.rs", &["src/main.rs: cli"]),
-        place("src/lib.rs", &["src/lib.rs: "]),
-        place("src/main.rs", &["src/main.rs: "]),
-        place("support/args.rs", &["src/main.rs: cli::args"]),
-        place("tests/a.rs", &["tests/a.rs: "]),
-        place("tests/b.rs", &["tests/b.rs: "]),
-        place("tests/common/mod.rs", &["tests/a.rs: common", "tests/b.rs: common"]),
-    ]);
+    assert_eq!(
+        modules(&files),
+        vec![
+            place("src/broken.rs", &["src/broken.rs: "]),
+            place("src/calc/mod.rs", &["src/lib.rs: calc"]),
+            place("src/calc/tests.rs", &["src/lib.rs: calc::tests"]),
+            place("src/cli.rs", &["src/main.rs: cli"]),
+            place("src/lib.rs", &["src/lib.rs: "]),
+            place("src/main.rs", &["src/main.rs: "]),
+            place("support/args.rs", &["src/main.rs: cli::args"]),
+            place("tests/a.rs", &["tests/a.rs: "]),
+            place("tests/b.rs", &["tests/b.rs: "]),
+            place("tests/common/mod.rs", &["tests/a.rs: common", "tests/b.rs: common"]),
+        ]
+    );
 }
 
 #[test]

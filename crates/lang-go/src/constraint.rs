@@ -268,7 +268,11 @@ fn plus_build(comment: &str) -> Option<Expr> {
         let (negated, tag) = term.strip_prefix('!').map_or((false, term), |t| (true, t));
         let readable = !tag.is_empty() && tag.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
         let tag = if readable { Expr::Tag(tag.into()) } else { Expr::Unset };
-        if negated { Expr::Not(Box::new(tag)) } else { tag }
+        if negated {
+            Expr::Not(Box::new(tag))
+        } else {
+            tag
+        }
     };
     let option = |option: &str| option.split(',').map(term).reduce(|a, b| Expr::And(Box::new(a), Box::new(b)));
     let options = options.split_whitespace().filter_map(option);

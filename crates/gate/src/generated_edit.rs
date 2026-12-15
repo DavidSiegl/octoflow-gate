@@ -17,9 +17,8 @@ use crate::sources::Sources;
 pub fn generated_edits(sources: &Sources) -> Vec<Finding> {
     let change = sources.change;
     let removed = removed_lines(&change.diff);
-    let matches = |globs: &Globs, f: &ChangedFile| {
-        [&f.before, &f.after].into_iter().flatten().any(|path| globs.matches(path))
-    };
+    let matches =
+        |globs: &Globs, f: &ChangedFile| [&f.before, &f.after].into_iter().flatten().any(|path| globs.matches(path));
     let mut out = vec![];
     for file in &change.files {
         let (Some(before), Some(after)) = (&file.before, &file.after) else { continue };

@@ -32,7 +32,9 @@ fn named(pairs: &[(&str, u32)]) -> BTreeMap<String, u32> {
 
 #[test]
 fn if_else_if_and_else_add_one_and_nest_their_blocks() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(a: i32) -> i32 {
     if a == 1 {             // +1
         1
@@ -42,36 +44,51 @@ fn f(a: i32) -> i32 {
         if a > 0 { 4 } else { 5 }   // +2, +1
     }
 }
-"#), 9);
+"#
+        ),
+        9
+    );
 }
 
 #[test]
 fn what_the_first_block_of_an_if_with_else_ifs_holds_counts() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(a: bool) {
     if a {          // +1
         if a {}     // +2
     } else if a {   // +1
     }
 }
-"#), 4);
+"#
+        ),
+        4
+    );
 }
 
 #[test]
 fn an_if_inside_an_else_block_is_nested_where_an_else_if_is_not() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(a: bool) {
     if a {          // +1
     } else {        // +1
         if a {}     // +2
     }
 }
-"#), 4);
+"#
+        ),
+        4
+    );
 }
 
 #[test]
 fn if_let_and_while_let_count_as_if_and_while() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(mut x: Option<u8>) {
     if let Some(n) = x {            // +1
         while let Some(m) = x {     // +2
@@ -79,12 +96,17 @@ fn f(mut x: Option<u8>) {
         }
     }
 }
-"#), 3);
+"#
+        ),
+        3
+    );
 }
 
 #[test]
 fn loop_while_and_for_add_one_and_their_nesting() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(items: &[u8]) {
     loop {                          // +1
         while true {                // +2
@@ -92,25 +114,35 @@ fn f(items: &[u8]) {
         }
     }
 }
-"#), 6);
+"#
+        ),
+        6
+    );
 }
 
 #[test]
 fn a_condition_and_an_iterator_are_at_their_statements_level() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(a: bool) {
     for i in if a { 0..1 } else { 0..2 } {      // +1, +1 and +1
         while if a { true } else { false } {}   // +2, +2 and +1
         if match a { _ => true } {}             // +2, +2
     }
 }
-"#), 12);
+"#
+        ),
+        12
+    );
 }
 
 #[test]
 fn a_match_adds_one_for_all_its_arms_which_it_nests() {
     // The paper's getWords: a switch is one increment, however many cases it has.
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn get_words(n: u8) -> &'static str {
     match n {                           // +1
         1 => "one",
@@ -118,12 +150,17 @@ fn get_words(n: u8) -> &'static str {
         _ => if n > 9 { "lots" } else { "some" },   // +2, +1
     }
 }
-"#), 5);
+"#
+        ),
+        5
+    );
 }
 
 #[test]
 fn a_let_else_adds_one_and_its_nesting_and_nests_its_else() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(x: Option<u8>) -> u8 {
     let Some(n) = x else {              // +1
         return if x.is_none() { 0 } else { 1 };     // +2, +1
@@ -133,48 +170,73 @@ fn f(x: Option<u8>) -> u8 {
     }
     n
 }
-"#), 7);
+"#
+        ),
+        7
+    );
 }
 
 #[test]
 fn each_run_of_like_boolean_operators_adds_one() {
     // The paper's `a && b && c || d || e && f`: three runs of like operators.
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(a: bool, b: bool, c: bool, d: bool, e: bool, g: bool) -> bool {
     a && b && c || d || e && g      // +3
 }
-"#), 3);
-    assert_eq!(score(r#"
+"#
+        ),
+        3
+    );
+    assert_eq!(
+        score(
+            r#"
 fn f(a: bool, b: bool, c: bool) -> bool {
     a || b && c                     // +2
 }
-"#), 2);
+"#
+        ),
+        2
+    );
 }
 
 #[test]
 fn a_parenthesised_operand_continues_the_run_and_a_negation_or_a_call_starts_one() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(a: bool, b: bool, c: bool) -> bool {
     let x = a && (b && c);          // +1
     let y = a && (b || c);          // +2
     let z = a && !(b && c);         // +1, +1
     a || g(b || c)                  // +1, +1
 }
-"#), 7);
+"#
+        ),
+        7
+    );
 }
 
 #[test]
 fn a_let_chain_s_and_is_a_boolean_operator() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(x: Option<u8>, a: bool) {
     if let Some(n) = x && a {}      // +1, +1
 }
-"#), 2);
+"#
+        ),
+        2
+    );
 }
 
 #[test]
 fn a_labelled_break_or_continue_adds_one_and_a_plain_one_nothing() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(items: &[u8]) -> u8 {
     'outer: for i in items {        // +1
         for j in items {            // +2
@@ -185,23 +247,32 @@ fn f(items: &[u8]) -> u8 {
     }
     loop { break 7; }               // +1
 }
-"#), 15);
+"#
+        ),
+        15
+    );
 }
 
 #[test]
 fn a_closure_nests_its_body_and_counts_toward_its_fn() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(items: &[u8]) -> usize {
     let g = |x: u8| if x > 1 { 1 } else { 0 };      // +2, +1
     let h = async move || { for i in items {} };    // +2
     items.len()
 }
-"#), 5);
+"#
+        ),
+        5
+    );
 }
 
 #[test]
 fn a_fn_the_body_holds_nests_its_body_and_counts_toward_its_holder() {
-    let scores = scores_of(r#"
+    let scores = scores_of(
+        r#"
 fn outer(a: bool) {
     fn inner(a: bool) {
         if a {}             // +2
@@ -213,18 +284,16 @@ fn outer(a: bool) {
         }
     }
 }
-"#);
-    assert_eq!(
-        scores,
-        named(&[
-            ("outer", 4),
-        ])
+"#,
     );
+    assert_eq!(scores, named(&[("outer", 4),]));
 }
 
 #[test]
 fn a_held_fn_that_calls_itself_adds_one() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn outer() {
     fn inner(n: u8) { inner(n) }                    // +1
     fn holder() { fn deeper() { holder() } }
@@ -237,32 +306,40 @@ fn outer() {
     }
     fn by_another() { outer() }
 }
-"#), 4);  // and outer itself, which by_another calls: +1
+"#
+        ),
+        4
+    ); // and outer itself, which by_another calls: +1
 }
 
 #[test]
 fn a_fn_calling_itself_before_another_on_its_cycle_adds_one() {
-    let scores = scores_of(r#"
+    let scores = scores_of(
+        r#"
 fn ping(n: u8) { ping(n); pong(n) }      // +1
 fn pong(n: u8) { ping(n) }               // +1
-"#);
+"#,
+    );
     assert_eq!(scores, named(&[("ping", 1), ("pong", 1)]));
 }
 
 #[test]
 fn a_call_of_another_type_s_fn_of_the_same_name_is_no_recursion() {
-    let scores = scores_of(r#"
+    let scores = scores_of(
+        r#"
 struct S;
 struct U;
 impl S { fn make() {} }
 impl U { fn make() { S::make() } }
-"#);
+"#,
+    );
     assert_eq!(scores, named(&[("S::make", 0), ("U::make", 0)]));
 }
 
 #[test]
 fn recursion_adds_one_to_each_fn_on_a_cycle_of_calls_in_its_file() {
-    let scores = scores_of(r#"
+    let scores = scores_of(
+        r#"
 fn countdown(n: u8) { if n > 0 { countdown(n - 1) } }    // +1, +1
 fn ping(n: u8) { pong(n) }                               // +1
 fn pong(n: u8) { ping(n) }                               // +1
@@ -328,7 +405,8 @@ mod m {
     pub fn countdown() { crate::countdown(1) }
     pub fn ping() { super::pong(1); crate::m::ping() }
 }
-"#);
+"#,
+    );
     assert_eq!(
         scores,
         named(&[
@@ -366,7 +444,9 @@ mod m {
 
 #[test]
 fn question_marks_blocks_and_a_macro_s_tokens_add_nothing_but_its_expression_arguments_count() {
-    assert_eq!(score(r#"
+    assert_eq!(
+        score(
+            r#"
 fn f(x: Result<u8, ()>) -> Result<u8, ()> {
     let v = unsafe { async { x? } };
     let w = { x?.checked_add(1).ok_or(())? };
@@ -374,14 +454,18 @@ fn f(x: Result<u8, ()>) -> Result<u8, ()> {
     tokio::select! { _ = g() => if true {} }
     Ok(w)
 }
-"#), 2);
+"#
+        ),
+        2
+    );
 }
 
 #[test]
 fn a_fn_is_judged_by_its_path_of_modules_impls_and_traits_but_not_in_a_test_module() {
     // concat! keeps the cfg off the start of a line, which the release ci/gate.pin names reads as a skip added to this
     // test's body until the pin reaches 0.12.0 (#47).
-    let scores = scores_of(concat!(r#"
+    let scores = scores_of(concat!(
+        r#"
 fn free() {}
 trait Shape { fn declared(&self); fn defaulted(&self) {} }
 impl<'a, T: Clone> std::fmt::Debug for Wrapper<'a, T> {
@@ -396,9 +480,12 @@ mod inner {
         fn checks() {}
     }
 }
-"#, "#[cfg(all(test, unix))]\n", r#"fn only_in_tests() {}
+"#,
+        "#[cfg(all(test, unix))]\n",
+        r#"fn only_in_tests() {}
 #[cfg(test)] mod one_line { fn on_its_first_and_last_line() {} }
-"#));
+"#
+    ));
     assert_eq!(
         scores,
         named(&[
@@ -409,7 +496,6 @@ mod inner {
         ])
     );
 }
-
 
 /// A Rust fn of `n` ifs one after the other, so of cognitive complexity `n`.
 fn flat(name: &str, n: u32) -> String {

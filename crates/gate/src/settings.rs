@@ -605,7 +605,10 @@ mod tests {
             ("[advisories]\ndatabase = \"online\"\n", "unknown variant `online`, expected `download` or `local`"),
             ("[licenses]\n", "missing field `allow`"),
             ("[licenses]\nallow = []\n", "<path>: `licenses.allow` must name at least one license"),
-            ("[licenses]\nallow = [\"MIT,GPL-3.0\"]\n", "<path>: `licenses.allow` must name SPDX license ids, one to a"),
+            (
+                "[licenses]\nallow = [\"MIT,GPL-3.0\"]\n",
+                "<path>: `licenses.allow` must name SPDX license ids, one to a",
+            ),
             ("[licenses]\nallow = [\"MIT\", \" \"]\n", "string, not \" \""),
             ("[licenses]\nallowed = [\"MIT\"]\n", "unknown field `allowed`"),
             ("[[test]]\nname = \"\"\ncommand = [\"x\"]\n", "<path>: `test[0].name` must be a non-empty string"),

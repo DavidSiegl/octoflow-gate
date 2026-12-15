@@ -104,7 +104,8 @@ fn a_time_over_the_limit_by_less_than_its_rounding_is_not_over_it() {
 fn a_rust_test_takes_no_time_from_a_namesake_in_another_target() {
     let adds = "#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
     let lib = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
-    let tests = "#[test]\nfn adds() {\n    assert_eq!(2 + 2, 4);\n}\n\n#[test]\nfn slow() {\n    assert_eq!(1, 1);\n}\n";
+    let tests =
+        "#[test]\nfn adds() {\n    assert_eq!(2 + 2, 4);\n}\n\n#[test]\nfn slow() {\n    assert_eq!(1, 1);\n}\n";
     let files = [("src/lib.rs", lib), ("tests/a.rs", adds), ("tests/b.rs", adds)];
     let repo = Repo::calc_package(&files, &[("tests/a.rs", tests)]);
     // Only tests/b.rs's `adds` ran, the slow one; its path in its target is tests/a.rs's.

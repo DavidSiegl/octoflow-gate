@@ -9,8 +9,8 @@ use std::path::Path;
 use checks::Finding;
 use serde_json::Value;
 
-use crate::clippy::workspaces;
 use crate::budget::{run_in_turn, Budget, Turn, BUDGET_REACHED};
+use crate::clippy::workspaces;
 use crate::copies::{finding, ScratchCopy};
 use crate::metrics::MutantCounts;
 use crate::process::{run_with, Extras, Finished};
@@ -210,7 +210,11 @@ fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget
             if let Some(counts) = counts {
                 tally.add("rust", counts);
             }
-            if done.stopped { Turn::Stopped(found) } else { Turn::Finished(found) }
+            if done.stopped {
+                Turn::Stopped(found)
+            } else {
+                Turn::Finished(found)
+            }
         }
         Err(e) => Turn::Finished(vec![not_run(&format!("could not start cargo-mutants: {e}"), LANGUAGE)]),
     }
@@ -233,11 +237,17 @@ fn run_findings(done: &Finished, output: &Path, root: &OsStr, budget: u64) -> (V
         (Ok(outcomes), _) => outcomes,
         (Err(_), true) => vec![],
         (Err(problem), false) => {
-            return (vec![not_run(&format!(
-                "cargo-mutants, exiting with status {}, wrote no outcomes the gate can read ({problem}): {}",
-                done.status,
-                done.said()
-            ), LANGUAGE)], None)
+            return (
+                vec![not_run(
+                    &format!(
+                        "cargo-mutants, exiting with status {}, wrote no outcomes the gate can read ({problem}): {}",
+                        done.status,
+                        done.said()
+                    ),
+                    LANGUAGE,
+                )],
+                None,
+            )
         }
     };
     let place = format!("the workspace at `{}`", dir_name(root));
@@ -249,10 +259,16 @@ fn run_findings(done: &Finished, output: &Path, root: &OsStr, budget: u64) -> (V
             Ok(bytes) => format!("its log said: {}", baseline_cause(&text::lossless(&bytes))),
             Err(e) => format!("its log could not be read: {}: {e}", text::shown_path(log.as_os_str())),
         };
-        return (vec![not_run(&format!(
+        return (
+            vec![not_run(
+                &format!(
             "the unmutated baseline of {place} did not pass ({summary}, as cargo-mutants words it), so it tried no \
              mutant; {said}"
-        ), LANGUAGE)], None);
+        ),
+                LANGUAGE,
+            )],
+            None,
+        );
     }
     let prefix = if root.is_empty() { vec![] } else { [root.as_bytes(), b"/"].concat() };
     let mut out = match survivors(&prefix, &outcomes) {
@@ -440,9 +456,9 @@ impl Mutant {
         let line = start_line(m.get("span")).ok_or("no `span` with a start line")?;
         let function = m.get("function").filter(|f| truthy(f));
         let name = function.and_then(|f| f.get("function_name")?.as_str()).unwrap_or("?");
-        let fn_line = function.and_then(|f| f.get("span")).map_or(Ok(line), |span| {
-            start_line(Some(span)).ok_or("no function `span` with a start line")
-        })?;
+        let fn_line = function
+            .and_then(|f| f.get("span"))
+            .map_or(Ok(line), |span| start_line(Some(span)).ok_or("no function `span` with a start line"))?;
         Ok(Mutant { file: string("file")?, line, name: string("name")?, function: name.to_string(), fn_line })
     }
 }
@@ -504,11 +520,14 @@ mod tests {
             unchecked("replace unchecked -> bool with false", "Unviable"),
             mutant("replace * with + in checked", "CaughtMutant", "checked", 5, 6),
         ]);
-        assert_eq!(survivors(b"engine/", &outcomes), Ok(vec![survived(
-            "engine/src/lib.rs",
-            9,
-            "1 of 3 mutants of `unchecked` survived its tests: line 10: replace > with == in unchecked."
-        )]));
+        assert_eq!(
+            survivors(b"engine/", &outcomes),
+            Ok(vec![survived(
+                "engine/src/lib.rs",
+                9,
+                "1 of 3 mutants of `unchecked` survived its tests: line 10: replace > with == in unchecked."
+            )])
+        );
     }
 
     #[test]
@@ -531,12 +550,18 @@ mod tests {
             "<=".chars().map(|op| unchecked(&format!("replace > with {op} in unchecked"), "MissedMutant")).collect();
         let found = survivors(b"", &read(&[bare, spanless, two[0].clone(), two[1].clone()])).unwrap();
         let found: Vec<(Option<u32>, &str)> = found.iter().map(|f| (f.line, f.message.as_str())).collect();
-        assert_eq!(found, vec![
-            (Some(12), "1 of 1 mutants of `?` survived its tests: line 12: replace a: b with c in nameless."),
-            (Some(20), "1 of 1 mutants of `spanless` survived its tests: line 20: replace x with y in spanless."),
-            (Some(9), "2 of 2 mutants of `unchecked` survived its tests: line 10: replace > with < in unchecked; \
-                       line 10: replace > with = in unchecked."),
-        ]);
+        assert_eq!(
+            found,
+            vec![
+                (Some(12), "1 of 1 mutants of `?` survived its tests: line 12: replace a: b with c in nameless."),
+                (Some(20), "1 of 1 mutants of `spanless` survived its tests: line 20: replace x with y in spanless."),
+                (
+                    Some(9),
+                    "2 of 2 mutants of `unchecked` survived its tests: line 10: replace > with < in unchecked; \
+                       line 10: replace > with = in unchecked."
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -628,18 +653,24 @@ mod tests {
     #[test]
     fn the_survivors_of_a_run_that_ends_are_found_under_the_workspace() {
         let outcomes = [baseline("Success"), unchecked("replace > with == in unchecked", "MissedMutant")];
-        assert_eq!(engine_findings(&done(0, false), Some(&outcomes)), vec![survived(
-            "engine/src/lib.rs",
-            9,
-            "1 of 1 mutants of `unchecked` survived its tests: line 10: replace > with == in unchecked."
-        )]);
+        assert_eq!(
+            engine_findings(&done(0, false), Some(&outcomes)),
+            vec![survived(
+                "engine/src/lib.rs",
+                9,
+                "1 of 1 mutants of `unchecked` survived its tests: line 10: replace > with == in unchecked."
+            )]
+        );
     }
 
     #[test]
     fn a_run_stopped_before_its_baseline_is_budget_reached() {
-        assert_eq!(engine_findings(&done(-2, true), None), vec![finding(None, None, "budget-reached",
+        assert_eq!(
+            engine_findings(&done(-2, true), None),
+            vec![finding(None, None, "budget-reached",
             "budget reached before cargo-mutants had tested the unmutated baseline of the workspace at `engine`: it \
-             was stopped at 30 seconds (`--mutation-budget`), so the mutants it did not try may survive too.".into())]);
+             was stopped at 30 seconds (`--mutation-budget`), so the mutants it did not try may survive too.".into())]
+        );
     }
 
     #[test]
@@ -654,9 +685,12 @@ mod tests {
         let found = engine_findings(&done(-2, true), Some(&outcomes));
         let rules: Vec<&str> = found.iter().map(|f| f.rule.as_str()).collect();
         assert_eq!(rules, ["survived", "budget-reached"]);
-        assert_eq!(found[1].message, "budget reached after 3 of the mutants cargo-mutants made of the workspace at \
+        assert_eq!(
+            found[1].message,
+            "budget reached after 3 of the mutants cargo-mutants made of the workspace at \
             `engine`: it was stopped at 30 seconds (`--mutation-budget`), so the mutants it did not try may survive \
-            too.");
+            too."
+        );
     }
 
     #[test]
@@ -707,10 +741,13 @@ mod tests {
 
     /// The finding of a failed baseline whose log said `said`.
     fn baseline_not_run(said: &str) -> Vec<Finding> {
-        vec![not_run(&format!(
+        vec![not_run(
+            &format!(
             "the unmutated baseline of the workspace at `engine` did not pass (Failure, as cargo-mutants words it), \
              so it tried no mutant; its log said: {said}"
-        ), "Rust")]
+        ),
+            "Rust",
+        )]
     }
 
     #[test]
@@ -763,10 +800,13 @@ mod tests {
     fn a_mutant_s_outcome_the_gate_cannot_read_is_not_run() {
         let nameless = json!({"scenario": {"Mutant": {"name": "no file"}}, "summary": "MissedMutant"});
         let outcomes = [baseline("Success"), nameless];
-        assert_eq!(engine_findings(&done(2, false), Some(&outcomes)), vec![not_run(
-            "cargo-mutants wrote a mutant's outcome the gate cannot read (no `span` with a start line)",
-            "Rust"
-        )]);
+        assert_eq!(
+            engine_findings(&done(2, false), Some(&outcomes)),
+            vec![not_run(
+                "cargo-mutants wrote a mutant's outcome the gate cannot read (no `span` with a start line)",
+                "Rust"
+            )]
+        );
     }
 
     /// [`run_workspace`] in the copy `tree`, writing under `scratch`, on a function of `path` in the workspace at
@@ -784,9 +824,11 @@ mod tests {
         let dir = ScratchDir::new();
         let (tree, scratch) = (dir.join("missing"), dir.join("run"));
         let reached = |at: &str| {
-            let message = format!("budget reached before cargo-mutants started on the workspace at `{at}`: the 30 \
+            let message = format!(
+                "budget reached before cargo-mutants started on the workspace at `{at}`: the 30 \
                                    seconds of `--mutation-budget` left too little to run and stop it, so its mutants \
-                                   were not tried.");
+                                   were not tried."
+            );
             Turn::Stopped(vec![finding(None, None, BUDGET_REACHED, message)])
         };
         // 15 seconds are the stop's grace and the wait for what a killed run printed.
@@ -800,12 +842,20 @@ mod tests {
         let dir = ScratchDir::new();
         std::fs::write(dir.join("a-file"), "").unwrap();
         let found = workspace_run(&dir, &dir.join("a-file/run"), "engine", "engine/src/a.rs", 600);
-        assert_eq!(found, Turn::Finished(vec![not_run("could not make the directory for cargo-mutants' output: Not a \
-                                                       directory (os error 20)", "Rust")]));
+        assert_eq!(
+            found,
+            Turn::Finished(vec![not_run(
+                "could not make the directory for cargo-mutants' output: Not a \
+                                                       directory (os error 20)",
+                "Rust"
+            )])
+        );
         let found = workspace_run(&dir.join("missing"), &dir.join("run"), "engine", "engine/src/a.rs", 600);
         let problem = "could not start cargo-mutants: No such file or directory (os error 2)";
         assert_eq!(found, Turn::Finished(vec![not_run(problem, "Rust")]));
-        assert_eq!(not_run("it failed", "Rust"), finding(None, None, "not-run",
-                                                 "it failed; the change's Rust was not mutation-tested.".into()));
+        assert_eq!(
+            not_run("it failed", "Rust"),
+            finding(None, None, "not-run", "it failed; the change's Rust was not mutation-tested.".into())
+        );
     }
 }

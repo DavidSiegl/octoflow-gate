@@ -50,9 +50,8 @@ pub fn test_modules(files: &[(OsString, Vec<u8>)]) -> HashSet<OsString> {
     let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
     let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
     let tree = ModuleTree::of(&paths, &parsed);
-    let only_tests = |i: &usize| {
-        parsed[*i].as_ref().is_some_and(|p| p.test_only) || tree.of_file[*i].iter().all(|(_, test)| *test)
-    };
+    let only_tests =
+        |i: &usize| parsed[*i].as_ref().is_some_and(|p| p.test_only) || tree.of_file[*i].iter().all(|(_, test)| *test);
     (0..files.len()).filter(only_tests).map(|i| files[i].0.clone()).collect()
 }
 
@@ -72,9 +71,10 @@ pub fn could_import(files: &[(OsString, Vec<u8>)]) -> impl Fn(&OsStr, &OsStr) ->
         let (Some(&from), Some(&to)) = (index.get(from), index.get(to)) else { return false };
         let apart = |own: &Vec<String>, target: &Vec<String>| !(own.starts_with(target) || target.starts_with(own));
         readable[from]
-            && tree.of_file[from].iter().filter(|(_, test)| !test).any(|((root, own), _)| {
-                tree.of_file[to].iter().any(|((r, target), _)| r == root && apart(own, target))
-            })
+            && tree.of_file[from]
+                .iter()
+                .filter(|(_, test)| !test)
+                .any(|((root, own), _)| tree.of_file[to].iter().any(|((r, target), _)| r == root && apart(own, target)))
     }
 }
 
@@ -175,8 +175,12 @@ fn walk(node: Node, text: Text, scope: &mut Vec<String>, test: bool, out: &mut P
             Some(segments) => out.add_path(scope, segments, end_line(node), lines(node)),
             None => walk_children(node, text, scope, test, out),
         },
-        "use_declaration" | "scoped_identifier" | "scoped_type_identifier" | "attribute_item"
-        | "inner_attribute_item" | "visibility_modifier" => {}
+        "use_declaration"
+        | "scoped_identifier"
+        | "scoped_type_identifier"
+        | "attribute_item"
+        | "inner_attribute_item"
+        | "visibility_modifier" => {}
         _ => walk_children(node, text, scope, test, out),
     }
 }
@@ -301,11 +305,7 @@ impl ModuleTree {
         let index: HashMap<&Path, usize> = paths.iter().enumerate().map(|(i, p)| (p.as_path(), i)).collect();
         let declared = |i: usize, root: bool| -> Vec<(usize, &Declaration)> {
             let Some(parsed) = &parsed[i] else { return vec![] };
-            parsed
-                .declarations
-                .iter()
-                .filter_map(|d| Some((declared_file(&paths[i], root, d, &index)?, d)))
-                .collect()
+            parsed.declarations.iter().filter_map(|d| Some((declared_file(&paths[i], root, d, &index)?, d))).collect()
         };
         // A crate root is a file no declaration reaches, whether its file is read as a crate root or not.
         let reached: HashSet<usize> = (0..paths.len())

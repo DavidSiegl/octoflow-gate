@@ -192,13 +192,23 @@ fn the_report_of_a_failing_change_is_gate_error_s() {
         .into(),
         issues: vec![
             error("f.py", 4, "ruff B023", "Function definition does not bind loop variable `x`"),
-            error("tests/test_f.py", 4, "test-integrity skip", "`pytest.mark.skip` added: it skips a test or expects \
-                   it to fail."),
+            error(
+                "tests/test_f.py",
+                4,
+                "test-integrity skip",
+                "`pytest.mark.skip` added: it skips a test or expects \
+                   it to fail.",
+            ),
         ],
         to_weigh: vec![Finding {
             severity: "warning".into(),
-            ..error("tests/test_f.py", 5, "test-integrity removed-test", "`test_two` is gone; this was line 5 at the \
-                     base.")
+            ..error(
+                "tests/test_f.py",
+                5,
+                "test-integrity removed-test",
+                "`test_two` is gone; this was line 5 at the \
+                     base.",
+            )
         }],
         elsewhere: 1,
         failing_tests: Some(vec![("tests.T.test_limit".into(), "AssertionError: 3 != 2".into())]),

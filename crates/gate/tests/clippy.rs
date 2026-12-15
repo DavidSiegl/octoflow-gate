@@ -40,8 +40,13 @@ fn a_lint_on_an_added_line_is_an_issue_listed_once() {
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 1, "{out}");
     assert!(out.contains("- 1 findings on lines the change added; each is listed below.\n"), "{out}");
-    assert!(out.contains("1. `crate/src/lib.rs:5` warning clippy clippy::needless_return: unneeded `return` \
-                          statement\n"), "{out}");
+    assert!(
+        out.contains(
+            "1. `crate/src/lib.rs:5` warning clippy clippy::needless_return: unneeded `return` \
+                          statement\n"
+        ),
+        "{out}"
+    );
     assert_eq!(out.matches("needless_return").count(), 1, "{out}");
 }
 
@@ -63,8 +68,13 @@ fn a_compile_error_on_an_old_line_fails_the_gate_naming_the_first_error() {
     repo.put("crate/src/lib.rs", two.as_bytes());
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 1, "{out}");
-    assert!(out.contains("- `clippy` could not compile the workspace of `crate/Cargo.toml`: `crate/src/lib.rs:2` \
-                          error clippy E0425: cannot find function `one` in this scope\n"), "{out}");
+    assert!(
+        out.contains(
+            "- `clippy` could not compile the workspace of `crate/Cargo.toml`: `crate/src/lib.rs:2` \
+                          error clippy E0425: cannot find function `one` in this scope\n"
+        ),
+        "{out}"
+    );
     assert!(out.contains("## Issues on changed lines\n\nNone.\n"), "{out}");
 }
 
@@ -72,31 +82,48 @@ fn a_compile_error_on_an_old_line_fails_the_gate_naming_the_first_error() {
 fn a_lint_at_deny_in_one_crate_hides_neither_a_compile_error_in_the_next_nor_its_own_lints() {
     let repo = crate_repo();
     // b uses a, so cargo checks a first; a lint at deny there would fail a's build and leave b unchecked.
-    repo.commit(&[
-        ("crate/Cargo.toml", b"[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
-        ("crate/a/Cargo.toml", b"[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-                                 [lints.clippy]\nneedless_return = \"deny\"\n"),
-        ("crate/a/src/lib.rs", TWO.as_bytes()),
-        ("crate/b/Cargo.toml", b"[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-                                 [dependencies]\na = { path = \"../a\" }\n"),
-        ("crate/b/src/lib.rs", b"pub fn three() -> i32 {\n    a::two() + 1\n}\n"),
-    ], "a workspace");
+    repo.commit(
+        &[
+            ("crate/Cargo.toml", b"[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
+            (
+                "crate/a/Cargo.toml",
+                b"[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                                 [lints.clippy]\nneedless_return = \"deny\"\n",
+            ),
+            ("crate/a/src/lib.rs", TWO.as_bytes()),
+            (
+                "crate/b/Cargo.toml",
+                b"[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                                 [dependencies]\na = { path = \"../a\" }\n",
+            ),
+            ("crate/b/src/lib.rs", b"pub fn three() -> i32 {\n    a::two() + 1\n}\n"),
+        ],
+        "a workspace",
+    );
     repo.git(&["rm", "--quiet", "crate/src/lib.rs"]);
     repo.put("crate/b/src/lib.rs", b"pub fn three() -> i32 {\n    a::two() + one\n}\n");
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 1, "{out}");
-    assert!(out.contains("- `clippy` could not compile the workspace of `crate/Cargo.toml`: `crate/b/src/lib.rs:2` \
-                          error clippy E0425: cannot find value `one` in this scope\n"), "{out}");
+    assert!(
+        out.contains(
+            "- `clippy` could not compile the workspace of `crate/Cargo.toml`: `crate/b/src/lib.rs:2` \
+                          error clippy E0425: cannot find value `one` in this scope\n"
+        ),
+        "{out}"
+    );
     assert!(out.contains("1 other open issues in the project"), "{out}");
 }
 
 #[test]
 fn a_crate_under_mutmut_s_state_is_not_linted() {
     let repo = crate_repo();
-    repo.commit(&[
-        ("mutants/broken/Cargo.toml", b"[package]\nname = \"broken\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-        ("mutants/broken/src/lib.rs", b"pub fn f() -> i32 {\n    nope\n}\n"),
-    ], "mutmut's state, committed");
+    repo.commit(
+        &[
+            ("mutants/broken/Cargo.toml", b"[package]\nname = \"broken\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            ("mutants/broken/src/lib.rs", b"pub fn f() -> i32 {\n    nope\n}\n"),
+        ],
+        "mutmut's state, committed",
+    );
     repo.put("crate/src/lib.rs", format!("{LIB}pub fn two() -> i32 {{\n    2\n}}\n").as_bytes());
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 0, "{out}");
@@ -112,8 +139,13 @@ fn a_tracked_cargo_lock_is_held_to_not_rewritten() {
     repo.put("crate/Cargo.toml", b"[package]\nname = \"tiny\"\nversion = \"0.2.0\"\nedition = \"2021\"\n");
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 1, "{out}");
-    assert!(out.contains("- `clippy` failed with exit status 101 in `crate/Cargo.toml`: error: cannot update the \
-                          lock file"), "{out}");
+    assert!(
+        out.contains(
+            "- `clippy` failed with exit status 101 in `crate/Cargo.toml`: error: cannot update the \
+                          lock file"
+        ),
+        "{out}"
+    );
     assert_eq!(std::fs::read_to_string(repo.repo.join("crate/Cargo.lock")).unwrap(), lock);
 }
 
@@ -134,8 +166,13 @@ fn a_cargo_without_clippy_fails_naming_it() {
     let bin = repo.stub("cargo", "echo \"error: no such command: \\`clippy\\`\" >&2; exit 101");
     let (exit_code, out) = gate(&repo, Some(&bin));
     assert_eq!(exit_code, 1, "{out}");
-    assert!(out.contains("- `clippy` is not installed: `cargo clippy --version` failed with exit status 101: error: \
-                          no such command: `clippy`\n"), "{out}");
+    assert!(
+        out.contains(
+            "- `clippy` is not installed: `cargo clippy --version` failed with exit status 101: error: \
+                          no such command: `clippy`\n"
+        ),
+        "{out}"
+    );
 }
 
 #[test]
@@ -153,10 +190,15 @@ fn an_added_allow_attribute_is_listed_as_a_suppression_in_a_rust_file_alone() {
     repo.git(&["add", "crate/notes.txt"]);
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 0, "{out}");
-    assert!(out.ends_with("## Suppressions added\n\n\
+    assert!(
+        out.ends_with(
+            "## Suppressions added\n\n\
                            - `crate/src/lib.rs:1` `#![cfg_attr(not(test), allow(clippy::all))]`\n\
                            - `crate/src/lib.rs:5` `#[allow(clippy::needless_return)]`\n\
-                           - `crate/src/lib.rs:11` `allow(clippy::needless_return)`\n"), "{out}");
+                           - `crate/src/lib.rs:11` `allow(clippy::needless_return)`\n"
+        ),
+        "{out}"
+    );
 }
 
 #[test]
@@ -166,8 +208,13 @@ fn a_build_that_fails_without_a_compile_error_fails_naming_cargo_s_error() {
     repo.git(&["add", "crate/build.rs"]);
     let (exit_code, out) = gate(&repo, None);
     assert_eq!(exit_code, 1, "{out}");
-    assert!(out.contains("- `clippy` failed with exit status 101 in `crate/Cargo.toml`: error: failed to run custom \
-                          build command for `tiny v0.1.0"), "{out}");
+    assert!(
+        out.contains(
+            "- `clippy` failed with exit status 101 in `crate/Cargo.toml`: error: failed to run custom \
+                          build command for `tiny v0.1.0"
+        ),
+        "{out}"
+    );
 }
 
 #[test]

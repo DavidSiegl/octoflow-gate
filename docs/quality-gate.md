@@ -1272,8 +1272,10 @@ as one list, issues first, at most 50 in all, then a count:
   other added.
   For an edit to the top-level `gate.toml`, it lists what the edit loosens, comparing the settings at the base with
   those in the working tree key by key, a key left out standing for its default (`crates/gate/src/loosened.rs`): a
-  glob added to `test-files.python`, `.rust`, `.support` or `.golden`, to any `exempt`, or as a `generated` entry; a
-  glob dropped from a `linters.<name>`, the whole entry's removal included, or the list set to `[]`;
+  glob added to `test-files.python`, `.rust`, `.support` or `.golden`, to any `exempt`, or as a `generated` entry or
+  a generator of one, which lets [generated edit](#generated-edit) take more edits for regenerations; a glob dropped
+  from `test-files.golden`, so that test integrity no longer reads those files as expected values, which makes both
+  directions of a golden glob a loosening; a glob dropped from a `linters.<name>`, the whole entry's removal included, or the list set to `[]`;
   `budgets.mutation`, `budgets.base-run` or `budgets.test-reach` lowered, or `budgets.changed-test`,
   `complexity.growth` or `duplicated-blocks.min-tokens` raised; `licenses.allow` grown or `[licenses]` removed;
   `[advisories]` removed; a `layers` rule removed, or a glob dropped from its list; a `[[test]]` removed, matched by
@@ -1283,7 +1285,8 @@ as one list, issues first, at most 50 in all, then a count:
   `loosened` holds all of them. Globs and names are compared as written: a glob replaced by a wider one reads as one
   dropped and one added, not as a widening. A tightening, and an edit to any other key, lists nothing, and an edit
   that loosens nothing has no `loosened`. A `gate.toml` the change adds is compared against the gate's defaults, and
-  one it deletes lists nothing. When either side does not parse or is no regular file, nothing is listed and the
+  one it deletes the other way, its base against those defaults, which the gate then judges by: deleting a file that
+  holds `[licenses]` or a `[[test]]` lists their removal. When either side does not parse or is no regular file, nothing is listed and the
   item's text says what the edit loosens could not be compared. A loosening is listed, never failed, as a
   suppression is: a CI that passes `main`'s settings with `--config` judges this change by them already, and what
   the edit loosens bites on the changes after it, so it is shown to whoever reviews this one.

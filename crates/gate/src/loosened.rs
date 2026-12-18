@@ -16,8 +16,7 @@ use crate::Unjudged;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Loosened {
     /// Each loosening, a sentence without its full stop that names the key and what changed, as "`complexity.exempt`
-    /// adds `gen/**`"; none when the edit loosens nothing, as one that only tightens, edits other keys or deletes
-    /// the file.
+    /// adds `gen/**`"; none when the edit loosens nothing, as one that only tightens or edits other keys.
     Listed(Vec<String>),
     /// A side could not be compared, and nothing is listed: why, a sentence fragment that follows the file's name, as
     /// "does not parse at the base".
@@ -28,9 +27,9 @@ pub enum Loosened {
 const COMPARED: [&str; 1] = [SETTINGS_FILE];
 
 /// What `change` loosens in each file it touches among those whose loosenings are compared (the top-level
-/// gate.toml), in path order, by the file's path from the tree's top. Each file's base side is the file at the base,
-/// or the gate's defaults for one the change adds; a file the change deletes loosens nothing. Errs when git cannot
-/// show the base's side or the working tree's side cannot be read.
+/// gate.toml), in path order, by the file's path from the tree's top. A side the file is missing from stands for
+/// the gate's defaults: the base of one the change adds, and the working tree of one it deletes, which the gate then
+/// judges by. Errs when git cannot show the base's side or the working tree's side cannot be read.
 pub fn config_loosenings(change: &Change) -> Result<Vec<(OsString, Loosened)>, Unjudged> {
     let mut paths = vec![];
     let mut pairs = vec![];
@@ -48,12 +47,9 @@ pub fn config_loosenings(change: &Change) -> Result<Vec<(OsString, Loosened)>, U
     Ok(paths.into_iter().zip(sides).map(|(path, (base, head))| (path, loosened(&base, &head))).collect())
 }
 
-/// What the edit from `base` to `head`, the two sides of a gate.toml, loosens: nothing when the change deletes it,
-/// whatever its base holds.
+/// What the edit from `base` to `head`, the two sides of a gate.toml, loosens, a side the file is missing from
+/// standing for the gate's defaults.
 fn loosened(base: &FileSide, head: &FileSide) -> Loosened {
-    if head == &Ok(None) {
-        return Loosened::Listed(vec![]);
-    }
     let parsed = |side: &FileSide, at: &str| -> Result<Option<Settings>, String> {
         let Some(bytes) = side.as_ref().map_err(|why| why.clone())? else { return Ok(None) };
         let source = std::str::from_utf8(bytes).map_err(|_| format!("does not parse{at}"))?;
@@ -79,7 +75,9 @@ fn settings_loosened(base: &Settings, head: &Settings) -> Vec<String> {
 /// A list of files gate.toml holds, by its key.
 type FilesAt = (&'static str, fn(&Settings) -> &Globs);
 
-/// Globs added to a list of files some check leaves alone or takes for tests, and `generated` entries added.
+/// Globs added to a list of files some check leaves alone or takes for tests, globs dropped from the golden files,
+/// which test integrity reads as expected values only where they match, and `generated` entries or generator globs
+/// added, either of which lets generated-edit take more edits for regenerations.
 fn files_loosened(base: &Settings, head: &Settings) -> Vec<String> {
     let lenient: [FilesAt; 8] = [
         ("test-files.python", |s| &s.python_tests),
@@ -95,8 +93,14 @@ fn files_loosened(base: &Settings, head: &Settings) -> Vec<String> {
     for (key, globs) in lenient {
         out.extend(missing(globs(head).globs(), globs(base).globs()).map(|g| format!("`{key}` adds `{g}`")));
     }
+    out.extend(missing(base.golden.globs(), head.golden.globs()).map(|g| format!("`test-files.golden` drops `{g}`")));
     let generated = |s: &Settings| s.generators.iter().flat_map(|(g, _)| g.globs().to_vec()).collect::<Vec<_>>();
     out.extend(missing(&generated(head), &generated(base)).map(|g| format!("`generated` adds `{g}`")));
+    for (glob, generators) in &head.generators {
+        let Some((_, was)) = base.generators.iter().find(|(g, _)| g.globs() == glob.globs()) else { continue };
+        let key = glob.globs().join(", ");
+        out.extend(missing(generators.globs(), was.globs()).map(|g| format!("`generated.{key}` adds `{g}`")));
+    }
     out
 }
 
@@ -227,8 +231,33 @@ mod tests {
             let base = format!("[{table}]\n{key} = [\"a/**\"]\n");
             let head = format!("[{table}]\n{key} = [\"a/**\", \"gen/**\"]\n");
             assert_eq!(listed(&base, &head), [format!("`{table}.{key}` adds `gen/**`")]);
-            assert_eq!(listed(&head, &base), Vec::<String>::new(), "{table}.{key} narrowed");
+            if key != "golden" {
+                assert_eq!(listed(&head, &base), Vec::<String>::new(), "{table}.{key} narrowed");
+            }
         }
+    }
+
+    #[test]
+    fn a_glob_removed_from_the_golden_files_is_listed() {
+        let base = "[test-files]\ngolden = [\"a/**\", \"tests/golden/**\"]\n";
+        let head = "[test-files]\ngolden = [\"a/**\"]\n";
+        assert_eq!(listed(base, head), ["`test-files.golden` drops `tests/golden/**`"]);
+        assert_eq!(listed(head, base), ["`test-files.golden` adds `tests/golden/**`"]);
+        assert_eq!(
+            listed("", "[test-files]\ngolden = []\n"),
+            [
+                "`test-files.golden` drops `**/tests/**/golden/**`",
+                "`test-files.golden` drops `**/testdata/**/*.golden`",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_generator_glob_added_to_an_existing_generated_entry_is_listed() {
+        let base = "[generated]\n\"api/*.go\" = [\"gen/api.py\"]\n";
+        let head = "[generated]\n\"api/*.go\" = [\"gen/api.py\", \"**\"]\n";
+        assert_eq!(listed(base, head), ["`generated.api/*.go` adds `**`"]);
+        assert!(listed(head, base).is_empty());
     }
 
     #[test]
@@ -324,9 +353,9 @@ mod tests {
     #[test]
     fn edits_to_keys_no_loosening_names_list_nothing() {
         let base = "python = \"python3\"\n[advisories]\ndatabase = \"local\"\n\
-                    [[test]]\nname = \"t\"\ncommand = [\"pytest\"]\n[generated]\n\"a.go\" = [\"gen.py\"]\n";
+                    [[test]]\nname = \"t\"\ncommand = [\"pytest\"]\n[generated]\n\"a.go\" = [\"gen.py\", \"x.py\"]\n";
         let head = "python = \".venv/bin/python\"\n[advisories]\ndatabase = \"download\"\n\
-                    [[test]]\nname = \"t\"\ncommand = [\"tox\"]\n[generated]\n\"a.go\" = [\"gen.py\", \"x.py\"]\n";
+                    [[test]]\nname = \"t\"\ncommand = [\"tox\"]\n[generated]\n\"a.go\" = [\"gen.py\"]\n";
         assert!(listed(base, head).is_empty());
     }
 
@@ -340,9 +369,19 @@ mod tests {
     }
 
     #[test]
-    fn a_gate_toml_the_change_deletes_lists_nothing() {
-        assert_eq!(of(Some("[linters]\nruff = []\n"), None), Loosened::Listed(vec![]));
-        assert_eq!(of(Some("[budgets"), None), Loosened::Listed(vec![]));
+    fn a_gate_toml_the_change_deletes_is_compared_base_against_the_defaults() {
+        let base = "[licenses]\nallow = [\"MIT\"]\n[budgets]\nmutation = 900\n\
+                    [[test]]\nname = \"unit\"\ncommand = [\"pytest\"]\n";
+        let want = [
+            "`budgets.mutation` is lowered from 900 to 600",
+            "`[[test]]` named `unit` is removed",
+            "`[licenses]` is removed, which turns the licenses check off",
+        ];
+        assert_eq!(of(Some(base), None), Loosened::Listed(want.map(String::from).into()));
+        // The reverse, adding the same file, tightens.
+        assert_eq!(of(None, Some(base)), Loosened::Listed(vec![]));
+        assert_eq!(of(Some("[budgets]\nmutation = 60\n"), None), Loosened::Listed(vec![]));
+        assert_eq!(of(Some("[budgets"), None), Loosened::Uncompared("does not parse at the base".into()));
     }
 
     #[test]

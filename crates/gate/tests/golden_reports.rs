@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use checks::complexity::Sums;
 use gate::{
-    tool_config, touched_paths, Duplication, Finding, LockEdit, Metrics, MutantCounts, NewCoverage, PackageEdit,
-    QualityReport, Size, ToolConfig, GATE_VERSION, QUALITY_FINDINGS_LIMIT,
+    tool_config, touched_paths, Duplication, Finding, LockEdit, Loosened, Metrics, MutantCounts, NewCoverage,
+    PackageEdit, QualityReport, Size, ToolConfig, GATE_VERSION, QUALITY_FINDINGS_LIMIT,
 };
 
 /// Passes when `report`'s quality file and quality.json are tests/golden/<name>.txt and .json, the JSON's
@@ -31,6 +31,11 @@ fn packages(n: usize) -> Vec<PackageEdit> {
         _ => (versions(&["1.0"]), versions(&["1.1", "2.0"])),
     };
     (0..n).map(|k| PackageEdit { name: format!("p{k:02}"), base: edit(k).0, head: edit(k).1 }).collect()
+}
+
+/// `n` loosenings of gate.toml, each a glob added to `complexity.exempt`.
+fn loosenings(n: usize) -> Vec<String> {
+    (0..n).map(|k| format!("`complexity.exempt` adds `g{k:02}/**`")).collect()
 }
 
 fn report() -> QualityReport {
@@ -125,6 +130,7 @@ fn an_error_report_with_every_section() {
             LockEdit { path: "uv.lock".into(), packages: Ok(packages(12)) },
             LockEdit { path: "Cargo.lock".into(), packages: Err("does not parse: expected `]`".into()) },
         ],
+        loosened: vec![("gate.toml".into(), Loosened::Listed(loosenings(12)))],
         metrics: Metrics {
             complexity: Sums { base: 13, now: 8, functions: 4 },
             mutation: [
@@ -214,11 +220,17 @@ fn the_report_of_a_failing_change_is_gate_error_s() {
         failing_tests: Some(vec![("tests.T.test_limit".into(), "AssertionError: 3 != 2".into())]),
         coverage: Some(NewCoverage { lines: 20, covered_lines: 10, ..Default::default() }),
         suppressions: vec![("f.py".into(), 23, "import os  # noqa: F401".into())],
-        edited_config: vec!["uv.lock".into()],
+        edited_config: vec!["uv.lock".into(), "gate.toml".into()],
+        loosened: vec![(
+            "gate.toml".into(),
+            Loosened::Listed(
+                ["`complexity.exempt` adds `gen/**`", "`[[test]]` named `unit` is removed"].map(String::from).into(),
+            ),
+        )],
         // The size of gate_cli.rs's failing change, the JUnit and coverage reports it leaves untracked in the tree
         // included.
         metrics: Metrics {
-            size: Size { lines_added: 28, lines_removed: 5, files: 6, test_files: 1, tests_added: 0, tests_edited: 1 },
+            size: Size { lines_added: 29, lines_removed: 10, files: 7, test_files: 1, tests_added: 0, tests_edited: 1 },
             ..Default::default()
         },
         ..report()

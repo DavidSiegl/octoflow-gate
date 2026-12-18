@@ -40,12 +40,15 @@ mod gitleaks;
 mod glob;
 mod golangci;
 mod gotest;
+mod init;
 mod judge;
 mod junit;
 mod licenses;
 mod linters;
+mod linters_at_base;
 mod lock_edits;
 mod lock_files;
+mod loosened;
 mod metrics;
 mod misses_change;
 mod never_ran;
@@ -79,8 +82,10 @@ pub use declared_dependencies::declared_dependencies;
 pub use diff::{changed_lines, unquote};
 pub use generated_edit::generated_edits;
 pub use glob::Globs;
+pub use init::{init, Init};
 pub use judge::{judge_change, Given};
 pub use lock_edits::{LockEdit, PackageEdit};
+pub use loosened::Loosened;
 pub use metrics::{Duplication, Metrics, MutantCounts, Size};
 pub use parser_checks::{
     added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, import_layers, too_complex, vague_names,
@@ -94,7 +99,7 @@ pub use sources::Sources;
 pub use text::{one_line, py_strip, series, shown_path};
 pub use untested_edit::untested_edit;
 
-/// A failure that stops the gate judging a change, so that it writes neither report and exits 2; the message, a
-/// sentence fragment, is shown to whoever ran it.
+/// A failure that stops the gate judging a change, so that it writes neither report and exits 2, or that stops
+/// [`init`] writing its starter; the message, a sentence fragment, is shown to whoever ran it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unjudged(pub String);

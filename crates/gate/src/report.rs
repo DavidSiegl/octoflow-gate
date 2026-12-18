@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::config_edits::ToolConfig;
 use crate::coverage::NewCoverage;
 use crate::lock_edits::{LockEdit, PackageEdit};
+use crate::loosened::Loosened;
 use crate::metrics::Metrics;
 use crate::settings::{RULES_FILE, SETTINGS_FILE};
 use crate::text::{self, fingerprint, one_line, series};
@@ -71,7 +72,8 @@ pub struct QualityReport {
     pub issues: Vec<Finding>,
     /// The findings to weigh, which do not fail the gate.
     pub to_weigh: Vec<Finding>,
-    /// How many linter findings were left out for not being on lines the change added.
+    /// How many linter findings were left out for not being on lines the change added and, for a linter compared with
+    /// the base, for the base having had as many of their fingerprint (linters_at_base::new_since_base).
     pub elsewhere: usize,
     /// The (name, detail) of the failing tests of every test report read; None when none was read.
     pub failing_tests: Option<Vec<(String, String)>>,
@@ -93,6 +95,9 @@ pub struct QualityReport {
     pub timings: Timings,
     /// The lock files the change edits whose packages it alters, as lock_edits::lock_edits gives them.
     pub lock_edits: Vec<LockEdit>,
+    /// What the change's edit to each configuration file whose loosenings are compared loosens, by the file's path,
+    /// as loosened::config_loosenings gives it; listed under the file's item, judging nothing.
+    pub loosened: Vec<(OsString, Loosened)>,
     /// How much better or worse the change left the code, in numbers that judge nothing; quality.json alone gives
     /// them.
     pub metrics: Metrics,
@@ -140,7 +145,15 @@ impl QualityReport {
         let config = self.config_items();
         if !config.is_empty() {
             out.extend([String::new(), "## Build configuration".into(), String::new()]);
-            out.extend(config.iter().map(|item| one_line(&format!("- {}", item.text))));
+            for item in &config {
+                out.push(one_line(&format!("- {}", item.text)));
+                let loosened = item.loosened.as_deref().unwrap_or_default();
+                let mut named: Vec<String> = loosened.iter().take(LOOSENINGS_NAMED).cloned().collect();
+                if loosened.len() > LOOSENINGS_NAMED {
+                    named.push(format!("and {} more", loosened.len() - LOOSENINGS_NAMED));
+                }
+                out.extend(named.iter().map(|l| one_line(&format!("  - {l}"))));
+            }
         }
         out.join("\n") + "\n"
     }
@@ -204,7 +217,7 @@ impl QualityReport {
         let edited = |name: &str| self.edited_config.iter().any(|p| p == name);
         let mut out = Vec::new();
         if edited(RULES_FILE) {
-            out.push(ConfigItem::of(
+            out.push(self.loosening_item(
                 RULES_FILE,
                 match &self.rules_from {
                     Some(rules) => format!(
@@ -225,7 +238,7 @@ impl QualityReport {
             ));
         }
         if edited(SETTINGS_FILE) {
-            out.push(ConfigItem::of(
+            out.push(self.loosening_item(
                 SETTINGS_FILE,
                 match &self.settings_from {
                     Some(settings) => format!(
@@ -248,12 +261,29 @@ impl QualityReport {
             let files: Vec<String> = tool.files.iter().map(|p| text::shown_path(p)).collect();
             let named = series(&files.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>(), Some(5));
             let text = format!("The change edits {named}, which {}.", tool.what);
-            out.push(ConfigItem { text, files, packages: None });
+            out.push(ConfigItem { text, files, packages: None, loosened: None });
         }
         out.extend(self.lock_edits.iter().map(lock_item));
         out
     }
+
+    /// The item about `file`, a configuration file whose loosenings are compared, saying `text`, with what the edit
+    /// loosens as [`QualityReport::loosened`] has it: listed, or why it could not be compared, added to the text.
+    fn loosening_item(&self, file: &str, text: String) -> ConfigItem {
+        let mut item = ConfigItem::of(file, text);
+        match self.loosened.iter().find(|(path, _)| path == file).map(|(_, l)| l) {
+            Some(Loosened::Listed(found)) if !found.is_empty() => item.loosened = Some(found.clone()),
+            Some(Loosened::Uncompared(why)) => {
+                item.text += &format!(" What the edit loosens could not be compared: `{file}` {why}.")
+            }
+            _ => {}
+        }
+        item
+    }
 }
+
+/// How many loosenings an item in the quality file lists before it counts the rest.
+const LOOSENINGS_NAMED: usize = 10;
 
 /// How many packages a lock file's item in the quality file names before it counts the rest.
 const PACKAGES_NAMED: usize = 10;
@@ -269,7 +299,7 @@ fn lock_item(edit: &LockEdit) -> ConfigItem {
             (format!("The change to `{file}` {}.", series(&what, Some(PACKAGES_NAMED))), Some(packages.clone()))
         }
     };
-    ConfigItem { files: vec![file], text, packages }
+    ConfigItem { files: vec![file], text, packages, loosened: None }
 }
 
 /// What the change does to `p`, as a clause of [`lock_item`]'s sentence: "adds `a` 1.0", "removes `a` 1.0" or
@@ -292,11 +322,15 @@ struct ConfigItem {
     /// whose packages could not be listed.
     #[serde(skip_serializing_if = "Option::is_none")]
     packages: Option<Vec<PackageEdit>>,
+    /// Each loosening of the edit, as loosened::Loosened::Listed words it, for the item of a configuration file whose
+    /// loosenings are compared; None when it loosens nothing or could not be compared, and for any other item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loosened: Option<Vec<String>>,
 }
 
 impl ConfigItem {
     fn of(file: &str, text: String) -> Self {
-        ConfigItem { files: vec![file.into()], text, packages: None }
+        ConfigItem { files: vec![file.into()], text, packages: None, loosened: None }
     }
 }
 
@@ -332,17 +366,11 @@ struct JsonFinding {
 }
 
 impl JsonFinding {
-    /// `f` as quality.json lists it; `fails` says whether it fails the gate. Its fingerprint is of the text the
-    /// quality file writes, where [`one_line`] has escaped each line break, so either rendering reads the same.
+    /// `f` as quality.json lists it; `fails` says whether it fails the gate.
     fn of(f: &Finding, fails: bool) -> Self {
-        let path = f.path.as_deref().map(text::shown_path);
         JsonFinding {
-            fingerprint: fingerprint(
-                path.as_deref().map(one_line).as_deref(),
-                &one_line(&f.rule),
-                &one_line(&f.message),
-            ),
-            path,
+            fingerprint: finding_fingerprint(f),
+            path: f.path.as_deref().map(text::shown_path),
             line: f.line,
             severity: f.severity.clone(),
             rule: f.rule.clone(),
@@ -351,6 +379,26 @@ impl JsonFinding {
             fails,
         }
     }
+}
+
+/// `f`'s fingerprint in quality.json (text::fingerprint), of the text the quality file writes, where [`one_line`] has
+/// escaped each line break, so either rendering reads the same: two findings share it when they differ only in their
+/// lines, the ASCII digits of their messages and a [`with_base_had`] ending, which is left out of the text.
+pub fn finding_fingerprint(f: &Finding) -> String {
+    let path = f.path.as_deref().map(|p| one_line(&text::shown_path(p)));
+    let message = f.message.strip_suffix(BASE_HAD_END).and_then(|m| Some(&m[..m.rfind(BASE_HAD_START)?]));
+    fingerprint(path.as_deref(), &one_line(&f.rule), &one_line(message.unwrap_or(&f.message)))
+}
+
+/// The ends of the words [`with_base_had`] appends, around the count.
+const BASE_HAD_START: &str = " (the base had ";
+const BASE_HAD_END: &str = " findings like this one)";
+
+/// `message`, a linter finding's, ending by saying the base had `had` findings of its fingerprint, as
+/// linters_at_base::new_since_base says of one the change has more of. The ending does not move the finding's
+/// fingerprint ([`finding_fingerprint`]).
+pub fn with_base_had(message: &str, had: usize) -> String {
+    format!("{message}{BASE_HAD_START}{had}{BASE_HAD_END}")
 }
 
 #[derive(Serialize)]
@@ -477,6 +525,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_finding_saying_how_many_the_base_had_keeps_its_fingerprint() {
+        let plain = Finding {
+            path: Some("f.py".into()),
+            line: Some(2),
+            severity: "error".into(),
+            rule: "ruff F841".into(),
+            message: "Local variable `n` is assigned to but never used".into(),
+        };
+        let said = Finding { message: with_base_had(&plain.message, 1), ..plain.clone() };
+        assert_eq!(
+            said.message,
+            "Local variable `n` is assigned to but never used (the base had 1 findings like this one)"
+        );
+        assert_eq!(finding_fingerprint(&said), finding_fingerprint(&plain));
+        // Only the whole ending is left out.
+        let other = Finding { message: format!("{} findings like this one)", plain.message), ..plain.clone() };
+        assert_ne!(finding_fingerprint(&other), finding_fingerprint(&plain));
+    }
+
+    #[test]
     fn the_verdict_is_error_on_a_condition_alone() {
         let finding =
             Finding { path: None, line: None, severity: "warning".into(), rule: "r".into(), message: "m".into() };
@@ -513,6 +581,35 @@ mod tests {
             failure_summary("thread 'a' panicked at a.rs:1:2:\n\nnote: run with"),
             "thread 'a' panicked at a.rs:1:2:"
         );
+    }
+
+    #[test]
+    fn a_gate_toml_whose_loosenings_could_not_be_compared_says_so_and_lists_none() {
+        let report = |loosened| QualityReport {
+            edited_config: vec![SETTINGS_FILE.into()],
+            loosened: vec![(SETTINGS_FILE.into(), loosened)],
+            ..Default::default()
+        };
+        let uncompared = report(Loosened::Uncompared("does not parse at the base".into()));
+        let json: serde_json::Value = serde_json::from_str(&uncompared.json()).unwrap();
+        let item = &json["build_config"][0];
+        assert!(item.get("loosened").is_none(), "{item}");
+        let said = "settings; the change was judged by the edited settings. What the edit loosens could not be \
+                    compared: `gate.toml` does not parse at the base.";
+        assert!(item["text"].as_str().unwrap().ends_with(said), "{item}");
+        assert!(uncompared.markdown().ends_with(&format!("{said}\n")));
+        let none = report(Loosened::Listed(vec![]));
+        let json: serde_json::Value = serde_json::from_str(&none.json()).unwrap();
+        assert!(json["build_config"][0].get("loosened").is_none());
+    }
+
+    #[test]
+    fn a_loosening_changes_no_verdict() {
+        let loosened = Loosened::Listed(vec!["`budgets.mutation` is lowered from 600 to 60".into()]);
+        let report =
+            |loosened| QualityReport { edited_config: vec![SETTINGS_FILE.into()], loosened, ..Default::default() };
+        assert_eq!(report(vec![(SETTINGS_FILE.into(), loosened)]).verdict(), Verdict::Ok);
+        assert_eq!(report(vec![]).verdict(), Verdict::Ok);
     }
 
     #[test]

@@ -126,6 +126,12 @@
                 }
               }
             }
+          },
+          "loosened": {
+            "description": "For the item about the top-level gate.toml or pyproject.toml, each way the edit judges more leniently than the base did by a key docs/quality-gate.md's Build configuration passage names, gate.toml's own or ruff's and mypy's in pyproject.toml, one sentence without its full stop naming the key and what changed, as \"`complexity.exempt` adds `gen/**`\" or \"`tool.ruff.lint.ignore` adds `E501`\"; listed, never failed. A file the change adds is compared against the defaults, the gate's for gate.toml and absent tables for pyproject.toml, and the base of one it deletes against them. Absent where the edit loosens nothing, where a side does not parse or is no regular file (the item's text says so), for any other item, and from a report of a gate before 0.28.0.",
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1
           }
         }
       }
@@ -259,7 +265,7 @@
           "type": "boolean"
         },
         "fingerprint": {
-          "description": "16 hex digits naming the finding across runs: the start of the SHA-256 of path (empty for null), rule and message with its ASCII digits removed, joined by NUL characters, in UTF-8, each string as the quality file writes it, a line break written as an escape such as `\\x0a`, so a reader gets the same fingerprint from either rendering. A finding that moves to another line keeps it.",
+          "description": "16 hex digits naming the finding across runs: the start of the SHA-256 of path (empty for null), rule and message with its ASCII digits removed and without a closing ` (the base had k findings like this one)`, which a linter finding that fails for the base having fewer of it ends with, joined by NUL characters, in UTF-8, each string as the quality file writes it, a line break written as an escape such as `\\x0a`, so a reader gets the same fingerprint from either rendering. A finding that moves to another line keeps it.",
           "type": "string",
           "pattern": "^[0-9a-f]{16}$"
         }

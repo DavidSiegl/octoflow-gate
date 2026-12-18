@@ -43,13 +43,36 @@ workspace's tests and measures their coverage and takes [cargo-llvm-cov and
 cargo-nextest](#rust-tests-and-coverage).
 
 It runs eleven linters over the working tree's files outside `mutants/` (below), each over the files it reads, and keeps
-only the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are
-counted, never listed and never held against the change, so the gate judges the change rather than the codebase.
+the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are counted,
+never listed and never held against the change, so the gate judges the change rather than the codebase, but for those
+the change caused there, which the base did not have (below).
 Every linter but gitleaks also drops its findings on a Python, Rust or Go file a tool generated, as
 [reading the source](#reading-the-source) tells one, as golangci-lint does: such a file is fixed in what the tool
 generates it from, and a hand edit to it is [generated edit](#generated-edit)'s to weigh. gitleaks keeps them, since a
 secret is one wherever it is pasted.
 The files in the table are each linter's default, which a project's [settings](#the-gates-settings) can replace.
+
+A finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line can still be the change's: a mypy error
+at an untouched caller of a function whose signature it altered, ruff's F401 on an `import` whose last use it removed.
+So each of these five linters with such a finding runs once more, over a copy of the base, with the same rules, copied
+to the same place in the copy, and the same files as at the head, each base file taken or left by the path the change
+gives it, renamed or not; a linter with no finding off the added lines starts no such run. Nothing else of the working
+tree goes into the copy, so a report a linter writes stays there. A finding off the added lines fails the gate when the
+base had fewer findings of its [fingerprint](#the-report-as-a-contract) (path, rule and message without its digits, so a
+finding that moved still matches) than the working tree has, on added lines or not. Where the base had some, every
+finding of that fingerprint fails, none being guessed to be the new one, and its message ends by saying how many the
+base had. When in doubt the gate does not fail: a base run that cannot be made, as when the copy fails, the rules cannot
+be copied into it or the linter fails over the base, is a `linters-at-base not-run` finding to weigh naming the linter,
+whose older findings are then only counted. So, for ruff, mypy and actionlint, whose findings in a file depend on what
+other files hold (modules, or the local workflows and actions a workflow uses), is a copy that may lack a file the
+working tree has: a submodule, at the base or the working tree, whose checkout in the working tree has files, or a file
+the base tracks that the copy leaves out, as one `.gitattributes` marks `export-ignore` (for ruff and mypy one they
+lint, for actionlint any); for ruff and mypy also, at any depth outside a virtual environment (a directory holding
+`pyvenv.cfg`, which both runs reach through the interpreter), a Python file git ignores in the working tree, such as a
+generated module, an ignored link to a directory, or an ignored directory that cannot be read. For pymarkdown and
+shellcheck only the findings on a file the copy leaves out are counted. `timings` gives the base runs as the step
+`linters-at-base`. clippy and golangci-lint are not compared, as their base run would be a second build, nor gitleaks
+and the formatters.
 
 | Linter | Files | Rules |
 |---|---|---|
@@ -1157,7 +1180,8 @@ or, where it adds none, on the first file it removes code from.
 
 The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
 
-- a finding on a line the change adds, or a finding of a failing check that it does not weigh;
+- a finding on a line the change adds, a finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line
+  whose fingerprint the base had fewer of ([above](#the-gate)), or a finding of a failing check that it does not weigh;
 - a linter that is missing, fails, or exits "found something" with nothing the gate can read, or a Cargo workspace
   that clippy cannot compile. A gate that cannot run a check never reports it as passed;
 - a file a linter reads, by the globs in the table above or the settings', with a character that linter ends a line at
@@ -1232,8 +1256,9 @@ unjudged (exit 2).
 
 The quality file starts with the `GATE:` line and a sentence that names what was judged, "`gate` judged the working tree
 at `<commit>` against the base `<commit>`", with "by the rules from ..." and "with the settings from ..." where those
-were not the tree's own `pyproject.toml` and `gate.toml`. Then it has the failed conditions, the issues (the findings on
-added lines, then the failing checks' that they do not weigh), the findings to weigh, the failing tests, coverage of new
+were not the tree's own `pyproject.toml` and `gate.toml`. Then it has the failed conditions, the issues (the linters'
+findings on added lines and those on older lines the base did not have, then the failing checks' that they do not
+weigh), the findings to weigh, the failing tests, coverage of new
 code, the suppressions the change adds, and the build configuration it edits. Issues and findings to weigh are numbered
 as one list, issues first, at most 50 in all, then a count:
 
@@ -1281,6 +1306,75 @@ as one list, issues first, at most 50 in all, then a count:
   whose packages could not be listed, as one that does not parse or is a symlink on either side, is named with why. A
   rename from one of those names to another, as from `Cargo.lock` to `uv.lock`, is listed as the one deleted and the
   other added.
+  For an edit to the top-level `gate.toml`, it lists what the edit loosens, comparing the settings at the base with
+  those in the working tree key by key, a key left out standing for its default (`crates/gate/src/loosened/mod.rs`): a
+  glob added to `test-files.python`, `.rust`, `.support` or `.golden`, to any `exempt`, or as a `generated` entry or
+  a generator of one, which lets [generated edit](#generated-edit) take more edits for regenerations; a glob dropped
+  from `test-files.golden`, so that test integrity no longer reads those files as expected values, which makes both
+  directions of a golden glob a loosening; a glob dropped from a `linters.<name>`, the whole entry's removal included, or the list set to `[]`;
+  `budgets.mutation`, `budgets.base-run` or `budgets.test-reach` lowered, or `budgets.changed-test`,
+  `complexity.growth` or `duplicated-blocks.min-tokens` raised; `licenses.allow` grown or `[licenses]` removed;
+  `[advisories]` removed; a `layers` rule removed, or a glob dropped from its list; a `[[test]]` removed, matched by
+  `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` from true to false; and a
+  `build-config` entry removed.
+  For an edit to the top-level `pyproject.toml`, the one whose rules judge the change, it lists likewise what the edit
+  loosens in ruff's, mypy's, pytest's, coverage's and mutmut's settings (`crates/gate/src/loosened/pyproject.rs`). A
+  list of codes, globs or paths left out reads as empty, ruff's `select` and pytest's `testpaths` included, not as the
+  tool's default, while a mypy flag left out takes mypy's default, and coverage's `fail_under` 0. Ruff's: a code
+  dropped from `select` or `extend-select`; a code added to `ignore` or `extend-ignore`; a glob, or a code under one,
+  added in `per-file-ignores` or `extend-per-file-ignores`; and a glob added to `exclude` or `extend-exclude`. Ruff
+  takes each of the keys that pick rules, all but the two excludes, from `[tool.ruff.lint]`
+  where that sets it and else from `[tool.ruff]`, and they are compared where ruff takes them from, so moving one
+  unchanged from one placement to the other lists nothing, while a `[tool.ruff.lint]` `select` narrower than the
+  `[tool.ruff]` one it replaces lists what it drops; the excludes of both placements apply, and each placement's are
+  compared on their own. Mypy's are read at `[tool.mypy]`: `strict` from true to false or removed; a flag of
+  `--strict` (as of mypy 2.4: `disallow_any_generics`, `disallow_subclassing_any`, `disallow_untyped_calls`,
+  `disallow_untyped_defs`, `disallow_incomplete_defs`, `check_untyped_defs`, `disallow_untyped_decorators`,
+  `warn_redundant_casts`, `warn_unused_ignores`, `warn_return_any`, `implicit_reexport`, `strict_equality`,
+  `extra_checks`) moved away from the value `--strict` gives it, which is true for all but `implicit_reexport`, or
+  removed where it had that value; `ignore_missing_imports` to true; `ignore_errors` to true, which silences mypy
+  for every module; a pattern added to `exclude`; and a code added to `disable_error_code`. A flag is read as mypy reads it: under its own name, or under a spelling mypy takes as its
+  inverse, `no_<flag>` or, for a `disallow_` flag, `allow_…`, as `allow_untyped_defs = true`, and set to a boolean or
+  to a string or integer mypy reads as one, as `"yes"` or `0`; the sentence names the key as written. Each
+  `[[tool.mypy.overrides]]` is read by module, each pattern its `module` names, by the value mypy takes for the
+  module, its overrides' where they set one and else the global one, `strict` standing for its flags: a flag of
+  `--strict` that an override can set (all but `warn_redundant_casts`, which mypy ignores there),
+  `ignore_missing_imports` or `ignore_errors` moved as above, or a code added to `disable_error_code`, where an
+  override for the module sets it on either side. So a new override that sets `disallow_untyped_defs = false` under
+  a global `strict = true` is listed for each module it names, while turning `strict` off is listed once, at
+  `tool.mypy`, not again for each module or flag. Pytest's are read where pytest 9 takes them from, its native
+  `[tool.pytest]` table where that holds a key other than `ini_options`, else `[tool.pytest.ini_options]`: an option
+  added to `addopts` that leaves tests out, `--deselect`, `-k`, `-m`, `--ignore` or `--ignore-glob`, with its value;
+  an entry dropped from `testpaths`; and one added to `norecursedirs`. Their values are split as pytest splits them, a
+  list item by item and, in `ini_options` only, a string by shell rules, as `"-k 'not slow'"`; an option and its value
+  are compared as one, whichever way they are written (`-k EXPR`, `-k=EXPR`, `-kEXPR`, `--ignore PATH`,
+  `--ignore=PATH`), so rewriting one form as another lists nothing, while short options run together in one argument, as
+  `-vk EXPR`, and arguments after `--` are not read. Coverage's are read where coverage reads each: `fail_under` at
+  `[tool.coverage.report]` lowered, its removal included; an entry added to `omit` at `[tool.coverage.run]`, which
+  leaves files unmeasured, or at `[tool.coverage.report]`, which leaves them out of the report; and an entry added to
+  `exclude_lines` or `exclude_also` at `[tool.coverage.report]`. Mutmut's are read at `[tool.mutmut]`, which the
+  `surviving-mutants` check runs mutmut by: an entry added to `do_not_mutate` or `do_not_mutate_patterns`;
+  `mutate_only_covered_lines` turned on, read by Python's truth as mutmut reads it; an entry dropped
+  from the paths mutmut mutates, `source_paths` where it lists any and else `paths_to_mutate`, as mutmut 3.8 reads
+  them, so renaming the one to the other lists nothing; and `only_mutate` narrowed, by being set where it was left
+  out or empty, which restricts mutation to what it matches, or by dropping an entry while it stays set. An entry
+  added to a set `only_mutate`, or emptying it, widens what is mutated and lists nothing. A value of a type the tool
+  refuses or misreads, as a string where coverage or mutmut wants a list or pytest's native table does, reads as left
+  out. Other keys, `follow_imports` among them, and other files, as `ruff.toml`, `mypy.ini`, `setup.cfg`,
+  `pytest.ini` or a nested `pyproject.toml`, are not read.
+  Each loosening is one sentence naming the key and what changed, as `` `complexity.exempt` adds `gen/**` `` or
+  `` `tool.ruff.lint.ignore` adds `E501` ``; the quality file lists the first ten under the item and counts the rest,
+  and quality.json's `loosened` holds all of them. Globs, names, module patterns and codes are compared as written: a
+  glob replaced by a wider one reads as one dropped and one added, not as a widening, and ruff's `select` going from
+  `E` to `E501` reads as `E` dropped, prefixes and ruff's own rule selection not resolved. A tightening, and an edit
+  to any other key, lists nothing, and an edit that loosens nothing has no `loosened`. A `gate.toml` the change adds
+  is compared against the gate's defaults, and a `pyproject.toml` against absent tables; one it deletes is compared
+  the other way, its base against those defaults, which the gate and the tools then judge by: deleting a `gate.toml`
+  that holds `[licenses]` or a `[[test]]` lists their removal, and deleting a `pyproject.toml` lists each code its
+  ruff `select` had as dropped. When either side does not parse or is no regular file, nothing is listed and the
+  item's text says what the edit loosens could not be compared. A loosening is listed, never failed, as a
+  suppression is: a CI that passes `main`'s settings with `--config` judges this change by them already, and what
+  the edit loosens bites on the changes after it, so it is shown to whoever reviews this one.
 
 ### Generated edit
 
@@ -1667,7 +1761,28 @@ The linters' rules stay in their own files, as below. A CI that passes `main`'s 
 `main`'s `pyproject.toml` beside it when `main` has one, judges a change by the settings and the rules of `main`, so a
 change cannot loosen how it is judged through its own `gate.toml` either. An edit to the tree's own `gate.toml` is noted
 under build configuration as one that did not change how the change was judged when the settings came from another file
-or from the defaults, and as one that did when they came from the tree's own.
+or from the defaults, and as one that did when they came from the tree's own; either way with what the edit loosens
+([Build configuration](#the-gate)).
+
+`gate init`, run anywhere in a git checkout, writes a starter `gate.toml` at its top level (`init` in
+`crates/gate/src/init.rs`), guessed from the files there alone, not from what is on `PATH`, with only keys the same
+release reads:
+
+| Found at the top level | `[[test]]` it writes |
+|---|---|
+| `Cargo.toml` | `cargo-nextest`: `cargo llvm-cov nextest --workspace --ignore-run-fail --profile gate --cobertura --output-path coverage-rust.xml`, with `--locked` when `Cargo.lock` is there and git does not ignore it; JUnit `target/nextest/gate/junit.xml` from the `gate` profile, which it writes in `.config/nextest.toml` |
+| `pytest.ini`, `conftest.py` or a `[tool.pytest…]` table in `pyproject.toml` | `pytest`: `uv run pytest` with `uv.lock`, else `python3 -m pytest`, with `--junitxml=junit-python.xml --cov --cov-report=xml:coverage-python.xml`, and `pytest = true`; with `uv.lock` also `python = ".venv/bin/python"` |
+| `go.mod` | `go`: gotestsum, as [Go tests and coverage](#go-tests-and-coverage) shows |
+| `package.json` | `npm-test`: `npm test`, judged by its exit status alone |
+
+With none of them it writes a commented example. Comments name the release that wrote the file, the tools each command
+needs, and that its guesses need checking. Each file is created only where nothing is at its path, and never replaces
+one, also one another process makes meanwhile. An existing `.config/nextest.toml` is kept, and standard error and the
+comment over the Rust command name the profile it must hold. Unlike this repository's own Rust command, the starter's
+reads the workspace's own nextest configuration, so a change can alter how its tests run; the comment says how to give
+it a file of its own with `--config-file`. It prints `written <path>` or `kept <path>` per file, the path from the top
+level, and exits 0 when it wrote `gate.toml`, 1 when a `gate.toml` was there, having written nothing at all, and 2,
+with `gate: error: …`, outside a git checkout, when a file cannot be written, or with any argument after `init`.
 
 ### Running the tests
 
@@ -1757,14 +1872,16 @@ finding, with `fails` saying whether it fails the gate and a `fingerprint` that 
 another line or its message counts something else; every failing test, with its whole detail; and the strings as the
 gate read them, line breaks included. The failed conditions, and the text each fingerprint is taken over, are instead as
 the quality file writes them, a line break escaped, so that a reader gets the same condition and fingerprint from either
-file. Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command,
-linter and check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with
-how many findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per
-language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them
-as a report that was not timed writes them. `metrics` gives numbers that say how much better or worse the change
-left the code ([below](#the-changes-metrics)). A reader checks itself against the
-`tests/golden/*.json` files, which the gate's tests hold its report to (`crates/gate/tests/golden_reports.rs`) and a
-release ships as `golden/`, each beside the quality file of the same report.
+file; that text leaves out the "(the base had k findings like this one)" a linter finding's message ends with when it
+fails for the base having fewer of it ([the gate](#the-gate)), so the finding keeps the fingerprint it has without.
+Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command, linter and
+check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with how many
+findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per language:
+the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them as a report
+that was not timed writes them. `metrics` gives numbers that say how much better or worse the change left the code
+([below](#the-changes-metrics)). A reader checks itself against the `tests/golden/*.json` files, which the gate's tests
+hold its report to (`crates/gate/tests/golden_reports.rs`) and a release ships as `golden/`, each beside the quality
+file of the same report.
 
 ### The change's metrics
 

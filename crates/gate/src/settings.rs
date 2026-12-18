@@ -173,7 +173,13 @@ impl Settings {
         let shown = path.display();
         let source = std::fs::read_to_string(path)
             .map_err(|e| Unjudged(format!("cannot read the gate's settings {shown}: {e}")))?;
-        let file: File = toml::from_str(&source)
+        Settings::parse(&source, &shown.to_string())
+    }
+
+    /// The settings `source`, the text of a gate.toml, holds. Errs as [`Settings::read`] does for a file that is not
+    /// TOML or holds what the gate refuses, naming `shown` as the file.
+    pub fn parse(source: &str, shown: &str) -> Result<Settings, Unjudged> {
+        let file: File = toml::from_str(source)
             .map_err(|e| Unjudged(format!("cannot read the gate's settings {shown}: {}", e.to_string().trim_end())))?;
         let invalid = |why: String| Unjudged(format!("{shown}: {why}"));
         let mut settings = Settings::default();

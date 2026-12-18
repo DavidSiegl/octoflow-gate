@@ -90,10 +90,13 @@ pub fn floor_tenth(percent: f64) -> String {
 }
 
 /// A finding's fingerprint in quality.json, 16 lowercase hex digits, from its path (None for one about the whole
-/// change), rule and message as the quality file writes them: the same for a finding that moved, or whose message
-/// differs only in its ASCII digits, and different when the path, the rule or the rest of the message differs. It is
-/// the start of the SHA-256 of path ("" for None), rule and message without its ASCII digits, joined by NUL
-/// characters, as UTF-8; octoflow's engine computes it the same way (engine/src/quality.rs, finding_fingerprint).
+/// change), rule and message as the quality file writes them, the message without the ending report::with_base_had
+/// appends (report::finding_fingerprint leaves it out before the call): the same for a finding that moved, or whose
+/// message differs only in its ASCII digits, and different when the path, the rule or the rest of the message differs.
+/// It is the start of the SHA-256 of path ("" for None), rule and message without its ASCII digits, joined by NUL
+/// characters, as UTF-8. octoflow's engine computes it the same way from the three strings it reads (engine/src/
+/// quality.rs, finding_fingerprint), but takes the message from the quality file, ending and all, so for a finding with
+/// that ending its fingerprint and quality.json's differ.
 pub fn fingerprint(path: Option<&str>, rule: &str, message: &str) -> String {
     let message: String = message.chars().filter(|c| !c.is_ascii_digit()).collect();
     let digest = Sha256::digest([path.unwrap_or(""), rule, &message].join("\0").as_bytes());

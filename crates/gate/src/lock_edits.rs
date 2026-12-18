@@ -20,11 +20,10 @@ pub struct LockFile {
     pub path: OsString,
     /// Its path at the base, from the tree's top: `path` unless the change renames the file, and for one it adds.
     pub base_path: OsString,
-    /// Each side's bytes: None where the change adds the file (`base`) or deletes it (`head`); Err with why, a
-    /// sentence fragment such as "is not a regular file at the base", where that side is no regular file, as a
-    /// symlink, which is not read as a lock file with no packages.
-    pub base: Result<Option<Vec<u8>>, String>,
-    pub head: Result<Option<Vec<u8>>, String>,
+    /// Each side, as [`file_sides`] reads it: None where the change adds the file (`base`) or deletes it (`head`);
+    /// Err for a side that is no regular file, which is not read as a lock file with no packages.
+    pub base: FileSide,
+    pub head: FileSide,
 }
 
 /// One lock file the change edits, adds or deletes, and what that does to the packages it locks.
@@ -82,11 +81,32 @@ pub fn lock_files(change: &Change) -> Result<Vec<LockFile>, Unjudged> {
             pair => sides.push(pair),
         }
     }
-    let base_paths: Vec<OsString> = sides.iter().filter_map(|(before, _)| before.clone()).collect();
+    let read = file_sides(change, &sides)?;
+    let mut out = vec![];
+    for ((before, after), (base, head)) in sides.into_iter().zip(read) {
+        let path = after.or(before.clone()).unwrap_or_default();
+        out.push(LockFile { base_path: before.unwrap_or_else(|| path.clone()), path, base, head });
+    }
+    Ok(out)
+}
+
+/// One side of a file a change touches, as [`file_sides`] reads it: its bytes; None where the file is not on that
+/// side, as at the base of one the change adds; Err with why, a sentence fragment such as "is not a regular file at
+/// the base", where that side is no regular file, as a symlink, which is not read as the file it leads to.
+pub type FileSide = Result<Option<Vec<u8>>, String>;
+
+/// The (base, working tree) sides of each of `files`, a (path at the base, path in the working tree) pair from the
+/// tree's top, None where the file is not on that side, in their order. Errs when git cannot show the base's side or
+/// the working tree's side cannot be read.
+pub fn file_sides(
+    change: &Change,
+    files: &[(Option<OsString>, Option<OsString>)],
+) -> Result<Vec<(FileSide, FileSide)>, Unjudged> {
+    let base_paths: Vec<OsString> = files.iter().filter_map(|(before, _)| before.clone()).collect();
     let at_base = regular_files_at_base(change, &base_paths)?;
     let mut out = vec![];
-    for (before, after) in sides {
-        let head = match &after {
+    for (before, after) in files {
+        let head = match after {
             None => Ok(None),
             Some(path) if regular_file(&change.root.join(path)) => {
                 let full = change.root.join(path);
@@ -96,15 +116,14 @@ pub fn lock_files(change: &Change) -> Result<Vec<LockFile>, Unjudged> {
             }
             Some(_) => Err("is not a regular file in the working tree".to_string()),
         };
-        let base = match &before {
+        let base = match before {
             None => Ok(None),
             Some(path) => at_base
                 .get(path)
                 .map(|bytes| Some(bytes.clone()))
                 .ok_or_else(|| "is not a regular file at the base".to_string()),
         };
-        let path = after.or(before.clone()).unwrap_or_default();
-        out.push(LockFile { base_path: before.unwrap_or_else(|| path.clone()), path, base, head });
+        out.push((base, head));
     }
     Ok(out)
 }
@@ -117,7 +136,7 @@ pub fn lock_edits(files: &[LockFile]) -> Vec<LockEdit> {
     let mut out = vec![];
     for file in files {
         let name = lock_file_name(&file.path).unwrap_or_default();
-        let side_locked = |bytes: &Result<Option<Vec<u8>>, String>, at: &str| match bytes.clone()? {
+        let side_locked = |bytes: &FileSide, at: &str| match bytes.clone()? {
             Some(bytes) => packages(name, &bytes, at).map(|p| p.fetched),
             None => Ok(Locked::new()),
         };

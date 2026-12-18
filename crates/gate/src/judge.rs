@@ -21,8 +21,10 @@ use crate::generated_edit::generated_edits;
 use crate::junit::Case;
 use crate::licenses::licenses;
 use crate::linters::{Linter, LINTERS};
+use crate::linters_at_base::new_since_base;
 use crate::lock_edits::{lock_edits, lock_files, LockEdit, LockFile};
 use crate::lock_files::stale_lock_files;
+use crate::loosened::config_loosenings;
 use crate::metrics::{Duplication, Metrics, Size};
 use crate::misses_change::misses_change;
 use crate::never_ran::never_ran;
@@ -33,7 +35,7 @@ use crate::parser_checks::{
 use crate::passes_at_base::passes_at_base;
 use crate::process::tool_env;
 use crate::report::{Finding, QualityReport};
-use crate::settings::JudgedBy;
+use crate::settings::{JudgedBy, Settings};
 use crate::slow_tests::slow_tests;
 use crate::sources::Sources;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
@@ -76,7 +78,9 @@ pub struct Given {
 /// The change is [`Change::from_tree`]'s, read by the settings [`JudgedBy::for_tree`] gives for `given.settings`.
 /// Runs each of [`LINTERS`] whose files the repository tracks outside [`MUTMUT_STATE`] over those files, with the
 /// rules that go with those settings, and lists the findings on lines the change added and the lineless ones on
-/// files it touched, but for those on a file a tool generated ([`by_hand`]).
+/// files it touched, and those elsewhere the base did not have (linters_at_base::new_since_base), but for those on a
+/// file a tool generated ([`by_hand`]). A base run that could not be made is a finding to weigh, listed before the
+/// checks'.
 ///
 /// The gate is ERROR when the change adds or edits files under [`MUTMUT_STATE`], which is always mutmut's scratch
 /// state committed by accident; when there is such a linter finding; when a linter is missing, fails or prints
@@ -90,8 +94,9 @@ pub struct Given {
 /// being listed to weigh after the advisories; or when the coverage reports put new code below the minimum
 /// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's and a generated
 /// file's ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the linters.
-/// Suppressions the change added are listed, not counted against it. The report times the judgement and each test
-/// command, linter and check it ran (timings::Timings).
+/// Suppressions the change added are listed, not counted against it, and so is what its edit to the configuration
+/// loosens (loosened::config_loosenings). The report times the judgement and each test command, linter and check it
+/// ran (timings::Timings).
 ///
 /// Errs when it cannot judge: `cwd` is not in a git work tree, `base` names no commit, the settings cannot be read
 /// or the rules are no file, a test or coverage report cannot be read, a report a test command names cannot be
@@ -118,6 +123,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     // the change is judged by the lock files it left.
     let stale_locks = stale_lock_files(&change);
     let locks = lock_files(&change)?;
+    let loosened = config_loosenings(&change)?;
     let mut tests = test_results(&root, &change.settings.test_commands, &given.tests, &given.coverage)?;
 
     let sources = Sources::read(&change)?;
@@ -138,27 +144,35 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         }
         reads.push((linter, files));
     }
-    let found = findings.len();
-    let mut issues = on_changed_lines(findings, changed);
-    let elsewhere = found - issues.len();
+    let (mut issues, off_line) = on_changed_lines(findings, changed);
+    let since_base = new_since_base(&change, rules, &mut issues, off_line);
+    steps.extend(since_base.step);
+    let elsewhere = since_base.counted;
+    let mut failed = vec![];
     if !issues.is_empty() {
-        conditions.insert(0, format!("{} findings on lines the change added; each is listed below.", issues.len()));
+        failed.push(format!("{} findings on lines the change added; each is listed below.", issues.len()));
     }
+    if !since_base.new.is_empty() {
+        failed.push(format!(
+            "{} findings off the lines the change added, which the base did not have as many of; each is listed below.",
+            since_base.new.len()
+        ));
+    }
+    conditions.splice(0..0, failed);
+    issues.extend(since_base.new);
+    by_place(&mut issues);
     for (path, n, end) in stray_line_ends(&root, changed, &reads)? {
         conditions.push(stray_line_end_condition(&path, n, end));
     }
     conditions.extend(stale_locks);
-    let budgets = Budgets {
-        mutation: given.mutation_budget.unwrap_or(change.settings.mutation_budget),
-        base_run: given.base_run_budget.unwrap_or(change.settings.base_run_budget),
-        test_reach: given.test_reach_budget.unwrap_or(change.settings.test_reach_budget),
-    };
+    let budgets = Budgets::chosen(given, &change.settings);
     let test_contexts = given.test_contexts.as_deref().map(crate::paths::abs_path);
     let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
     // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
     let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
     let (mut to_weigh, metrics) =
         judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
+    to_weigh.splice(0..0, since_base.warnings);
     let edits = lock_edits(&locks);
     to_weigh.extend(judge_lock_files(&change, &locks, &edits, &mut conditions, &mut steps));
 
@@ -187,6 +201,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         edited_config: edited_config(&touched, &change.settings),
         tool_config: tool_config(&root, &touched, cargo_home_in(&root, &tool_env()).as_deref()),
         lock_edits: edits,
+        loosened,
         rules_from,
         settings_from,
         config_notes: change.settings.build_config.clone(),
@@ -203,6 +218,17 @@ struct Budgets {
     base_run: u64,
     /// misses-change's.
     test_reach: u64,
+}
+
+impl Budgets {
+    /// Each budget `given` sets on the command line, else the one `settings` read from gate.toml or its default.
+    fn chosen(given: &Given, settings: &Settings) -> Budgets {
+        Budgets {
+            mutation: given.mutation_budget.unwrap_or(settings.mutation_budget),
+            base_run: given.base_run_budget.unwrap_or(settings.base_run_budget),
+            test_reach: given.test_reach_budget.unwrap_or(settings.test_reach_budget),
+        }
+    }
 }
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, test-sleeps, cognitive-complexity,
@@ -373,17 +399,19 @@ fn mutmut_state_condition(committed: &[OsString]) -> Vec<String> {
 }
 
 /// The linter `findings` on lines the change added, and the lineless ones on files it touched, `changed` being its
-/// lines; by path and line, a lineless finding first.
-fn on_changed_lines(findings: Vec<Finding>, changed: &ChangedLines) -> Vec<Finding> {
-    let mut out: Vec<Finding> = findings
-        .into_iter()
-        .filter(|f| {
-            let added = f.path.as_ref().and_then(|p| changed.get(p));
-            added.is_some_and(|added| f.line.is_none_or(|n| added.contains(&n)))
-        })
-        .collect();
-    out.sort_by(|a, b| (&a.path, a.line.unwrap_or(0)).cmp(&(&b.path, b.line.unwrap_or(0))));
-    out
+/// lines, by path and line ([`by_place`]); then the rest, in the order given.
+fn on_changed_lines(findings: Vec<Finding>, changed: &ChangedLines) -> (Vec<Finding>, Vec<Finding>) {
+    let (mut on, off): (Vec<Finding>, Vec<Finding>) = findings.into_iter().partition(|f| {
+        let added = f.path.as_ref().and_then(|p| changed.get(p));
+        added.is_some_and(|added| f.line.is_none_or(|n| added.contains(&n)))
+    });
+    by_place(&mut on);
+    (on, off)
+}
+
+/// Puts linter `findings` in the order the report lists them: by path and line, a lineless finding first.
+fn by_place(findings: &mut [Finding]) {
+    findings.sort_by(|a, b| (&a.path, a.line.unwrap_or(0)).cmp(&(&b.path, b.line.unwrap_or(0))));
 }
 
 #[cfg(test)]
@@ -404,8 +432,9 @@ mod tests {
             finding("a.sh", None),
             finding("c.sh", None),
         ];
-        let kept = on_changed_lines(found, &changed);
+        let (kept, rest) = on_changed_lines(found, &changed);
         assert_eq!(kept, vec![finding("a.sh", None), finding("a.sh", Some(3)), finding("b.sh", None)]);
+        assert_eq!(rest, vec![finding("a.sh", Some(2)), finding("c.sh", None)]);
     }
 
     #[test]

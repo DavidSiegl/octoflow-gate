@@ -100,10 +100,10 @@ fn a_mutant_only_another_package_s_test_catches_is_caught() {
 #[test]
 fn a_gremlins_configuration_in_the_module_changes_neither_what_it_prints_nor_its_exit() {
     let repo = repo("");
-    // Silent, Killed lines alone, a threshold that Unchecked's survivors fail, which would exit 10, and a timeout so
-    // short that every mutant would time out.
-    let settings = "silent: true\nunleash:\n  output-statuses: k\n  timeout-coefficient: 1\n  threshold:\n    \
-                    efficacy: 90\n";
+    // Silent, Killed lines alone, from gremlins 0.9 sent to stderr by a JSON report on stdout, a threshold that
+    // Unchecked's survivors fail, which would exit 10, and a timeout so short that every mutant would time out.
+    let settings = "silent: true\nunleash:\n  output-statuses: k\n  output: \"-\"\n  timeout-coefficient: 1\n  \
+                    threshold:\n    efficacy: 90\n";
     repo.commit(&[(".gremlins.yaml", settings.as_bytes())], "gremlins' settings");
     repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
     repo.put("more_test.go", ADDED_TEST.as_bytes());
@@ -198,12 +198,15 @@ fn a_module_whose_tests_fail_is_not_run() {
 fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
     let repo = repo("calc/");
     repo.put("calc/calc.go", format!("{CALC}{ADDED}").as_bytes());
+    repo.put("calc/.jj/repo/store/type", b"git");
     let record = repo.outside.join("record");
-    // The diff is what git gives when asked as gremlins 0.6.0 asks and as 0.7.0 does, from the module's directory, and
-    // the untracked files what it gives when asked as 0.8.0 asks (internal/diff/parse.go); the mutant is printed as
-    // 0.8.0 prints it, with its id; a SIGINT is recorded, and ends the stub.
+    // The diff is what git gives when asked as gremlins 0.6.0 asks and as 0.7.0 to 0.9.2 do, from the module's
+    // directory, and the untracked files what it gives when asked as 0.8.0 to 0.9.2 ask (internal/diff/parse.go, git.go
+    // from 0.9), in a directory 0.9's search for a repository stops at; the mutant is printed as 0.8.0 prints it, with
+    // its id; a SIGINT is recorded, and ends the stub.
     let script = format!(
         "{{ pwd; printf '%s\\n' \"$@\"; echo \"color=$NO_COLOR token=${{JENKINS_TOKEN-unset}} goflags=$GOFLAGS\"; \
+         test -f .git && echo \"git: $(wc -c < .git)\"; test -e .jj || echo 'jj: none'; \
          git diff --merge-base \"${{12}}\"; git -C \"$PWD\" diff --relative --merge-base \"${{12}}\"; \
          git -C \"$PWD\" ls-files -z --others --exclude-standard; echo \"ls-files: $?\"; \
          git --version; }} > '{0}'\n\
@@ -235,7 +238,8 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
         "unleash",
         "--silent=false",
         "--output-statuses",
-        "lctkvsre",
+        "lctkvsref",
+        "--output=",
         "--threshold-efficacy",
         "0",
         "--threshold-mcover",
@@ -248,15 +252,48 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
         "./...",
         "--integration",
     ];
-    assert_eq!(lines[1..16], argv);
-    assert!(lines[16].starts_with("color=1 token=unset goflags=") && lines[16].ends_with(" -count=1"), "{recorded}");
+    assert_eq!(lines[1..17], argv);
+    assert!(lines[17].starts_with("color=1 token=unset goflags=") && lines[17].ends_with(" -count=1"), "{recorded}");
+    // An empty file .git, and none of the change's .jj, for which gremlins 0.9 would ask jj.
+    assert_eq!(lines[18..20], ["git: 0", "jj: none"], "{recorded}");
     let diff = "diff --git a/calc.go b/calc.go\n--- a/calc.go\n+++ b/calc.go\n@@ -0,0 +9,3 @@\n+\n+\n+\n\
                 @@ -0,0 +14,3 @@\n+\n+\n+\n@@ -0,0 +19,6 @@\n+\n+\n+\n+\n+\n+\n";
-    assert_eq!(lines[17..35].join("\n") + "\n", diff);
-    assert_eq!(lines[35..53].join("\n") + "\n", diff);
-    assert_eq!(lines[53], "ls-files: 0", "{recorded}");
-    assert!(lines[54].starts_with("git version "), "{recorded}");
+    assert_eq!(lines[20..38].join("\n") + "\n", diff);
+    assert_eq!(lines[38..56].join("\n") + "\n", diff);
+    assert_eq!(lines[56], "ls-files: 0", "{recorded}");
+    assert!(lines[57].starts_with("git version "), "{recorded}");
     assert_eq!(lines.last(), Some(&"interrupted"));
+}
+
+#[test]
+fn gremlins_0_9_2_s_run_timed_out_mutants_are_caught_and_flaky_ones_survive() {
+    let repo = repo("");
+    repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
+    // Lines as gremlins 0.9.2 prints them: Checked's mutants ran past their timeout or were killed, one of Unchecked's
+    // lived and one was killed, then passed a rerun under `--confirm-kills`, and Untested's are on lines no test runs.
+    let script = "cat <<'EOF'\n\
+                  Gathering coverage... done in 1.2s\n\
+                  RUN TIMED OUT ARITHMETIC_BASE at calc.go:10:11 [calc.go:Checked:ARITHMETIC_BASE#1]\n\
+                  \x20   TIMED OUT INVERT_NEGATIVES at calc.go:10:9 [calc.go:Checked:INVERT_NEGATIVES#1]\n\
+                  \x20       LIVED CONDITIONALS_BOUNDARY at calc.go:15:11 [calc.go:Unchecked:CONDITIONALS_BOUNDARY#1]\n\
+                  \x20               not caught by: TestUnchecked\n\
+                  \x20       FLAKY CONDITIONALS_NEGATION at calc.go:15:11 [calc.go:Unchecked:CONDITIONALS_NEGATION#1]\n\
+                  \x20 NOT COVERED CONDITIONALS_BOUNDARY at calc.go:20:7 [calc.go:Untested:CONDITIONALS_BOUNDARY#1]\n\
+                  EOF\n";
+    let found = findings(&repo, None, &[("PATH", gremlins_stub(&repo, script))]);
+    let at = |line, rule: &str, message: &str| (Some("calc.go".into()), Some(line), rule.into(), message.into());
+    assert_eq!(
+        found,
+        [
+            at(
+                14,
+                "survived",
+                "2 of 2 mutants of `Unchecked` survived its tests: line 15, column 11: CONDITIONALS_BOUNDARY; line 15, \
+                 column 11: CONDITIONALS_NEGATION."
+            ),
+            at(19, "untested", "1 mutants of `Untested` are on lines no test runs, so none of them can make one fail."),
+        ]
+    );
 }
 
 #[test]

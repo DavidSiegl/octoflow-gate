@@ -19,9 +19,14 @@ fn repo(files: &[(&str, &str)]) -> Repo {
 
 /// The exit status of `gate --base HEAD` in `repo`, and the quality.json it wrote.
 fn gate(repo: &Repo) -> (i32, Value) {
+    gate_by(repo, &[])
+}
+
+/// As [`gate`], with `args` added to the command line.
+fn gate_by(repo: &Repo, args: &[&str]) -> (i32, Value) {
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
-    command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
+    command.args(args).arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
     let done = command.output().unwrap();
     let code = done.status.code().unwrap();
     assert!(matches!(code, 0 | 1), "{}", String::from_utf8_lossy(&done.stderr));
@@ -240,14 +245,8 @@ fn judged_by_ci_settings(make_ci: impl FnOnce(&Repo)) -> (Repo, i32, Value) {
     repo.put("ci/gate.toml", b"[linters]\nruff-format = []\ngitleaks = []\nmypy = []\n");
     repo.put("ci/pyproject.toml", b"[tool.ruff]\n");
     repo.put("g.py", b"x = 1\ny = 2\n");
-    let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
-    command.arg("--config").arg("ci/gate.toml").arg("--json").arg(&json);
-    command.args(["--mutation-budget", "1", "--base-run-budget", "1"]);
-    let done = command.output().unwrap();
-    let code = done.status.code().unwrap();
-    assert!(matches!(code, 0 | 1), "{}", String::from_utf8_lossy(&done.stderr));
-    (repo, code, serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap())
+    let (code, quality) = gate_by(&repo, &["--config", "ci/gate.toml"]);
+    (repo, code, quality)
 }
 
 /// Asserts that `quality` holds one `linters-at-base not-run` warning, of exactly that rule, saying the rules could
@@ -298,4 +297,101 @@ fn mypy_s_config_file_dir_is_the_base_s_copy_in_the_base_run() {
     assert_eq!(code, 1, "{quality:#}");
     let message = "Missing positional argument \"h\" in call to \"area\"";
     assert_eq!(findings(&quality, "mypy"), [("app.py", Some(3), message, true)], "{quality:#}");
+}
+
+/// Asserts that the gate failed `repo`'s change, judged with `args` added, on f.py's F401 alone, at line 1 off the
+/// lines the change added, with no `linters-at-base` warning: ruff was compared with the base.
+fn fails_on_the_kept_import(repo: &Repo, args: &[&str]) {
+    let (code, quality) = gate_by(repo, args);
+    assert_eq!(code, 1, "{quality:#}");
+    assert_eq!(findings(&quality, "ruff F401"), [("f.py", Some(1), "`os` imported but unused", true)], "{quality:#}");
+    assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
+}
+
+/// The base's f.py with its import's one use, which the working tree removes.
+const IMPORT_USED: (&str, &[u8]) = ("f.py", b"import os\n\nprint(os.sep)\n");
+const IMPORT_UNUSED: &[u8] = b"import os\n\nprint(\"/\")\n";
+
+#[test]
+fn rules_in_a_directory_git_ignores_are_copied_into_the_base_s_copy() {
+    let repo = Repo::with(&[IMPORT_USED, (".gitignore", b".ci/\n")]);
+    repo.put(".ci/gate.toml", b"[linters]\nruff-format = []\ngitleaks = []\nmypy = []\n");
+    repo.put(".ci/pyproject.toml", b"[tool.ruff]\n");
+    repo.put("f.py", IMPORT_UNUSED);
+    fails_on_the_kept_import(&repo, &["--config", ".ci/gate.toml"]);
+}
+
+#[test]
+fn rules_are_copied_through_a_link_the_base_tracks_into_its_own_tree() {
+    let repo = Repo::with(&[
+        IMPORT_USED,
+        ("ci/gate.toml", b"[linters]\nruff-format = []\ngitleaks = []\nmypy = []\n"),
+        ("ci/pyproject.toml", b"[tool.ruff]\n"),
+    ]);
+    std::os::unix::fs::symlink("ci", repo.repo.join("config")).unwrap();
+    repo.commit(&[], "config");
+    repo.put("f.py", IMPORT_UNUSED);
+    fails_on_the_kept_import(&repo, &["--config", "config/gate.toml"]);
+}
+
+#[test]
+fn a_base_run_writes_no_report_into_the_judged_tree() {
+    // mypy writes its JUnit report under the ignored build/ in the directory it runs in; the head's names the head's
+    // new error, which the base's report would not.
+    let repo = repo(&[
+        ("pyproject.toml", "[tool.ruff]\n\n[tool.mypy]\njunit_xml = \"build/mypy.xml\"\n"),
+        (".gitignore", "build/\n"),
+        ("c.py", "n: int = \"s\"\n"),
+        ("d.py", "x = 1\n"),
+    ]);
+    std::fs::create_dir(repo.repo.join("build")).unwrap();
+    repo.put("d.py", b"x = 1\nm: str = 2\n");
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 1, "{quality:#}");
+    assert!(base_step(&quality).is_some(), "{quality:#}");
+    let report = std::fs::read_to_string(repo.repo.join("build/mypy.xml")).unwrap();
+    assert!(report.contains("d.py"), "{report}");
+}
+
+/// Asserts that the gate passed `repo`'s change, its mypy findings only counted, with a `linters-at-base not-run`
+/// warning whose message holds `why`.
+fn passes_with_mypy_uncompared(repo: &Repo, why: &str) {
+    let (code, quality) = gate(repo);
+    assert_eq!(code, 0, "{quality:#}");
+    assert_eq!(findings(&quality, "mypy"), [], "{quality:#}");
+    let warnings = findings(&quality, "linters-at-base not-run");
+    assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(why)), "{quality:#}");
+}
+
+#[test]
+fn an_ignored_module_in_a_package_the_change_renames_turns_the_comparison_off() {
+    let repo = repo(&[
+        (".gitignore", "api_pb2.py\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/client.py", "from pkg import api_pb2\n\napi_pb2.Foo().bar\na = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\n"),
+    ]);
+    // Enough kept lines that git pairs the two client.py files as a rename, so line 3 is not one the change added.
+    repo.git(&["mv", "pkg", "newpkg"]);
+    repo.put(
+        "newpkg/client.py",
+        b"from newpkg import api_pb2\n\napi_pb2.Foo().bar\na = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\n",
+    );
+    repo.put("newpkg/api_pb2.py", b"class Foo:\n    pass\n");
+    passes_with_mypy_uncompared(
+        &repo,
+        "`newpkg/api_pb2.py`, which git ignores in the working tree, has no place there",
+    );
+}
+
+#[test]
+fn a_tracked_module_the_base_s_copy_leaves_out_turns_the_comparison_off() {
+    // export-ignore keeps gen.py out of the copy, so mypy there would type its uses as Any.
+    let repo = repo(&[
+        (".gitattributes", "gen.py export-ignore\n"),
+        ("gen.py", "class Foo:\n    pass\n"),
+        ("client.py", "import gen\n\ngen.Foo().bar\n"),
+        ("other.py", "x = 1\n"),
+    ]);
+    repo.put("other.py", b"x = 1\ny = 2\n");
+    passes_with_mypy_uncompared(&repo, "the base's copy lacks `gen.py`, which the base tracks");
 }

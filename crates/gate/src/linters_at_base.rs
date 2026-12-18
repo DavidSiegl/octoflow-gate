@@ -68,7 +68,7 @@ pub fn new_since_base(
     let (base, warnings) = base_runs(change, rules, &linters);
     // The fingerprints the change has more findings of than the base had, by how many the base had.
     let had = |f: &Finding| -> Option<usize> {
-        if !base.made.contains(f.check()) {
+        if !base.made.contains(f.check()) || f.path.as_ref().is_some_and(|p| base.unread.contains(p)) {
             return None;
         }
         let fingerprint = finding_fingerprint(f);
@@ -103,15 +103,20 @@ struct BaseRuns {
     made: HashSet<&'static str>,
     /// How many findings of each fingerprint those runs had, a path the change renames counted as the new one.
     counts: HashMap<String, usize>,
+    /// The paths, as the change gives them, of files the base tracks and a linter that resolves no imports reads, but
+    /// which the copy lacks, as one `.gitattributes` marks `export-ignore`: their findings were not compared.
+    unread: HashSet<OsString>,
 }
 
 /// The runs of `linters` over one copy of `change`'s base, as [`new_since_base`] says, beside the files git ignores in
 /// the working tree that a linter may import ([`link_ignored`]), and the warnings for those that could not be made.
 ///
-/// Where the copy may lack a module the working tree has, the comparison is off with a warning, as for a base run that
-/// failed (spec Decision 3, "when in doubt, don't fail"): for every linter when an ignored file or directory that may
-/// be imported has no place in the copy, or a submodule is left empty there; for a linter when a file the base tracks
-/// and it reads is missing from the copy, as one `.gitattributes` marks `export-ignore`.
+/// Where the copy may lack a module the working tree has, the comparison of each linter that resolves imports
+/// ([`Linter::resolves_imports`]) is off with a warning, as for a base run that failed (spec Decision 3, "when in
+/// doubt, don't fail"): when an ignored file or directory that may be imported has no place in the copy, when a
+/// submodule the working tree has files in is empty or missing there, or when a file the base tracks and the linter
+/// reads is missing from the copy, as one `.gitattributes` marks `export-ignore`. For another linter such a file's
+/// findings alone are not compared ([`BaseRuns::unread`]).
 fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (BaseRuns, Vec<Finding>) {
     let names: Vec<String> = linters.iter().map(|l| format!("`{}`", l.name)).collect();
     let unjudged = format!(
@@ -133,6 +138,7 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
     let at_head_path = |p: &OsString| renamed.get(p).map_or_else(|| p.clone(), |&to| to.clone());
     // Each linter's findings over the base, or why they cannot be compared.
     let mut ran: Vec<(&Linter, Result<Vec<Finding>, String>)> = vec![];
+    let mut unread_elsewhere: Vec<OsString> = vec![];
     let run: OnCopy = Box::new(|copy| {
         // Each early return is in `in_copy`'s shape: a rule of its own, which the caller names after the check below.
         let not_run = |why: String| vec![finding(None, None, "not-run", format!("{why}; {unjudged}."))];
@@ -145,18 +151,23 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
             Ok(doubts) => doubts,
             Err(e) => return not_run(format!("could not link the files git ignores into the base's copy: {e}")),
         };
-        for path in &submodules {
-            if std::fs::read_dir(copy.tree.join(path)).map_or(true, |mut entries| entries.next().is_none()) {
-                doubts.push(format!("the submodule `{}` is empty there", text::shown_path(path)));
+        // A submodule the working tree has not checked out lacks nothing there that the copy does.
+        let holds_files = |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
+        for path in submodules.iter().filter(|p| holds_files(&change.root.join(p))) {
+            if !holds_files(&copy.tree.join(path)) {
+                doubts.push(format!(
+                    "the submodule `{}`, which the working tree has files in, is empty or missing there",
+                    text::shown_path(path)
+                ));
             }
         }
-        if !doubts.is_empty() {
-            return not_run(format!(
-                "the base's copy may lack a module the working tree has: {}",
-                series(&doubts, Some(3))
-            ));
-        }
+        let doubt = (!doubts.is_empty())
+            .then(|| format!("the base's copy may lack a module the working tree has: {}", series(&doubts, Some(3))));
         for &linter in linters {
+            if let Some(doubt) = doubt.as_ref().filter(|_| linter.resolves_imports()) {
+                ran.push((linter, Err(doubt.clone())));
+                continue;
+            }
             let mut files = vec![];
             let mut unread = vec![];
             for p in &judged.listed {
@@ -166,14 +177,16 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
                 }
                 match still_held(&copy.tree, p) {
                     true => files.push(p.clone()),
-                    false => unread.push(format!("`{}`", text::shown_path(p))),
+                    false => unread.push(now),
                 }
             }
-            if !unread.is_empty() {
-                let why = format!("the base's copy lacks {}, which the base tracks", series(&unread, Some(3)));
+            if !unread.is_empty() && linter.resolves_imports() {
+                let named: Vec<String> = unread.iter().map(|p| format!("`{}`", text::shown_path(p))).collect();
+                let why = format!("the base's copy lacks {}, which the base tracks", series(&named, Some(3)));
                 ran.push((linter, Err(why)));
                 continue;
             }
+            unread_elsewhere.extend(unread);
             // With no file to read, a linter has nothing to say, and mypy, given none, would print its usage.
             let (found, problems) = match files.is_empty() {
                 true => (vec![], vec![]),
@@ -187,7 +200,7 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
         .into_iter()
         .map(|f| Finding { rule: format!("{CHECK} {}", f.rule), ..f })
         .collect();
-    let mut base = BaseRuns::default();
+    let mut base = BaseRuns { unread: unread_elsewhere.into_iter().collect(), ..BaseRuns::default() };
     for (linter, found) in ran {
         let found = match found {
             Ok(found) => found,
@@ -265,14 +278,41 @@ fn link_ignored(change: &Change, tree: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Whether `path` may be imported by a linter that resolves Python imports: a `.py` or `.pyi` file, or a directory
-/// holding one, as a package does.
+/// holding one at any depth, as a package or a namespace or stub root does. A directory too deep or too large to search
+/// within [`IMPORTABLE_DEPTH`] and [`IMPORTABLE_ENTRIES`] counts as one, so that when in doubt it is linked.
 fn importable(path: &Path) -> bool {
     let python = |p: &Path| p.extension().is_some_and(|e| e == "py" || e == "pyi");
-    match std::fs::read_dir(path) {
-        Ok(entries) => entries.flatten().any(|e| python(&e.path())),
-        Err(_) => python(path),
+    if !path.is_dir() {
+        return python(path);
     }
+    let mut seen = 0;
+    let mut level = vec![path.to_path_buf()];
+    for _ in 0..IMPORTABLE_DEPTH {
+        let mut next = vec![];
+        for dir in level {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                seen += 1;
+                let at = entry.path();
+                if python(&at) || seen > IMPORTABLE_ENTRIES {
+                    return true;
+                }
+                if at.is_dir() {
+                    next.push(at);
+                }
+            }
+        }
+        if next.is_empty() {
+            return false;
+        }
+        level = next;
+    }
+    true
 }
+
+/// How many levels of directories, and how many entries in all, [`importable`] searches.
+const IMPORTABLE_DEPTH: usize = 8;
+const IMPORTABLE_ENTRIES: usize = 10_000;
 
 /// `tree`/`within`, `within` a path from the top of the copy `tree`, once each directory above it there is a real
 /// one, or a link to one inside `tree`, making those missing when `make` holds; None when one is missing and `make`

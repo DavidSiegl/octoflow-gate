@@ -48,6 +48,9 @@ enum Kind {
         /// What follows the location of a finding, fully matched: groups `rule` and `message`, and `severity` where
         /// the linter grades its findings, else the finding is an error.
         detail: &'static str,
+        /// Whether what it finds in a file can depend on the Python modules other files hold, as mypy's types and
+        /// ruff's first-party imports do (linters_at_base::new_since_base).
+        resolves_imports: bool,
     },
     /// cargo clippy over the workspaces of the manifests among the files, as [`clippy::run`] runs it.
     Clippy,
@@ -75,6 +78,7 @@ pub static LINTERS: [Linter; 11] = [
             },
             apart: false,
             detail: r"(?P<rule>[\w-]+):? (?:\[\*\] )?(?P<message>.+)",
+            resolves_imports: true,
         },
     },
     // What mypy checks is one of its rules where they name it ([`mypy_targets_named`]), since files on its command
@@ -99,6 +103,7 @@ pub static LINTERS: [Linter; 11] = [
             },
             apart: false,
             detail: r"(?P<severity>error): (?P<message>.+?)(?:  \[(?P<rule>[\w-]+)\])?",
+            resolves_imports: true,
         },
     },
     // pymarkdown adds to the configuration it is given what a pyproject.toml, .pymarkdown, .pymarkdown.yml or
@@ -115,6 +120,7 @@ pub static LINTERS: [Linter; 11] = [
             },
             apart: true,
             detail: r"(?P<rule>MD\d+): (?P<message>.+)",
+            resolves_imports: false,
         },
     },
     // shellcheck and actionlint have no table in pyproject.toml, so they run on their defaults: --norc and an empty
@@ -127,6 +133,7 @@ pub static LINTERS: [Linter; 11] = [
             command: |_, files| argv(&["shellcheck", "--norc", "-f", "gcc"], None, &[], files),
             apart: false,
             detail: r"(?P<severity>error|warning|note): (?P<message>.+) \[(?P<rule>SC\d+)\]",
+            resolves_imports: false,
         },
     },
     // Its YAML parser, ported from libyaml, also ends a line at NEL, U+2028 and U+2029, although YAML 1.2 does not
@@ -139,6 +146,7 @@ pub static LINTERS: [Linter; 11] = [
             command: |_, files| argv(&["actionlint", "-config-file", "/dev/null"], None, &[], files),
             apart: false,
             detail: r"(?P<message>.+) \[(?P<rule>[\w-]+)\]",
+            resolves_imports: false,
         },
     },
     // rustc numbers lines at "\n" alone, though Rust counts a lone "\r", NEL, U+2028 and U+2029 as whitespace:
@@ -222,6 +230,12 @@ impl Linter {
         matches!(self.kind, Kind::Lines { .. })
     }
 
+    /// Whether it prints a finding a line and what it finds in a file can depend on the Python modules other files
+    /// hold: ruff and mypy.
+    pub fn resolves_imports(&self) -> bool {
+        matches!(self.kind, Kind::Lines { resolves_imports: true, .. })
+    }
+
     /// The files of `judged` the linter reads, by `settings`, in byte order, none under mutmut's state, which no
     /// part of the judgement reads, and none the working tree at `root` no longer holds ([`still_held`]), which the
     /// tool could not read.
@@ -252,7 +266,7 @@ impl Linter {
         changed: &ChangedLines,
     ) -> (Vec<Finding>, Vec<String>) {
         let (command, apart, detail) = match self.kind {
-            Kind::Lines { command, apart, detail } => (command, apart, detail),
+            Kind::Lines { command, apart, detail, .. } => (command, apart, detail),
             Kind::Clippy => return crate::clippy::run(self.name, root, files, judged),
             Kind::GolangciLint => return crate::golangci::run(self.name, root, files, judged),
             Kind::Gitleaks => return crate::gitleaks::run(self.name, root, files, judged),
@@ -486,7 +500,12 @@ mod tests {
     #[test]
     fn a_missing_linter_is_a_condition() {
         let Kind::Lines { detail, .. } = linter("shellcheck").kind else { unreachable!() };
-        let kind = Kind::Lines { command: |_, _| vec!["gate-no-such-program".into()], apart: false, detail };
+        let kind = Kind::Lines {
+            command: |_, _| vec!["gate-no-such-program".into()],
+            apart: false,
+            detail,
+            resolves_imports: false,
+        };
         let missing = Linter { kind, ..*linter("shellcheck") };
         let none = JudgedFiles::new(vec![]);
         let (found, conditions) = missing.run(Path::new("."), None, &[], &none, &ChangedLines::new());

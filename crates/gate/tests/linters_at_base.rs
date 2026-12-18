@@ -395,3 +395,43 @@ fn a_tracked_module_the_base_s_copy_leaves_out_turns_the_comparison_off() {
     repo.put("other.py", b"x = 1\ny = 2\n");
     passes_with_mypy_uncompared(&repo, "the base's copy lacks `gen.py`, which the base tracks");
 }
+
+#[test]
+fn an_ignored_directory_whose_python_lies_deeper_down_is_beside_the_base_s_copy() {
+    // gen/ holds no Python file itself, only proto/, a namespace package: git lists the ignored gen/ as one entry.
+    let repo = repo(&[
+        (".gitignore", "gen/\n"),
+        ("client.py", "from gen.proto import foo_pb2\n\nfoo_pb2.Foo().bar\n"),
+        ("other.py", "x = 1\n"),
+    ]);
+    repo.put("gen/proto/foo_pb2.py", b"class Foo:\n    pass\n");
+    repo.put("other.py", b"x = 1\ny = 2\n");
+    passes_with_mypy_compared(&repo);
+}
+
+#[test]
+fn a_submodule_the_working_tree_has_not_checked_out_leaves_the_comparison_on() {
+    // A gitlink with no checkout, as a clone without --recursive has: the copy lacks nothing the working tree has.
+    let repo = Repo::with(&[IMPORT_USED, RUFF_AND_MYPY]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},vendor/lib", head.trim())]);
+    repo.git(&["commit", "--quiet", "-m", "a submodule"]);
+    repo.put("f.py", IMPORT_UNUSED);
+    fails_on_the_kept_import(&repo, &[]);
+}
+
+#[test]
+fn a_file_the_base_s_copy_leaves_out_keeps_a_linter_that_resolves_no_imports_compared() {
+    // ci/check.sh is export-ignored, so the copy lacks it; shellcheck's other findings are still compared.
+    let repo = repo(&[
+        (".gitattributes", "ci/** export-ignore\n"),
+        ("ci/check.sh", "#!/bin/sh\necho hi\n"),
+        ("a.sh", "#!/bin/sh\nfoo=1\necho \"$foo\"\n"),
+    ]);
+    repo.put("a.sh", b"#!/bin/sh\nfoo=1\necho hi\n");
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 1, "{quality:#}");
+    let failing: Vec<_> = findings(&quality, "shellcheck SC2034").into_iter().map(|(p, l, _, f)| (p, l, f)).collect();
+    assert_eq!(failing, [("a.sh", Some(2), true)], "{quality:#}");
+    assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
+}

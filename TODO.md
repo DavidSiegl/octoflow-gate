@@ -112,14 +112,12 @@ Chosen by the user from the project review of 2026-12-18 (`.scratch/project-revi
   reading the report's own `<testsuite name="pytest">`, which pytest's `junit_suite_name` can rename.
 - **A pytest `[[test]]` command without `pytest = true` leaves Python tests silently unjudged.** Since todo/62 only a
   marked command's cases judge Python tests (`pytest_cases` in `crates/gate/src/changed_cases.rs`), so never-ran and
-  slow-tests say nothing of them, no finding and no not-run. As cross-review 95 put it (R1-1, 2026-12-11):
-  "octoflow-ai's `starter_settings` (octoflow-ai `engine/src/local_gate.rs:563-567`) writes `[[test]] name =
-  "pytest"`, `command = ["uv", "run", "pytest", "--junitxml=junit.xml"]` (or `python3 -m pytest …`) with no `pytest`
-  key, and cannot add one until it pins a gate release that reads it". A tree `octoflow doctor --setup-gate` set up that
-  adds a test pytest never collects passed `unreported` before and passes with nothing said now. `gate init` (0.28.0)
-  writes `pytest = true` on its pytest command, and octoflow-ai is to run it in place of its starter
-  (`.scratch/gate-init/`, ticket 02). Closes with that switch, and with the gate saying so itself, e.g. a not-run note
-  when Python tests changed and no `[[test]]` is marked pytest's.
+  slow-tests say nothing of them, no finding and no not-run. octoflow's half is closed: its own starter wrote the
+  pytest command with no `pytest` key (cross-review 95 R1-1, 2026-12-11), and since octoflow-ai PR #1001
+  (gate-init/02) `octoflow doctor --setup-gate` and `POST /setup/gate` write what the pinned release's `gate init`
+  writes, `pytest = true` included. A tree whose pytest command lacks the key, written by hand or by an older setup,
+  still has a test pytest never collects pass with nothing said, where it got `unreported` before todo/62. Closes with
+  the gate saying so itself, e.g. a not-run note when Python tests changed and no `[[test]]` is marked pytest's.
 - **Rust's and Go's changed tests take a case of any writer by its name.** `rust_cases` and `go_cases`
   (`crates/gate/src/changed_cases.rs`) do not read `junit::Writer`, so a `pytest = true` command's case can count for
   a Rust or Go test whose names it happens to match, as pytest's `calc.test_x.test_y` for a root Go module `calc`

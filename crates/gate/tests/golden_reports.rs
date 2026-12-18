@@ -1,5 +1,5 @@
 //! The report's two renderings held to the golden files under tests/golden/, byte for byte: each report here is
-//! built to be the one the files of the same name show.
+//! built to be the one the files of the same name show, a judged QualityReport or an UnjudgedReport.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -8,17 +8,23 @@ use std::path::{Path, PathBuf};
 use checks::complexity::Sums;
 use gate::{
     tool_config, touched_paths, Duplication, Finding, LockEdit, Loosened, Metrics, MutantCounts, NewCoverage,
-    PackageEdit, QualityReport, Size, ToolConfig, GATE_VERSION, QUALITY_FINDINGS_LIMIT,
+    PackageEdit, QualityReport, Size, ToolConfig, UnjudgedReport, GATE_VERSION, QUALITY_FINDINGS_LIMIT,
 };
 
 /// Passes when `report`'s quality file and quality.json are tests/golden/<name>.txt and .json, the JSON's
 /// gate_version written `<version>` there.
 fn assert_golden(name: &str, report: &QualityReport) {
+    assert_golden_renderings(name, &report.markdown(), &report.json());
+}
+
+/// Passes when `markdown` and `json`, a report's quality file and quality.json, are tests/golden/<name>.txt and
+/// .json, the JSON's gate_version written `<version>` there.
+fn assert_golden_renderings(name: &str, markdown: &str, json: &str) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden");
     let read = |ext: &str| std::fs::read_to_string(dir.join(format!("{name}.{ext}"))).unwrap();
-    assert_eq!(report.markdown(), read("txt"), "{name}.txt");
+    assert_eq!(markdown, read("txt"), "{name}.txt");
     let version = format!("\"gate_version\": \"{GATE_VERSION}\"");
-    let json = report.json().replace(&version, "\"gate_version\": \"<version>\"");
+    let json = json.replace(&version, "\"gate_version\": \"<version>\"");
     assert_eq!(json, read("json"), "{name}.json");
 }
 
@@ -75,6 +81,13 @@ fn weigh(path: &str, line: u32) -> Finding {
 #[test]
 fn an_ok_report_with_nothing_to_answer() {
     assert_golden("quality_report_ok", &report());
+}
+
+/// A reason over two lines shows the quality file escaping the line break, which quality.json keeps.
+#[test]
+fn an_unjudged_report_says_why_alone() {
+    let report = UnjudgedReport { reason: "no-such-rev names no commit in /repo:\nfatal: bad revision".into() };
+    assert_golden_renderings("quality_report_unjudged", &report.markdown(), &report.json());
 }
 
 #[test]

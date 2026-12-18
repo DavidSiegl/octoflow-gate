@@ -11,7 +11,8 @@
 //! ```
 //!
 //! Exit status 0 for GATE: OK, 1 for GATE: ERROR, 2 when it could not judge the change or the arguments are bad, and
-//! 130 for Ctrl-C, SIGTERM or SIGHUP; with 2 or 130 it writes no report. `gate init` exits 0 when it wrote gate.toml,
+//! 130 for Ctrl-C, SIGTERM or SIGHUP. A change it could not judge still gets a report, GATE: UNJUDGED and why; bad
+//! arguments, a report it could not write and 130 leave none. `gate init` exits 0 when it wrote gate.toml,
 //! 1 when a gate.toml was there and it wrote nothing, and 2 when the current directory is in no git checkout, it could
 //! not write its files, or the arguments are bad.
 
@@ -23,7 +24,7 @@ use std::process::ExitCode;
 
 use gate::{
     catch_interrupt, exit_interrupted, init, interrupted, judge_change, py_strip, real_path, series, shown_path, Given,
-    Init, Unjudged, Verdict, GATE_VERSION, RULES_FILE,
+    Init, Unjudged, UnjudgedReport, Verdict, GATE_VERSION, RULES_FILE,
 };
 
 #[cfg(test)]
@@ -49,7 +50,8 @@ Cargo.lock, uv.lock and go.mod when gate.toml turns them on, gate.toml's [[test]
 report, files committed under mutmut's mutants/, stray line ends, uv.lock, go.mod and go.sum out of step, suppressions
 added and edited build configuration. It writes the quality file: GATE: OK or GATE: ERROR on its first line, then the
 failed conditions, the findings on lines added since --base, failing tests, coverage of new code, suppressions added
-and edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, writing nothing.
+and edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, the quality file then
+GATE: UNJUDGED and why, or when the arguments are bad, writing nothing.
 --out FILE also writes quality.json, the same report as data.
 
 gate init writes a starter gate.toml at the top level of the git checkout around the current directory, with a [[test]]
@@ -115,7 +117,7 @@ enum Asked {
 
 fn main() -> ExitCode {
     if let Err(e) = catch_interrupt() {
-        return unjudged(&format!("cannot catch Ctrl-C, SIGTERM and SIGHUP: {e}"));
+        return fail(&format!("cannot catch Ctrl-C, SIGTERM and SIGHUP: {e}"));
     }
     match parse_args(std::env::args_os().skip(1)) {
         Ok(Asked::Run(args)) => gate_command(&args),
@@ -135,10 +137,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Writes the report judge_change gives for the current directory as `args` says: the quality file to `args.out`,
-/// else to standard output, and quality.json to `args.json`, if given. Returns 0 for GATE: OK and 1 for GATE: ERROR;
-/// [`EXIT_UNJUDGED`], having written nothing, when the change could not be judged or a file could not be written.
-/// Ctrl-C, SIGTERM or SIGHUP ends the process (gate::exit_interrupted), having written nothing.
+/// Writes the report judge_change gives for the current directory as `args` says ([`write_report`]) and returns 0
+/// for GATE: OK and 1 for GATE: ERROR. A change it could not judge gets an [`UnjudgedReport`] written the same way,
+/// with `error: ` and the reason on standard error, and returns [`EXIT_UNJUDGED`]; so does a report that could not be
+/// written, saying why on standard error. Ctrl-C, SIGTERM or SIGHUP ends the process (gate::exit_interrupted), having
+/// written nothing.
 fn gate_command(args: &Args) -> ExitCode {
     let judged = std::env::current_dir()
         .map_err(|e| Unjudged(format!("cannot read the current directory: {e}")))
@@ -148,31 +151,39 @@ fn gate_command(args: &Args) -> ExitCode {
     }
     let report = match judged {
         Ok(report) => report,
-        Err(Unjudged(e)) => return unjudged(&e),
-    };
-    let markdown = report.markdown();
-    let mut contents: Vec<(&Path, String)> = vec![];
-    if let Some(out) = &args.out {
-        contents.push((out, markdown.clone()));
-    }
-    if let Some(json) = &args.json {
-        contents.push((json, report.json()));
-    }
-    if let Err(Unjudged(e)) = write_files(&contents) {
-        return unjudged(&e);
-    }
-    let verdict = report.verdict().word();
-    if !contents.is_empty() {
-        let written: Vec<String> = contents.iter().map(|(path, _)| shown_path(path.as_os_str())).collect();
-        eprintln!("GATE: {verdict}, in {}", series(&written, None));
-    }
-    if args.out.is_none() {
-        let mut stdout = std::io::stdout().lock();
-        if let Err(e) = stdout.write_all(markdown.as_bytes()).and_then(|()| stdout.flush()) {
-            return unjudged(&format!("cannot write the quality file to standard output: {e}"));
+        Err(Unjudged(reason)) => {
+            eprintln!("error: {reason}");
+            let report = UnjudgedReport { reason };
+            if let Err(Unjudged(e)) = write_report(args, &report.markdown(), report.json()) {
+                eprintln!("error: {e}");
+            }
+            return ExitCode::from(EXIT_UNJUDGED);
         }
+    };
+    let written = match write_report(args, &report.markdown(), report.json()) {
+        Ok(written) => written,
+        Err(Unjudged(e)) => return fail(&e),
+    };
+    if !written.is_empty() {
+        eprintln!("GATE: {}, in {}", report.verdict().word(), series(&written, None));
     }
     ExitCode::from(if report.verdict() == Verdict::Ok { 0 } else { 1 })
+}
+
+/// Writes a report's quality file `markdown` to `args.out`, else to standard output, and its quality.json `json` to
+/// `args.json`, if given, all of it or none (write_files). Returns the files written, as shown_path shows them; errs,
+/// with the message for after "error: ", when a file or standard output could not be written. Ctrl-C, SIGTERM or
+/// SIGHUP while it writes ends the process, as write_files says.
+fn write_report(args: &Args, markdown: &str, json: String) -> Result<Vec<String>, Unjudged> {
+    let mut contents: Vec<(&Path, String)> = vec![];
+    if let Some(out) = &args.out {
+        contents.push((out, markdown.to_string()));
+    }
+    if let Some(path) = &args.json {
+        contents.push((path, json));
+    }
+    write_files(&contents, args.out.is_none().then_some(markdown))?;
+    Ok(contents.iter().map(|(path, _)| shown_path(path.as_os_str())).collect())
 }
 
 /// Writes a starter gate.toml for the current directory's tree, as gate::init does, printing what it wrote and kept
@@ -193,7 +204,8 @@ fn init_command() -> ExitCode {
     }
 }
 
-fn unjudged(message: &str) -> ExitCode {
+/// Says `error: ` and `message` on standard error and returns [`EXIT_UNJUDGED`], for a failure that leaves no report.
+fn fail(message: &str) -> ExitCode {
     eprintln!("error: {message}");
     ExitCode::from(EXIT_UNJUDGED)
 }
@@ -311,25 +323,40 @@ fn json_path_for(out: &Path) -> PathBuf {
 }
 
 /// Makes each text the whole contents of the file at its path, for each (path, text) of `contents`, so that each
-/// file is written whole or keeps what it held.
+/// file is written whole or keeps what it held; and writes `stdout`, if given, the quality file, to standard output.
 ///
-/// Each is written aside, and only once every one is written are they renamed into place, so a file that cannot be
-/// written, or Ctrl-C, SIGTERM or SIGHUP before the renames, leaves every file as it was; only a rename that fails
-/// after another succeeded leaves some new and some old. A symlink at a path is followed, so the link stays and its
-/// target changes, and an existing file keeps its permissions. Errs naming the file, as given, that cannot be written.
+/// Each file is written aside, then `stdout` is written, and only then are the files renamed into place, so a file
+/// or standard output that cannot be written, or Ctrl-C, SIGTERM or SIGHUP before the renames, leaves every file as
+/// it was; only a rename that fails after standard output was written or another rename succeeded leaves part of it
+/// written. A symlink at a path is followed, so the link stays and its target changes, and an existing file keeps its
+/// permissions. Errs naming the file, as given, that cannot be written, or saying standard output could not be.
 /// Ctrl-C, SIGTERM or SIGHUP ends the process (gate::exit_interrupted) with every file as it was.
-fn write_files(contents: &[(&Path, String)]) -> Result<(), Unjudged> {
+fn write_files(contents: &[(&Path, String)], stdout: Option<&str>) -> Result<(), Unjudged> {
+    let cannot_write = |path: &Path, e| Unjudged(format!("cannot write {}: {e}", shown_path(path.as_os_str())));
     // (path as given, its real path, the file written aside)
     let mut aside: Vec<(&Path, PathBuf, PathBuf)> = vec![];
-    let written = write_aside(contents, &mut aside).and_then(|()| {
-        if interrupted() {
-            remove_aside(&aside);
-            exit_interrupted();
-        }
-        aside.iter().try_for_each(|(given, real, tmp)| std::fs::rename(tmp, real).map_err(|e| (*given, e)))
+    let written = write_aside(contents, &mut aside).map_err(|(path, e)| cannot_write(path, e)).and_then(|()| {
+        let stop_if_interrupted = || {
+            if interrupted() {
+                remove_aside(&aside);
+                exit_interrupted();
+            }
+        };
+        stop_if_interrupted();
+        let printed = stdout.map_or(Ok(()), |text| {
+            let mut out = std::io::stdout().lock();
+            out.write_all(text.as_bytes())
+                .and_then(|()| out.flush())
+                .map_err(|e| Unjudged(format!("cannot write the quality file to standard output: {e}")))
+        });
+        // The signal handler only sets a flag, and write_all retries on EINTR, so a signal that came while standard
+        // output blocked (a pipe nobody reads) is seen here or not at all (cross-review 121 R2-1).
+        stop_if_interrupted();
+        printed?;
+        aside.iter().try_for_each(|(given, real, tmp)| std::fs::rename(tmp, real).map_err(|e| cannot_write(given, e)))
     });
     remove_aside(&aside);
-    written.map_err(|(path, e)| Unjudged(format!("cannot write {}: {e}", shown_path(path.as_os_str()))))
+    written
 }
 
 /// Writes each of `contents` beside its real path, as [`write_files`] does, noting each file written in `aside`;
@@ -463,20 +490,20 @@ mod tests {
         symlink(&target, dir.join("link.md")).unwrap();
         let link = dir.join("link.md");
         let other = dir.join("q.json");
-        write_files(&[(&link, "new\r\n".into()), (&other, "{}".into())]).unwrap();
+        write_files(&[(&link, "new\r\n".into()), (&other, "{}".into())], None).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\r\n");
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "{}");
         let dangling = dir.join("dangling.md");
         symlink("unwritten.md", &dangling).unwrap();
-        write_files(&[(&dangling, "first".into())]).unwrap();
+        write_files(&[(&dangling, "first".into())], None).unwrap();
         assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(dir.join("unwritten.md")).unwrap(), "first");
         std::fs::remove_file(&dangling).unwrap();
         std::fs::remove_file(dir.join("unwritten.md")).unwrap();
         let missing = dir.join("no/such/dir/q.md");
-        let err = write_files(&[(&other, "changed".into()), (&missing, "x".into())]).unwrap_err();
+        let err = write_files(&[(&other, "changed".into()), (&missing, "x".into())], None).unwrap_err();
         assert!(err.0.starts_with(&format!("cannot write {}: ", missing.display())), "{}", err.0);
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "{}");
         let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();

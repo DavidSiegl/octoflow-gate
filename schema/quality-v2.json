@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/DavidSiegl/octoflow-gate/blob/main/schema/quality-v2.json",
+  "title": "quality.json",
+  "description": "The gate's report on one change, as data: what the gate writes beside the quality file (`--out`) or where `--json` names. A judged report, gate OK or ERROR, holds every field below but reason; an unjudged one, gate UNJUDGED, written when the gate could not judge the change and exits 2, holds schema_version, gate, gate_version and reason, and a reader takes nothing else from it. Its schema_version is raised on any change a reader could notice; a new optional field does not raise it, so a reader ignores fields it does not know, and neither does a change to the words of a text field, a finding's message or a failing test's detail, which are the gate's or the tool's and may change in any release. Strings hold the text as the gate read it, line breaks included, but for each byte that is not UTF-8, written as the four characters `\\xNN`.",
+  "type": "object",
+  "required": ["schema_version", "gate", "gate_version"],
+  "if": {"properties": {"gate": {"const": "UNJUDGED"}}},
+  "then": {"required": ["reason"]},
+  "else": {
+    "required": ["base", "head", "failed_conditions", "findings", "findings_total", "failing_tests", "coverage",
+                 "suppressions", "build_config"]
+  },
+  "properties": {
+    "schema_version": {
+      "description": "The version of this format; 2 for this schema. Version 1 (schema/quality-v1.json), written by releases before 0.29.0, is a judged report of this shape and never UNJUDGED.",
+      "const": 2
+    },
+    "gate": {
+      "description": "ERROR when any condition failed, else OK; UNJUDGED when the gate could not judge the change: the word on the quality file's first line.",
+      "enum": ["OK", "ERROR", "UNJUDGED"]
+    },
+    "gate_version": {
+      "description": "The version of the gate that wrote the report, as its release names it, such as 0.3.0.",
+      "type": "string"
+    },
+    "reason": {
+      "description": "An unjudged report's: why the gate could not judge the change, a sentence such as `no-such-rev names no commit in /repo`, as the gate also writes on standard error after `error: `. Its words may change in any release.",
+      "type": "string"
+    },
+    "base": {
+      "description": "The full sha of the commit the change is measured from.",
+      "type": "string"
+    },
+    "head": {
+      "description": "The full sha of HEAD in the work tree whose working tree, with its uncommitted edits, was judged.",
+      "type": "string"
+    },
+    "failed_conditions": {
+      "description": "Each condition that failed the gate, a sentence exactly as the quality file writes it, a line break in it written as an escape such as `\\x0a`; empty when the gate is OK.",
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "findings": {
+      "description": "Every finding, those that fail the gate first, each group in the quality file's order. Unlike the quality file, no limit applies.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/finding"}
+    },
+    "findings_total": {
+      "description": "How many findings there are: the length of findings, which the quality file lists only up to its limit of 50.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "failing_tests": {
+      "description": "The failing tests of every test report the gate was given; null when it was given none.",
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["name", "detail"],
+        "properties": {
+          "name": {"description": "The test's name as its report gives it.", "type": "string"},
+          "detail": {"description": "What the report says failed, whole: the failure's message, or its text where the message is blank, where the text opens with it (cargo-nextest's panic header), or where it says only that the test failed (gotestsum's Failed), go test -v's === RUN and --- FAIL: lines left out; empty when the report gives none.", "type": "string"}
+        }
+      }
+    },
+    "coverage": {
+      "description": "Coverage of the lines the change added; null when the gate was given no coverage report.",
+      "type": ["object", "null"],
+      "required": ["lines", "covered_lines", "conditions", "covered_conditions", "percent", "unmeasured"],
+      "properties": {
+        "lines": {"description": "Added lines any coverage report can cover.", "type": "integer", "minimum": 0},
+        "covered_lines": {"description": "Those of them covered.", "type": "integer", "minimum": 0},
+        "conditions": {"description": "Branch outcomes on those lines.", "type": "integer", "minimum": 0},
+        "covered_conditions": {"description": "Those of them taken.", "type": "integer", "minimum": 0},
+        "percent": {
+          "description": "(covered_lines + covered_conditions) / (lines + conditions), in percent, unrounded; 100 with nothing to cover.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "unmeasured": {
+          "description": "Changed Python files whose names coverage.py cannot record, so that the counts leave their lines out.",
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      }
+    },
+    "suppressions": {
+      "description": "Each lint suppression the change added; listed for a reviewer, not counted against the change.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "line", "text"],
+        "properties": {
+          "path": {"type": "string"},
+          "line": {"type": "integer", "minimum": 1},
+          "text": {"description": "The line that holds it.", "type": "string"}
+        }
+      }
+    },
+    "build_config": {
+      "description": "Each edit the change makes to a file that configures how the gate judges it, as the quality file's Build configuration section words it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["files", "text"],
+        "properties": {
+          "files": {
+            "description": "Every file the item is about, paths from the tree's top.",
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1
+          },
+          "text": {
+            "description": "What the edit means for how the change was judged, in sentences; it may name only the first few files.",
+            "type": "string"
+          },
+          "packages": {
+            "description": "For an item about a lock file (Cargo.lock, uv.lock or a go.mod), each package fetched from outside the tree whose locked versions the change alters, by name; absent for any other item, and for a lock file whose packages could not be listed.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "base", "head"],
+              "properties": {
+                "name": {"type": "string"},
+                "base": {
+                  "description": "The versions the base locks and the working tree does not, one fetched from git or a URL followed by its source in parentheses, and a go.mod module a `replace` swaps by what replaces it, after `=>`, as `v1.0.0 (=> example.com/fork v1.2.0)` or `v1.0.0 (=> ../fork)`; empty for a package the change adds.",
+                  "type": "array",
+                  "items": {"type": "string"}
+                },
+                "head": {
+                  "description": "The versions the working tree locks and the base does not, one fetched from git or a URL followed by its source in parentheses, and a go.mod module a `replace` swaps by what replaces it, after `=>`, as `v1.0.0 (=> example.com/fork v1.2.0)` or `v1.0.0 (=> ../fork)`; empty for a package the change removes.",
+                  "type": "array",
+                  "items": {"type": "string"}
+                }
+              }
+            }
+          },
+          "loosened": {
+            "description": "For the item about the top-level gate.toml or pyproject.toml, each way the edit judges more leniently than the base did by a key docs/quality-gate.md's Build configuration passage names, gate.toml's own or ruff's and mypy's in pyproject.toml, one sentence without its full stop naming the key and what changed, as \"`complexity.exempt` adds `gen/**`\" or \"`tool.ruff.lint.ignore` adds `E501`\"; listed, never failed. A file the change adds is compared against the defaults, the gate's for gate.toml and absent tables for pyproject.toml, and the base of one it deletes against them. Absent where the edit loosens nothing, where a side does not parse or is no regular file (the item's text says so), for any other item, and from a report of a gate before 0.28.0.",
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "metrics": {
+      "description": "Numbers that say how much better or worse the change left the code, for a program that follows them between rounds or across changes: they judge nothing, the verdict being the same without them, and the quality file does not show them (docs/quality-gate.md, \"The change's metrics\"). Absent from a report of a gate before 0.25.0.",
+      "type": "object",
+      "required": ["complexity", "mutation", "size", "duplication"],
+      "properties": {
+        "complexity": {
+          "description": "The cognitive complexity of the Python, Rust and Go functions the change adds, edits or deletes, as the cognitive-complexity check scores them, test code and complexity.exempt's files left out: a function whose body, comments and layout aside, is unchanged, moved or renamed is none of them.",
+          "type": "object",
+          "required": ["base", "working_tree", "functions"],
+          "properties": {
+            "base": {"description": "The sum over those functions at the base, an edited or deleted one's.", "type": "integer", "minimum": 0},
+            "working_tree": {"description": "The sum over those functions in the working tree, an added or edited one's.", "type": "integer", "minimum": 0},
+            "functions": {"description": "How many functions the two sums cover, an edited one counted once.", "type": "integer", "minimum": 0}
+          }
+        },
+        "mutation": {
+          "description": "For each language whose mutation tool the surviving-mutants check ran (python: mutmut, rust: cargo-mutants, go: gremlins), what it made of the mutants of the changed functions, over all its runs. A run the budget kept from starting, or whose results its stop lost, gives an entry with budget_reached true and nothing counted; a language with nothing to mutate, whose tool made no mutant, or whose run failed has none, so the object is empty when no tool ran.",
+          "type": "object",
+          "propertyNames": {"enum": ["python", "rust", "go"]},
+          "additionalProperties": {
+            "type": "object",
+            "required": ["killed", "survived", "untested", "budget_reached", "untried", "score"],
+            "properties": {
+              "killed": {"description": "The mutants the tests caught, a timed-out one's included.", "type": "integer", "minimum": 0},
+              "survived": {"description": "The mutants the tests did not catch.", "type": "integer", "minimum": 0},
+              "untested": {"description": "The mutants on code no test runs, which the tool does not try (mutmut's no tests, gremlins' NOT COVERED); cargo-mutants tells none.", "type": "integer", "minimum": 0},
+              "budget_reached": {"description": "Whether the budget stopped a run of the tool, or left too little time to start one, so that the counts are of the mutants it got to.", "type": "boolean"},
+              "untried": {"description": "The mutants the tool made and did not try: those the budget kept it from trying and, for mutmut, those it skipped; null where that is not known: gremlins never says, nor does a tool the budget kept from starting.", "type": ["integer", "null"], "minimum": 0},
+              "score": {"description": "killed / (killed + survived); null when neither is more than 0, which is not a score of 0.", "type": ["number", "null"], "minimum": 0, "maximum": 1}
+            }
+          }
+        },
+        "size": {
+          "description": "How large the change is.",
+          "type": "object",
+          "required": ["lines_added", "lines_removed", "files", "test_files", "tests_added", "tests_edited"],
+          "properties": {
+            "lines_added": {"description": "The lines the change adds, as git diff --numstat from the base counts them over the files the gate sees, a file git neither tracks nor ignores counted as added, a binary file as none.", "type": "integer", "minimum": 0},
+            "lines_removed": {"description": "The lines the change removes, counted as lines_added.", "type": "integer", "minimum": 0},
+            "files": {"description": "The files the change adds, edits, renames or deletes.", "type": "integer", "minimum": 0},
+            "test_files": {"description": "Those of files that their language's settings place among the tests on either side, or that test-files.support names.", "type": "integer", "minimum": 0},
+            "tests_added": {"description": "The Python, Rust and Go tests the change adds: touched, as the checks that run changed tests pick them, with no test of their name in their file's base.", "type": "integer", "minimum": 0},
+            "tests_edited": {"description": "The tests the change touches that their file's base holds a test of their name of.", "type": "integer", "minimum": 0}
+          }
+        },
+        "duplication": {
+          "description": "What the duplicated-blocks check finds of the change.",
+          "type": "object",
+          "required": ["lines"],
+          "properties": {
+            "lines": {"description": "The lines the change adds that hold a block the check reports: one the tree already held, or one the change adds twice, counted at its later copy.", "type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "timings": {
+      "description": "How long the gate took to judge the change, and each step of it, in seconds to the millisecond: numbers for a program that measures the gate, which differ on every run and which the quality file does not show. Absent from a report of a gate before 0.21.0.",
+      "type": "object",
+      "required": ["seconds", "steps"],
+      "properties": {
+        "seconds": {"description": "The whole judgement, the steps and the work between them included.", "type": "number", "minimum": 0},
+        "steps": {
+          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read, nor never-ran and slow-tests when no JUnit report was read or a command's tests could not be judged, nor advisories or licenses unless gate.toml turns them on. The check of lock files left out of step is no step: what it finds are failed conditions, and its time counts in seconds alone.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "name", "seconds"],
+            "properties": {
+              "kind": {"description": "A test command of gate.toml's, a linter, or a check beside the linters.", "enum": ["test", "linter", "check"]},
+              "name": {"description": "The test command's name in gate.toml, or the linter's or the check's, as a finding's check names it.", "type": "string"},
+              "seconds": {"type": "number", "minimum": 0},
+              "findings": {
+                "description": "How many findings a linter or a check raised, a linter's on any line, not only those on lines the change added; absent for a test command.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "budget": {
+                "description": "How a check with a budget, surviving-mutants, passes-at-base or misses-change, spent it; absent for any other step.",
+                "type": "object",
+                "required": ["seconds", "reached", "languages"],
+                "properties": {
+                  "seconds": {"description": "The budget given, --mutation-budget, --base-run-budget or --test-reach-budget, or gate.toml's.", "type": "integer", "minimum": 1},
+                  "reached": {"description": "Whether the check has a budget-reached finding, which nearly every stop by the budget, or by a language's share of it, raises.", "type": "boolean"},
+                  "languages": {
+                    "description": "For each language the check ran its tool for (python, rust, go), the seconds that run took; making the check's copy of the tree, and readying a run, count in the step's seconds alone.",
+                    "type": "object",
+                    "propertyNames": {"enum": ["python", "rust", "go"]},
+                    "additionalProperties": {"type": "number", "minimum": 0}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["path", "line", "severity", "rule", "check", "message", "fails", "fingerprint"],
+      "properties": {
+        "path": {
+          "description": "The file, from the tree's top; null for a finding about the change as a whole.",
+          "type": ["string", "null"]
+        },
+        "line": {
+          "description": "The line, from 1; null for a finding about the whole file or the whole change.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "severity": {
+          "description": "The severity as the linter or the check words it, such as error or warning.",
+          "type": "string"
+        },
+        "rule": {
+          "description": "The linter or check, a space, and its own rule, such as `ruff F401` or `test-integrity skip`.",
+          "type": "string"
+        },
+        "check": {
+          "description": "The rule's first word: the linter or check that raised the finding.",
+          "type": "string"
+        },
+        "message": {"type": "string"},
+        "fails": {
+          "description": "true when the finding fails the gate; false when it is only to be weighed.",
+          "type": "boolean"
+        },
+        "fingerprint": {
+          "description": "16 hex digits naming the finding across runs: the start of the SHA-256 of path (empty for null), rule and message with its ASCII digits removed and without a closing ` (the base had k findings like this one)`, which a linter finding that fails for the base having fewer of it ends with, joined by NUL characters, in UTF-8, each string as the quality file writes it, a line break written as an escape such as `\\x0a`, so a reader gets the same fingerprint from either rendering. A finding that moves to another line keeps it.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        }
+      }
+    }
+  }
+}

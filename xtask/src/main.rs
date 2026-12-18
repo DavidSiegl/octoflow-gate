@@ -13,7 +13,7 @@
 //! - judge a fixture project as a project runs it, `gate --base REV --out quality.md`. The project has no
 //!   pyproject.toml, its gate.toml lists one `[[test]]` command, and its change adds a Rust function over the
 //!   cognitive-complexity limit. The gate must find that function and fail on that alone, read the command's JUnit
-//!   report, and write a quality.json that the release's schema/quality-v1.json accepts.
+//!   report, and write a quality.json that the release's schema/quality-v2.json accepts.
 //!
 //! It exits 0 when all hold, saying so; 1, naming the first that does not on standard error, otherwise; and 2 when
 //! the arguments are bad. It needs tar, git, sh, gitleaks, and cargo with clippy and rustfmt on PATH: without clippy,
@@ -62,6 +62,10 @@ pub fn tangled(a: u32) -> u32 {
 /// The one failed condition the fixture project's change must raise, in the gate's words for a check's findings; any
 /// other, such as a check that could not run, fails the smoke check.
 const EXPECTED_CONDITION: &str = "1 findings of the `cognitive-complexity` check; each is listed below.";
+
+/// The JSON Schema, in a release, of the quality.json its gate writes: the one for gate::report's
+/// QUALITY_SCHEMA_VERSION.
+const QUALITY_SCHEMA: &str = "schema/quality-v2.json";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -360,12 +364,12 @@ fn check_fixture_project(release: &Path, project: &Path) -> Result<(), String> {
         serde_json::from_str(&text).map_err(|e| format!("{what} is not JSON: {e}"))
     };
     let report = read(&project.join("quality.json"), "the fixture project's quality.json")?;
-    let schema = read(&release.join("schema/quality-v1.json"), "the release's schema/quality-v1.json")?;
+    let schema = read(&release.join(QUALITY_SCHEMA), &format!("the release's {QUALITY_SCHEMA}"))?;
     let validator = jsonschema::validator_for(&schema)
-        .map_err(|e| format!("the release's schema/quality-v1.json is no JSON Schema: {e}"))?;
+        .map_err(|e| format!("the release's {QUALITY_SCHEMA} is no JSON Schema: {e}"))?;
     validator
         .validate(&report)
-        .map_err(|e| format!("the fixture project's quality.json does not follow schema/quality-v1.json: {e}"))?;
+        .map_err(|e| format!("the fixture project's quality.json does not follow {QUALITY_SCHEMA}: {e}"))?;
     // Of each finding, what places it; its message is the check's to word.
     let placed = |f: &Value| json!({"path": f["path"], "line": f["line"], "check": f["check"]});
     let findings = report["findings"].as_array();

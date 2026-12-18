@@ -232,11 +232,12 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
         return Turn::Finished(vec![not_run(&problem, LANGUAGE)]);
     }
     // gremlins also takes these from a .gremlins.yaml in the module, which could silence the lines the gate reads, or
-    // from 0.9 send them to stderr with `output: -`, add a threshold whose exit would read as a failure, or narrow the
-    // timeout: the command line pins them, no JSON report and every status printed, 0.6 to 0.8 printing every one for a
-    // letter they do not know (`e` up to 0.7, `f` up to 0.8). --coverpkg and --integration measure coverage and try
-    // each mutant with the whole module's tests, not those of the mutant's package alone, so that a mutant only another
-    // package's tests catch counts as caught.
+    // from 0.9 send them to stderr with `output: -`, set a run-wide threshold whose exit would read as a failure, or
+    // narrow the timeout's coefficient: the command line pins them, no JSON report and every status printed, 0.6 to 0.8
+    // printing every one for a letter they do not know (`e` up to 0.7, `f` up to 0.8). The keys it cannot pin, those
+    // without a flag in gremlins 0.6 or at all, are in TODO.md's Open issues. --coverpkg and --integration measure
+    // coverage and try each mutant with the whole module's tests, not those of the mutant's package alone, so that a
+    // mutant only another package's tests catch counts as caught.
     let timeout = TIMEOUT_COEFFICIENT.to_string();
     let argv = [
         "gremlins",

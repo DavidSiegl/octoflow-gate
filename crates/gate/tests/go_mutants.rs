@@ -175,6 +175,20 @@ fn a_function_whose_signature_alone_changes_is_mutated() {
 }
 
 #[test]
+fn a_function_only_under_a_directory_the_go_tool_skips_gives_no_finding() {
+    let repo = repo("");
+    // `./...` passes over a directory whose name starts with `_`, and so does gremlins' walk, which from 0.8 exits 20
+    // on a diff that names no file it walked: the gate reads no Go there (lang_go::is_go), so it never hands gremlins
+    // one.
+    repo.put(
+        "_examples/x.go",
+        b"package examples\n\n// Twice doubles a.\nfunc Twice(a int) int {\n\treturn a * 2\n}\n",
+    );
+    let found = findings(&repo, None, &[]);
+    assert_eq!(found, [], "{found:?}");
+}
+
+#[test]
 fn a_module_whose_tests_fail_is_not_run() {
     let repo = repo("");
     repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());

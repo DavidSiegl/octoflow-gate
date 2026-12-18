@@ -17,8 +17,14 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   `compile-allowance` (0.9) can time every mutant out, which counts it caught, and `mutant` (0.8) tests one alone.
   `run_module` (`crates/gate/src/surviving_mutants/go.rs`) pins only the flags gremlins 0.6 knows, since an older
   gremlins refuses a flag it does not know, and the gate supports whatever gremlins a host has (README.md, "What it
-  needs on the machine"). Closes with the gate reading gremlins' version and pinning each key it knows, or with the gate
-  requiring a gremlins that knows them all (todo/79).
+  needs on the machine"). Two keys of 0.9 have no flag at all, as cross-review 117 put it (R1-2, 2026-12-18): "gremlins
+  0.9.2 adds `unleash.threshold.packages` and `unleash.threshold.min-mutants`. `--threshold-efficacy 0` and
+  `--threshold-mcover 0` do not reach them: `assess` exits `EfficacyThreshold` (10) or `MutantCoverageThreshold` (11) on
+  a per-package miss, and `CheckPackageThresholds` refuses the run before any mutant is tried when a package key matches
+  nothing"; then a function's `survived` finding is lost behind "gremlins failed … exiting with status 10". Closes with
+  the gate reading gremlins' version and pinning each key it has a flag for, and reading exits 10, 11 and 12 as a
+  finished run whose printed mutants it judges, or with the gate requiring a gremlins that knows every flag and a
+  decision on the keys without one (todo/79).
 - **Under `cargo llvm-cov --no-rustc-wrapper`, binaries a gate tool builds write `default_*.profraw` into their cwd.**
   In that mode cargo-llvm-cov 0.9.1 instruments through `RUSTFLAGS`, and under `--doctests` through `RUSTDOCFLAGS`
   too, which `process::tool_env` keeps, while it leaves out `LLVM_PROFILE_FILE` (todo/78, case 2; the user chose on

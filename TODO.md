@@ -60,9 +60,10 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   "octoflow-ai's `starter_settings` (octoflow-ai `engine/src/local_gate.rs:563-567`) writes `[[test]] name =
   "pytest"`, `command = ["uv", "run", "pytest", "--junitxml=junit.xml"]` (or `python3 -m pytest …`) with no `pytest`
   key, and cannot add one until it pins a gate release that reads it". A tree `octoflow doctor --setup-gate` set up that
-  adds a test pytest never collects passed `unreported` before and passes with nothing said now. Closes with
-  octoflow-ai's starter writing `pytest = true` once its pin reads it, and with the gate saying so itself, e.g. a
-  not-run note when Python tests changed and no `[[test]]` is marked pytest's.
+  adds a test pytest never collects passed `unreported` before and passes with nothing said now. `gate init` (0.28.0)
+  writes `pytest = true` on its pytest command, and octoflow-ai is to run it in place of its starter
+  (`.scratch/gate-init/`, ticket 02). Closes with that switch, and with the gate saying so itself, e.g. a not-run note
+  when Python tests changed and no `[[test]]` is marked pytest's.
 - **Rust's and Go's changed tests take a case of any writer by its name.** `rust_cases` and `go_cases`
   (`crates/gate/src/changed_cases.rs`) do not read `junit::Writer`, so a `pytest = true` command's case can count for
   a Rust or Go test whose names it happens to match, as pytest's `calc.test_x.test_y` for a root Go module `calc`

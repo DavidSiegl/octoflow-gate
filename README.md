@@ -148,6 +148,14 @@ tar -xzf "$gate/gate.tar.gz" -C "$gate"
 "$gate/gate" --base main --out quality.md
 ```
 
+A project without a `gate.toml` can start from the one `"$gate/gate" init` writes, run anywhere in its checkout: a
+`[[test]]` for each kind of project the files at the top level show (Rust, Python with pytest configured, Go,
+JavaScript), each writing the JUnit and coverage reports the gate judges where the kind has them, and for Rust the
+nextest profile its command runs, `.config/nextest.toml`. It replaces no file: it prints `written <path>` or
+`kept <path>` for each, and exits 0 when it wrote `gate.toml`, 1 when one was there, writing nothing then, and 2 on an
+error, such as outside a git checkout. Its comments name the tools each command needs; check its guesses before
+committing it.
+
 [ci/fetch-gate.sh](ci/fetch-gate.sh) does the first five lines from a pin file, as this repository's builds do. A
 merge into `main` that raises the version publishes that version's release, and every release stays published.
 Releases up to 0.6.0 ran `gate.py`, the gate's first form, in Python. For a project that raises its pin from one of
@@ -251,7 +259,7 @@ A `gate.toml` at the project's top level, or the file `--config` names, sets:
 Every key has a default, so a project without a `gate.toml` is judged as the gate always judged. For example, golden
 files default to those under a `golden` directory inside `tests`, and Go's `.golden` files under `testdata`. [The
 gate's settings](docs/quality-gate.md#the-gates-settings) lists every key. An unknown key or a value of the wrong type
-exits 2.
+exits 2. `gate init` writes a starter, with keys the same release reads ([above](#running-the-gate-in-a-project)).
 
 octoflow's, for example:
 

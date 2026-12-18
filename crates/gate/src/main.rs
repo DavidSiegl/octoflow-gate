@@ -1,15 +1,19 @@
 //! The `gate` binary: judges the change the git working tree around the current directory makes since a commit, as
-//! gate::judge_change does, and writes the quality file and quality.json.
+//! gate::judge_change does, and writes the quality file and quality.json; or, as `gate init`, writes a starter
+//! gate.toml for that tree, as gate::init does.
 //!
 //! ```text
 //! gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--out FILE] [--json FILE]
 //!      [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
 //!      [--test-contexts COVERAGE] [--python PATH]
+//! gate init
 //! gate --version
 //! ```
 //!
 //! Exit status 0 for GATE: OK, 1 for GATE: ERROR, 2 when it could not judge the change or the arguments are bad, and
-//! 130 for Ctrl-C, SIGTERM or SIGHUP; with 2 or 130 it writes no report.
+//! 130 for Ctrl-C, SIGTERM or SIGHUP; with 2 or 130 it writes no report. `gate init` exits 0 when it wrote gate.toml,
+//! 1 when a gate.toml was there and it wrote nothing, and 2 when it could not write its files or the arguments are
+//! bad.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -18,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use gate::{
-    catch_interrupt, exit_interrupted, interrupted, judge_change, py_strip, real_path, series, shown_path, Given,
-    Unjudged, Verdict, GATE_VERSION, RULES_FILE,
+    catch_interrupt, exit_interrupted, init, interrupted, judge_change, py_strip, real_path, series, shown_path, Given,
+    Init, Unjudged, Verdict, GATE_VERSION, RULES_FILE,
 };
 
 #[cfg(test)]
@@ -30,7 +34,8 @@ const EXIT_UNJUDGED: u8 = 2;
 
 const USAGE: &str = "usage: gate --base REV [--config FILE] [--coverage XML] [--tests XML] [--out FILE] [--json FILE]
             [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
-            [--test-contexts COVERAGE] [--python PATH] [--help] [--version]";
+            [--test-contexts COVERAGE] [--python PATH] [--help] [--version]
+       gate init";
 
 const HELP: &str = "
 Judges the change the git working tree around the current directory makes since --base: by ruff, mypy, pymarkdown,
@@ -46,6 +51,12 @@ added and edited build configuration. It writes the quality file: GATE: OK or GA
 failed conditions, the findings on lines added since --base, failing tests, coverage of new code, suppressions added
 and edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, writing nothing.
 --out FILE also writes quality.json, the same report as data.
+
+gate init writes a starter gate.toml at the top level of the git checkout around the current directory, with a [[test]]
+command for each kind of project the files there show (Rust, Python with pytest configured, Go, JavaScript), and for
+Rust .config/nextest.toml with the profile its command runs. It never replaces a file, printing `written PATH` or
+`kept PATH` for each. Exit status 0 when it wrote gate.toml, 1 when a gate.toml was there and it wrote nothing, 2 on
+an error.
 
 options:
   --help                  show this help and exit
@@ -95,6 +106,8 @@ struct Args {
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
     Run(Box<Args>),
+    /// A starter gate.toml for the tree, as gate::init writes it.
+    Init,
     Help,
     /// `gate <version>` on standard output, as a release names it and quality.json's gate_version gives it.
     Version,
@@ -106,6 +119,7 @@ fn main() -> ExitCode {
     }
     match parse_args(std::env::args_os().skip(1)) {
         Ok(Asked::Run(args)) => gate_command(&args),
+        Ok(Asked::Init) => init_command(),
         Ok(Asked::Help) => {
             println!("{USAGE}\n{HELP}");
             ExitCode::SUCCESS
@@ -161,19 +175,44 @@ fn gate_command(args: &Args) -> ExitCode {
     ExitCode::from(if report.verdict() == Verdict::Ok { 0 } else { 1 })
 }
 
+/// Writes a starter gate.toml for the current directory's tree, as gate::init does, printing what it wrote and kept
+/// on standard output. Returns 0 when it wrote gate.toml, 1 when one was there and it wrote nothing, and
+/// [`EXIT_UNJUDGED`], saying why on standard error, when it could not write its files.
+fn init_command() -> ExitCode {
+    let started = std::env::current_dir()
+        .map_err(|e| Unjudged(format!("cannot read the current directory: {e}")))
+        .and_then(|cwd| init(&cwd, &mut std::io::stdout().lock(), &mut std::io::stderr().lock()));
+    match started {
+        Ok(Init::SettingsWritten) => ExitCode::SUCCESS,
+        Ok(Init::SettingsKept) => ExitCode::from(1),
+        Err(Unjudged(e)) => {
+            eprintln!("gate: error: {e}");
+            ExitCode::from(EXIT_UNJUDGED)
+        }
+    }
+}
+
 fn unjudged(message: &str) -> ExitCode {
     eprintln!("error: {message}");
     ExitCode::from(EXIT_UNJUDGED)
 }
 
-/// The command line `argv`, without the program's name: each option as `--name value` or `--name=value`, a
+/// The command line `argv`, without the program's name: `init` alone, as its first and only argument, or each option as `--name value` or `--name=value`, a
 /// single-valued one given twice taking the last; `--help` or `-h`, or `--version`, as an option asks for help or the
 /// version, the first of them winning over unknown options and those after it, unless an option before it failed or
 /// took it for its value. Errs, with the message for after "error: ", on an unknown or incomplete option, a missing
 /// --base, a budget that is not a whole number of seconds of at least 1, --config naming a pyproject.toml, which up to
-/// 0.6.0 it took for the rules, or --json naming the file --out writes. It takes no abbreviation of an option's name.
+/// 0.6.0 it took for the rules, --json naming the file --out writes, or `init` followed by anything. It takes no
+/// abbreviation of an option's name, and `init` anywhere but first is an unrecognized argument.
 fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String> {
-    let mut argv = argv.into_iter();
+    let mut argv = argv.into_iter().peekable();
+    if argv.next_if(|arg| arg == "init").is_some() {
+        let after: Vec<String> = argv.map(|arg| shown_path(&arg)).collect();
+        return match after.is_empty() {
+            true => Ok(Asked::Init),
+            false => Err(format!("init takes no arguments, not: {}", after.join(" "))),
+        };
+    }
     let mut base = None;
     let mut given = Given::default();
     let (mut out, mut json) = (None, None);
@@ -402,6 +441,15 @@ mod tests {
         assert_eq!(parse(&["--bogus", "--help"]), Ok(Asked::Help));
         assert_eq!(parse(&["--bogus", "--version"]), Ok(Asked::Version));
         assert_eq!(parse(&["--version", "--help"]), Ok(Asked::Version));
+    }
+
+    #[test]
+    fn init_is_asked_for_alone_and_first() {
+        assert_eq!(parse(&["init"]), Ok(Asked::Init));
+        assert_eq!(parse(&["init", "--base", "m"]).unwrap_err(), "init takes no arguments, not: --base m");
+        assert_eq!(parse(&["init", "--help"]).unwrap_err(), "init takes no arguments, not: --help");
+        assert_eq!(parse(&["--base", "m", "init"]).unwrap_err(), "unrecognized arguments: init");
+        assert_eq!(parse(&["--help", "init"]), Ok(Asked::Help));
     }
 
     #[test]

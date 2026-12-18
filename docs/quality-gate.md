@@ -1658,6 +1658,26 @@ change cannot loosen how it is judged through its own `gate.toml` either. An edi
 under build configuration as one that did not change how the change was judged when the settings came from another file
 or from the defaults, and as one that did when they came from the tree's own.
 
+`gate init`, run anywhere in a git checkout, writes a starter `gate.toml` at its top level (`init` in
+`crates/gate/src/init.rs`), guessed from the files there alone, not from what is on `PATH`, with only keys the same
+release reads:
+
+| Found at the top level | `[[test]]` it writes |
+|---|---|
+| `Cargo.toml` | `cargo-nextest`: `cargo llvm-cov nextest --workspace --ignore-run-fail --profile gate --cobertura --output-path coverage-rust.xml`, with `--locked` when `Cargo.lock` is there; JUnit `target/nextest/gate/junit.xml` from the `gate` profile, which it writes in `.config/nextest.toml` |
+| `pytest.ini`, `conftest.py` or a `[tool.pytest…]` table in `pyproject.toml` | `pytest`: `uv run pytest` with `uv.lock`, else `python3 -m pytest`, with `--junitxml=junit-python.xml --cov --cov-report=xml:coverage-python.xml`, and `pytest = true`; with `uv.lock` also `python = ".venv/bin/python"` |
+| `go.mod` | `go`: gotestsum, as [Go tests and coverage](#go-tests-and-coverage) shows |
+| `package.json` | `npm-test`: `npm test`, judged by its exit status alone |
+
+With none of them it writes a commented example. Comments name the release that wrote the file, the tools each command
+needs, and that its guesses need checking. Each file is created only where nothing is at its path, and never replaces
+one, also one another process makes meanwhile. An existing `.config/nextest.toml` is kept, and standard error and the
+comment over the Rust command name the profile it must hold. Unlike this repository's own Rust command, the starter's
+reads the workspace's own nextest configuration, so a change can alter how its tests run; the comment says how to give
+it a file of its own with `--config-file`. It prints `written <path>` or `kept <path>` per file, the path from the top
+level, and exits 0 when it wrote `gate.toml`, 1 when a `gate.toml` was there, having written nothing at all, and 2,
+with `gate: error: …`, outside a git checkout, when a file cannot be written, or with any argument after `init`.
+
 ### Running the tests
 
 The gate runs each `[[test]]` command of the settings that judge the change, in the order listed, before any linter

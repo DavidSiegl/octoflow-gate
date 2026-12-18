@@ -5,6 +5,13 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
 
 ## Open issues
 
+- **A ruff `select` added where pyproject.toml had none lists nothing, though it can narrow ruff's rules.** As
+  cross-review 119 put it (R1-4, 2026-12-18): "base `[tool.ruff.lint]` with no `select`, head adds `select = ["I"]`.
+  Ruff now checks only import order, and nothing is listed." `loosened/pyproject.rs` reads a `select` left out as
+  empty, not as ruff's default (`E4`, `E7`, `E9`, `F`), since codes are compared as written and reading the default in
+  would list `E4`, `E7` and `E9` as dropped for every `select = ["E", "F"]` (loosened-rules/02, Ruling (L): deferred).
+  Closes with ruff's rule selection resolved, prefixes included, so that a `select` is compared by the rules it
+  enables, or with a decision that only codes as written are compared.
 - **Under `cargo llvm-cov --no-rustc-wrapper`, binaries a gate tool builds write `default_*.profraw` into their cwd.**
   In that mode cargo-llvm-cov 0.9.1 instruments through `RUSTFLAGS`, and under `--doctests` through `RUSTDOCFLAGS`
   too, which `process::tool_env` keeps, while it leaves out `LLVM_PROFILE_FILE` (todo/78, case 2; the user chose on

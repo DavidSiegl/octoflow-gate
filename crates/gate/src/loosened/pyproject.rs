@@ -3,6 +3,8 @@
 //! and module patterns are compared as written: none is resolved against another, so replacing `E` by `E501` in ruff's
 //! `select` reads as `E` dropped.
 
+use std::str::Chars;
+
 use toml::{Table, Value};
 
 use super::missing;
@@ -339,34 +341,41 @@ fn shell_words(text: &str) -> Option<Vec<String>> {
     while let Some(c) = chars.next() {
         match c {
             ' ' | '\t' | '\r' | '\n' => out.extend(word.take()),
-            '\'' => {
-                let w = word.get_or_insert_with(String::new);
-                loop {
-                    match chars.next()? {
-                        '\'' => break,
-                        c => w.push(c),
-                    }
-                }
-            }
-            '"' => {
-                let w = word.get_or_insert_with(String::new);
-                loop {
-                    match chars.next()? {
-                        '"' => break,
-                        '\\' => match chars.next()? {
-                            c @ ('"' | '\\') => w.push(c),
-                            c => w.extend(['\\', c]),
-                        },
-                        c => w.push(c),
-                    }
-                }
-            }
+            '\'' => single_quoted(&mut chars, word.get_or_insert_with(String::new))?,
+            '"' => double_quoted(&mut chars, word.get_or_insert_with(String::new))?,
             '\\' => word.get_or_insert_with(String::new).push(chars.next()?),
             c => word.get_or_insert_with(String::new).push(c),
         }
     }
     out.extend(word);
     Some(out)
+}
+
+/// Appends to `word` what `chars` holds up to the closing `'` of a single-quoted run, which `shlex.split` keeps
+/// whole, leaving `chars` past that quote. None where no quote closes the run.
+fn single_quoted(chars: &mut Chars, word: &mut String) -> Option<()> {
+    loop {
+        match chars.next()? {
+            '\'' => return Some(()),
+            c => word.push(c),
+        }
+    }
+}
+
+/// Appends to `word` what `chars` holds up to the closing `"` of a double-quoted run, as `shlex.split` reads it: a
+/// backslash before `"` or `\` gives that character alone, before any other it is kept. Leaves `chars` past the
+/// closing quote. None where no quote closes the run, or it ends in a lone backslash.
+fn double_quoted(chars: &mut Chars, word: &mut String) -> Option<()> {
+    loop {
+        match chars.next()? {
+            '"' => return Some(()),
+            '\\' => match chars.next()? {
+                c @ ('"' | '\\') => word.push(c),
+                c => word.extend(['\\', c]),
+            },
+            c => word.push(c),
+        }
+    }
 }
 
 /// coverage's settings, read where coverage reads each (`coverage/config.py`): `fail_under` lowered, and entries

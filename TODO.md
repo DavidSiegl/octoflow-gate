@@ -154,6 +154,17 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   (hold-the-line Decision 3; cross-review 116 R6-4, deferred by the user on 2026-12-18, widened in the ticket's Round
   8). Closes with those left out too, or with only ignored Python the head's runs could resolve counted (mypy's
   `mypy_path` and `files`, ruff's `src`, the judged files' roots).
+- **actionlint's comparison with the base is turned off where it need not be.** For actionlint,
+  `linters_at_base::base_runs` counts a tracked file the base's copy lacks as a doubt, whatever the file
+  (`Linter::reads_any_file`), and that turns the comparison off with a `linters-at-base not-run` warning, so a finding
+  the change causes in an untouched workflow is counted and does not fail. It fails open (hold-the-line Decision 3;
+  cross-review 116 R9-1, R9-2, deferred under the ticket's Round 8 closing rule on 2026-12-18). Three cases: a tracked
+  link to a local action that the change re-points, dangling at the base and resolving at the head, which closes with
+  the base's link (`read_link` in the copy) resolved beside the head's path in the working tree and counted as lacking
+  only when that target exists there but not in the copy; a tracked link into ignored, built output (`docs/api ->
+  ../target/doc`, `compile_commands.json -> build/…`), and an export-ignored file (`/tests export-ignore`), which
+  actionlint never follows, and which close with the test held to what a `uses:` can reach: a `.yml`/`.yaml` file, or a
+  directory holding `action.yml` or `action.yaml`.
 - **The quality file lists a linter finding the base did not have under "Issues on changed lines", though it is on an
   older line.** hold-the-line/01 put the linters' findings that the base run did not have
   (`crates/gate/src/linters_at_base.rs`) among the issues, and `issues_section` (`crates/gate/src/report.rs`) still

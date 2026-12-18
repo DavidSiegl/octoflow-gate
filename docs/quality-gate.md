@@ -929,33 +929,44 @@ module that is not a `_test.go` file nor in a `testdata` directory, and that the
 source](#reading-the-source)), so not a vendored, generated or symlinked one; but not one whose file's base has a
 function of its name with the same declaration, its receiver, parameters, results and body, whatever its comments and
 layout, as an edit to its comments or layout alone changes nothing to mutate; a signature edited alone is an edit.
-gremlins runs as `gremlins unleash --silent=false --output-statuses lctkvsre --threshold-efficacy 0 --threshold-mcover 0
---timeout-coefficient 10 --diff <base> --coverpkg ./... --integration`, with `-count=1` added to `GOFLAGS`, in the
-directory of the go.mod nearest above the functions' files, once per module, in the gate's copy of the working tree. It
-first runs the module's tests for their coverage of the whole module, then each mutant against all of the module's
-tests, so a mutant only another package's tests catch is caught, at the cost of the budget; and mutates only what it
-reads as changed from `git diff --merge-base <base>` (from gremlins 0.7.0, `git -C <module> diff --relative --merge-base
-<base>`): the gate puts a `git` first on its `PATH` that answers either with the edited functions' lines, answers
-gremlins 0.8.0's question for the files git does not track, `git -C <module> ls-files --others`, with none, and passes
-any other to git, so gremlins mutates the edited functions whole, though the copy has no repository. The flags pin what
-a module's `.gremlins.yaml` could otherwise change under the gate: every mutant's line printed, no threshold's exit
-status, and a timeout for each mutant's tests of ten times what gremlins' first run of the module's tests took, a run
-the test cache cannot shorten to milliseconds, which would time out every mutant and count it caught. Which mutators run
-stays the module's choice. gremlins writes its report only when it finishes, so the gate reads the line it prints for
-each mutant, which a run the budget stopped has printed for those it tried. A mutant that LIVED survived; a KILLED one,
-and one TIMED OUT, did not; one NOT COVERED is on a line no test runs; a NOT VIABLE one, which does not build, was not
-tried, nor was an ERRORED one (gremlins 0.8.0), whose tests could not run or ended without a verdict; gremlins 0.6.0 and
-0.7.0, which have no ERRORED, print every mutant for the unknown `e`. The findings are mutmut's kinds:
+gremlins runs as `gremlins unleash --silent=false --output-statuses lctkvsref --output= --threshold-efficacy 0
+--threshold-mcover 0 --timeout-coefficient 10 --diff <base> --coverpkg ./... --integration`, with `-count=1` added to
+`GOFLAGS`, in the directory of the go.mod nearest above the functions' files, once per module, in the gate's copy of the
+working tree. It first runs the module's tests for their coverage of the whole module, then each mutant against all of
+the module's tests, so a mutant only another package's tests catch is caught, at the cost of the budget; and mutates
+only what it reads as changed from `git diff --merge-base <base>` (from gremlins 0.7.0, `git -C <module> diff --relative
+--merge-base <base>`): the gate puts a `git` first on its `PATH` that answers either with the edited functions' lines,
+answers the question gremlins asks from 0.8.0 for the files git does not track, `git -C <module> ls-files --others`,
+with none, and passes any other to git, so gremlins mutates the edited functions whole, though the copy has no
+repository. gremlins 0.9 asks only inside a repository, the nearest directory up from the module with a `.git` or a
+`.jj`, and asks jj where that has a `.jj`: so the gate puts an empty `.git` file in the module's directory in the copy,
+where it has none, and removes any `.jj` there. The flags pin what a module's `.gremlins.yaml` could otherwise change
+under the gate: every mutant's line printed, on standard output, where gremlins 0.9 would print them on standard error
+for a JSON report there; no threshold's exit status; and a timeout for each mutant's tests of ten times what gremlins'
+first run of the module's tests took, a run the test cache cannot shorten to milliseconds, which would time out every
+mutant and count it caught. Up to gremlins 0.8 that timeout also covers building the mutant; from 0.9 the build has two
+minutes of its own on top, and the 60-second floor 0.9 puts under a package's own timeout does not apply, since
+`--integration` times every mutant by the whole run. Which mutators run stays the module's choice. gremlins writes its
+report only when it finishes, so the gate reads the line it prints for each mutant, which a run the budget stopped has
+printed for those it tried. A mutant that LIVED survived; a KILLED one, and one TIMED OUT or, from gremlins 0.9, RUN
+TIMED OUT, did not; a FLAKY one (0.9), killed and then passing every test when rerun, which only a `.gremlins.yaml`
+setting `confirm-kills` brings about, survived, since the module asked for kills to be confirmed and this one was not;
+one NOT COVERED is on a line no test runs; a NOT VIABLE one, which does not build, was not tried, nor was an ERRORED one
+(gremlins 0.8.0), whose tests could not run or ended without a verdict. gremlins 0.6.0 and 0.7.0, which have no ERRORED,
+print every mutant for the unknown `e`, and 0.8, which has no FLAKY, for the unknown `f`. The findings are mutmut's
+kinds:
 
-- `survived`: a function with mutants that lived, at its `func` line, with how many of its tried mutants survived and
-  the first three, each by its line, column and gremlins' kind, such as `line 13, column 11: CONDITIONALS_BOUNDARY`;
+- `survived`: a function with mutants that lived or were FLAKY, at its `func` line, with how many of its tried mutants
+  survived and the first three, each by its line, column and gremlins' kind, such as `line 13, column 11:
+  CONDITIONALS_BOUNDARY`;
 - `untested`: a function with mutants on lines no test runs, with how many;
 - `budget-reached`: the budget ran out, before gremlins started (it needs the 15 seconds of its stop, as mutmut does)
   or while it ran, with how many mutants it had tried; the modules after it are `not-run`;
-- `not-run`: gremlins could not start, or failed, as it does when a test of the module fails, quoting its `ERROR:`
-  line; a function with ERRORED mutants, whose tests gremlins could not run, at its `func` line, with how many and the
-  first three, as for `survived`; a changed file could not be parsed; the copy could not be made; or mutmut's state,
-  `mutants/`, which gremlins' `./...` would take for more of the module's packages, could not be removed from it;
+- `not-run`: gremlins could not start, or failed, as it does when a test of the module fails, quoting its `ERROR:` line;
+  a function with ERRORED mutants, whose tests gremlins could not run, at its `func` line, with how many and the first
+  three, as for `survived`; a changed file could not be parsed; the copy could not be made; mutmut's state, `mutants/`,
+  which gremlins' `./...` would take for more of the module's packages, could not be removed from it; or the module's
+  directory in the copy could not be given its `.git` file or rid of its `.jj`;
 - `not-mutated`: a changed function whose file lies under no go.mod in the copy;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 

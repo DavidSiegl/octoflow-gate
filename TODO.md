@@ -5,6 +5,26 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
 
 ## Open issues
 
+- **A Go module whose mutants all timed out, errored or did not build reads as "gremlins failed".** gremlins 0.8 and
+  0.9 exit 19 when it tried mutants but none was KILLED or LIVED: every one TIMED OUT, ERRORED or was NOT VIABLE, and
+  from 0.9 RUN TIMED OUT or FLAKY too (`internal/report/report.go` `assess`). `run_findings`
+  (`crates/gate/src/surviving_mutants/go.rs`) takes any status but 0 from a run it did not stop for a failure, so such
+  a module is a lone `not-run` "gremlins failed … exiting with status 19", though the lines it printed count timed-out
+  mutants as caught and errored ones as their own `not-run` (todo/79, found while reading 0.9.2). Closes with exit 19
+  read as a finished run, its printed mutants judged as for exit 0.
+- **A module's `.gremlins.yaml` can still set what the gate's command line does not pin.** `dry-run` leaves every mutant
+  untried, `fail-on` exits 12 (read as "gremlins failed"), `timeout-min` and `timeout-max` (from 0.8) and
+  `compile-allowance` (0.9) can time every mutant out, which counts it caught, and `mutant` (0.8) tests one alone.
+  `run_module` (`crates/gate/src/surviving_mutants/go.rs`) pins only the flags gremlins 0.6 knows, since an older
+  gremlins refuses a flag it does not know, and the gate supports whatever gremlins a host has (README.md, "What it
+  needs on the machine"). Two keys of 0.9 have no flag at all, as cross-review 117 put it (R1-2, 2026-12-18): "gremlins
+  0.9.2 adds `unleash.threshold.packages` and `unleash.threshold.min-mutants`. `--threshold-efficacy 0` and
+  `--threshold-mcover 0` do not reach them: `assess` exits `EfficacyThreshold` (10) or `MutantCoverageThreshold` (11) on
+  a per-package miss, and `CheckPackageThresholds` refuses the run before any mutant is tried when a package key matches
+  nothing"; then a function's `survived` finding is lost behind "gremlins failed … exiting with status 10". Closes with
+  the gate reading gremlins' version and pinning each key it has a flag for, and reading exits 10, 11 and 12 as a
+  finished run whose printed mutants it judges, or with the gate requiring a gremlins that knows every flag and a
+  decision on the keys without one (todo/79).
 - **Under `cargo llvm-cov --no-rustc-wrapper`, binaries a gate tool builds write `default_*.profraw` into their cwd.**
   In that mode cargo-llvm-cov 0.9.1 instruments through `RUSTFLAGS`, and under `--doctests` through `RUSTDOCFLAGS`
   too, which `process::tool_env` keeps, while it leaves out `LLVM_PROFILE_FILE` (todo/78, case 2; the user chose on

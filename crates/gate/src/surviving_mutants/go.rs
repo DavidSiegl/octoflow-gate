@@ -26,20 +26,26 @@ use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, Tally
 /// This half's language, as its `not-run` findings name it.
 const LANGUAGE: &str = "Go";
 
-/// How each status gremlins 0.6 to 0.8 prints for a mutant counts: a mutant that LIVED survived its module's tests; a
-/// KILLED one, and one whose tests outlived gremlins' timeout, did not; one NOT COVERED is on a line no test runs, so
-/// gremlins did not try it, and could not have found it caught. NOT VIABLE, which does not build, and SKIPPED, outside
-/// the lines the gate gave it, were not tried, nor was 0.8's ERRORED, one whose tests could not be run or ended
-/// without a verdict (a crash, a signal, `--test-memory-limit`).
-const SURVIVED: &str = "LIVED";
-const TRIED: [&str; 3] = ["LIVED", "KILLED", "TIMED OUT"];
+/// How each status gremlins 0.6 to 0.9 prints for a mutant counts: a mutant that LIVED survived its module's tests; a
+/// KILLED one did not, nor did one whose tests outlived gremlins' timeout, TIMED OUT, or from 0.9 RUN TIMED OUT, which
+/// tells a test binary that ran past its `-timeout` apart from a run stopped while it still built. A FLAKY one (0.9,
+/// only under `--confirm-kills`, which the gate never passes but a module's .gremlins.yaml can set) was KILLED, then
+/// passed every test on a rerun: it counts as surviving, since the module asked for kills to be confirmed and its tests
+/// failed to confirm this one. One NOT COVERED is on a line no test runs, so gremlins did not try it, and could not
+/// have found it caught. NOT VIABLE, which does not build, and SKIPPED, outside the lines the gate gave it, were not
+/// tried, nor was 0.8's ERRORED, one whose tests could not be run or ended without a verdict (a crash, a signal,
+/// `--test-memory-limit`, and from 0.9.1 a build tool killed by a signal).
+const SURVIVED: [&str; 2] = ["LIVED", "FLAKY"];
+const TRIED: [&str; 5] = ["LIVED", "FLAKY", "KILLED", "TIMED OUT", "RUN TIMED OUT"];
 const NOT_COVERED: &str = "NOT COVERED";
 const ERRORED: &str = "ERRORED";
 
 /// How many times as long as the module's tests took in gremlins' first run of them, with their coverage, a mutant's
-/// tests may run before gremlins counts them timed out (its `--timeout-coefficient`, 3 by default). A mutant's run also
-/// builds the module's packages anew, which the first run took from the build cache, so 3 left too little on a small
-/// module.
+/// tests may run before gremlins counts them timed out (its `--timeout-coefficient`; 3 by default up to 0.8, 5 from
+/// 0.9). Up to 0.8 the timeout also covers building the module's packages anew, which the first run took from the build
+/// cache, so 3 left too little on a small module. From 0.9 the build has an allowance of its own, two minutes, and the
+/// timeout bounds the test binary's run alone; the 60-second floor 0.9 puts under a package's own timeout does not
+/// apply, since `--integration` times every mutant by the whole run.
 const TIMEOUT_COEFFICIENT: u32 = 10;
 
 /// The Go functions the change that `go` reads edits, in path and line order, and a `not-run` finding for each file
@@ -111,8 +117,9 @@ fn unchanged_declarations(go: &GoChange, file: &ChangedFile) -> Vec<bool> {
 /// gremlins mutates only the lines it reads as changed from `git diff --merge-base <base>`, run in the module's
 /// directory (`git -C <it> diff --relative --merge-base <base>` from 0.7.0), whose names it takes as paths from there:
 /// the git a run finds first on PATH gives it the module's edited functions as a diff ([`diff_of`]) instead, and
-/// answers gremlins 0.8.0's question for the files git does not track with none, and passes any other command to git.
-/// So it mutates the edited functions whole, though the copy has no repository to diff. Each function with mutants that
+/// answers the question gremlins asks from 0.8.0 for the files git does not track with none, and passes any other
+/// command to git. So it mutates the edited functions whole, though the copy has no repository to diff; from 0.9 it
+/// asks only where the module lies in one, which [`mark_repository`] makes it seem to. Each function with mutants that
 /// survived is a `survived` finding at its `func` line, with how many of the mutants tried of it they were and the
 /// first [`SURVIVOR_EXAMPLES`] of them; one with mutants on lines no test runs an `untested` one, with how many; and
 /// one with mutants whose tests gremlins could not run (ERRORED) a `not-run` one at its `func` line, with how many and
@@ -220,17 +227,25 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
             return Turn::Finished(vec![not_run(&problem, LANGUAGE)]);
         }
     };
-    // gremlins also takes these from a .gremlins.yaml in the module, which could silence the lines the gate reads, add
-    // a threshold whose exit would read as a failure, or narrow the timeout: the command line pins them, every status
-    // printed. --coverpkg and --integration measure coverage and try each mutant with the whole module's tests, not
-    // those of the mutant's package alone, so that a mutant only another package's tests catch counts as caught.
+    if let Err(e) = mark_repository(&run.tree.join(module)) {
+        let problem = format!("could not mark {place} in the copy as a git repository for gremlins: {e}");
+        return Turn::Finished(vec![not_run(&problem, LANGUAGE)]);
+    }
+    // gremlins also takes these from a .gremlins.yaml in the module, which could silence the lines the gate reads, or
+    // from 0.9 send them to stderr with `output: -`, set a run-wide threshold whose exit would read as a failure, or
+    // narrow the timeout's coefficient: the command line pins them, no JSON report and every status printed, 0.6 to 0.8
+    // printing every one for a letter they do not know (`e` up to 0.7, `f` up to 0.8). The keys it cannot pin, those
+    // without a flag in gremlins 0.6 or at all, are in TODO.md's Open issues. --coverpkg and --integration measure
+    // coverage and try each mutant with the whole module's tests, not those of the mutant's package alone, so that a
+    // mutant only another package's tests catch counts as caught.
     let timeout = TIMEOUT_COEFFICIENT.to_string();
     let argv = [
         "gremlins",
         "unleash",
         "--silent=false",
         "--output-statuses",
-        "lctkvsre",
+        "lctkvsref",
+        "--output=",
         "--threshold-efficacy",
         "0",
         "--threshold-mcover",
@@ -269,11 +284,11 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
 }
 
 /// Writes into `scratch`, a directory it makes, `diff` and, beside it, an executable `git` that prints it when asked
-/// for a diff, a command with `diff` and `--merge-base` among its arguments as gremlins 0.6.0 to 0.8.0 give them
-/// (internal/diff/parse.go); prints nothing when asked for the files git does not track, a command with `ls-files` and
-/// `--others` as 0.8.0 gives it, since the diff already holds every edited function, tracked or not; and runs the git
-/// of the gate's PATH for anything else. Gives back the PATH that finds that `git` first. Errs when a file cannot be
-/// written.
+/// for a diff, a command with `diff` and `--merge-base` among its arguments as gremlins 0.6.0 to 0.9.2 give them
+/// (internal/diff/parse.go, git.go from 0.9); prints nothing when asked for the files git does not track, a command
+/// with `ls-files` and `--others` as 0.8.0 to 0.9.2 give it, since the diff already holds every edited function,
+/// tracked or not; and runs the git of the gate's PATH for anything else. Gives back the PATH that finds that `git`
+/// first. Errs when a file cannot be written.
 fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
     let bin = scratch.join("bin");
     std::fs::create_dir_all(&bin)?;
@@ -294,6 +309,20 @@ fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
         found.push(&path);
     }
     Ok(found)
+}
+
+/// Makes `dir`, a Go module's directory in the copy, the top of a git repository as gremlins 0.9 looks for one before
+/// it asks git for the diff (internal/diff/vcs.go): an empty `.git` file where `dir` has no `.git` that leads anywhere,
+/// and no `.jj` directory, for which gremlins would ask jj instead, past the git [`git_for_gremlins`] writes. gremlins
+/// is the last tool to run in the copy, so nothing else reads either. Errs when either cannot be removed or written.
+fn mark_repository(dir: &Path) -> std::io::Result<()> {
+    remove_entry(&dir.join(".jj"))?;
+    let git = dir.join(".git");
+    if git.metadata().is_err() {
+        remove_entry(&git)?;
+        std::fs::write(&git, b"")?;
+    }
+    Ok(())
 }
 
 /// The findings of a finished run of gremlins, `done`, in the module at `module` (named as `place` in them), on
@@ -345,7 +374,7 @@ fn run_findings(
 /// What gremlins made of `mutants`, those it printed: killed and survived as [`TRIED`] and [`SURVIVED`] count them,
 /// and untested those [`NOT_COVERED`]; how many it left untried is not known.
 fn counted(mutants: &[Mutant]) -> MutantCounts {
-    let survived = mutants.iter().filter(|m| m.status == SURVIVED).count();
+    let survived = mutants.iter().filter(|m| SURVIVED.contains(&m.status.as_str())).count();
     let tried = mutants.iter().filter(|m| TRIED.contains(&m.status.as_str())).count();
     let untested = mutants.iter().filter(|m| m.status == NOT_COVERED).count();
     MutantCounts { killed: tried - survived, survived, untested, ..MutantCounts::default() }
@@ -365,13 +394,14 @@ struct Mutant {
 
 /// The mutants in `stdout`, what gremlins printed in the module at `module`, a directory from the tree's top, in the
 /// order it printed them: a line each, `<status> <kind> at <file>:<line>:<column>`, the status padded on the left and
-/// the file from the module's directory, which gremlins 0.8.0 follows with the mutant's id in brackets. Any other
-/// line, as its summary, is none.
+/// the file from the module's directory, which gremlins from 0.8.0 follows with the mutant's id in brackets. A status
+/// is up to three words, as 0.9's `RUN TIMED OUT`. Any other line, as its summary or the tests 0.9 names below a LIVED
+/// one, is none.
 fn printed_mutants(stdout: &[u8], module: &Path) -> Vec<Mutant> {
     static MUTANT: LazyLock<Regex> = LazyLock::new(|| {
         let place = r"(?P<file>.+):(?P<line>[0-9]+):(?P<column>[0-9]+)";
         let id = r"(?: \[[^\]]*\])?";
-        Regex::new(&format!(r"(?-u)^ *(?P<status>[A-Z]+(?: [A-Z]+)?) (?P<kind>[A-Z_]+) at {place}{id}\r?$"))
+        Regex::new(&format!(r"(?-u)^ *(?P<status>[A-Z]+(?: [A-Z]+){{0,2}}) (?P<kind>[A-Z_]+) at {place}{id}\r?$"))
             .expect("a valid regex")
     });
     let mut out = vec![];
@@ -400,15 +430,17 @@ fn function_findings(functions: &[&Edited], mutants: &[Mutant]) -> Vec<Finding> 
     for f in functions {
         let mine: Vec<&Mutant> =
             mutants.iter().filter(|m| m.path == f.path && f.line <= m.line && m.line <= f.last).collect();
-        let with = |status: &str| -> Vec<&Mutant> { mine.iter().copied().filter(|m| m.status == status).collect() };
+        let with = |statuses: &[&str]| -> Vec<&Mutant> {
+            mine.iter().copied().filter(|m| statuses.contains(&m.status.as_str())).collect()
+        };
         let tried = mine.iter().filter(|m| TRIED.contains(&m.status.as_str())).count();
-        let survived = with(SURVIVED);
+        let survived = with(&SURVIVED);
         if !survived.is_empty() {
             let (n, name, shown) = (survived.len(), &f.name, examples(&survived));
             let message = format!("{n} of {tried} mutants of `{name}` survived its tests: {shown}.");
             out.push(finding(Some(&f.path), Some(f.line), "survived", message));
         }
-        let untested = with(NOT_COVERED).len();
+        let untested = with(&[NOT_COVERED]).len();
         if untested > 0 {
             let message = format!(
                 "{untested} mutants of `{}` are on lines no test runs, so none of them can make one fail.",
@@ -416,7 +448,7 @@ fn function_findings(functions: &[&Edited], mutants: &[Mutant]) -> Vec<Finding> 
             );
             out.push(finding(Some(&f.path), Some(f.line), "untested", message));
         }
-        let errored = with(ERRORED);
+        let errored = with(&[ERRORED]);
         if !errored.is_empty() {
             let (n, name, shown) = (errored.len(), &f.name, examples(&errored));
             let message = format!(
@@ -484,7 +516,7 @@ mod tests {
         );
         let at_top = printed_mutants(b"       LIVED X at calc.go:1:2\n", Path::new(""));
         assert_eq!(at_top[0].path, OsString::from("calc.go"));
-        // gremlins 0.8.0 follows each with the mutant's id.
+        // gremlins from 0.8.0 follows each with the mutant's id.
         let with_ids = b" NOT COVERED INVERT_NEGATIVES at calc.go:20:2 [calc.go:Untested:INVERT_NEGATIVES#1]\n\
                          \x20    ERRORED ARITHMETIC_BASE at sub/a b.go:5:11 [sub/a b.go:Add:ARITHMETIC_BASE#1]\n";
         assert_eq!(
@@ -572,6 +604,86 @@ mod tests {
         let mutants = printed_mutants(printed, Path::new(""));
         assert_eq!(mutants.len(), 4);
         assert_eq!(function_findings(&[&edited("calc.go", "Add", 6, 8)], &mutants), []);
+    }
+
+    /// What gremlins 0.9.2 prints for a mutant of each status it has, padded as it pads them, with the line naming the
+    /// tests below a LIVED one and the reason below a NOT COVERED one, in Big at lines 11 to 15 of calc.go.
+    const PRINTED_0_9_2: &[u8] = b"Gathering coverage... done in 7.3s\n\
+        \x20        LIVED CONDITIONALS_BOUNDARY at calc.go:13:11 [calc.go:Big:CONDITIONALS_BOUNDARY#1]\n\
+        \x20                not caught by: TestBig\n\
+        \x20       KILLED ARITHMETIC_BASE at calc.go:13:15 [calc.go:Big:ARITHMETIC_BASE#1]\n\
+        \x20    TIMED OUT INCREMENT_DECREMENT at calc.go:12:3 [calc.go:Big:INCREMENT_DECREMENT#1]\n\
+        \x20RUN TIMED OUT INVERT_LOOPCTRL at calc.go:12:9 [calc.go:Big:INVERT_LOOPCTRL#1]\n\
+        \x20        FLAKY CONDITIONALS_NEGATION at calc.go:13:11 [calc.go:Big:CONDITIONALS_NEGATION#1]\n\
+        \x20  NOT COVERED INVERT_NEGATIVES at calc.go:14:9 [calc.go:Big:INVERT_NEGATIVES#1]\n\
+        \x20                no test covers line 14\n\
+        \x20   NOT VIABLE INVERT_LOGICAL at calc.go:12:5 [calc.go:Big:INVERT_LOGICAL#1]\n\
+        \x20      SKIPPED ARITHMETIC_BASE at calc.go:7:11 [calc.go:Add:ARITHMETIC_BASE#1]\n\
+        \x20      ERRORED REMOVE_SELF_ASSIGNMENTS at calc.go:15:2 [calc.go:Big:REMOVE_SELF_ASSIGNMENTS#1]\n\
+        \n\
+        Killed: 1, Lived: 1, Not covered: 1\n\
+        Timed out: 1, Run timed out: 1, Not viable: 1, Skipped: 1, Errored: 1, Flaky: 1\n";
+
+    #[test]
+    fn every_status_gremlins_0_9_2_prints_is_read_and_nothing_else() {
+        let statuses: Vec<String> =
+            printed_mutants(PRINTED_0_9_2, Path::new("")).into_iter().map(|m| m.status).collect();
+        assert_eq!(
+            statuses,
+            [
+                "LIVED",
+                "KILLED",
+                "TIMED OUT",
+                "RUN TIMED OUT",
+                "FLAKY",
+                "NOT COVERED",
+                "NOT VIABLE",
+                "SKIPPED",
+                "ERRORED"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_run_timed_out_mutant_is_caught_and_a_flaky_one_survives() {
+        let mutants = printed_mutants(PRINTED_0_9_2, Path::new(""));
+        let big = edited("calc.go", "Big", 11, 15);
+        let at = |rule: &str, message: &str| finding(Some(OsStr::new("calc.go")), Some(11), rule, message.into());
+        assert_eq!(
+            function_findings(&[&big], &mutants),
+            [
+                at(
+                    "survived",
+                    "2 of 5 mutants of `Big` survived its tests: line 13, column 11: CONDITIONALS_BOUNDARY; line 13, \
+                     column 11: CONDITIONALS_NEGATION."
+                ),
+                at("untested", "1 mutants of `Big` are on lines no test runs, so none of them can make one fail."),
+                at(
+                    "not-run",
+                    "gremlins could not run the tests of 1 mutants of `Big`, or they ended without a verdict, so its \
+                     tests judged none of them: line 15, column 2: REMOVE_SELF_ASSIGNMENTS."
+                ),
+            ]
+        );
+        assert_eq!(counted(&mutants), MutantCounts { killed: 3, survived: 2, untested: 1, ..MutantCounts::default() });
+    }
+
+    #[test]
+    fn the_module_s_directory_is_marked_a_git_repository_without_jj() {
+        let dir = crate::scratch_directory::ScratchDirectory::new(&std::env::temp_dir()).unwrap();
+        let module = dir.path();
+        std::fs::create_dir_all(module.join(".jj/repo")).unwrap();
+        mark_repository(module).unwrap();
+        assert!(!module.join(".jj").exists());
+        assert_eq!(std::fs::read(module.join(".git")).unwrap(), b"");
+        // A .git already there, as a submodule's, stays; one that leads nowhere is replaced.
+        std::fs::write(module.join(".git"), b"gitdir: ../.git/modules/m\n").unwrap();
+        mark_repository(module).unwrap();
+        assert_eq!(std::fs::read(module.join(".git")).unwrap(), b"gitdir: ../.git/modules/m\n");
+        std::fs::remove_file(module.join(".git")).unwrap();
+        std::os::unix::fs::symlink("nowhere", module.join(".git")).unwrap();
+        mark_repository(module).unwrap();
+        assert_eq!(std::fs::read(module.join(".git")).unwrap(), b"");
     }
 
     /// A run that exited with `exit_code`, stopped by the deadline or not, having printed `stdout` and `stderr`.

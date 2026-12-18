@@ -166,10 +166,12 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
                 if under_mutmut_state(&now) || !(reads || linter.reads_any_file()) {
                     continue;
                 }
-                match still_held(&copy.tree, p) {
-                    true if reads => files.push(p.clone()),
-                    true => {}
-                    false => unread.push(now),
+                // A file only `reads_any_file` brings in is lacking when the copy has no entry there: one the base
+                // tracks as a link is kept as that link, though it may lead nowhere in the copy as in the tree.
+                match reads {
+                    true if still_held(&copy.tree, p) => files.push(p.clone()),
+                    false if copy.tree.join(p).symlink_metadata().is_ok() => {}
+                    _ => unread.push(now),
                 }
             }
             if !unread.is_empty() && linter.reads_other_files() {
@@ -268,8 +270,8 @@ impl Doubts {
 /// Why the base's copy may lack a Python module `change`'s working tree has outside the files git tracks, a clause;
 /// None when it lacks none. A module may be missing when git ignores, at any depth, a `.py` or `.pyi` file, a link to
 /// a directory, which is not followed, or a directory that cannot be read; or when git cannot list what it ignores.
-/// A virtual environment (a directory holding `pyvenv.cfg`, PEP 405) is left out: mypy and ruff reach it through the
-/// interpreter's absolute path in both runs.
+/// A virtual environment (a directory holding `pyvenv.cfg`, PEP 405), or a link to one, is left out: mypy and ruff reach
+/// it through the interpreter's absolute path in both runs.
 fn ignored_python(change: &Change) -> Option<String> {
     let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"];
     let listed = match git::output(&change.root, &args) {
@@ -294,6 +296,10 @@ fn ignored_python(change: &Change) -> Option<String> {
                 Ok(meta) => meta,
                 Err(e) => return unreadable(e),
             };
+            // A link to a virtual environment is one too: `venv` follows it.
+            if venv(&full) {
+                continue;
+            }
             if python(&at) {
                 return Some(format!("`{}`, a Python file git ignores in the working tree, is not in it", shown(&at)));
             }
@@ -303,7 +309,7 @@ fn ignored_python(change: &Change) -> Option<String> {
                     shown(&at)
                 ));
             }
-            if !meta.is_dir() || venv(&full) {
+            if !meta.is_dir() {
                 continue;
             }
             let entries = match std::fs::read_dir(&full) {

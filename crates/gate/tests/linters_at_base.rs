@@ -450,7 +450,8 @@ fn a_local_workflow_the_base_s_copy_leaves_out_turns_actionlint_s_comparison_off
     // actionlint checks ci.yml's inputs against reusable.yml; without it the base's run says only that it cannot read
     // it, so the undefined input would look new.
     let call = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n    with:\n      nope: x\n";
-    let reusable = "on:\n  workflow_call:\n    inputs:\n      x:\n        type: string\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+    let reusable = "on:\n  workflow_call:\n    inputs:\n      x:\n        type: string\njobs:\n  j:\n    runs-on: \
+                    ubuntu-latest\n    steps:\n      - run: echo hi\n";
     let repo = Repo::with(&[
         RUFF_AND_MYPY,
         (".gitattributes", b".github/workflows/reusable.yml export-ignore\n"),
@@ -541,4 +542,44 @@ fn an_ignored_directory_that_cannot_be_read_turns_off_only_the_python_linters_co
     let why = "`data/pg`, which git ignores in the working tree, cannot be read";
     assert!(warnings.iter().any(|m| m.contains("`mypy`") && m.contains(why)), "{quality:#}");
     assert!(warnings.iter().all(|m| !m.contains("shellcheck") && !m.contains("list the base's files")), "{quality:#}");
+}
+
+#[test]
+fn a_link_to_a_virtual_environment_leaves_the_comparison_on() {
+    // .venv leads to an environment outside the tree, as virtualenvwrapper's or pyenv-virtualenv's are.
+    let repo = Repo::with(&[IMPORT_USED, RUFF_AND_MYPY, (".gitignore", b".venv\n")]);
+    let venv = repo.outside.join("venv");
+    std::fs::create_dir_all(venv.join("lib/python3/site-packages/dep")).unwrap();
+    std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    std::fs::write(venv.join("lib/python3/site-packages/dep/__init__.py"), "x = 1\n").unwrap();
+    std::os::unix::fs::symlink(&venv, repo.repo.join(".venv")).unwrap();
+    repo.put("f.py", IMPORT_UNUSED);
+    fails_on_the_kept_import(&repo, &[]);
+}
+
+#[test]
+fn a_tracked_link_that_leads_nowhere_keeps_actionlint_compared() {
+    // The copy keeps docs/api as the link the base tracks, dangling there as in the tree. The change drops
+    // reusable.yml's input `nope`, which ci.yml, untouched, still passes.
+    let call = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n    with:\n      nope: x\n";
+    let reusable = |input: &str| {
+        format!(
+            "on:\n  workflow_call:\n    inputs:\n      {input}:\n        type: string\njobs:\n  j:\n    runs-on: \
+             ubuntu-latest\n    steps:\n      - run: echo hi\n"
+        )
+    };
+    let repo = Repo::with(&[
+        RUFF_AND_MYPY,
+        (".github/workflows/ci.yml", call.as_bytes()),
+        (".github/workflows/reusable.yml", reusable("nope").as_bytes()),
+    ]);
+    std::fs::create_dir(repo.repo.join("docs")).unwrap();
+    std::os::unix::fs::symlink("../target/doc", repo.repo.join("docs/api")).unwrap();
+    repo.commit(&[], "docs");
+    repo.put(".github/workflows/reusable.yml", reusable("x").as_bytes());
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 1, "{quality:#}");
+    let failing: Vec<_> = findings(&quality, "actionlint").into_iter().filter(|f| f.3).map(|f| f.0).collect();
+    assert_eq!(failing, [".github/workflows/ci.yml"], "{quality:#}");
+    assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
 }

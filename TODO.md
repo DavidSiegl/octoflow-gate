@@ -3,6 +3,35 @@
 What is known to be open in the gate (`crates/`), its scripts and its CI, and why. A fixed entry is deleted; git history
 keeps what was done. An entry that a fix only narrows is rewritten to say what is left.
 
+## Planned features
+
+Chosen by the user from the project review of 2026-12-18 (`.scratch/project-reviews/2026-12-18.md`, P1, P3, P5, P8).
+
+- **The weigh-only budgeted checks wait while the gate already fails.** surviving-mutants, flaky-tests, passes-at-base
+  and misses-change fail nothing (README.md, "Checks of what the change did"), yet run after `judge_checks` already
+  knows the linters' and tests' conditions (`crates/gate/src/judge.rs`), and their budgets fill most of octoflow's
+  1200-second quality round (docs/quality-gate.md, the mutation budget's paragraph; octoflow-ai's `QUALITY_TIMEOUT`).
+  A round that is `GATE: ERROR` either way spends them on findings nobody must answer to pass. Done when such a run
+  skips the four, says so in the quality file and in `timings`, and a run heading for `GATE: OK` runs them as now.
+  Open: whether a failing test, which passes-at-base's or flaky-tests' findings may help explain, still runs them.
+- **SARIF output.** The gate writes only the quality file and quality.json (`--out`, `--json` in
+  `crates/gate/src/main.rs`), so a CI that wants GitHub code scanning alerts, GitLab or an IDE translates quality.json
+  itself. Done with `--sarif FILE` writing SARIF 2.1.0 beside the others: the fingerprint as `partialFingerprints`
+  ([GitHub's upload docs](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file)),
+  a rule per check and rule with a help link into docs/quality-gate.md, whole-line regions (findings carry no
+  column), and a golden checked against the SARIF schema.
+- **A shipped recipe for running the gate in a coding agent's loop.** The gate was written for agents that answer the
+  quality file in a loop (README.md's opening), but only octoflow wires that loop. Done with a doc and a script in the
+  release tarball that run `gate` as a [Claude Code Stop hook](https://code.claude.com/docs/en/hooks), blocking with
+  the quality file as the reason on `GATE: ERROR`, written so another agent's hook can reuse it; it says how long a
+  run takes and how to bound it with the budgets.
+- **surviving-mutants has mutmut drop the mutants the type checker rejects.** mutmut's `type_check_command`
+  ([mutmut's docs](https://mutmut.readthedocs.io)) skips mutants that fail mypy, which no test needs to kill. mutmut
+  runs by the rules' `[tool.mutmut]` (`crates/gate/src/surviving_mutants/python.rs`), so a project can set it, but
+  where it does not, the budget is spent on such mutants and their survivors are weighed. Done with the gate running
+  mypy as the type check when the rules set none and mypy judges the change, once checked that mutmut 3.8.0 (uv.lock)
+  reads the option, and a test of a mutant mypy refuses.
+
 ## Open issues
 
 - **A ruff `select` added where pyproject.toml had none lists nothing, though it can narrow ruff's rules.** As
@@ -12,6 +41,26 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   would list `E4`, `E7` and `E9` as dropped for every `select = ["E", "F"]` (loosened-rules/02, Ruling (L): deferred).
   Closes with ruff's rule selection resolved, prefixes included, so that a `select` is compared by the rules it
   enables, or with a decision that only codes as written are compared.
+- **A Go module whose mutants all timed out, errored or did not build reads as "gremlins failed".** gremlins 0.8 and
+  0.9 exit 19 when it tried mutants but none was KILLED or LIVED: every one TIMED OUT, ERRORED or was NOT VIABLE, and
+  from 0.9 RUN TIMED OUT or FLAKY too (`internal/report/report.go` `assess`). `run_findings`
+  (`crates/gate/src/surviving_mutants/go.rs`) takes any status but 0 from a run it did not stop for a failure, so such
+  a module is a lone `not-run` "gremlins failed … exiting with status 19", though the lines it printed count timed-out
+  mutants as caught and errored ones as their own `not-run` (todo/79, found while reading 0.9.2). Closes with exit 19
+  read as a finished run, its printed mutants judged as for exit 0.
+- **A module's `.gremlins.yaml` can still set what the gate's command line does not pin.** `dry-run` leaves every mutant
+  untried, `fail-on` exits 12 (read as "gremlins failed"), `timeout-min` and `timeout-max` (from 0.8) and
+  `compile-allowance` (0.9) can time every mutant out, which counts it caught, and `mutant` (0.8) tests one alone.
+  `run_module` (`crates/gate/src/surviving_mutants/go.rs`) pins only the flags gremlins 0.6 knows, since an older
+  gremlins refuses a flag it does not know, and the gate supports whatever gremlins a host has (README.md, "What it
+  needs on the machine"). Two keys of 0.9 have no flag at all, as cross-review 117 put it (R1-2, 2026-12-18): "gremlins
+  0.9.2 adds `unleash.threshold.packages` and `unleash.threshold.min-mutants`. `--threshold-efficacy 0` and
+  `--threshold-mcover 0` do not reach them: `assess` exits `EfficacyThreshold` (10) or `MutantCoverageThreshold` (11) on
+  a per-package miss, and `CheckPackageThresholds` refuses the run before any mutant is tried when a package key matches
+  nothing"; then a function's `survived` finding is lost behind "gremlins failed … exiting with status 10". Closes with
+  the gate reading gremlins' version and pinning each key it has a flag for, and reading exits 10, 11 and 12 as a
+  finished run whose printed mutants it judges, or with the gate requiring a gremlins that knows every flag and a
+  decision on the keys without one (todo/79).
 - **Under `cargo llvm-cov --no-rustc-wrapper`, binaries a gate tool builds write `default_*.profraw` into their cwd.**
   In that mode cargo-llvm-cov 0.9.1 instruments through `RUSTFLAGS`, and under `--doctests` through `RUSTDOCFLAGS`
   too, which `process::tool_env` keeps, while it leaves out `LLVM_PROFILE_FILE` (todo/78, case 2; the user chose on

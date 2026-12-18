@@ -25,8 +25,8 @@ in a loop. It works in any project and ships as one binary.
 ## What it judges
 
 The gate judges the change, not the codebase. A linter finding on a line the change did not add is counted but does
-not fail the gate. A check's finding either fails the gate (an `error`) or is listed for the author to answer and the
-reviewer to weigh (a `warning`).
+not fail the gate, unless the change caused it (below). A check's finding either fails the gate (an `error`) or is
+listed for the author to answer and the reviewer to weigh (a `warning`).
 
 ### Linters
 

@@ -336,16 +336,23 @@ fn write_files(contents: &[(&Path, String)], stdout: Option<&str>) -> Result<(),
     // (path as given, its real path, the file written aside)
     let mut aside: Vec<(&Path, PathBuf, PathBuf)> = vec![];
     let written = write_aside(contents, &mut aside).map_err(|(path, e)| cannot_write(path, e)).and_then(|()| {
-        if interrupted() {
-            remove_aside(&aside);
-            exit_interrupted();
-        }
-        if let Some(text) = stdout {
+        let stop_if_interrupted = || {
+            if interrupted() {
+                remove_aside(&aside);
+                exit_interrupted();
+            }
+        };
+        stop_if_interrupted();
+        let printed = stdout.map_or(Ok(()), |text| {
             let mut out = std::io::stdout().lock();
             out.write_all(text.as_bytes())
                 .and_then(|()| out.flush())
-                .map_err(|e| Unjudged(format!("cannot write the quality file to standard output: {e}")))?;
-        }
+                .map_err(|e| Unjudged(format!("cannot write the quality file to standard output: {e}")))
+        });
+        // The signal handler only sets a flag, and write_all retries on EINTR, so a signal that came while standard
+        // output blocked (a pipe nobody reads) is seen here or not at all (cross-review 121 R2-1).
+        stop_if_interrupted();
+        printed?;
         aside.iter().try_for_each(|(given, real, tmp)| std::fs::rename(tmp, real).map_err(|e| cannot_write(given, e)))
     });
     remove_aside(&aside);

@@ -555,3 +555,31 @@ fn version_prints_the_gates_version_and_judges_nothing() {
     assert_eq!(done.status.code(), Some(0), "{}", String::from_utf8_lossy(&done.stderr));
     assert_eq!(String::from_utf8(done.stdout).unwrap(), format!("gate {GATE_VERSION}\n"));
 }
+
+/// SIGTERM while the quality file is still going to standard output, held there by a pipe nobody reads, leaves
+/// quality.json unwritten and exits 130 (cross-review 121 R2-1). A reason of over 64 KiB, the REV's own name, makes the
+/// quality file outgrow the pipe's buffer.
+#[test]
+fn sigterm_while_standard_output_blocks_writes_nothing_and_exits_130() {
+    use std::io::Read;
+    let repo = repo();
+    let json = repo.outside.join("q.json");
+    let rev = "r".repeat(100_000);
+    let mut gate =
+        repo.gate_command(&rev).arg("--json").arg(&json).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    // quality.json is written aside, beside its path, before standard output is written.
+    let start = std::time::Instant::now();
+    while std::fs::read_dir(&repo.outside).unwrap().count() == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30), "quality.json was never written aside");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let sent = Command::new("kill").args(["-TERM", &gate.id().to_string()]).status().unwrap();
+    assert!(sent.success());
+    let mut said = vec![];
+    gate.stdout.take().unwrap().read_to_end(&mut said).unwrap();
+    let done = gate.wait().unwrap();
+    assert_eq!(done.code(), Some(130));
+    assert!(!json.exists());
+    assert_eq!(std::fs::read_dir(&repo.outside).unwrap().count(), 0, "nothing is left written aside");
+}

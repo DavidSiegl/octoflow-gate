@@ -105,12 +105,10 @@ const STRICT_FLAGS: [Flag; 13] = [
 ];
 
 /// The flags outside `--strict` whose looser value is listed, globally and per module.
-const OTHER_FLAGS: [Flag; 1] =
-    [Flag { name: "ignore_missing_imports", tight: false, default: false, per_module: true }];
-
-/// The flag listed only where an override sets it: a global `ignore_errors` is not among the keys read
-/// (docs/quality-gate.md, "Build configuration").
-const IGNORE_ERRORS: Flag = Flag { name: "ignore_errors", tight: false, default: false, per_module: true };
+const OTHER_FLAGS: [Flag; 2] = [
+    Flag { name: "ignore_missing_imports", tight: false, default: false, per_module: true },
+    Flag { name: "ignore_errors", tight: false, default: false, per_module: true },
+];
 
 /// The mypy settings of one pyproject.toml: `[tool.mypy]` and its `[[tool.mypy.overrides]]`.
 struct Mypy<'a> {
@@ -204,7 +202,7 @@ impl<'a> Mypy<'a> {
             seen.push(module);
             let (was, now) = (base.override_of(module), self.override_of(module));
             let named = format!("`tool.mypy.overrides` for `{module}`");
-            let flags = STRICT_FLAGS.iter().chain(&OTHER_FLAGS).chain([&IGNORE_ERRORS]).filter(|f| f.per_module);
+            let flags = STRICT_FLAGS.iter().chain(&OTHER_FLAGS).filter(|f| f.per_module);
             for flag in flags {
                 let (was, now) = (was.and_then(|t| flag_at(t, flag.name)), now.and_then(|t| flag_at(t, flag.name)));
                 let looser =
@@ -466,6 +464,20 @@ mod tests {
             ]
         );
         assert!(listed(head, base).is_empty());
+    }
+
+    #[test]
+    fn a_global_ignore_errors_turned_on_is_listed() {
+        assert_eq!(listed("", "[tool.mypy]\nignore_errors = true\n"), ["`tool.mypy.ignore_errors` is set to true"]);
+        assert_eq!(
+            listed("[tool.mypy]\nignore_errors = false\n", "[tool.mypy]\nignore_errors = \"yes\"\n"),
+            ["`tool.mypy.ignore_errors` is set from false to true"]
+        );
+        assert!(listed("[tool.mypy]\nignore_errors = true\n", "").is_empty());
+        // Turned on globally, it is not listed again for a module an override names.
+        let head =
+            "[tool.mypy]\nignore_errors = true\n[[tool.mypy.overrides]]\nmodule = \"m\"\nwarn_return_any = true\n";
+        assert_eq!(listed("", head), ["`tool.mypy.ignore_errors` is set to true"]);
     }
 
     #[test]

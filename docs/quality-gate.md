@@ -1295,17 +1295,17 @@ as one list, issues first, at most 50 in all, then a count:
   `disallow_untyped_defs`, `disallow_incomplete_defs`, `check_untyped_defs`, `disallow_untyped_decorators`,
   `warn_redundant_casts`, `warn_unused_ignores`, `warn_return_any`, `implicit_reexport`, `strict_equality`,
   `extra_checks`) moved away from the value `--strict` gives it, which is true for all but `implicit_reexport`, or
-  removed where it had that value; `ignore_missing_imports` to true; a pattern added to `exclude`; and a code added
-  to `disable_error_code`. A flag is read as mypy reads it: under its own name, or under a spelling mypy takes as its
+  removed where it had that value; `ignore_missing_imports` to true; `ignore_errors` to true, which silences mypy
+  for every module; a pattern added to `exclude`; and a code added to `disable_error_code`. A flag is read as mypy reads it: under its own name, or under a spelling mypy takes as its
   inverse, `no_<flag>` or, for a `disallow_` flag, `allow_…`, as `allow_untyped_defs = true`, and set to a boolean or
   to a string or integer mypy reads as one, as `"yes"` or `0`; the sentence names the key as written. Each
   `[[tool.mypy.overrides]]` is read by module, each pattern its `module` names, by the value mypy takes for the
   module, its overrides' where they set one and else the global one, `strict` standing for its flags: a flag of
-  `--strict` that an override can set (all but `warn_redundant_casts`, which mypy ignores there) or
-  `ignore_missing_imports` moved as above, `ignore_errors` to true, or a code added to `disable_error_code`, where an
+  `--strict` that an override can set (all but `warn_redundant_casts`, which mypy ignores there),
+  `ignore_missing_imports` or `ignore_errors` moved as above, or a code added to `disable_error_code`, where an
   override for the module sets it on either side. So a new override that sets `disallow_untyped_defs = false` under
   a global `strict = true` is listed for each module it names, while turning `strict` off is listed once, at
-  `tool.mypy`, not again for each module or flag. Other keys, `follow_imports` and a global `ignore_errors` among
+  `tool.mypy`, not again for each module or flag. Other keys, `follow_imports` among
   them, and other files, as `ruff.toml`, `mypy.ini`, `setup.cfg` or a nested `pyproject.toml`, are not read.
   Each loosening is one sentence naming the key and what changed, as `` `complexity.exempt` adds `gen/**` `` or
   `` `tool.ruff.lint.ignore` adds `E501` ``; the quality file lists the first ten under the item and counts the rest,

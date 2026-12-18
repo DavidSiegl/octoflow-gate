@@ -3,6 +3,35 @@
 What is known to be open in the gate (`crates/`), its scripts and its CI, and why. A fixed entry is deleted; git history
 keeps what was done. An entry that a fix only narrows is rewritten to say what is left.
 
+## Planned features
+
+Chosen by the user from the project review of 2026-12-18 (`.scratch/project-reviews/2026-12-18.md`, P1, P3, P5, P8).
+
+- **The weigh-only budgeted checks wait while the gate already fails.** surviving-mutants, flaky-tests, passes-at-base
+  and misses-change fail nothing (README.md, "Checks of what the change did"), yet run after `judge_checks` already
+  knows the linters' and tests' conditions (`crates/gate/src/judge.rs`), and their budgets fill most of octoflow's
+  1200-second quality round (docs/quality-gate.md, the mutation budget's paragraph; octoflow-ai's `QUALITY_TIMEOUT`).
+  A round that is `GATE: ERROR` either way spends them on findings nobody must answer to pass. Done when such a run
+  skips the four, says so in the quality file and in `timings`, and a run heading for `GATE: OK` runs them as now.
+  Open: whether a failing test, which passes-at-base's or flaky-tests' findings may help explain, still runs them.
+- **SARIF output.** The gate writes only the quality file and quality.json (`--out`, `--json` in
+  `crates/gate/src/main.rs`), so a CI that wants GitHub code scanning alerts, GitLab or an IDE translates quality.json
+  itself. Done with `--sarif FILE` writing SARIF 2.1.0 beside the others: the fingerprint as `partialFingerprints`
+  ([GitHub's upload docs](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file)),
+  a rule per check and rule with a help link into docs/quality-gate.md, whole-line regions (findings carry no
+  column), and a golden checked against the SARIF schema.
+- **A shipped recipe for running the gate in a coding agent's loop.** The gate was written for agents that answer the
+  quality file in a loop (README.md's opening), but only octoflow wires that loop. Done with a doc and a script in the
+  release tarball that run `gate` as a [Claude Code Stop hook](https://code.claude.com/docs/en/hooks), blocking with
+  the quality file as the reason on `GATE: ERROR`, written so another agent's hook can reuse it; it says how long a
+  run takes and how to bound it with the budgets.
+- **surviving-mutants has mutmut drop the mutants the type checker rejects.** mutmut's `type_check_command`
+  ([mutmut's docs](https://mutmut.readthedocs.io)) skips mutants that fail mypy, which no test needs to kill. mutmut
+  runs by the rules' `[tool.mutmut]` (`crates/gate/src/surviving_mutants/python.rs`), so a project can set it, but
+  where it does not, the budget is spent on such mutants and their survivors are weighed. Done with the gate running
+  mypy as the type check when the rules set none and mypy judges the change, once checked that mutmut 3.8.0 (uv.lock)
+  reads the option, and a test of a mutant mypy refuses.
+
 ## Open issues
 
 - **Under `cargo llvm-cov --no-rustc-wrapper`, binaries a gate tool builds write `default_*.profraw` into their cwd.**

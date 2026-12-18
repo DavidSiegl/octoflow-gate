@@ -35,7 +35,7 @@ use crate::parser_checks::{
 use crate::passes_at_base::passes_at_base;
 use crate::process::tool_env;
 use crate::report::{Finding, QualityReport};
-use crate::settings::JudgedBy;
+use crate::settings::{JudgedBy, Settings};
 use crate::slow_tests::slow_tests;
 use crate::sources::Sources;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
@@ -165,11 +165,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         conditions.push(stray_line_end_condition(&path, n, end));
     }
     conditions.extend(stale_locks);
-    let budgets = Budgets {
-        mutation: given.mutation_budget.unwrap_or(change.settings.mutation_budget),
-        base_run: given.base_run_budget.unwrap_or(change.settings.base_run_budget),
-        test_reach: given.test_reach_budget.unwrap_or(change.settings.test_reach_budget),
-    };
+    let budgets = Budgets::chosen(given, &change.settings);
     let test_contexts = given.test_contexts.as_deref().map(crate::paths::abs_path);
     let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
     // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
@@ -222,6 +218,17 @@ struct Budgets {
     base_run: u64,
     /// misses-change's.
     test_reach: u64,
+}
+
+impl Budgets {
+    /// Each budget `given` sets on the command line, else the one `settings` read from gate.toml or its default.
+    fn chosen(given: &Given, settings: &Settings) -> Budgets {
+        Budgets {
+            mutation: given.mutation_budget.unwrap_or(settings.mutation_budget),
+            base_run: given.base_run_budget.unwrap_or(settings.base_run_budget),
+            test_reach: given.test_reach_budget.unwrap_or(settings.test_reach_budget),
+        }
+    }
 }
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, test-sleeps, cognitive-complexity,

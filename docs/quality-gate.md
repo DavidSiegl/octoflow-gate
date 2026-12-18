@@ -1664,7 +1664,7 @@ release reads:
 
 | Found at the top level | `[[test]]` it writes |
 |---|---|
-| `Cargo.toml` | `cargo-nextest`: `cargo llvm-cov nextest --workspace --ignore-run-fail --profile gate --cobertura --output-path coverage-rust.xml`, with `--locked` when `Cargo.lock` is there; JUnit `target/nextest/gate/junit.xml` from the `gate` profile, which it writes in `.config/nextest.toml` |
+| `Cargo.toml` | `cargo-nextest`: `cargo llvm-cov nextest --workspace --ignore-run-fail --profile gate --cobertura --output-path coverage-rust.xml`, with `--locked` when `Cargo.lock` is there and git does not ignore it; JUnit `target/nextest/gate/junit.xml` from the `gate` profile, which it writes in `.config/nextest.toml` |
 | `pytest.ini`, `conftest.py` or a `[tool.pytest…]` table in `pyproject.toml` | `pytest`: `uv run pytest` with `uv.lock`, else `python3 -m pytest`, with `--junitxml=junit-python.xml --cov --cov-report=xml:coverage-python.xml`, and `pytest = true`; with `uv.lock` also `python = ".venv/bin/python"` |
 | `go.mod` | `go`: gotestsum, as [Go tests and coverage](#go-tests-and-coverage) shows |
 | `package.json` | `npm-test`: `npm test`, judged by its exit status alone |

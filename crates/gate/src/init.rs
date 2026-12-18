@@ -28,20 +28,27 @@ pub enum Init {
 /// Writes a starter gate.toml at the top level of the git checkout around `cwd`, with a `[[test]]` for each kind of
 /// project the files there show, and, when it has a Rust command, `.config/nextest.toml` with the profile that command
 /// runs. Each file is created only where nothing, not even a dangling symbolic link, is at its path, and is never
-/// replaced, also when another process makes one there meanwhile; a file is written whole or not at all. With a
-/// gate.toml there, nothing is written.
+/// replaced, also when another process makes one there meanwhile; a file is written whole or not at all, but on a
+/// filesystem without hard links (create_new). With a gate.toml there, nothing is written and nothing else is looked
+/// at.
 ///
 /// Prints, on `report`, `written <path>` or `kept <path>` for each file, the path from the top level, as it goes: only
 /// `kept gate.toml` when gate.toml was there. Prints on `notes` what a kept `.config/nextest.toml` must hold. Errs,
 /// with a message for after "error: ", when `cwd` is not in a git checkout, a file cannot be read or written, or
 /// `report` or `notes` cannot be written to; a file written before then stays. Ctrl-C, SIGTERM or SIGHUP, once
-/// gate::catch_interrupt notes them, ends the process (gate::exit_interrupted) before a file is put in place.
+/// gate::catch_interrupt notes them, ends the process (gate::exit_interrupted) before it starts writing a file.
 pub fn init(cwd: &Path, report: &mut impl Write, notes: &mut impl Write) -> Result<Init, Unjudged> {
     let done = git::run(cwd, &["rev-parse", "--show-toplevel"])?;
     if done.status != 0 {
         return Err(Unjudged(format!("{} is not in a git work tree", text::shown_path(cwd.as_os_str()))));
     }
     let root = PathBuf::from(std::ffi::OsString::from_vec(git::first_line(done.stdout)));
+    // Before any other look, which could fail, so that a gate.toml there always exits 1; create_new below still keeps
+    // one another process makes from here on.
+    if occupied(&root.join(SETTINGS_FILE))? {
+        said(false, SETTINGS_FILE, report)?;
+        return Ok(Init::SettingsKept);
+    }
     let found = Found::at(&root)?;
     // Looked at before gate.toml is written, which must come first so that a gate.toml there leaves every file as
     // it was; one made meanwhile is still kept, only gate.toml's comment over the Rust command then misdescribes it.
@@ -80,7 +87,8 @@ fn said(written: bool, path: &str, report: &mut impl Write) -> Result<(), Unjudg
 struct Found {
     /// A Cargo.toml.
     cargo: bool,
-    /// A Cargo.lock, which the Rust command then keeps as it is (`--locked`).
+    /// A Cargo.lock git does not ignore, which the Rust command then keeps as it is (`--locked`). An ignored one, as a
+    /// library's often is, is missing where the project is checked out afresh, and `--locked` would then fail.
     cargo_lock: bool,
     /// pytest configured: a pytest.ini, a conftest.py, or a `[tool.pytest…]` table in pyproject.toml. A
     /// pyproject.toml may hold only other tools' settings, and pytest would then collect nothing and fail every run.
@@ -96,7 +104,8 @@ struct Found {
 impl Found {
     /// The kinds the files at `root` show, by the same rule as octoflow's starter (octoflow-ai
     /// `engine/src/local_gate.rs`, `KIND_MARKERS`), which a pyproject.toml's text holding `[tool.pytest` counts for
-    /// pytest. Errs when one of the files is there but cannot be looked at or, for pyproject.toml, read.
+    /// pytest, and which takes no Cargo.lock git ignores. Errs when one of the files is there but cannot be looked at
+    /// or, for pyproject.toml, read, or when git cannot say whether it ignores Cargo.lock.
     fn at(root: &Path) -> Result<Found, Unjudged> {
         let there = |name: &str| occupied(&root.join(name));
         let pyproject = root.join(crate::settings::RULES_FILE);
@@ -107,12 +116,23 @@ impl Found {
         };
         Ok(Found {
             cargo: there("Cargo.toml")?,
-            cargo_lock: there("Cargo.lock")?,
+            cargo_lock: there("Cargo.lock")? && !ignored(root, "Cargo.lock")?,
             pytest: pytest_table || there("pytest.ini")? || there("conftest.py")?,
             uv: there("uv.lock")?,
             go: there("go.mod")?,
             npm: there("package.json")?,
         })
+    }
+}
+
+/// Whether git ignores `name`, a path from the top level `root` of its checkout; a tracked file is never ignored. Errs
+/// when git cannot tell.
+fn ignored(root: &Path, name: &str) -> Result<bool, Unjudged> {
+    let done = git::run(root, &["check-ignore", "--quiet", "--", name])?;
+    match done.status {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(Unjudged(format!("cannot tell whether git ignores {name}: git said {}", done.said()))),
     }
 }
 
@@ -126,35 +146,56 @@ fn occupied(path: &Path) -> Result<bool, Unjudged> {
 }
 
 /// Makes `text` the whole of a new file at `name`, a path from `root`, making its directory; true when it did, false
-/// when something was at the path already, which is left as it was. The text is written aside and hard-linked into
-/// place, which fails rather than replace what is there, also what another process made since. Errs naming `name`
-/// when it can neither write the file nor find one there. Ctrl-C, SIGTERM or SIGHUP before the link ends the process
-/// (gate::exit_interrupted), the file aside removed.
+/// when something was at the path already, which is left as it was and nothing written. The text is written aside and
+/// hard-linked into place, which fails rather than replace what is there, also what another process made since. On a
+/// filesystem that refuses hard links, as vfat and some network and FUSE mounts do, the file is created in place
+/// instead, still never replacing one, though a reader may meet it half written. Errs naming `name` when it can
+/// neither write the file nor find one there. Ctrl-C, SIGTERM or SIGHUP noted before it starts ends the process
+/// (gate::exit_interrupted).
 fn create_new(root: &Path, name: &str, text: &str) -> Result<bool, Unjudged> {
     let path = root.join(name);
-    let aside = root.join(format!("{name}.tmp.{}", std::process::id()));
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| Unjudged(format!("cannot write {name}: {e}")))?;
+    if occupied(&path)? {
+        return Ok(false);
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&aside)
-        .map_err(|e| Unjudged(format!("cannot write {name}: {e}")))?;
+    if interrupted() {
+        exit_interrupted();
+    }
+    let failed = |e: std::io::Error| Unjudged(format!("cannot write {name}: {e}"));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let aside = root.join(format!("{name}.tmp.{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&aside).map_err(failed)?;
     // From here the file aside is this process's own, to remove whatever happens.
-    let linked = file.write_all(text.as_bytes()).and_then(|()| {
-        if interrupted() {
-            std::fs::remove_file(&aside)?;
-            exit_interrupted();
-        }
-        match std::fs::hard_link(&aside, &path) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-            Err(e) => Err(e),
-        }
-    });
+    let linked = file.write_all(text.as_bytes()).map(|()| std::fs::hard_link(&aside, &path));
     let removed = std::fs::remove_file(&aside);
-    linked.and_then(|linked| removed.map(|()| linked)).map_err(|e| Unjudged(format!("cannot write {name}: {e}")))
+    let created = match linked {
+        Err(e) => Err(e),
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        // link(2) gives EPERM or ENOTSUP where the filesystem has no hard links; the directory is writable, as the
+        // file aside was made in it.
+        Ok(Err(e)) if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported) => {
+            create_in_place(&path, text)
+        }
+        Ok(Err(e)) => Err(e),
+    };
+    created.and_then(|created| removed.map(|()| created)).map_err(failed)
+}
+
+/// Makes `text` the whole of a new file at `path`, written in place: true when it did, false when something was there
+/// already, which is left as it was. A file it made and could not finish writing is removed. Errs when it can neither
+/// write the file nor find one there.
+fn create_in_place(path: &Path, text: &str) -> std::io::Result<bool> {
+    let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    match file.write_all(text.as_bytes()) {
+        Ok(()) => Ok(true),
+        Err(e) => std::fs::remove_file(path).and(Err(e)),
+    }
 }
 
 /// The `.config/nextest.toml` init writes for a Rust project: the profile the starter's Rust command runs.
@@ -448,6 +489,40 @@ mod tests {
         std::os::unix::fs::symlink("elsewhere.toml", dangling.join(SETTINGS_FILE)).unwrap();
         assert_eq!(run_init(&dangling).0, Ok(Init::SettingsKept));
         assert!(!dangling.join("elsewhere.toml").exists());
+    }
+
+    #[test]
+    fn a_gate_toml_there_is_kept_before_anything_else_is_looked_at_or_written() {
+        // The look at .config/nextest.toml, which fails through a file named .config, is never taken.
+        let dir = checkout(&[("Cargo.toml", ""), ("gate.toml", ""), (".config", "")]);
+        assert_eq!(run_init(&dir), (Ok(Init::SettingsKept), "kept gate.toml\n".into(), String::new()));
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, [".config", ".git", "Cargo.toml", "gate.toml"]);
+        // Nor is a file written aside of one that is there.
+        assert_eq!(create_new(&dir, "Cargo.toml", "x"), Ok(false));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn a_cargo_lock_git_ignores_takes_no_locked() {
+        let dir = checkout(&[("Cargo.toml", ""), ("Cargo.lock", ""), (".gitignore", "/Cargo.lock\n")]);
+        let found = Found::at(&dir).unwrap();
+        assert!(found.cargo && !found.cargo_lock);
+        let dir = checkout(&[("Cargo.toml", ""), ("Cargo.lock", "")]);
+        assert!(Found::at(&dir).unwrap().cargo_lock);
+    }
+
+    #[test]
+    fn a_file_created_in_place_is_whole_and_never_replaces_one() {
+        let dir = ScratchDir::new();
+        assert!(create_in_place(&dir.join("a.toml"), "new\n").unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join("a.toml")).unwrap(), "new\n");
+        assert!(!create_in_place(&dir.join("a.toml"), "other\n").unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join("a.toml")).unwrap(), "new\n");
+        std::os::unix::fs::symlink("nowhere", dir.join("b.toml")).unwrap();
+        assert!(!create_in_place(&dir.join("b.toml"), "x").unwrap());
+        assert!(!dir.join("nowhere").exists());
     }
 
     #[test]

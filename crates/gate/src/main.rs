@@ -12,8 +12,8 @@
 //!
 //! Exit status 0 for GATE: OK, 1 for GATE: ERROR, 2 when it could not judge the change or the arguments are bad, and
 //! 130 for Ctrl-C, SIGTERM or SIGHUP; with 2 or 130 it writes no report. `gate init` exits 0 when it wrote gate.toml,
-//! 1 when a gate.toml was there and it wrote nothing, and 2 when it could not write its files or the arguments are
-//! bad.
+//! 1 when a gate.toml was there and it wrote nothing, and 2 when the current directory is in no git checkout, it could
+//! not write its files, or the arguments are bad.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -177,7 +177,8 @@ fn gate_command(args: &Args) -> ExitCode {
 
 /// Writes a starter gate.toml for the current directory's tree, as gate::init does, printing what it wrote and kept
 /// on standard output. Returns 0 when it wrote gate.toml, 1 when one was there and it wrote nothing, and
-/// [`EXIT_UNJUDGED`], saying why on standard error, when it could not write its files.
+/// [`EXIT_UNJUDGED`], saying why on standard error, when the current directory is in no git checkout or it could not
+/// write its files.
 fn init_command() -> ExitCode {
     let started = std::env::current_dir()
         .map_err(|e| Unjudged(format!("cannot read the current directory: {e}")))

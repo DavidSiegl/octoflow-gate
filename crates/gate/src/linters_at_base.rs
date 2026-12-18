@@ -114,10 +114,11 @@ struct BaseRuns {
 ///
 /// Where the copy may lack a file the working tree has that a linter reads beside its own
 /// ([`Linter::reads_other_files`]), that linter's comparison is off with a warning, as for a base run that failed (spec
-/// Decision 3, "when in doubt, don't fail"): for ruff and mypy when the working tree holds a Python file git ignores
-/// ([`ignored_python`]); for those and actionlint when a submodule of the base's or the working tree's has files in the
-/// working tree, or when a file the base tracks and the linter reads is missing from the copy, as one `.gitattributes`
-/// marks `export-ignore`. For a linter that reads no other file, such a file's findings alone are not compared
+/// Decision 3, "when in doubt, don't fail"): for ruff and mypy when the working tree may hold a Python module outside
+/// the files git tracks ([`ignored_python`]); for those and actionlint when a submodule of the base's or the working
+/// tree's has files in the working tree, or when a file the base tracks is missing from the copy, as one
+/// `.gitattributes` marks `export-ignore`: for ruff and mypy one they read, for actionlint any
+/// ([`Linter::reads_any_file`]). For a linter that reads no other file, such a file's findings alone are not compared
 /// ([`BaseRuns::unread`]).
 fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (BaseRuns, Vec<Finding>) {
     let names: Vec<String> = linters.iter().map(|l| format!("`{}`", l.name)).collect();
@@ -161,11 +162,13 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
             let mut unread = vec![];
             for p in &judged.listed {
                 let now = at_head_path(p);
-                if under_mutmut_state(&now) || !linter.reads(&change.settings, &now) {
+                let reads = linter.reads(&change.settings, &now);
+                if under_mutmut_state(&now) || !(reads || linter.reads_any_file()) {
                     continue;
                 }
                 match still_held(&copy.tree, p) {
-                    true => files.push(p.clone()),
+                    true if reads => files.push(p.clone()),
+                    true => {}
                     false => unread.push(now),
                 }
             }
@@ -234,20 +237,17 @@ fn rules_in_copy(change: &Change, rules: Option<&Path>, tree: &Path) -> Result<O
 struct Doubts {
     /// A clause for each submodule with files in the working tree ([`checked_out_submodules`]).
     submodules: Vec<String>,
-    /// A Python file git ignores in the working tree ([`ignored_python`]); None when there is none, or no linter to
-    /// compare reads Python modules.
+    /// Why Python modules the working tree has may be missing from the copy, a clause ([`ignored_python`]); None when
+    /// none may be, or no linter to compare reads Python modules.
     python: Option<String>,
 }
 
 impl Doubts {
     /// The doubts about `change`, whose base's submodules are `at_base`, for `linters`. Errs, a clause, as
-    /// [`checked_out_submodules`] and [`ignored_python`] do.
+    /// [`checked_out_submodules`] does.
     fn of(change: &Change, linters: &[&Linter], at_base: Vec<OsString>) -> Result<Doubts, String> {
         let submodules = checked_out_submodules(change, at_base)?;
-        let python = match linters.iter().any(|l| l.reads_python_modules()) {
-            true => ignored_python(change)?,
-            false => None,
-        };
+        let python = linters.iter().any(|l| l.reads_python_modules()).then(|| ignored_python(change)).flatten();
         Ok(Doubts { submodules, python })
     }
 
@@ -257,23 +257,28 @@ impl Doubts {
         if linter.reads_other_files() {
             these.extend(self.submodules.iter().cloned());
         }
-        if let Some(p) = self.python.as_ref().filter(|_| linter.reads_python_modules()) {
-            these.push(format!("`{p}`, a Python file git ignores in the working tree, is not in it"));
+        if let Some(why) = self.python.as_ref().filter(|_| linter.reads_python_modules()) {
+            these.push(why.clone());
         }
         (!these.is_empty())
             .then(|| format!("the base's copy may lack a file the working tree has: {}", series(&these, Some(3))))
     }
 }
 
-/// The first Python file (`.py` or `.pyi`) git ignores in `change`'s working tree, by its path from the top, but for
-/// those in a virtual environment (a directory holding `pyvenv.cfg`, PEP 405), which mypy and ruff reach through the
-/// interpreter's absolute path in both runs; None for none. A directory git ignores whole is searched, without
-/// following links. Errs, a clause, when git cannot list them or a directory cannot be read.
-fn ignored_python(change: &Change) -> Result<Option<String>, String> {
+/// Why the base's copy may lack a Python module `change`'s working tree has outside the files git tracks, a clause;
+/// None when it lacks none. A module may be missing when git ignores, at any depth, a `.py` or `.pyi` file, a link to
+/// a directory, which is not followed, or a directory that cannot be read; or when git cannot list what it ignores.
+/// A virtual environment (a directory holding `pyvenv.cfg`, PEP 405) is left out: mypy and ruff reach it through the
+/// interpreter's absolute path in both runs.
+fn ignored_python(change: &Change) -> Option<String> {
     let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"];
-    let listed = git::output(&change.root, &args).map_err(|Unjudged(e)| e)?;
+    let listed = match git::output(&change.root, &args) {
+        Ok(listed) => listed,
+        Err(Unjudged(e)) => return Some(format!("git could not list the files it ignores in the working tree: {e}")),
+    };
     let python = |p: &Path| p.extension().is_some_and(|e| e == "py" || e == "pyi");
     let venv = |dir: &Path| dir.join("pyvenv.cfg").symlink_metadata().is_ok();
+    let shown = |p: &Path| text::shown_path(p.as_os_str());
     for path in listed.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         let within = Path::new(OsStr::from_bytes(path.strip_suffix(b"/").unwrap_or(path)));
         if within.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && venv(&change.root.join(a))) {
@@ -282,23 +287,38 @@ fn ignored_python(change: &Change) -> Result<Option<String>, String> {
         let mut stack = vec![within.to_path_buf()];
         while let Some(at) = stack.pop() {
             let full = change.root.join(&at);
-            let meta = full.symlink_metadata().map_err(|e| failed("read", &full, &e))?;
-            if !meta.is_dir() {
-                if python(&at) {
-                    return Ok(Some(text::shown_path(at.as_os_str())));
+            let unreadable = |e: std::io::Error| {
+                Some(format!("`{}`, which git ignores in the working tree, cannot be read ({e})", shown(&at)))
+            };
+            let meta = match full.symlink_metadata() {
+                Ok(meta) => meta,
+                Err(e) => return unreadable(e),
+            };
+            if python(&at) {
+                return Some(format!("`{}`, a Python file git ignores in the working tree, is not in it", shown(&at)));
+            }
+            if meta.file_type().is_symlink() && full.is_dir() {
+                return Some(format!(
+                    "`{}`, a link to a directory git ignores in the working tree, is not in it",
+                    shown(&at)
+                ));
+            }
+            if !meta.is_dir() || venv(&full) {
+                continue;
+            }
+            let entries = match std::fs::read_dir(&full) {
+                Ok(entries) => entries,
+                Err(e) => return unreadable(e),
+            };
+            for entry in entries {
+                match entry {
+                    Ok(entry) => stack.push(at.join(entry.file_name())),
+                    Err(e) => return unreadable(e),
                 }
-                continue;
-            }
-            if venv(&full) {
-                continue;
-            }
-            for entry in std::fs::read_dir(&full).map_err(|e| failed("read", &full, &e))? {
-                let entry = entry.map_err(|e| failed("read", &full, &e))?;
-                stack.push(at.join(entry.file_name()));
             }
         }
     }
-    Ok(None)
+    None
 }
 
 /// A clause for each submodule of `change`'s base, `at_base`, or of its working tree's index that has files in the

@@ -465,3 +465,80 @@ fn a_local_workflow_the_base_s_copy_leaves_out_turns_actionlint_s_comparison_off
     let why = "the base's copy lacks `.github/workflows/reusable.yml`, which the base tracks";
     assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(why)), "{quality:#}");
 }
+
+#[test]
+fn a_local_action_the_base_s_copy_leaves_out_turns_actionlint_s_comparison_off() {
+    // actionlint checks the step's inputs against action.yml, which its workflow globs do not take; without it the
+    // base's run says nothing of the undefined input.
+    let call =
+        "on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/a\n        \
+                with:\n          nope: x\n";
+    let action =
+        "name: a\ndescription: a\ninputs:\n  x:\n    description: x\nruns:\n  using: composite\n  steps:\n    \
+                  - run: echo hi\n      shell: bash\n";
+    let repo = Repo::with(&[
+        RUFF_AND_MYPY,
+        (".gitattributes", b".github/actions/** export-ignore\n"),
+        (".github/workflows/ci.yml", call.as_bytes()),
+        (".github/actions/a/action.yml", action.as_bytes()),
+    ]);
+    repo.put(".github/workflows/ci.yml", call.replacen("on: push", "on: [push]", 1).as_bytes());
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 0, "{quality:#}");
+    assert_eq!(findings(&quality, "actionlint").iter().filter(|f| f.3).count(), 0, "{quality:#}");
+    let warnings = findings(&quality, "linters-at-base not-run");
+    let why = "the base's copy lacks `.github/actions/a/action.yml`, which the base tracks";
+    assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(why)), "{quality:#}");
+}
+
+#[test]
+fn a_link_git_ignores_to_a_directory_turns_the_comparison_off() {
+    // gen leads to generated modules outside the tree, as Bazel's bazel-bin does; the base's copy has no gen, so mypy
+    // there would find no `Foo` to say has no `bar`.
+    let repo = repo(&[
+        (".gitignore", "gen\n"),
+        ("client.py", "from gen import foo_pb2\n\nfoo_pb2.Foo().bar\n"),
+        ("other.py", "x = 1\n"),
+    ]);
+    let out = repo.outside.join("out/gen");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("foo_pb2.py"), "class Foo:\n    pass\n").unwrap();
+    std::os::unix::fs::symlink(&out, repo.repo.join("gen")).unwrap();
+    repo.put("other.py", b"x = 1\ny = 2\n");
+    passes_with_mypy_uncompared(&repo, "`gen`, a link to a directory git ignores in the working tree, is not in it");
+}
+
+#[test]
+fn an_ignored_directory_that_cannot_be_read_turns_off_only_the_python_linters_comparison() {
+    // A database's volume beside other ignored files, owned by another user. The change breaks caller.py's call, which
+    // mypy then counts, uncompared, and leaves a.sh's foo unused, which shellcheck still fails.
+    let repo = Repo::with(&[
+        RUFF_AND_MYPY,
+        (".gitignore", b"data/\n"),
+        ("lib.py", b"def area(w: int) -> int:\n    return w * w\n"),
+        ("caller.py", b"from lib import area\n\nprint(area(2))\n"),
+        ("a.sh", b"#!/bin/sh\nfoo=1\necho \"$foo\"\n"),
+    ]);
+    repo.put("data/readme", b"notes\n");
+    repo.put("data/pg/base", b"");
+    let pg = repo.repo.join("data/pg");
+    let mode = |m| std::fs::set_permissions(&pg, std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
+    mode(0o000);
+    if std::fs::read_dir(&pg).is_ok() {
+        mode(0o755);
+        eprintln!("skipped: this user reads a directory of mode 000");
+        return;
+    }
+    repo.put("lib.py", b"def area(w: int, h: int) -> int:\n    return w * h\n");
+    repo.put("a.sh", b"#!/bin/sh\nfoo=1\necho hi\n");
+    let (code, quality) = gate(&repo);
+    mode(0o755);
+    assert_eq!(code, 1, "{quality:#}");
+    let failing: Vec<_> = findings(&quality, "shellcheck SC2034").into_iter().map(|(p, l, _, f)| (p, l, f)).collect();
+    assert_eq!(failing, [("a.sh", Some(2), true)], "{quality:#}");
+    assert_eq!(findings(&quality, "mypy").iter().filter(|f| f.3).count(), 0, "{quality:#}");
+    let warnings: Vec<_> = findings(&quality, "linters-at-base not-run").into_iter().map(|f| f.2).collect();
+    let why = "`data/pg`, which git ignores in the working tree, cannot be read";
+    assert!(warnings.iter().any(|m| m.contains("`mypy`") && m.contains(why)), "{quality:#}");
+    assert!(warnings.iter().all(|m| !m.contains("shellcheck") && !m.contains("list the base's files")), "{quality:#}");
+}

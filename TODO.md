@@ -145,6 +145,14 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   built is listed, unrun. A test whose own program holds none of the changed Rust files is then `misses-change`
   rather than `not-run` (docs/quality-gate.md, misses-change); both say it runs none of them. Closes with each run's
   report limited to the binaries it built, or the difference judged not worth it.
+- **Ignored Python that is neither a module the linters import nor in a `pyvenv.cfg` environment keeps ruff's and mypy's
+  comparison with the base off on every run.** `linters_at_base::ignored_python` leaves out only a directory holding
+  `pyvenv.cfg`, so an in-tree conda or pixi environment (`conda-meta/`, `.pixi/envs/`), `node_modules/` (node-gyp's
+  `pylib`) or an in-tree `CARGO_HOME` whose crates ship scripts is a doubt, and each change with an off-line ruff or mypy
+  finding gets a `linters-at-base not-run` warning instead of the comparison. It fails open (hold-the-line Decision 3;
+  cross-review 116 R6-4, deferred by the user on 2026-12-18). Closes with those environments left out too, or with only
+  ignored Python the head's runs could resolve counted (mypy's `mypy_path` and `files`, ruff's `src`, the judged files'
+  roots).
 - **The quality file lists a linter finding the base did not have under "Issues on changed lines", though it is on an
   older line.** hold-the-line/01 put the linters' findings that the base run did not have
   (`crates/gate/src/linters_at_base.rs`) among the issues, and `issues_section` (`crates/gate/src/report.rs`) still

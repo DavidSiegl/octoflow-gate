@@ -69,7 +69,8 @@ enum OtherFiles {
     None,
     /// The Python modules its files import: mypy's types, ruff's first-party imports.
     PythonModules,
-    /// The local reusable workflows and actions its workflows use, as actionlint checks a call against them.
+    /// The local reusable workflows and actions its workflows use, wherever in the tree they lie, as actionlint
+    /// checks a call against them.
     LocalWorkflows,
 }
 
@@ -245,6 +246,12 @@ impl Linter {
     /// can depend: ruff, mypy and actionlint.
     pub fn reads_other_files(&self) -> bool {
         matches!(self.kind, Kind::Lines { reads_other, .. } if reads_other != OtherFiles::None)
+    }
+
+    /// Whether what it finds can depend on any file of the tree, not only on those its globs take: actionlint, which
+    /// follows a job's or a step's `uses: ./<path>` to a local workflow or action wherever it lies.
+    pub fn reads_any_file(&self) -> bool {
+        matches!(self.kind, Kind::Lines { reads_other: OtherFiles::LocalWorkflows, .. })
     }
 
     /// Whether it prints a finding a line and reads the Python modules its files import: ruff and mypy.

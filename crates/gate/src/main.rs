@@ -11,7 +11,8 @@
 //! ```
 //!
 //! Exit status 0 for GATE: OK, 1 for GATE: ERROR, 2 when it could not judge the change or the arguments are bad, and
-//! 130 for Ctrl-C, SIGTERM or SIGHUP; with 2 or 130 it writes no report. `gate init` exits 0 when it wrote gate.toml,
+//! 130 for Ctrl-C, SIGTERM or SIGHUP. A change it could not judge still gets a report, GATE: UNJUDGED and why; bad
+//! arguments, a report it could not write and 130 leave none. `gate init` exits 0 when it wrote gate.toml,
 //! 1 when a gate.toml was there and it wrote nothing, and 2 when the current directory is in no git checkout, it could
 //! not write its files, or the arguments are bad.
 
@@ -23,7 +24,7 @@ use std::process::ExitCode;
 
 use gate::{
     catch_interrupt, exit_interrupted, init, interrupted, judge_change, py_strip, real_path, series, shown_path, Given,
-    Init, Unjudged, Verdict, GATE_VERSION, RULES_FILE,
+    Init, Unjudged, UnjudgedReport, Verdict, GATE_VERSION, RULES_FILE,
 };
 
 #[cfg(test)]
@@ -49,7 +50,8 @@ Cargo.lock, uv.lock and go.mod when gate.toml turns them on, gate.toml's [[test]
 report, files committed under mutmut's mutants/, stray line ends, uv.lock, go.mod and go.sum out of step, suppressions
 added and edited build configuration. It writes the quality file: GATE: OK or GATE: ERROR on its first line, then the
 failed conditions, the findings on lines added since --base, failing tests, coverage of new code, suppressions added
-and edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, writing nothing.
+and edited build configuration. Exit status 0 for OK, 1 for ERROR, 2 when it could not judge, the quality file then
+GATE: UNJUDGED and why, or when the arguments are bad, writing nothing.
 --out FILE also writes quality.json, the same report as data.
 
 gate init writes a starter gate.toml at the top level of the git checkout around the current directory, with a [[test]]
@@ -115,7 +117,7 @@ enum Asked {
 
 fn main() -> ExitCode {
     if let Err(e) = catch_interrupt() {
-        return unjudged(&format!("cannot catch Ctrl-C, SIGTERM and SIGHUP: {e}"));
+        return fail(&format!("cannot catch Ctrl-C, SIGTERM and SIGHUP: {e}"));
     }
     match parse_args(std::env::args_os().skip(1)) {
         Ok(Asked::Run(args)) => gate_command(&args),
@@ -135,10 +137,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Writes the report judge_change gives for the current directory as `args` says: the quality file to `args.out`,
-/// else to standard output, and quality.json to `args.json`, if given. Returns 0 for GATE: OK and 1 for GATE: ERROR;
-/// [`EXIT_UNJUDGED`], having written nothing, when the change could not be judged or a file could not be written.
-/// Ctrl-C, SIGTERM or SIGHUP ends the process (gate::exit_interrupted), having written nothing.
+/// Writes the report judge_change gives for the current directory as `args` says ([`write_report`]) and returns 0
+/// for GATE: OK and 1 for GATE: ERROR. A change it could not judge gets an [`UnjudgedReport`] written the same way,
+/// with `error: ` and the reason on standard error, and returns [`EXIT_UNJUDGED`]; so does a report that could not be
+/// written, saying why on standard error. Ctrl-C, SIGTERM or SIGHUP ends the process (gate::exit_interrupted), having
+/// written nothing.
 fn gate_command(args: &Args) -> ExitCode {
     let judged = std::env::current_dir()
         .map_err(|e| Unjudged(format!("cannot read the current directory: {e}")))
@@ -148,31 +151,46 @@ fn gate_command(args: &Args) -> ExitCode {
     }
     let report = match judged {
         Ok(report) => report,
-        Err(Unjudged(e)) => return unjudged(&e),
-    };
-    let markdown = report.markdown();
-    let mut contents: Vec<(&Path, String)> = vec![];
-    if let Some(out) = &args.out {
-        contents.push((out, markdown.clone()));
-    }
-    if let Some(json) = &args.json {
-        contents.push((json, report.json()));
-    }
-    if let Err(Unjudged(e)) = write_files(&contents) {
-        return unjudged(&e);
-    }
-    let verdict = report.verdict().word();
-    if !contents.is_empty() {
-        let written: Vec<String> = contents.iter().map(|(path, _)| shown_path(path.as_os_str())).collect();
-        eprintln!("GATE: {verdict}, in {}", series(&written, None));
-    }
-    if args.out.is_none() {
-        let mut stdout = std::io::stdout().lock();
-        if let Err(e) = stdout.write_all(markdown.as_bytes()).and_then(|()| stdout.flush()) {
-            return unjudged(&format!("cannot write the quality file to standard output: {e}"));
+        Err(Unjudged(reason)) => {
+            eprintln!("error: {reason}");
+            let report = UnjudgedReport { reason };
+            if let Err(Unjudged(e)) = write_report(args, &report.markdown(), report.json()) {
+                eprintln!("error: {e}");
+            }
+            return ExitCode::from(EXIT_UNJUDGED);
         }
+    };
+    let written = match write_report(args, &report.markdown(), report.json()) {
+        Ok(written) => written,
+        Err(Unjudged(e)) => return fail(&e),
+    };
+    if !written.is_empty() {
+        eprintln!("GATE: {}, in {}", report.verdict().word(), series(&written, None));
     }
     ExitCode::from(if report.verdict() == Verdict::Ok { 0 } else { 1 })
+}
+
+/// Writes a report's quality file `markdown` to `args.out`, else to standard output, and its quality.json `json` to
+/// `args.json`, if given: the files whole or not at all (write_files), before standard output. Returns the files
+/// written, as shown_path shows them; errs, with the message for after "error: ", when a file or standard output could
+/// not be written. Ctrl-C, SIGTERM or SIGHUP while the files are written ends the process, as write_files says.
+fn write_report(args: &Args, markdown: &str, json: String) -> Result<Vec<String>, Unjudged> {
+    let mut contents: Vec<(&Path, String)> = vec![];
+    if let Some(out) = &args.out {
+        contents.push((out, markdown.to_string()));
+    }
+    if let Some(path) = &args.json {
+        contents.push((path, json));
+    }
+    write_files(&contents)?;
+    if args.out.is_none() {
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(markdown.as_bytes())
+            .and_then(|()| stdout.flush())
+            .map_err(|e| Unjudged(format!("cannot write the quality file to standard output: {e}")))?;
+    }
+    Ok(contents.iter().map(|(path, _)| shown_path(path.as_os_str())).collect())
 }
 
 /// Writes a starter gate.toml for the current directory's tree, as gate::init does, printing what it wrote and kept
@@ -193,7 +211,8 @@ fn init_command() -> ExitCode {
     }
 }
 
-fn unjudged(message: &str) -> ExitCode {
+/// Says `error: ` and `message` on standard error and returns [`EXIT_UNJUDGED`], for a failure that leaves no report.
+fn fail(message: &str) -> ExitCode {
     eprintln!("error: {message}");
     ExitCode::from(EXIT_UNJUDGED)
 }

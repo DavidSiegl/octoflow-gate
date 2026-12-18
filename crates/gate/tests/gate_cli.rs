@@ -279,10 +279,27 @@ fn a_file_the_test_commands_write_is_not_judged() {
     assert!(!given.lines().any(|a| a == "written.sh"), "{given}");
 }
 
+/// The reason a run that could not judge the change gave on standard error, after `error: ` on its first line.
+fn reason_said(done: &Output) -> String {
+    let err = String::from_utf8_lossy(&done.stderr);
+    let first = err.lines().next().unwrap_or_default();
+    first.strip_prefix("error: ").unwrap_or_else(|| panic!("no `error: ` line first: {err}")).to_string()
+}
+
+/// Passes when `json`, a quality.json, is the unjudged report of `reason`: schema_version 2, gate UNJUDGED, this
+/// gate's version and the reason, and nothing else.
+fn assert_unjudged_json(json: &str, reason: &str) {
+    let found: serde_json::Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    let expected = serde_json::json!({
+        "schema_version": 2, "gate": "UNJUDGED", "gate_version": GATE_VERSION, "reason": reason,
+    });
+    assert_eq!(found, expected);
+}
+
 #[test]
-fn a_change_it_cannot_judge_writes_nothing_and_exits_2() {
+fn a_change_it_cannot_judge_gets_an_unjudged_report_and_exits_2() {
     let repo = repo();
-    let out = repo.outside.join("quality.md");
+    let (out, json) = (repo.outside.join("quality.md"), repo.outside.join("quality.json"));
     // A pyproject.toml that is there, beside the settings, but is no file to read rules from.
     std::os::unix::fs::symlink("nowhere.toml", repo.outside.join("pyproject.toml")).unwrap();
     std::fs::write(repo.outside.join("gate.toml"), "").unwrap();
@@ -297,16 +314,58 @@ fn a_change_it_cannot_judge_writes_nothing_and_exits_2() {
             &[args, &["--out", out.to_str().unwrap()]].concat().iter().map(OsStr::new).collect::<Vec<_>>(),
         );
         assert_eq!(done.status.code(), Some(2));
-        let err = String::from_utf8_lossy(&done.stderr);
-        assert!(err.starts_with("error: ") && err.contains(said), "{err}");
-        assert!(!out.exists() && !repo.outside.join("quality.json").exists());
+        let reason = reason_said(&done);
+        assert!(reason.contains(said), "{reason}");
+        assert_eq!(done.stdout, b"");
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(written, format!("GATE: UNJUDGED\n\n{}\n", gate::one_line(&reason)));
+        assert_eq!(written, gate::UnjudgedReport { reason: reason.clone() }.markdown());
+        assert_unjudged_json(&std::fs::read_to_string(&json).unwrap(), &reason);
+        std::fs::remove_file(&out).unwrap();
+        std::fs::remove_file(&json).unwrap();
     }
-    let done = repo.gate("HEAD", &[OsStr::new("--bogus")]);
+}
+
+/// Without --out the unjudged quality file goes to standard output, as a judged one does, and quality.json only
+/// where --json names it.
+#[test]
+fn an_unjudged_report_goes_where_a_judged_one_would() {
+    let repo = repo();
+    let done = repo.gate("no-such-rev", &[]);
+    assert_eq!(done.status.code(), Some(2));
+    let reason = reason_said(&done);
+    assert_eq!(String::from_utf8_lossy(&done.stdout), format!("GATE: UNJUDGED\n\n{reason}\n"));
+    let json = repo.outside.join("only.json");
+    let done = repo.gate("no-such-rev", &[OsStr::new("--json"), json.as_os_str()]);
+    assert_eq!(done.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&done.stdout), format!("GATE: UNJUDGED\n\n{reason}\n"));
+    assert_unjudged_json(&std::fs::read_to_string(&json).unwrap(), &reason);
+    assert_eq!(std::fs::read_dir(&repo.outside).unwrap().count(), 1, "only.json alone is written");
+}
+
+/// Bad arguments, and a report that cannot be written, judged or unjudged, leave no report: neither file, nothing
+/// on standard output.
+#[test]
+fn bad_arguments_and_a_report_it_cannot_write_leave_nothing_and_exit_2() {
+    let repo = repo();
+    let (out, json) = (repo.outside.join("q.md"), repo.outside.join("q.json"));
+    let to_files = [OsStr::new("--out"), out.as_os_str(), OsStr::new("--json"), json.as_os_str()];
+    let done = repo.gate("HEAD", &[&[OsStr::new("--bogus")][..], &to_files].concat());
     assert_eq!(done.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&done.stderr).contains("gate: error: unrecognized arguments: --bogus"));
     let done = repo.gate("HEAD", &[OsStr::new("--config"), OsStr::new("pyproject.toml")]);
     assert_eq!(done.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&done.stderr).contains("gate: error: argument --config: names the gate's settings"));
+    assert_eq!(done.stdout, b"");
+    let nowhere = repo.outside.join("nodir/q.json");
+    for base in ["HEAD", "no-such-rev"] {
+        let done = repo.gate(base, &[OsStr::new("--out"), out.as_os_str(), OsStr::new("--json"), nowhere.as_os_str()]);
+        assert_eq!(done.status.code(), Some(2), "{base}");
+        let err = String::from_utf8_lossy(&done.stderr);
+        assert!(err.contains("error: cannot write ") && err.contains("nodir/q.json"), "{base}: {err}");
+        assert_eq!(done.stdout, b"", "{base}");
+    }
+    assert_eq!(std::fs::read_dir(&repo.outside).unwrap().count(), 0, "nothing is written");
 }
 
 #[test]

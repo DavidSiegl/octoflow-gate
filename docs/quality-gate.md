@@ -1218,12 +1218,16 @@ The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
   directories, an LCOV report's as its `SF:` lines give them, and a Go profile's, which name a file by its package's
   import path, through the `module` line of the go.mod nearest above each changed `.go` file.
 
-Exit status 0 means `GATE: OK`, 1 `GATE: ERROR`, and 2 that the gate could not judge (a bad argument, `REV` names no
-commit, not a git tree, settings it cannot read, an unreadable report, a source file of the change it cannot read), in
-which case it writes nothing; 130 (`EXIT_INTERRUPTED`) means Ctrl-C, SIGTERM or SIGHUP stopped it, and it wrote nothing
-either. Stopped so, or by a panic, it removes the directories it made in `TMPDIR` to run tools in, `gate-<pid>-<n>`,
-each holding a copy of the tree; a gate killed by a signal it cannot catch, as SIGKILL, leaves them, and the next gate
-to make one removes those whose gate no longer runs.
+Exit status 0 means `GATE: OK`, 1 `GATE: ERROR`, and 2 that the gate could not judge the change (`REV` names no commit,
+not a git tree, settings it cannot read, an unreadable report, a source file of the change it cannot read), that an
+argument was bad, or that it could not write the report. For a change it could not judge it still writes the report,
+where a judged one would go: a quality file of `GATE: UNJUDGED`, a blank line and why, and a quality.json whose `gate`
+is `"UNJUDGED"` and whose `reason` says why ([the report as a contract](#the-report-as-a-contract)); it also writes
+`error:`, a space and the reason on standard error. For a bad argument or a report it could not write it writes nothing.
+130 (`EXIT_INTERRUPTED`) means Ctrl-C, SIGTERM or SIGHUP stopped it, and it wrote nothing either. Stopped so, or by a
+panic, it removes the directories it made in `TMPDIR` to run tools in, `gate-<pid>-<n>`, each holding a copy of the
+tree; a gate killed by a signal it cannot catch, as SIGKILL, leaves them, and the next gate to make one removes those
+whose gate no longer runs.
 
 A change to a file whose contents are not UTF-8, such as a Latin-1 line or a binary file that git diffs as text,
 is judged like any other. The gate reads the diff, git's file lists and the linters' output as they were printed,
@@ -1548,7 +1552,7 @@ The Rust tests run with [cargo-nextest](https://nexte.st/), under
 [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), which builds them with rustc's `-C instrument-coverage`
 and turns what they ran into a Cobertura report with the toolchain's own `llvm-profdata` and `llvm-cov`, from rustup's
 `llvm-tools-preview` component. This repository's `gate.toml` runs them in its one Cargo workspace, `xtask`'s
-included, whose test holds each golden report under `tests/golden/` to `schema/quality-v1.json`, as a `[[test]]`
+included, whose test holds each golden report under `tests/golden/` to `schema/quality-v2.json`, as a `[[test]]`
 command:
 
 ```bash
@@ -1864,7 +1868,7 @@ block.
 ## The report as a contract
 
 The gate writes one report two ways. `quality.json` is the contract with a program that reads it back: the JSON Schema
-[schema/quality-v1.json](../schema/quality-v1.json) says what each field holds, and its `schema_version` is raised on
+[schema/quality-v2.json](../schema/quality-v2.json) says what each field holds, and its `schema_version` is raised on
 any change a reader could notice; adding an optional field does not raise it, so a reader ignores fields it does not
 know, and neither does a change to the words of a text field, as a finding's message or a failing test's detail, which
 may change in any release. It holds everything the quality file shows, as data and without the file's limits: every
@@ -1883,6 +1887,14 @@ that was not timed writes them. `metrics` gives numbers that say how much better
 hold its report to (`crates/gate/tests/golden_reports.rs`) and a release ships as `golden/`, each beside the quality
 file of the same report.
 
+A change the gate could not judge (exit status 2, [above](#the-gate)) gets an unjudged report: `gate` is `"UNJUDGED"`,
+and besides `schema_version` and `gate_version` it holds only `reason`, why, as the gate also writes it on standard
+error after `error:` and a space; a reader takes nothing else from it. `tests/golden/quality_report_unjudged.json` is
+one. `schema_version` 2 brought it in, and a judged report of version 2 is as one of version 1, which
+[schema/quality-v1.json](../schema/quality-v1.json) describes and releases before 0.29.0 write; they write no report on
+exit status 2, so a reader of both takes an exit status 2 without a report as an unjudged change, or an argument error,
+and finds why on standard error.
+
 ### The change's metrics
 
 quality.json's `metrics` hold numbers about the change that judge nothing: the verdict is the same without them. An
@@ -1893,7 +1905,7 @@ checks they come from read, so a file a tool generated ([generated edit](#genera
 draws none of those checks' findings. `size`'s lines and files describe the diff, and count every file the change
 touches, generated or not; its test counts come from the files the tests' front ends read, so `tests_added` and
 `tests_edited` leave a generated test file out, and `test_files` does too unless `test-files.support` names it. Each
-group, as [schema/quality-v1.json](../schema/quality-v1.json) words it:
+group, as [schema/quality-v2.json](../schema/quality-v2.json) words it:
 
 - `complexity`: the cognitive complexity, as the cognitive-complexity check scores it, of the Python, Rust and Go
   functions the change adds, edits or deletes, summed at the base (`base`) and in the working tree (`working_tree`),
@@ -1923,9 +1935,11 @@ archived none, reads them from the quality file, keeping its own copy of them an
 for each part that has one (`crates/gate/src/report.rs` and `text.rs`), and octoflow's copy (`engine/src/quality.rs` and
 `checks.rs`) uses the same ones, so a search for one finds both.
 
-- **The gate line.** The first non-blank line is `GATE: OK` or `GATE: ERROR` (`QUALITY_OK`, `QUALITY_ERROR`); a reader
-  should tolerate Markdown emphasis around it. The gate writes no other; a reader may add its own, as octoflow's `GATE:
-  BUILD_FAILED` for a build that ended before the gate ran.
+- **The gate line.** The first non-blank line is `GATE: OK`, `GATE: ERROR` or `GATE: UNJUDGED` (`QUALITY_OK`,
+  `QUALITY_ERROR`, `QUALITY_UNJUDGED`); a reader should tolerate Markdown emphasis around it. The gate writes no other;
+  a reader may add its own, as octoflow's `GATE: BUILD_FAILED` for a build that ended before the gate ran.
+- **An unjudged report.** After `GATE: UNJUDGED` and a blank line, one line says why the gate could not judge the
+  change, written as one line as below; nothing follows it (`UnjudgedReport::markdown`).
 - **Sections.** Each starts with a level-2 heading, a line that starts with `##` and a space, and runs to the next.
 - **Failed conditions.** Under `## Failed conditions` (`QUALITY_FAILED_CONDITIONS`), one bullet per condition, as
   the file words it.

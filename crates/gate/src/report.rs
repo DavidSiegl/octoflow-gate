@@ -1,6 +1,7 @@
 //! The gate's report on one change and its two renderings: the quality file, Markdown for the people and agents who
-//! answer it, and quality.json, the same report as data for a program, as schema/quality-v1.json describes it
-//! (docs/quality-gate.md, "The report as a contract").
+//! answer it, and quality.json, the same report as data for a program, as schema/quality-v2.json describes it
+//! (docs/quality-gate.md, "The report as a contract"); and the report on a change the gate could not judge, written
+//! the same two ways.
 
 use std::ffi::OsString;
 
@@ -18,9 +19,9 @@ use crate::timings::Timings;
 
 /// The version this binary carries into quality.json: its crate's.
 pub const GATE_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// quality.json's `schema_version`, the version of schema/quality-v1.json it follows: raised on any change to the
-/// JSON a reader could notice, but not for a new optional field.
-pub const QUALITY_SCHEMA_VERSION: u32 = 1;
+/// quality.json's `schema_version`, the version of schema/quality-v<N>.json it follows, a judged report's and an
+/// unjudged one's alike: raised on any change to the JSON a reader could notice, but not for a new optional field.
+pub const QUALITY_SCHEMA_VERSION: u32 = 2;
 /// The most findings the quality file lists, issues and findings to weigh numbered as one list, and the most failing
 /// tests; the rest are counted.
 pub const QUALITY_FINDINGS_LIMIT: usize = 50;
@@ -34,6 +35,8 @@ const QUALITY_TO_WEIGH_NOTE: &str = "These do not fail the gate. Fix each, or sa
 /// The words of the gate line, [`Verdict::word`]'s.
 pub const QUALITY_OK: &str = "OK";
 pub const QUALITY_ERROR: &str = "ERROR";
+/// The gate line's word for a change the gate could not judge ([`UnjudgedReport`]), which is no [`Verdict`].
+pub const QUALITY_UNJUDGED: &str = "UNJUDGED";
 
 /// The gate's word on a change, the quality file's first line after `GATE: `.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -158,7 +161,7 @@ impl QualityReport {
         out.join("\n") + "\n"
     }
 
-    /// quality.json: the report as one JSON object, as schema/quality-v1.json describes it, indented by two spaces,
+    /// quality.json: the report as one JSON object, as schema/quality-v2.json describes it, indented by two spaces,
     /// with a line end after it. It lists every finding and every failing test, with the whole of each test's detail;
     /// its strings hold the text as it is, line breaks included, but for a byte that is not UTF-8, written `\xNN`.
     pub fn json(&self) -> String {
@@ -332,6 +335,44 @@ impl ConfigItem {
     fn of(file: &str, text: String) -> Self {
         ConfigItem { files: vec![file.into()], text, packages: None, loosened: None }
     }
+}
+
+/// The report on a change the gate could not judge: why, and nothing else, as the gate exits 2 for it. Written as
+/// [`UnjudgedReport::markdown`] and [`UnjudgedReport::json`] say, to where a judged [`QualityReport`] would go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnjudgedReport {
+    /// Why the change could not be judged: a sentence, such as `no-such-rev names no commit in /repo`, which the
+    /// gate also writes on standard error after `error: `.
+    pub reason: String,
+}
+
+impl UnjudgedReport {
+    /// The quality file: `GATE: UNJUDGED` on its first line, a blank line, then the reason on one line, each line
+    /// break in it written as an escape (text::one_line).
+    pub fn markdown(&self) -> String {
+        format!("GATE: {QUALITY_UNJUDGED}\n\n{}\n", one_line(&self.reason))
+    }
+
+    /// quality.json: `schema_version`, `gate` `"UNJUDGED"`, `gate_version` and `reason`, the reason as it is, as
+    /// schema/quality-v2.json describes an unjudged report; indented by two spaces, with a line end after it.
+    pub fn json(&self) -> String {
+        let doc = JsonUnjudged {
+            schema_version: QUALITY_SCHEMA_VERSION,
+            gate: QUALITY_UNJUDGED,
+            gate_version: GATE_VERSION,
+            reason: &self.reason,
+        };
+        // Serializing a struct of strings and a number cannot fail.
+        serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n"
+    }
+}
+
+#[derive(Serialize)]
+struct JsonUnjudged<'a> {
+    schema_version: u32,
+    gate: &'a str,
+    gate_version: &'a str,
+    reason: &'a str,
 }
 
 #[derive(Serialize)]

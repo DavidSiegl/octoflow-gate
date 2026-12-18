@@ -110,7 +110,7 @@ prints `gate <version>`.
 |---|---|
 | 0 | `GATE: OK` |
 | 1 | `GATE: ERROR` |
-| 2 | it could not judge the change, or its arguments were wrong; it wrote neither file |
+| 2 | it could not judge the change, and the report says `GATE: UNJUDGED` and why; or its arguments were wrong, or it could not write the report, and it wrote neither file |
 | 130 | Ctrl-C, SIGTERM or SIGHUP stopped it; it wrote neither file |
 
 The gate runs the project's tests itself, with the `[[test]]` commands of its `gate.toml` (below), and reads the
@@ -120,11 +120,14 @@ JUnit and coverage reports they write. A CI that already ran the tests passes th
 ### Reading the report from a program
 
 Read `quality.json`, not the quality file, whose wording may change in any release. The JSON Schema
-[schema/quality-v1.json](schema/quality-v1.json) describes it. It holds the verdict, the failed conditions, every
+[schema/quality-v2.json](schema/quality-v2.json) describes it. It holds the verdict, the failed conditions, every
 finding with whether it fails the gate and a fingerprint that survives the finding moving, the failing tests, the
 coverage of new code, the suppressions added, the build configuration edited, how long each test command, linter
 and check took, and the change's metrics: its size, the cognitive complexity of the functions it changes before and
-after, what the mutation tools made of their mutants, and the lines it duplicates. The metrics judge nothing.
+after, what the mutation tools made of their mutants, and the lines it duplicates. The metrics judge nothing. For a
+change the gate could not judge, exit status 2, it holds only `schema_version`, `gate` `"UNJUDGED"`, `gate_version` and
+the `reason`. Releases before 0.29.0 write `schema_version` 1, which
+[schema/quality-v1.json](schema/quality-v1.json) describes, and no report on exit status 2.
 
 A change a reader could notice raises `schema_version`. A new optional field does not, and neither does new wording in
 a finding's message or a failing test's detail. [The report as a

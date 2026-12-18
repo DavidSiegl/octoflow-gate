@@ -93,7 +93,7 @@ pub use parser_checks::{
 };
 pub use paths::real_path;
 pub use process::{catch_interrupt, exit_interrupted, interrupted};
-pub use report::{Finding, QualityReport, Verdict, GATE_VERSION, QUALITY_FINDINGS_LIMIT};
+pub use report::{Finding, QualityReport, UnjudgedReport, Verdict, GATE_VERSION, QUALITY_FINDINGS_LIMIT};
 pub use settings::{Settings, RULES_FILE};
 pub use sources::Sources;
 pub use text::{one_line, py_strip, series, shown_path};

@@ -311,18 +311,16 @@ fn pytest_args(native: bool, value: Option<&Value>) -> Vec<String> {
 }
 
 /// The deselecting options `args`, pytest's arguments, gives, each as the option and its value, whichever way it is
-/// written: `-k EXPR` or `-kEXPR`, `--ignore PATH` or `--ignore=PATH`. Arguments after `--` are no options, and short
-/// options combined in one argument, as `-vk EXPR`, are not read.
+/// written, as argparse reads it: `-k EXPR`, `-k=EXPR` or `-kEXPR`, `--ignore PATH` or `--ignore=PATH`. Arguments
+/// after `--` are no options, and short options combined in one argument, as `-vk EXPR`, are not read.
 fn deselecting(args: &[String]) -> Vec<(String, String)> {
     let mut out = vec![];
     let mut rest = args.iter().take_while(|arg| *arg != "--");
     while let Some(arg) = rest.next() {
         if DESELECTING.contains(&arg.as_str()) {
             out.extend(rest.next().map(|value| (arg.clone(), value.clone())));
-        } else if let Some((option, value)) = arg.split_once('=').filter(|(o, _)| o.starts_with("--")) {
-            if DESELECTING.contains(&option) {
-                out.push((option.into(), value.into()));
-            }
+        } else if let Some((option, value)) = arg.split_once('=').filter(|(o, _)| DESELECTING.contains(o)) {
+            out.push((option.into(), value.into()));
         } else if let Some(option) = ["-k", "-m"].into_iter().find(|o| arg.starts_with(o) && arg.len() > 2) {
             out.push((option.into(), arg[2..].into()));
         }
@@ -805,10 +803,7 @@ mod tests {
         let list_joined = "[tool.pytest.ini_options]\naddopts = [\"--deselect=tests/test_a.py::test_slow\", \
                            \"-knot slow\", \"-mnot db\", \"--ignore=tests/legacy\", \"--ignore-glob=tests/*_e2e.py\"]\n";
         assert_eq!(listed("", list_joined), expected);
-        // `-m=VALUE` is read as argparse reads it, the value starting with `=`.
-        let mut joined_expected = expected.clone();
-        joined_expected[2] = format!("{at} adds `-m =not db`");
-        assert_eq!(listed("[tool.pytest.ini_options]\naddopts = \"-q\"\n", &string(joined)), joined_expected);
+        assert_eq!(listed("[tool.pytest.ini_options]\naddopts = \"-q\"\n", &string(joined)), expected);
         assert!(listed(&string(separate), &string("-q")).is_empty(), "tightened");
     }
 
@@ -818,6 +813,13 @@ mod tests {
         let list = "[tool.pytest.ini_options]\naddopts = [\"-knot slow\", \"--ignore=tests/legacy\"]\n";
         assert!(listed(string, list).is_empty());
         assert!(listed(list, string).is_empty());
+        // argparse splits a short option at `=` too: `-m="not db"` is `-m` with `not db`.
+        let short_joined = "[tool.pytest.ini_options]\naddopts = '-k=\"not slow\" --ignore tests/legacy'\n";
+        assert!(listed(string, short_joined).is_empty());
+        assert!(listed(short_joined, string).is_empty());
+        // A `=` after an attached value stays in it, as argparse keeps it: `-kfoo=bar` is `-k` with `foo=bar`.
+        let attached = "[tool.pytest.ini_options]\naddopts = [\"-kfoo=bar\"]\n";
+        assert_eq!(listed("", attached), ["`tool.pytest.ini_options.addopts` adds `-k foo=bar`"]);
         // Changing an expression adds the new one.
         let narrower =
             "[tool.pytest.ini_options]\naddopts = [\"-k\", \"not slow and not db\", \"--ignore=tests/legacy\"]\n";

@@ -1311,9 +1311,9 @@ as one list, issues first, at most 50 in all, then a count:
   added to `addopts` that leaves tests out, `--deselect`, `-k`, `-m`, `--ignore` or `--ignore-glob`, with its value;
   an entry dropped from `testpaths`; and one added to `norecursedirs`. Their values are split as pytest splits them, a
   list item by item and, in `ini_options` only, a string by shell rules, as `"-k 'not slow'"`; an option and its value
-  are compared as one, whichever way they are written (`-k EXPR`, `-kEXPR`, `--ignore PATH`, `--ignore=PATH`), so
-  rewriting one form as another lists nothing, while short options run together in one argument, as `-vk EXPR`, and
-  arguments after `--` are not read. Coverage's are read where coverage reads each: `fail_under` at
+  are compared as one, whichever way they are written (`-k EXPR`, `-k=EXPR`, `-kEXPR`, `--ignore PATH`,
+  `--ignore=PATH`), so rewriting one form as another lists nothing, while short options run together in one argument, as
+  `-vk EXPR`, and arguments after `--` are not read. Coverage's are read where coverage reads each: `fail_under` at
   `[tool.coverage.report]` lowered, its removal included; an entry added to `omit` at `[tool.coverage.run]`, which
   leaves files unmeasured, or at `[tool.coverage.report]`, which leaves them out of the report; and an entry added to
   `exclude_lines` or `exclude_also` at `[tool.coverage.report]`. Mutmut's are read at `[tool.mutmut]`, which the

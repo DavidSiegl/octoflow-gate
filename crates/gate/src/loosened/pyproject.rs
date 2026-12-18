@@ -6,6 +6,7 @@
 use toml::{Table, Value};
 
 use super::missing;
+use crate::pytest::truthy;
 
 /// The pyproject.toml `text` as a TOML table; None where it does not parse.
 pub(super) fn parse(text: &str) -> Option<Table> {
@@ -408,14 +409,21 @@ fn fail_under(report: &Table) -> f64 {
 }
 
 /// mutmut's settings at `[tool.mutmut]`, which the surviving-mutants check runs mutmut by: entries added to
-/// `do_not_mutate`, entries dropped from the paths it mutates ([`mutated_paths`]), and `only_mutate` narrowed, by
-/// being set where it was left out or empty, or by dropping an entry while it stays set. An entry added to a set
-/// `only_mutate` widens what is mutated.
+/// `do_not_mutate` or `do_not_mutate_patterns`, `mutate_only_covered_lines` turned on, entries dropped from the paths
+/// it mutates ([`mutated_paths`]), and `only_mutate` narrowed, by being set where it was left out or empty, or by
+/// dropping an entry while it stays set. An entry added to a set `only_mutate` widens what is mutated.
 fn mutmut_loosened(base: &Table, head: &Table) -> Vec<String> {
     let (was, now) = (table_at(base, "tool.mutmut"), table_at(head, "tool.mutmut"));
     let mut out = vec![];
-    let (was_kept, now_kept) = (array(was.get("do_not_mutate")), array(now.get("do_not_mutate")));
-    out.extend(missing(&now_kept, &was_kept).map(|glob| format!("`tool.mutmut.do_not_mutate` adds `{glob}`")));
+    for key in ["do_not_mutate", "do_not_mutate_patterns"] {
+        let (was_kept, now_kept) = (array(was.get(key)), array(now.get(key)));
+        out.extend(missing(&now_kept, &was_kept).map(|entry| format!("`tool.mutmut.{key}` adds `{entry}`")));
+    }
+    // mutmut takes the value as Python's truth does, so a string such as "false" turns it on.
+    let covered_only = |t: &'_ Table| t.get("mutate_only_covered_lines").filter(|v| truthy(v)).cloned();
+    if let (None, Some(on)) = (covered_only(was), covered_only(now)) {
+        out.push(format!("`tool.mutmut.mutate_only_covered_lines` is set to {on}, so uncovered lines are not mutated"));
+    }
     let ((base_key, was_paths), (head_key, now_paths)) = (mutated_paths(was), mutated_paths(now));
     let key = if now_paths.is_empty() { base_key } else { head_key };
     out.extend(missing(&was_paths, &now_paths).map(|path| format!("`tool.mutmut.{key}` drops `{path}`")));
@@ -798,7 +806,9 @@ mod tests {
                            \"-knot slow\", \"-mnot db\", \"--ignore=tests/legacy\", \"--ignore-glob=tests/*_e2e.py\"]\n";
         assert_eq!(listed("", list_joined), expected);
         // `-m=VALUE` is read as argparse reads it, the value starting with `=`.
-        assert_eq!(listed("", &string(joined))[2], format!("{at} adds `-m =not db`"));
+        let mut joined_expected = expected.clone();
+        joined_expected[2] = format!("{at} adds `-m =not db`");
+        assert_eq!(listed("[tool.pytest.ini_options]\naddopts = \"-q\"\n", &string(joined)), joined_expected);
         assert!(listed(&string(separate), &string("-q")).is_empty(), "tightened");
     }
 
@@ -884,6 +894,44 @@ mod tests {
         // coverage reads fail_under and the excluded lines at [report] only.
         let run = "[tool.coverage.run]\nfail_under = 90\nexclude_lines = [\"x\"]\n";
         assert!(listed(run, "[tool.coverage.run]\nexclude_lines = [\"x\", \"y\"]\n").is_empty());
+    }
+
+    #[test]
+    fn mutmut_patterns_added_and_covered_lines_only_turned_on_are_listed() {
+        let base = "[tool.mutmut]\ndo_not_mutate_patterns = [\"log\\\\.\"]\n";
+        let head = "[tool.mutmut]\ndo_not_mutate_patterns = [\"log\\\\.\", \".\"]\nmutate_only_covered_lines = true\n";
+        assert_eq!(
+            listed(base, head),
+            [
+                "`tool.mutmut.do_not_mutate_patterns` adds `.`",
+                "`tool.mutmut.mutate_only_covered_lines` is set to true, so uncovered lines are not mutated",
+            ]
+        );
+        assert!(listed(head, base).is_empty(), "tightened");
+        // mutmut takes the value by Python's truth: a non-empty string turns it on, and a falsy value leaves it off.
+        assert_eq!(
+            listed(
+                "[tool.mutmut]\nmutate_only_covered_lines = false\n",
+                "[tool.mutmut]\nmutate_only_covered_lines = \"false\"\n"
+            ),
+            ["`tool.mutmut.mutate_only_covered_lines` is set to \"false\", so uncovered lines are not mutated"]
+        );
+        assert!(listed("", "[tool.mutmut]\nmutate_only_covered_lines = 0\n").is_empty());
+        assert!(listed(
+            "[tool.mutmut]\nmutate_only_covered_lines = 1\n",
+            "[tool.mutmut]\nmutate_only_covered_lines = true\n"
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn a_coverage_or_mutmut_list_that_is_no_array_reads_as_left_out() {
+        let strings = "[tool.coverage.run]\nomit = \"src/a.py\"\n\
+                       [tool.coverage.report]\nomit = \"src/b.py\"\nexclude_lines = \"x\"\nexclude_also = \"y\"\n\
+                       [tool.mutmut]\ndo_not_mutate = \"src/c.py\"\ndo_not_mutate_patterns = \"z\"\n";
+        assert!(listed("", strings).is_empty());
+        let arrays = strings.replace(" = \"", " = [\"").replace("\"\n", "\"]\n");
+        assert_eq!(listed(strings, &arrays).len(), 6, "{arrays}");
     }
 
     #[test]

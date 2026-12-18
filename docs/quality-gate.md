@@ -1317,7 +1317,8 @@ as one list, issues first, at most 50 in all, then a count:
   `[tool.coverage.report]` lowered, its removal included; an entry added to `omit` at `[tool.coverage.run]`, which
   leaves files unmeasured, or at `[tool.coverage.report]`, which leaves them out of the report; and an entry added to
   `exclude_lines` or `exclude_also` at `[tool.coverage.report]`. Mutmut's are read at `[tool.mutmut]`, which the
-  `surviving-mutants` check runs mutmut by: an entry added to `do_not_mutate`; an entry dropped
+  `surviving-mutants` check runs mutmut by: an entry added to `do_not_mutate` or `do_not_mutate_patterns`;
+  `mutate_only_covered_lines` turned on, read by Python's truth as mutmut reads it; an entry dropped
   from the paths mutmut mutates, `source_paths` where it lists any and else `paths_to_mutate`, as mutmut 3.8 reads
   them, so renaming the one to the other lists nothing; and `only_mutate` narrowed, by being set where it was left
   out or empty, which restricts mutation to what it matches, or by dropping an entry while it stays set. An entry

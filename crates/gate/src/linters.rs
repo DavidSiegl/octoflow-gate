@@ -48,6 +48,9 @@ enum Kind {
         /// What follows the location of a finding, fully matched: groups `rule` and `message`, and `severity` where
         /// the linter grades its findings, else the finding is an error.
         detail: &'static str,
+        /// What it reads beside the files it is given, on which what it finds in them can depend
+        /// (linters_at_base::new_since_base).
+        reads_other: OtherFiles,
     },
     /// cargo clippy over the workspaces of the manifests among the files, as [`clippy::run`] runs it.
     Clippy,
@@ -57,6 +60,18 @@ enum Kind {
     Gitleaks,
     /// A formatter asked what it would rewrite in the files, as [`formatters::run`] runs it.
     Formatter(Formatter),
+}
+
+/// What a linter that prints a finding a line reads beside the files it is given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OtherFiles {
+    /// Nothing.
+    None,
+    /// The Python modules its files import: mypy's types, ruff's first-party imports.
+    PythonModules,
+    /// The local reusable workflows and actions its workflows use, wherever in the tree they lie, as actionlint
+    /// checks a call against them.
+    LocalWorkflows,
 }
 
 /// The linters, in the order the gate runs them.
@@ -75,6 +90,7 @@ pub static LINTERS: [Linter; 11] = [
             },
             apart: false,
             detail: r"(?P<rule>[\w-]+):? (?:\[\*\] )?(?P<message>.+)",
+            reads_other: OtherFiles::PythonModules,
         },
     },
     // What mypy checks is one of its rules where they name it ([`mypy_targets_named`]), since files on its command
@@ -99,6 +115,7 @@ pub static LINTERS: [Linter; 11] = [
             },
             apart: false,
             detail: r"(?P<severity>error): (?P<message>.+?)(?:  \[(?P<rule>[\w-]+)\])?",
+            reads_other: OtherFiles::PythonModules,
         },
     },
     // pymarkdown adds to the configuration it is given what a pyproject.toml, .pymarkdown, .pymarkdown.yml or
@@ -115,6 +132,7 @@ pub static LINTERS: [Linter; 11] = [
             },
             apart: true,
             detail: r"(?P<rule>MD\d+): (?P<message>.+)",
+            reads_other: OtherFiles::None,
         },
     },
     // shellcheck and actionlint have no table in pyproject.toml, so they run on their defaults: --norc and an empty
@@ -127,6 +145,7 @@ pub static LINTERS: [Linter; 11] = [
             command: |_, files| argv(&["shellcheck", "--norc", "-f", "gcc"], None, &[], files),
             apart: false,
             detail: r"(?P<severity>error|warning|note): (?P<message>.+) \[(?P<rule>SC\d+)\]",
+            reads_other: OtherFiles::None,
         },
     },
     // Its YAML parser, ported from libyaml, also ends a line at NEL, U+2028 and U+2029, although YAML 1.2 does not
@@ -139,6 +158,7 @@ pub static LINTERS: [Linter; 11] = [
             command: |_, files| argv(&["actionlint", "-config-file", "/dev/null"], None, &[], files),
             apart: false,
             detail: r"(?P<message>.+) \[(?P<rule>[\w-]+)\]",
+            reads_other: OtherFiles::LocalWorkflows,
         },
     },
     // rustc numbers lines at "\n" alone, though Rust counts a lone "\r", NEL, U+2028 and U+2029 as whitespace:
@@ -216,6 +236,29 @@ impl Linter {
         formatter_reads && settings.linter_globs(self.name).or(own).is_some_and(|globs| globs.matches(path))
     }
 
+    /// Whether it is one of the linters that print a finding a line: ruff, mypy, pymarkdown, shellcheck and
+    /// actionlint, whose run over a copy of the base costs no build (linters_at_base::new_since_base).
+    pub fn prints_lines(&self) -> bool {
+        matches!(self.kind, Kind::Lines { .. })
+    }
+
+    /// Whether it prints a finding a line and reads files beside those it is given, on which what it finds in them
+    /// can depend: ruff, mypy and actionlint.
+    pub fn reads_other_files(&self) -> bool {
+        matches!(self.kind, Kind::Lines { reads_other, .. } if reads_other != OtherFiles::None)
+    }
+
+    /// Whether what it finds can depend on any file of the tree, not only on those its globs take: actionlint, which
+    /// follows a job's or a step's `uses: ./<path>` to a local workflow or action wherever it lies.
+    pub fn reads_any_file(&self) -> bool {
+        matches!(self.kind, Kind::Lines { reads_other: OtherFiles::LocalWorkflows, .. })
+    }
+
+    /// Whether it prints a finding a line and reads the Python modules its files import: ruff and mypy.
+    pub fn reads_python_modules(&self) -> bool {
+        matches!(self.kind, Kind::Lines { reads_other: OtherFiles::PythonModules, .. })
+    }
+
     /// The files of `judged` the linter reads, by `settings`, in byte order, none under mutmut's state, which no
     /// part of the judgement reads, and none the working tree at `root` no longer holds ([`still_held`]), which the
     /// tool could not read.
@@ -246,7 +289,7 @@ impl Linter {
         changed: &ChangedLines,
     ) -> (Vec<Finding>, Vec<String>) {
         let (command, apart, detail) = match self.kind {
-            Kind::Lines { command, apart, detail } => (command, apart, detail),
+            Kind::Lines { command, apart, detail, .. } => (command, apart, detail),
             Kind::Clippy => return crate::clippy::run(self.name, root, files, judged),
             Kind::GolangciLint => return crate::golangci::run(self.name, root, files, judged),
             Kind::Gitleaks => return crate::gitleaks::run(self.name, root, files, judged),
@@ -480,7 +523,12 @@ mod tests {
     #[test]
     fn a_missing_linter_is_a_condition() {
         let Kind::Lines { detail, .. } = linter("shellcheck").kind else { unreachable!() };
-        let kind = Kind::Lines { command: |_, _| vec!["gate-no-such-program".into()], apart: false, detail };
+        let kind = Kind::Lines {
+            command: |_, _| vec!["gate-no-such-program".into()],
+            apart: false,
+            detail,
+            reads_other: OtherFiles::None,
+        };
         let missing = Linter { kind, ..*linter("shellcheck") };
         let none = JudgedFiles::new(vec![]);
         let (found, conditions) = missing.run(Path::new("."), None, &[], &none, &ChangedLines::new());

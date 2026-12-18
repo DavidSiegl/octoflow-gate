@@ -153,6 +153,31 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   built is listed, unrun. A test whose own program holds none of the changed Rust files is then `misses-change`
   rather than `not-run` (docs/quality-gate.md, misses-change); both say it runs none of them. Closes with each run's
   report limited to the binaries it built, or the difference judged not worth it.
+- **Ignored Python, and ignored links to directories, that no linter imports and that are not a `pyvenv.cfg`
+  environment keep ruff's and mypy's comparison with the base off on every run.** `linters_at_base::ignored_python`
+  leaves out only a directory holding `pyvenv.cfg`, or a link to one, so an in-tree conda or pixi environment
+  (`conda-meta/`, `.pixi/envs/`), `node_modules/` (node-gyp's `pylib`, pnpm's package links), Nix's `result` link,
+  direnv's `.direnv/` profile or an in-tree `CARGO_HOME` whose crates ship scripts is a doubt, and each change with an
+  off-line ruff or mypy finding gets a `linters-at-base not-run` warning instead of the comparison. It fails open
+  (hold-the-line Decision 3; cross-review 116 R6-4, deferred by the user on 2026-12-18, widened in the ticket's Round
+  8). Closes with those left out too, or with only ignored Python the head's runs could resolve counted (mypy's
+  `mypy_path` and `files`, ruff's `src`, the judged files' roots).
+- **actionlint's comparison with the base is turned off where it need not be.** For actionlint,
+  `linters_at_base::base_runs` counts a tracked file the base's copy lacks as a doubt, whatever the file
+  (`Linter::reads_any_file`), and that turns the comparison off with a `linters-at-base not-run` warning, so a finding
+  the change causes in an untouched workflow is counted and does not fail. It fails open (hold-the-line Decision 3;
+  cross-review 116 R9-1, R9-2, deferred under the ticket's Round 8 closing rule on 2026-12-18). Three cases: a tracked
+  link to a local action that the change re-points, dangling at the base and resolving at the head, which closes with
+  the base's link (`read_link` in the copy) resolved beside the head's path in the working tree and counted as lacking
+  only when that target exists there but not in the copy; a tracked link into ignored, built output (`docs/api ->
+  ../target/doc`, `compile_commands.json -> build/…`), and an export-ignored file (`/tests export-ignore`), which
+  actionlint never follows, and which close with the test held to what a `uses:` can reach: a `.yml`/`.yaml` file, or a
+  directory holding `action.yml` or `action.yaml`.
+- **The quality file lists a linter finding the base did not have under "Issues on changed lines", though it is on an
+  older line.** hold-the-line/01 put the linters' findings that the base run did not have
+  (`crates/gate/src/linters_at_base.rs`) among the issues, and `issues_section` (`crates/gate/src/report.rs`) still
+  heads them all "Issues on changed lines". Every golden quality file holds that heading, so renaming it was left out of
+  that ticket. Closes with a heading true of both, as "Issues", and the golden files regenerated.
 - **agent-estate's template, as rendered here at 12fa358 and still at cd8d16f, has these flaws to fix there, not here**
   (`copier update` rewrites these files; cross-review 99). Auto-merge's update-branch can rebuild a pull request that
   keeps falling behind main without end, starving the slowest one, and nothing bounds or says so (R2). Its "updating it

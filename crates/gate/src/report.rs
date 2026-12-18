@@ -72,7 +72,8 @@ pub struct QualityReport {
     pub issues: Vec<Finding>,
     /// The findings to weigh, which do not fail the gate.
     pub to_weigh: Vec<Finding>,
-    /// How many linter findings were left out for not being on lines the change added.
+    /// How many linter findings were left out for not being on lines the change added and, for a linter compared with
+    /// the base, for the base having had as many of their fingerprint (linters_at_base::new_since_base).
     pub elsewhere: usize,
     /// The (name, detail) of the failing tests of every test report read; None when none was read.
     pub failing_tests: Option<Vec<(String, String)>>,
@@ -365,17 +366,11 @@ struct JsonFinding {
 }
 
 impl JsonFinding {
-    /// `f` as quality.json lists it; `fails` says whether it fails the gate. Its fingerprint is of the text the
-    /// quality file writes, where [`one_line`] has escaped each line break, so either rendering reads the same.
+    /// `f` as quality.json lists it; `fails` says whether it fails the gate.
     fn of(f: &Finding, fails: bool) -> Self {
-        let path = f.path.as_deref().map(text::shown_path);
         JsonFinding {
-            fingerprint: fingerprint(
-                path.as_deref().map(one_line).as_deref(),
-                &one_line(&f.rule),
-                &one_line(&f.message),
-            ),
-            path,
+            fingerprint: finding_fingerprint(f),
+            path: f.path.as_deref().map(text::shown_path),
             line: f.line,
             severity: f.severity.clone(),
             rule: f.rule.clone(),
@@ -384,6 +379,26 @@ impl JsonFinding {
             fails,
         }
     }
+}
+
+/// `f`'s fingerprint in quality.json (text::fingerprint), of the text the quality file writes, where [`one_line`] has
+/// escaped each line break, so either rendering reads the same: two findings share it when they differ only in their
+/// lines, the ASCII digits of their messages and a [`with_base_had`] ending, which is left out of the text.
+pub fn finding_fingerprint(f: &Finding) -> String {
+    let path = f.path.as_deref().map(|p| one_line(&text::shown_path(p)));
+    let message = f.message.strip_suffix(BASE_HAD_END).and_then(|m| Some(&m[..m.rfind(BASE_HAD_START)?]));
+    fingerprint(path.as_deref(), &one_line(&f.rule), &one_line(message.unwrap_or(&f.message)))
+}
+
+/// The ends of the words [`with_base_had`] appends, around the count.
+const BASE_HAD_START: &str = " (the base had ";
+const BASE_HAD_END: &str = " findings like this one)";
+
+/// `message`, a linter finding's, ending by saying the base had `had` findings of its fingerprint, as
+/// linters_at_base::new_since_base says of one the change has more of. The ending does not move the finding's
+/// fingerprint ([`finding_fingerprint`]).
+pub fn with_base_had(message: &str, had: usize) -> String {
+    format!("{message}{BASE_HAD_START}{had}{BASE_HAD_END}")
 }
 
 #[derive(Serialize)]
@@ -508,6 +523,26 @@ pub(crate) fn failure_summary(detail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finding_saying_how_many_the_base_had_keeps_its_fingerprint() {
+        let plain = Finding {
+            path: Some("f.py".into()),
+            line: Some(2),
+            severity: "error".into(),
+            rule: "ruff F841".into(),
+            message: "Local variable `n` is assigned to but never used".into(),
+        };
+        let said = Finding { message: with_base_had(&plain.message, 1), ..plain.clone() };
+        assert_eq!(
+            said.message,
+            "Local variable `n` is assigned to but never used (the base had 1 findings like this one)"
+        );
+        assert_eq!(finding_fingerprint(&said), finding_fingerprint(&plain));
+        // Only the whole ending is left out.
+        let other = Finding { message: format!("{} findings like this one)", plain.message), ..plain.clone() };
+        assert_ne!(finding_fingerprint(&other), finding_fingerprint(&plain));
+    }
 
     #[test]
     fn the_verdict_is_error_on_a_condition_alone() {

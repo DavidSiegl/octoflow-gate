@@ -1764,7 +1764,8 @@ finding, with `fails` saying whether it fails the gate and a `fingerprint` that 
 another line or its message counts something else; every failing test, with its whole detail; and the strings as the
 gate read them, line breaks included. The failed conditions, and the text each fingerprint is taken over, are instead as
 the quality file writes them, a line break escaped, so that a reader gets the same condition and fingerprint from either
-file. Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command,
+file; that text leaves out the "(the base had k findings like this one)" a linter finding's message ends with when it
+fails for the base having fewer of it ([the gate](#the-gate)), so the finding keeps the fingerprint it has without. Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command,
 linter and check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with
 how many findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per
 language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them

@@ -12,7 +12,7 @@ use crate::change::{still_held, under_mutmut_state, Change};
 use crate::copies::{failed, in_base_alone_copy, remove_entry, OnCopy};
 use crate::diff::ChangedLines;
 use crate::linters::{Linter, LINTERS};
-use crate::report::{finding_fingerprint, Finding};
+use crate::report::{finding_fingerprint, with_base_had, Finding};
 use crate::text::series;
 use crate::timings::Step;
 use crate::tool::JudgedFiles;
@@ -77,7 +77,7 @@ pub fn new_since_base(
     };
     let said = |f: Finding, had: usize| match had {
         0 => f,
-        had => Finding { message: format!("{} (the base had {had} findings like this one)", f.message), ..f },
+        had => Finding { message: with_base_had(&f.message, had), ..f },
     };
     for f in on_line.iter_mut() {
         if let Some(had) = had(f) {

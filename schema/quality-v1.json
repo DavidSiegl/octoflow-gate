@@ -128,7 +128,7 @@
             }
           },
           "loosened": {
-            "description": "For the item about the top-level gate.toml, each way the edit judges more leniently than the base did by a key docs/quality-gate.md's Build configuration passage names, one sentence without its full stop naming the key and what changed, as \"`complexity.exempt` adds `gen/**`\"; listed, never failed. A gate.toml the change adds is compared against the gate's defaults, and the base of one it deletes against them. Absent where the edit loosens nothing, where a side does not parse or is no regular file (the item's text says so), for any other item, and from a report of a gate before 0.28.0.",
+            "description": "For the item about the top-level gate.toml or pyproject.toml, each way the edit judges more leniently than the base did by a key docs/quality-gate.md's Build configuration passage names, gate.toml's own or ruff's and mypy's in pyproject.toml, one sentence without its full stop naming the key and what changed, as \"`complexity.exempt` adds `gen/**`\" or \"`tool.ruff.lint.ignore` adds `E501`\"; listed, never failed. A file the change adds is compared against the defaults, the gate's for gate.toml and absent tables for pyproject.toml, and the base of one it deletes against them. Absent where the edit loosens nothing, where a side does not parse or is no regular file (the item's text says so), for any other item, and from a report of a gate before 0.28.0.",
             "type": "array",
             "items": {"type": "string"},
             "minItems": 1

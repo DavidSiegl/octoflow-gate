@@ -1271,7 +1271,7 @@ as one list, issues first, at most 50 in all, then a count:
   rename from one of those names to another, as from `Cargo.lock` to `uv.lock`, is listed as the one deleted and the
   other added.
   For an edit to the top-level `gate.toml`, it lists what the edit loosens, comparing the settings at the base with
-  those in the working tree key by key, a key left out standing for its default (`crates/gate/src/loosened.rs`): a
+  those in the working tree key by key, a key left out standing for its default (`crates/gate/src/loosened/mod.rs`): a
   glob added to `test-files.python`, `.rust`, `.support` or `.golden`, to any `exempt`, or as a `generated` entry or
   a generator of one, which lets [generated edit](#generated-edit) take more edits for regenerations; a glob dropped
   from `test-files.golden`, so that test integrity no longer reads those files as expected values, which makes both
@@ -1280,13 +1280,35 @@ as one list, issues first, at most 50 in all, then a count:
   `complexity.growth` or `duplicated-blocks.min-tokens` raised; `licenses.allow` grown or `[licenses]` removed;
   `[advisories]` removed; a `layers` rule removed, or a glob dropped from its list; a `[[test]]` removed, matched by
   `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` from true to false; and a
-  `build-config` entry removed. Each is one sentence naming the key and what changed, as `` `complexity.exempt` adds
-  `gen/**` ``; the quality file lists the first ten under the item and counts the rest, and quality.json's
-  `loosened` holds all of them. Globs and names are compared as written: a glob replaced by a wider one reads as one
-  dropped and one added, not as a widening. A tightening, and an edit to any other key, lists nothing, and an edit
-  that loosens nothing has no `loosened`. A `gate.toml` the change adds is compared against the gate's defaults, and
-  one it deletes the other way, its base against those defaults, which the gate then judges by: deleting a file that
-  holds `[licenses]` or a `[[test]]` lists their removal. When either side does not parse or is no regular file, nothing is listed and the
+  `build-config` entry removed.
+  For an edit to the top-level `pyproject.toml`, the one whose rules judge the change, it lists likewise what the edit
+  loosens in ruff's and mypy's settings, a key left out standing for the tool's default
+  (`crates/gate/src/loosened/pyproject.rs`). Ruff's are read at both `[tool.ruff]` and `[tool.ruff.lint]`: a code
+  dropped from `select` or `extend-select`; a code added to `ignore` or `extend-ignore`; a glob, or a code under one,
+  added in `per-file-ignores` or `extend-per-file-ignores`; and a glob added to `exclude` or `extend-exclude`.
+  Mypy's are read at `[tool.mypy]`: `strict` from true to false or removed; a flag of `--strict`
+  (`warn_unused_configs`, `disallow_any_generics`, `disallow_subclassing_any`, `disallow_untyped_calls`,
+  `disallow_untyped_defs`, `disallow_incomplete_defs`, `check_untyped_defs`, `disallow_untyped_decorators`,
+  `warn_redundant_casts`, `warn_unused_ignores`, `warn_return_any`, `implicit_reexport`, `strict_equality`,
+  `extra_checks`) moved away from the value `--strict` gives it, which is true for all but `implicit_reexport`, or
+  removed where it had that value; `ignore_missing_imports` to true; a pattern added to `exclude`; and a code added
+  to `disable_error_code`. Each `[[tool.mypy.overrides]]` is read by module, each pattern its `module` names, by the
+  value mypy takes for the module, its overrides' where they set one and else the global one, `strict` standing for
+  its flags: a flag of `--strict` or `ignore_missing_imports` moved as above, `ignore_errors` to true, or a code added
+  to `disable_error_code`, where an override for the module sets it on either side. So a new override that sets
+  `disallow_untyped_defs = false` under a global `strict = true` is listed for each module it names, while turning
+  `strict` off is listed once, at `tool.mypy`, not again for each module or flag. Other keys, `follow_imports`
+  among them, and other files, as `ruff.toml`, `mypy.ini`, `setup.cfg` or a nested `pyproject.toml`, are not read.
+  Each loosening is one sentence naming the key and what changed, as `` `complexity.exempt` adds `gen/**` `` or
+  `` `tool.ruff.lint.ignore` adds `E501` ``; the quality file lists the first ten under the item and counts the rest,
+  and quality.json's `loosened` holds all of them. Globs, names, module patterns and codes are compared as written: a
+  glob replaced by a wider one reads as one dropped and one added, not as a widening, and ruff's `select` going from
+  `E` to `E501` reads as `E` dropped, prefixes and ruff's own rule selection not resolved. A tightening, and an edit
+  to any other key, lists nothing, and an edit that loosens nothing has no `loosened`. A `gate.toml` the change adds
+  is compared against the gate's defaults, and a `pyproject.toml` against absent tables; one it deletes is compared
+  the other way, its base against those defaults, which the gate and the tools then judge by: deleting a `gate.toml`
+  that holds `[licenses]` or a `[[test]]` lists their removal, and deleting a `pyproject.toml` lists each code its
+  ruff `select` had as dropped. When either side does not parse or is no regular file, nothing is listed and the
   item's text says what the edit loosens could not be compared. A loosening is listed, never failed, as a
   suppression is: a CI that passes `main`'s settings with `--config` judges this change by them already, and what
   the edit loosens bites on the changes after it, so it is shown to whoever reviews this one.

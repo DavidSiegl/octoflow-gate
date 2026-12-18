@@ -216,7 +216,7 @@ impl QualityReport {
         let edited = |name: &str| self.edited_config.iter().any(|p| p == name);
         let mut out = Vec::new();
         if edited(RULES_FILE) {
-            out.push(ConfigItem::of(
+            out.push(self.loosening_item(
                 RULES_FILE,
                 match &self.rules_from {
                     Some(rules) => format!(

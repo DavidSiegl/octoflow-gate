@@ -1,6 +1,9 @@
 //! What a change's edit to the configuration that decides how the project is judged loosens, key by key, which the
 //! quality file lists under the file's build configuration item for the reviewer (docs/quality-gate.md, "Build
-//! configuration"). A loosening is listed, never failed: it bites on the changes after this one.
+//! configuration"). A loosening is listed, never failed: it bites on the changes after this one. This module reads
+//! gate.toml, and `pyproject` the top-level pyproject.toml.
+
+mod pyproject;
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
@@ -9,7 +12,7 @@ use std::fmt::Display;
 use crate::change::Change;
 use crate::glob::Globs;
 use crate::lock_edits::{file_sides, FileSide};
-use crate::settings::{Settings, LINTER_NAMES, SETTINGS_FILE};
+use crate::settings::{Settings, LINTER_NAMES, RULES_FILE, SETTINGS_FILE};
 use crate::Unjudged;
 
 /// What a change's edit to one configuration file loosens.
@@ -23,15 +26,16 @@ pub enum Loosened {
     Uncompared(String),
 }
 
-/// The files, from the tree's top, whose loosenings are compared: the top-level gate.toml.
-const COMPARED: [&str; 1] = [SETTINGS_FILE];
+/// The files, from the tree's top, whose loosenings are compared, in path order: the top-level gate.toml and
+/// pyproject.toml.
+const COMPARED: [&str; 2] = [SETTINGS_FILE, RULES_FILE];
 
-/// What `change` loosens in each file it touches among those whose loosenings are compared (the top-level
-/// gate.toml), in path order, by the file's path from the tree's top. A side the file is missing from stands for
-/// the gate's defaults: the base of one the change adds, and the working tree of one it deletes, which the gate then
-/// judges by. Errs when git cannot show the base's side or the working tree's side cannot be read.
+/// What `change` loosens in each file it touches among those whose loosenings are compared (the top-level gate.toml
+/// and pyproject.toml), in path order, by the file's path from the tree's top. A side the file is missing from stands
+/// for the defaults judged by then: the base of one the change adds, and the working tree of one it deletes. Errs when
+/// git cannot show the base's side or the working tree's side cannot be read.
 pub fn config_loosenings(change: &Change) -> Result<Vec<(OsString, Loosened)>, Unjudged> {
-    let mut paths = vec![];
+    let mut names = vec![];
     let mut pairs = vec![];
     for name in COMPARED {
         let on = |side: fn(&crate::diff::ChangedFile) -> &Option<OsString>| {
@@ -39,26 +43,41 @@ pub fn config_loosenings(change: &Change) -> Result<Vec<(OsString, Loosened)>, U
         };
         let pair = (on(|f| &f.before), on(|f| &f.after));
         if pair != (None, None) {
-            paths.push(OsString::from(name));
+            names.push(name);
             pairs.push(pair);
         }
     }
     let sides = file_sides(change, &pairs)?;
-    Ok(paths.into_iter().zip(sides).map(|(path, (base, head))| (path, loosened(&base, &head))).collect())
+    Ok(names.into_iter().zip(sides).map(|(name, (base, head))| (name.into(), loosened(name, &base, &head))).collect())
 }
 
-/// What the edit from `base` to `head`, the two sides of a gate.toml, loosens, a side the file is missing from
-/// standing for the gate's defaults.
-fn loosened(base: &FileSide, head: &FileSide) -> Loosened {
-    let parsed = |side: &FileSide, at: &str| -> Result<Option<Settings>, String> {
+/// What the edit from `base` to `head`, the two sides of `name`, one of [`COMPARED`], loosens, a side the file is
+/// missing from standing for the defaults: the gate's for gate.toml, the tools' for pyproject.toml.
+fn loosened(name: &str, base: &FileSide, head: &FileSide) -> Loosened {
+    if name == RULES_FILE {
+        compared(base, head, pyproject::parse, pyproject::loosened)
+    } else {
+        compared(base, head, |text| Settings::parse(text, SETTINGS_FILE).ok(), settings_loosened)
+    }
+}
+
+/// What the edit from `base` to `head` loosens by `loosened`, each side read by `parse`, which gives None where the
+/// text does not parse, and a side the file is missing from standing for `T`'s default.
+fn compared<T: Default>(
+    base: &FileSide,
+    head: &FileSide,
+    parse: impl Fn(&str) -> Option<T>,
+    loosened: fn(&T, &T) -> Vec<String>,
+) -> Loosened {
+    let parsed = |side: &FileSide, at: &str| -> Result<Option<T>, String> {
         let Some(bytes) = side.as_ref().map_err(|why| why.clone())? else { return Ok(None) };
-        let source = std::str::from_utf8(bytes).map_err(|_| format!("does not parse{at}"))?;
-        Settings::parse(source, SETTINGS_FILE).map(Some).map_err(|_| format!("does not parse{at}"))
+        let text = std::str::from_utf8(bytes).map_err(|_| format!("does not parse{at}"))?;
+        parse(text).map(Some).ok_or_else(|| format!("does not parse{at}"))
     };
     let sides = parsed(base, " at the base").and_then(|base| Ok((base, parsed(head, " in the working tree")?)));
     match sides {
         Err(why) => Loosened::Uncompared(why),
-        Ok((base, head)) => Loosened::Listed(settings_loosened(&base.unwrap_or_default(), &head.unwrap_or_default())),
+        Ok((base, head)) => Loosened::Listed(loosened(&base.unwrap_or_default(), &head.unwrap_or_default())),
     }
 }
 
@@ -205,7 +224,7 @@ mod tests {
     /// What an edit of gate.toml from `base` to `head` loosens; None for a side stands for the file missing there.
     fn of(base: Option<&str>, head: Option<&str>) -> Loosened {
         let side = |s: Option<&str>| Ok(s.map(|s| s.as_bytes().to_vec()));
-        loosened(&side(base), &side(head))
+        loosened(SETTINGS_FILE, &side(base), &side(head))
     }
 
     fn listed(base: &str, head: &str) -> Vec<String> {
@@ -384,13 +403,49 @@ mod tests {
         assert_eq!(of(Some("[budgets"), None), Loosened::Uncompared("does not parse at the base".into()));
     }
 
+    /// What an edit of pyproject.toml from `base` to `head` loosens; None for a side stands for the file missing there.
+    fn of_pyproject(base: Option<&str>, head: Option<&str>) -> Loosened {
+        let side = |s: Option<&str>| Ok(s.map(|s| s.as_bytes().to_vec()));
+        loosened(RULES_FILE, &side(base), &side(head))
+    }
+
+    #[test]
+    fn a_pyproject_toml_added_or_deleted_is_compared_against_absent_tables() {
+        let rules = "[tool.ruff.lint]\nselect = [\"E\", \"F\"]\nignore = [\"E501\"]\n[tool.mypy]\nstrict = true\n";
+        let listed = |found: &[&str]| Loosened::Listed(found.iter().map(|s| s.to_string()).collect());
+        assert_eq!(of_pyproject(None, Some(rules)), listed(&["`tool.ruff.lint.ignore` adds `E501`"]));
+        assert_eq!(
+            of_pyproject(Some(rules), None),
+            listed(&[
+                "`tool.ruff.lint.select` drops `E`",
+                "`tool.ruff.lint.select` drops `F`",
+                "`tool.mypy.strict` is removed"
+            ])
+        );
+    }
+
+    #[test]
+    fn a_pyproject_toml_that_does_not_parse_is_not_compared() {
+        let uncompared = |why: &str| Loosened::Uncompared(why.into());
+        let rules = "[tool.ruff.lint]\nignore = [\"E501\"]\n";
+        assert_eq!(of_pyproject(Some("[tool.ruff"), Some(rules)), uncompared("does not parse at the base"));
+        assert_eq!(
+            of_pyproject(Some(""), Some("[tool.mypy]\nstrict =")),
+            uncompared("does not parse in the working tree")
+        );
+        assert_eq!(of_pyproject(None, Some("[tool.ruff")), uncompared("does not parse in the working tree"));
+    }
+
     #[test]
     fn a_side_that_does_not_parse_or_is_no_regular_file_is_not_compared() {
         let uncompared = |why: &str| Loosened::Uncompared(why.into());
         assert_eq!(of(Some("[budgets"), Some("")), uncompared("does not parse at the base"));
         assert_eq!(of(Some(""), Some("[test-file]\n")), uncompared("does not parse in the working tree"));
-        assert_eq!(loosened(&Ok(Some(b"\xff".to_vec())), &Ok(Some(vec![]))), uncompared("does not parse at the base"));
+        assert_eq!(
+            loosened(SETTINGS_FILE, &Ok(Some(b"\xff".to_vec())), &Ok(Some(vec![]))),
+            uncompared("does not parse at the base")
+        );
         let link = Err("is not a regular file at the base".to_string());
-        assert_eq!(loosened(&link, &Ok(Some(vec![]))), uncompared("is not a regular file at the base"));
+        assert_eq!(loosened(SETTINGS_FILE, &link, &Ok(Some(vec![]))), uncompared("is not a regular file at the base"));
     }
 }

@@ -1,6 +1,7 @@
-//! What an edit to the top-level pyproject.toml loosens in the settings of the tools that judge Python there: ruff's
-//! and mypy's (docs/quality-gate.md, "Build configuration"). Keys, codes, globs and module patterns are compared as
-//! written: none is resolved against another, so replacing `E` by `E501` in ruff's `select` reads as `E` dropped.
+//! What an edit to the top-level pyproject.toml loosens in the settings of the tools that judge Python there: ruff's,
+//! mypy's, pytest's, coverage's and mutmut's (docs/quality-gate.md, "Build configuration"). Keys, codes, globs, paths
+//! and module patterns are compared as written: none is resolved against another, so replacing `E` by `E501` in ruff's
+//! `select` reads as `E` dropped.
 
 use toml::{Table, Value};
 
@@ -11,10 +12,11 @@ pub(super) fn parse(text: &str) -> Option<Table> {
     text.parse().ok()
 }
 
-/// Each way the pyproject.toml `head` has ruff or mypy judge more leniently than `base` does, as
-/// [`super::Loosened::Listed`] words it: ruff's, then mypy's global settings, then mypy's overrides, module by module.
-/// A table left out reads as empty, as does the whole file on the side a change adds or deletes it, so a list of codes
-/// or globs left out reads as empty too, ruff's `select` included, while a mypy flag left out takes mypy's default.
+/// Each way the pyproject.toml `head` has ruff, mypy, pytest, coverage or mutmut judge more leniently than `base`
+/// does, as [`super::Loosened::Listed`] words it: ruff's, then mypy's global settings, then mypy's overrides, module
+/// by module, then pytest's, coverage's and mutmut's. A table left out reads as empty, as does the whole file on the
+/// side a change adds or deletes it, so a list of codes, globs or paths left out reads as empty too, ruff's `select`
+/// and pytest's `testpaths` included, while a mypy flag left out takes mypy's default, and coverage's `fail_under` 0.
 /// A mypy flag is read as mypy reads it, under any of its spellings and from a boolean written as a string or a
 /// number ([`flag_at`]); any other value of a type the tool would refuse reads as left out, as the tool then fails on
 /// the file itself.
@@ -23,6 +25,9 @@ pub(super) fn loosened(base: &Table, head: &Table) -> Vec<String> {
     let (base_mypy, head_mypy) = (Mypy::of(base), Mypy::of(head));
     out.extend(head_mypy.global_loosened(&base_mypy));
     out.extend(head_mypy.overrides_loosened(&base_mypy));
+    out.extend(pytest_loosened(base, head));
+    out.extend(coverage_loosened(base, head));
+    out.extend(mutmut_loosened(base, head));
     out
 }
 
@@ -258,6 +263,182 @@ fn flag_sentence(at: &str, was: Option<Setting>, now: Option<Setting>) -> String
     }
 }
 
+/// The options of pytest's `addopts` that leave tests out of the run, each taking a value.
+const DESELECTING: [&str; 5] = ["--deselect", "-k", "-m", "--ignore", "--ignore-glob"];
+
+/// pytest's settings: deselecting options added to `addopts`, `testpaths` entries dropped and `norecursedirs` entries
+/// added. Each key is named at the table the working tree sets it in, else the base's ([`pytest_table`]).
+fn pytest_loosened(base: &Table, head: &Table) -> Vec<String> {
+    let (base_at, was) = pytest_table(base);
+    let (head_at, now) = pytest_table(head);
+    let at = |key: &str| if now.contains_key(key) || !was.contains_key(key) { head_at } else { base_at };
+    let args = |at: &str, table: &Table, key: &str| pytest_args(at == "tool.pytest", table.get(key));
+    let mut out = vec![];
+    let (was_opts, now_opts) =
+        (deselecting(&args(base_at, was, "addopts")), deselecting(&args(head_at, now, "addopts")));
+    for (option, value) in now_opts.iter().filter(|pair| !was_opts.contains(pair)) {
+        out.push(format!("`{}.addopts` adds `{option} {value}`", at("addopts")));
+    }
+    let (was_paths, now_paths) = (args(base_at, was, "testpaths"), args(head_at, now, "testpaths"));
+    out.extend(missing(&was_paths, &now_paths).map(|p| format!("`{}.testpaths` drops `{p}`", at("testpaths"))));
+    let (was_dirs, now_dirs) = (args(base_at, was, "norecursedirs"), args(head_at, now, "norecursedirs"));
+    out.extend(missing(&now_dirs, &was_dirs).map(|d| format!("`{}.norecursedirs` adds `{d}`", at("norecursedirs"))));
+    out
+}
+
+/// The table pytest takes its settings from in `pyproject`, with its dotted path, as pytest 9 picks it
+/// (`_pytest/config/findpaths.py`): `[tool.pytest]` where it holds a key other than `ini_options`, its native
+/// table, else `[tool.pytest.ini_options]`, empty where there is neither.
+fn pytest_table(pyproject: &Table) -> (&'static str, &Table) {
+    let native = table_at(pyproject, "tool.pytest");
+    if native.keys().any(|key| key != "ini_options") {
+        ("tool.pytest", native)
+    } else {
+        ("tool.pytest.ini_options", table_at(pyproject, "tool.pytest.ini_options"))
+    }
+}
+
+/// The arguments pytest reads from `value`, a setting of its `args` type such as `addopts`, from its native table
+/// where `native` is true, else from `ini_options`: a list's strings, or, from `ini_options` only, a string split as
+/// a shell splits it ([`shell_words`]); none where it is missing or pytest refuses it, as a string in the native table
+/// or one with an unclosed quote.
+fn pytest_args(native: bool, value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(s)) if !native => shell_words(s).unwrap_or_default(),
+        _ => array(value),
+    }
+}
+
+/// The deselecting options `args`, pytest's arguments, gives, each as the option and its value, whichever way it is
+/// written: `-k EXPR` or `-kEXPR`, `--ignore PATH` or `--ignore=PATH`. Arguments after `--` are no options, and short
+/// options combined in one argument, as `-vk EXPR`, are not read.
+fn deselecting(args: &[String]) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let mut rest = args.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = rest.next() {
+        if DESELECTING.contains(&arg.as_str()) {
+            out.extend(rest.next().map(|value| (arg.clone(), value.clone())));
+        } else if let Some((option, value)) = arg.split_once('=').filter(|(o, _)| o.starts_with("--")) {
+            if DESELECTING.contains(&option) {
+                out.push((option.into(), value.into()));
+            }
+        } else if let Some(option) = ["-k", "-m"].into_iter().find(|o| arg.starts_with(o) && arg.len() > 2) {
+            out.push((option.into(), arg[2..].into()));
+        }
+    }
+    out
+}
+
+/// The words `text` splits into as Python's `shlex.split` splits them, which pytest splits an `args` setting by:
+/// at runs of spaces, tabs and line breaks outside quotes, single quotes keeping everything, double quotes all but a
+/// backslash before `"` or `\`, and a backslash outside quotes keeping the character after it. None where a quote is
+/// left open or the text ends in a lone backslash, which `shlex.split` refuses.
+fn shell_words(text: &str) -> Option<Vec<String>> {
+    let mut out = vec![];
+    let mut word: Option<String> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\r' | '\n' => out.extend(word.take()),
+            '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => w.push(c),
+                    }
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => match chars.next()? {
+                            c @ ('"' | '\\') => w.push(c),
+                            c => w.extend(['\\', c]),
+                        },
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_with(String::new).push(chars.next()?),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    out.extend(word);
+    Some(out)
+}
+
+/// coverage's settings, read where coverage reads each (`coverage/config.py`): `fail_under` lowered, and entries
+/// added to `[tool.coverage.run]`'s `omit`, which leaves files unmeasured, or to `[tool.coverage.report]`'s `omit`,
+/// `exclude_lines` or `exclude_also`, which leave files or lines out of the report.
+fn coverage_loosened(base: &Table, head: &Table) -> Vec<String> {
+    let mut out = vec![];
+    let (was, now) = (table_at(base, "tool.coverage.report"), table_at(head, "tool.coverage.report"));
+    let (was_floor, now_floor) = (fail_under(was), fail_under(now));
+    if now_floor < was_floor {
+        let at = "`tool.coverage.report.fail_under`";
+        out.push(match now.get("fail_under") {
+            Some(_) => format!("{at} is lowered from {was_floor} to {now_floor}"),
+            None => format!("{at} is removed, lowering it from {was_floor} to coverage's default 0"),
+        });
+    }
+    for (at, keys) in
+        [("tool.coverage.run", &["omit"][..]), ("tool.coverage.report", &["omit", "exclude_lines", "exclude_also"])]
+    {
+        let (was, now) = (table_at(base, at), table_at(head, at));
+        for key in keys {
+            let (was, now) = (array(was.get(*key)), array(now.get(*key)));
+            out.extend(missing(&now, &was).map(|entry| format!("`{at}.{key}` adds `{entry}`")));
+        }
+    }
+    out
+}
+
+/// The `fail_under` of `report`, a `[tool.coverage.report]`, as coverage reads it: a number, or a string whose text
+/// is one; coverage's default, 0, where it is left out or is neither, which coverage refuses.
+fn fail_under(report: &Table) -> f64 {
+    match report.get("fail_under") {
+        Some(Value::Integer(i)) => *i as f64,
+        Some(Value::Float(f)) => *f,
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+/// mutmut's settings at `[tool.mutmut]`, which the surviving-mutants check runs mutmut by: entries added to
+/// `do_not_mutate`, entries dropped from the paths it mutates ([`mutated_paths`]), and `only_mutate` narrowed, by
+/// being set where it was left out or empty, or by dropping an entry while it stays set. An entry added to a set
+/// `only_mutate` widens what is mutated.
+fn mutmut_loosened(base: &Table, head: &Table) -> Vec<String> {
+    let (was, now) = (table_at(base, "tool.mutmut"), table_at(head, "tool.mutmut"));
+    let mut out = vec![];
+    let (was_kept, now_kept) = (array(was.get("do_not_mutate")), array(now.get("do_not_mutate")));
+    out.extend(missing(&now_kept, &was_kept).map(|glob| format!("`tool.mutmut.do_not_mutate` adds `{glob}`")));
+    let ((base_key, was_paths), (head_key, now_paths)) = (mutated_paths(was), mutated_paths(now));
+    let key = if now_paths.is_empty() { base_key } else { head_key };
+    out.extend(missing(&was_paths, &now_paths).map(|path| format!("`tool.mutmut.{key}` drops `{path}`")));
+    let (was_only, now_only) = (array(was.get("only_mutate")), array(now.get("only_mutate")));
+    if was_only.is_empty() && !now_only.is_empty() {
+        let globs = now_only.iter().map(|glob| format!("`{glob}`")).collect::<Vec<_>>().join(", ");
+        out.push(format!("`tool.mutmut.only_mutate` is set to {globs}, so nothing else is mutated"));
+    } else if !now_only.is_empty() {
+        out.extend(missing(&was_only, &now_only).map(|glob| format!("`tool.mutmut.only_mutate` drops `{glob}`")));
+    }
+    out
+}
+
+/// The paths mutmut mutates by `mutmut`, a `[tool.mutmut]`, with the key it takes them from, as mutmut 3.8 and the
+/// surviving-mutants check read them (`source_paths` in `surviving_mutants/python.rs`): `source_paths` where it lists
+/// any, else `paths_to_mutate`, the name mutmut 2 gave it.
+fn mutated_paths(mutmut: &Table) -> (&'static str, Vec<String>) {
+    match array(mutmut.get("source_paths")) {
+        paths if !paths.is_empty() => ("source_paths", paths),
+        _ => ("paths_to_mutate", array(mutmut.get("paths_to_mutate"))),
+    }
+}
+
 /// The table at the dotted `path` in `top`, as "tool.ruff.lint"; an empty one where any part is missing or no table.
 fn table_at<'a>(top: &'a Table, path: &str) -> &'a Table {
     static EMPTY: std::sync::OnceLock<Table> = std::sync::OnceLock::new();
@@ -307,6 +488,15 @@ fn boolean(value: &Value) -> Option<bool> {
         "1" | "yes" | "true" | "on" => Some(true),
         "0" | "no" | "false" | "off" => Some(false),
         _ => None,
+    }
+}
+
+/// The strings of `value` where it is a list, other items left out; none where it is missing or another type, which
+/// coverage refuses and mutmut misreads, iterating a string by character.
+fn array(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(_)) => strings(value),
+        _ => vec![],
     }
 }
 
@@ -582,5 +772,192 @@ mod tests {
         // Excluded globs apply from both placements.
         let excluded = "[tool.ruff]\nexclude = [\"a\"]\n[tool.ruff.lint]\nexclude = [\"a\"]\n";
         assert_eq!(listed("[tool.ruff]\nexclude = [\"a\"]\n", excluded), ["`tool.ruff.lint.exclude` adds `a`"]);
+    }
+
+    #[test]
+    fn each_deselecting_addopts_option_is_listed_in_every_form() {
+        let at = "`tool.pytest.ini_options.addopts`";
+        let expected = [
+            format!("{at} adds `--deselect tests/test_a.py::test_slow`"),
+            format!("{at} adds `-k not slow`"),
+            format!("{at} adds `-m not db`"),
+            format!("{at} adds `--ignore tests/legacy`"),
+            format!("{at} adds `--ignore-glob tests/*_e2e.py`"),
+        ];
+        let separate = "-q --deselect tests/test_a.py::test_slow -k 'not slow' -m \"not db\" --ignore tests/legacy \
+                        --ignore-glob tests/*_e2e.py";
+        let joined = "-q --deselect=tests/test_a.py::test_slow '-knot slow' -m=\"not db\" --ignore=tests/legacy \
+                      --ignore-glob=tests/*_e2e.py";
+        let string = |opts: &str| format!("[tool.pytest.ini_options]\naddopts = '''{opts}'''\n");
+        assert_eq!(listed("[tool.pytest.ini_options]\naddopts = \"-q\"\n", &string(separate)), expected);
+        let list = "[tool.pytest.ini_options]\naddopts = [\"-q\", \"--deselect\", \"tests/test_a.py::test_slow\", \
+                    \"-k\", \"not slow\", \"-m\", \"not db\", \"--ignore\", \"tests/legacy\", \"--ignore-glob\", \
+                    \"tests/*_e2e.py\"]\n";
+        assert_eq!(listed("", list), expected);
+        let list_joined = "[tool.pytest.ini_options]\naddopts = [\"--deselect=tests/test_a.py::test_slow\", \
+                           \"-knot slow\", \"-mnot db\", \"--ignore=tests/legacy\", \"--ignore-glob=tests/*_e2e.py\"]\n";
+        assert_eq!(listed("", list_joined), expected);
+        // `-m=VALUE` is read as argparse reads it, the value starting with `=`.
+        assert_eq!(listed("", &string(joined))[2], format!("{at} adds `-m =not db`"));
+        assert!(listed(&string(separate), &string("-q")).is_empty(), "tightened");
+    }
+
+    #[test]
+    fn a_deselecting_option_rewritten_in_another_form_lists_nothing() {
+        let string = "[tool.pytest.ini_options]\naddopts = \"-k 'not slow' --ignore tests/legacy\"\n";
+        let list = "[tool.pytest.ini_options]\naddopts = [\"-knot slow\", \"--ignore=tests/legacy\"]\n";
+        assert!(listed(string, list).is_empty());
+        assert!(listed(list, string).is_empty());
+        // Changing an expression adds the new one.
+        let narrower =
+            "[tool.pytest.ini_options]\naddopts = [\"-k\", \"not slow and not db\", \"--ignore=tests/legacy\"]\n";
+        assert_eq!(listed(list, narrower), ["`tool.pytest.ini_options.addopts` adds `-k not slow and not db`"]);
+    }
+
+    #[test]
+    fn addopts_arguments_that_are_no_deselecting_options_list_nothing() {
+        let base = "[tool.pytest.ini_options]\naddopts = \"-q\"\n";
+        let head = "[tool.pytest.ini_options]\naddopts = \"-q -vk slow -p no:randomly --maxfail 3 -- -k x\"\n";
+        assert!(listed(base, head).is_empty());
+        // A string with an open quote is refused by pytest, and reads as left out.
+        assert!(listed(base, "[tool.pytest.ini_options]\naddopts = \"-k 'not slow\"\n").is_empty());
+    }
+
+    #[test]
+    fn pytest_keys_are_read_from_its_native_table_where_it_has_one() {
+        let native = "[tool.pytest]\naddopts = [\"-k\", \"not slow\"]\ntestpaths = [\"tests\"]\n";
+        assert_eq!(listed("", native), ["`tool.pytest.addopts` adds `-k not slow`"]);
+        // The native table holds keys, so pytest ignores ini_options, and moving there unchanged lists nothing.
+        let ini = "[tool.pytest.ini_options]\naddopts = \"-k 'not slow'\"\ntestpaths = \"tests\"\n";
+        assert!(listed(ini, native).is_empty());
+        assert!(listed(native, ini).is_empty());
+        let both = format!("{native}[tool.pytest.ini_options]\naddopts = \"-m db\"\n");
+        assert_eq!(listed("", &both), ["`tool.pytest.addopts` adds `-k not slow`"]);
+        // The native table refuses a string where pytest wants a list.
+        assert!(listed("", "[tool.pytest]\naddopts = \"-k slow\"\n").is_empty());
+    }
+
+    #[test]
+    fn testpaths_dropped_and_norecursedirs_added_are_listed() {
+        for at in ["tool.pytest", "tool.pytest.ini_options"] {
+            let base = format!("[{at}]\ntestpaths = [\"tests\", \"integration\"]\nnorecursedirs = [\".*\"]\n");
+            let head = format!("[{at}]\ntestpaths = [\"tests\"]\nnorecursedirs = [\".*\", \"integration\"]\n");
+            assert_eq!(
+                listed(&base, &head),
+                [format!("`{at}.testpaths` drops `integration`"), format!("`{at}.norecursedirs` adds `integration`")],
+                "{at}"
+            );
+            assert!(listed(&head, &base).is_empty(), "{at} tightened");
+        }
+        let ini = "[tool.pytest.ini_options]\ntestpaths = \"tests integration\"\n";
+        assert_eq!(
+            listed(ini, ""),
+            [
+                "`tool.pytest.ini_options.testpaths` drops `tests`",
+                "`tool.pytest.ini_options.testpaths` drops `integration`",
+            ]
+        );
+    }
+
+    #[test]
+    fn coverage_loosenings_are_listed_where_coverage_reads_them() {
+        let base = "[tool.coverage.run]\nomit = [\"*/migrations/*\"]\n\
+                    [tool.coverage.report]\nfail_under = 90\nomit = []\nexclude_lines = [\"pragma: no cover\"]\n";
+        let head = "[tool.coverage.run]\nomit = [\"*/migrations/*\", \"src/legacy/*\"]\n\
+                    [tool.coverage.report]\nfail_under = 72.5\nomit = [\"src/cli.py\"]\n\
+                    exclude_lines = [\"pragma: no cover\", \"def __repr__\"]\nexclude_also = [\"if TYPE_CHECKING:\"]\n";
+        assert_eq!(
+            listed(base, head),
+            [
+                "`tool.coverage.report.fail_under` is lowered from 90 to 72.5",
+                "`tool.coverage.run.omit` adds `src/legacy/*`",
+                "`tool.coverage.report.omit` adds `src/cli.py`",
+                "`tool.coverage.report.exclude_lines` adds `def __repr__`",
+                "`tool.coverage.report.exclude_also` adds `if TYPE_CHECKING:`",
+            ]
+        );
+        assert!(listed(head, base).is_empty(), "tightened");
+        assert_eq!(
+            listed("[tool.coverage.report]\nfail_under = \"80\"\n", "[tool.coverage.report]\n"),
+            ["`tool.coverage.report.fail_under` is removed, lowering it from 80 to coverage's default 0"]
+        );
+        // coverage reads fail_under and the excluded lines at [report] only.
+        let run = "[tool.coverage.run]\nfail_under = 90\nexclude_lines = [\"x\"]\n";
+        assert!(listed(run, "[tool.coverage.run]\nexclude_lines = [\"x\", \"y\"]\n").is_empty());
+    }
+
+    #[test]
+    fn mutmut_loosenings_are_listed() {
+        let base = "[tool.mutmut]\nsource_paths = [\"src/app\", \"src/lib\"]\ndo_not_mutate = [\"src/app/gen_*\"]\n";
+        let head = "[tool.mutmut]\nsource_paths = [\"src/app\"]\n\
+                    do_not_mutate = [\"src/app/gen_*\", \"src/app/slow.py\"]\n";
+        assert_eq!(
+            listed(base, head),
+            ["`tool.mutmut.do_not_mutate` adds `src/app/slow.py`", "`tool.mutmut.source_paths` drops `src/lib`"]
+        );
+        assert!(listed(head, base).is_empty(), "tightened");
+    }
+
+    #[test]
+    fn mutmut_paths_are_read_from_source_paths_else_paths_to_mutate() {
+        let old = "[tool.mutmut]\npaths_to_mutate = [\"src/app\", \"src/lib\"]\n";
+        assert_eq!(
+            listed(old, "[tool.mutmut]\npaths_to_mutate = [\"src/app\"]\n"),
+            ["`tool.mutmut.paths_to_mutate` drops `src/lib`"]
+        );
+        // Renaming the key keeps the paths, and an empty source_paths hands them back to paths_to_mutate.
+        assert!(listed(old, "[tool.mutmut]\nsource_paths = [\"src/app\", \"src/lib\"]\n").is_empty());
+        assert!(listed(old, &format!("{old}source_paths = []\n")).is_empty());
+        // source_paths takes precedence where it lists any.
+        let both = "[tool.mutmut]\nsource_paths = [\"src/app\"]\npaths_to_mutate = [\"src/app\", \"src/lib\"]\n";
+        assert_eq!(listed(old, both), ["`tool.mutmut.source_paths` drops `src/lib`"]);
+        assert_eq!(
+            listed(old, ""),
+            ["`tool.mutmut.paths_to_mutate` drops `src/app`", "`tool.mutmut.paths_to_mutate` drops `src/lib`",]
+        );
+        // A string where mutmut wants a list reads as left out.
+        assert!(listed("[tool.mutmut]\nsource_paths = \"src\"\n", "").is_empty());
+    }
+
+    #[test]
+    fn only_mutate_loosens_by_what_it_restricts() {
+        let set = "[tool.mutmut]\nonly_mutate = [\"src/app/*\", \"src/lib/*\"]\n";
+        assert_eq!(
+            listed("", set),
+            ["`tool.mutmut.only_mutate` is set to `src/app/*`, `src/lib/*`, so nothing else is mutated"]
+        );
+        assert_eq!(listed("[tool.mutmut]\nonly_mutate = []\n", set).len(), 1);
+        assert_eq!(
+            listed(set, "[tool.mutmut]\nonly_mutate = [\"src/app/*\"]\n"),
+            ["`tool.mutmut.only_mutate` drops `src/lib/*`"]
+        );
+        // Widening it, or emptying it, which restricts nothing, lists nothing.
+        assert!(listed("[tool.mutmut]\nonly_mutate = [\"src/app/*\"]\n", set).is_empty());
+        assert!(listed(set, "[tool.mutmut]\nonly_mutate = []\n").is_empty());
+        assert!(listed(set, "").is_empty());
+    }
+
+    #[test]
+    fn pytest_coverage_and_mutmut_edits_to_other_keys_list_nothing() {
+        let base = "[tool.pytest.ini_options]\naddopts = \"-q\"\nminversion = \"8.0\"\nxfail_strict = true\n\
+                    [tool.coverage.run]\nbranch = true\nsource = [\"src\"]\n\
+                    [tool.coverage.report]\nshow_missing = true\nprecision = 1\n\
+                    [tool.mutmut]\nsource_paths = [\"src\"]\ndebug = false\npytest_add_cli_args = [\"-x\"]\n";
+        let head = "[tool.pytest.ini_options]\naddopts = \"-q -ra --strict-markers\"\nminversion = \"9.0\"\n\
+                    [tool.coverage.run]\nbranch = false\nsource = [\"src\", \"lib\"]\n\
+                    [tool.coverage.report]\nshow_missing = false\nprecision = 2\nfail_under = 10\n\
+                    [tool.mutmut]\nsource_paths = [\"src\", \"lib\"]\ndebug = true\npytest_add_cli_args = []\n";
+        assert!(listed(base, head).is_empty());
+    }
+
+    #[test]
+    fn shell_words_split_as_python_shlex_does() {
+        let words = shell_words;
+        let split = ["-k", "not slow", "a\"b\\c", "x y", ""].map(String::from).to_vec();
+        assert_eq!(words("  -k 'not slow'\t\"a\\\"b\\c\" x\\ y ''\n"), Some(split));
+        assert_eq!(words("pre'fix'\"ed\""), Some(vec!["prefixed".into()]));
+        assert_eq!(words("-k 'open"), None);
+        assert_eq!(words("-k \"open"), None);
+        assert_eq!(words("trailing\\"), None);
     }
 }

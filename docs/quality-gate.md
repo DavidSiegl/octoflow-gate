@@ -1282,11 +1282,12 @@ as one list, issues first, at most 50 in all, then a count:
   `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` from true to false; and a
   `build-config` entry removed.
   For an edit to the top-level `pyproject.toml`, the one whose rules judge the change, it lists likewise what the edit
-  loosens in ruff's and mypy's settings (`crates/gate/src/loosened/pyproject.rs`). A list of codes or globs left out
-  reads as empty, ruff's `select` included, not as ruff's default selection, while a mypy flag left out takes mypy's
-  default. Ruff's: a code dropped from `select` or `extend-select`; a code added to `ignore` or `extend-ignore`; a
-  glob, or a code under one, added in `per-file-ignores` or `extend-per-file-ignores`; and a glob added to `exclude`
-  or `extend-exclude`. Ruff takes each of the keys that pick rules, all but the two excludes, from `[tool.ruff.lint]`
+  loosens in ruff's, mypy's, pytest's, coverage's and mutmut's settings (`crates/gate/src/loosened/pyproject.rs`). A
+  list of codes, globs or paths left out reads as empty, ruff's `select` and pytest's `testpaths` included, not as the
+  tool's default, while a mypy flag left out takes mypy's default, and coverage's `fail_under` 0. Ruff's: a code
+  dropped from `select` or `extend-select`; a code added to `ignore` or `extend-ignore`; a glob, or a code under one,
+  added in `per-file-ignores` or `extend-per-file-ignores`; and a glob added to `exclude` or `extend-exclude`. Ruff
+  takes each of the keys that pick rules, all but the two excludes, from `[tool.ruff.lint]`
   where that sets it and else from `[tool.ruff]`, and they are compared where ruff takes them from, so moving one
   unchanged from one placement to the other lists nothing, while a `[tool.ruff.lint]` `select` narrower than the
   `[tool.ruff]` one it replaces lists what it drops; the excludes of both placements apply, and each placement's are
@@ -1305,8 +1306,25 @@ as one list, issues first, at most 50 in all, then a count:
   `ignore_missing_imports` or `ignore_errors` moved as above, or a code added to `disable_error_code`, where an
   override for the module sets it on either side. So a new override that sets `disallow_untyped_defs = false` under
   a global `strict = true` is listed for each module it names, while turning `strict` off is listed once, at
-  `tool.mypy`, not again for each module or flag. Other keys, `follow_imports` among
-  them, and other files, as `ruff.toml`, `mypy.ini`, `setup.cfg` or a nested `pyproject.toml`, are not read.
+  `tool.mypy`, not again for each module or flag. Pytest's are read where pytest 9 takes them from, its native
+  `[tool.pytest]` table where that holds a key other than `ini_options`, else `[tool.pytest.ini_options]`: an option
+  added to `addopts` that leaves tests out, `--deselect`, `-k`, `-m`, `--ignore` or `--ignore-glob`, with its value;
+  an entry dropped from `testpaths`; and one added to `norecursedirs`. Their values are split as pytest splits them, a
+  list item by item and, in `ini_options` only, a string by shell rules, as `"-k 'not slow'"`; an option and its value
+  are compared as one, whichever way they are written (`-k EXPR`, `-kEXPR`, `--ignore PATH`, `--ignore=PATH`), so
+  rewriting one form as another lists nothing, while short options run together in one argument, as `-vk EXPR`, and
+  arguments after `--` are not read. Coverage's are read where coverage reads each: `fail_under` at
+  `[tool.coverage.report]` lowered, its removal included; an entry added to `omit` at `[tool.coverage.run]`, which
+  leaves files unmeasured, or at `[tool.coverage.report]`, which leaves them out of the report; and an entry added to
+  `exclude_lines` or `exclude_also` at `[tool.coverage.report]`. Mutmut's are read at `[tool.mutmut]`, which the
+  `surviving-mutants` check runs mutmut by: an entry added to `do_not_mutate`; an entry dropped
+  from the paths mutmut mutates, `source_paths` where it lists any and else `paths_to_mutate`, as mutmut 3.8 reads
+  them, so renaming the one to the other lists nothing; and `only_mutate` narrowed, by being set where it was left
+  out or empty, which restricts mutation to what it matches, or by dropping an entry while it stays set. An entry
+  added to a set `only_mutate`, or emptying it, widens what is mutated and lists nothing. A value of a type the tool
+  refuses or misreads, as a string where coverage or mutmut wants a list or pytest's native table does, reads as left
+  out. Other keys, `follow_imports` among them, and other files, as `ruff.toml`, `mypy.ini`, `setup.cfg`,
+  `pytest.ini` or a nested `pyproject.toml`, are not read.
   Each loosening is one sentence naming the key and what changed, as `` `complexity.exempt` adds `gen/**` `` or
   `` `tool.ruff.lint.ignore` adds `E501` ``; the quality file lists the first ten under the item and counts the rest,
   and quality.json's `loosened` holds all of them. Globs, names, module patterns and codes are compared as written: a

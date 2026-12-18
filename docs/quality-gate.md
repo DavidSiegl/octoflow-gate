@@ -1282,23 +1282,31 @@ as one list, issues first, at most 50 in all, then a count:
   `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` from true to false; and a
   `build-config` entry removed.
   For an edit to the top-level `pyproject.toml`, the one whose rules judge the change, it lists likewise what the edit
-  loosens in ruff's and mypy's settings, a key left out standing for the tool's default
-  (`crates/gate/src/loosened/pyproject.rs`). Ruff's are read at both `[tool.ruff]` and `[tool.ruff.lint]`: a code
-  dropped from `select` or `extend-select`; a code added to `ignore` or `extend-ignore`; a glob, or a code under one,
-  added in `per-file-ignores` or `extend-per-file-ignores`; and a glob added to `exclude` or `extend-exclude`.
-  Mypy's are read at `[tool.mypy]`: `strict` from true to false or removed; a flag of `--strict`
-  (`warn_unused_configs`, `disallow_any_generics`, `disallow_subclassing_any`, `disallow_untyped_calls`,
+  loosens in ruff's and mypy's settings (`crates/gate/src/loosened/pyproject.rs`). A list of codes or globs left out
+  reads as empty, ruff's `select` included, not as ruff's default selection, while a mypy flag left out takes mypy's
+  default. Ruff's: a code dropped from `select` or `extend-select`; a code added to `ignore` or `extend-ignore`; a
+  glob, or a code under one, added in `per-file-ignores` or `extend-per-file-ignores`; and a glob added to `exclude`
+  or `extend-exclude`. Ruff takes each of the keys that pick rules, all but the two excludes, from `[tool.ruff.lint]`
+  where that sets it and else from `[tool.ruff]`, and they are compared where ruff takes them from, so moving one
+  unchanged from one placement to the other lists nothing, while a `[tool.ruff.lint]` `select` narrower than the
+  `[tool.ruff]` one it replaces lists what it drops; the excludes of both placements apply, and each placement's are
+  compared on their own. Mypy's are read at `[tool.mypy]`: `strict` from true to false or removed; a flag of
+  `--strict` (as of mypy 2.4: `disallow_any_generics`, `disallow_subclassing_any`, `disallow_untyped_calls`,
   `disallow_untyped_defs`, `disallow_incomplete_defs`, `check_untyped_defs`, `disallow_untyped_decorators`,
   `warn_redundant_casts`, `warn_unused_ignores`, `warn_return_any`, `implicit_reexport`, `strict_equality`,
   `extra_checks`) moved away from the value `--strict` gives it, which is true for all but `implicit_reexport`, or
   removed where it had that value; `ignore_missing_imports` to true; a pattern added to `exclude`; and a code added
-  to `disable_error_code`. Each `[[tool.mypy.overrides]]` is read by module, each pattern its `module` names, by the
-  value mypy takes for the module, its overrides' where they set one and else the global one, `strict` standing for
-  its flags: a flag of `--strict` or `ignore_missing_imports` moved as above, `ignore_errors` to true, or a code added
-  to `disable_error_code`, where an override for the module sets it on either side. So a new override that sets
-  `disallow_untyped_defs = false` under a global `strict = true` is listed for each module it names, while turning
-  `strict` off is listed once, at `tool.mypy`, not again for each module or flag. Other keys, `follow_imports`
-  among them, and other files, as `ruff.toml`, `mypy.ini`, `setup.cfg` or a nested `pyproject.toml`, are not read.
+  to `disable_error_code`. A flag is read as mypy reads it: under its own name, or under a spelling mypy takes as its
+  inverse, `no_<flag>` or, for a `disallow_` flag, `allow_…`, as `allow_untyped_defs = true`, and set to a boolean or
+  to a string or integer mypy reads as one, as `"yes"` or `0`; the sentence names the key as written. Each
+  `[[tool.mypy.overrides]]` is read by module, each pattern its `module` names, by the value mypy takes for the
+  module, its overrides' where they set one and else the global one, `strict` standing for its flags: a flag of
+  `--strict` that an override can set (all but `warn_redundant_casts`, which mypy ignores there) or
+  `ignore_missing_imports` moved as above, `ignore_errors` to true, or a code added to `disable_error_code`, where an
+  override for the module sets it on either side. So a new override that sets `disallow_untyped_defs = false` under
+  a global `strict = true` is listed for each module it names, while turning `strict` off is listed once, at
+  `tool.mypy`, not again for each module or flag. Other keys, `follow_imports` and a global `ignore_errors` among
+  them, and other files, as `ruff.toml`, `mypy.ini`, `setup.cfg` or a nested `pyproject.toml`, are not read.
   Each loosening is one sentence naming the key and what changed, as `` `complexity.exempt` adds `gen/**` `` or
   `` `tool.ruff.lint.ignore` adds `E501` ``; the quality file lists the first ten under the item and counts the rest,
   and quality.json's `loosened` holds all of them. Globs, names, module patterns and codes are compared as written: a

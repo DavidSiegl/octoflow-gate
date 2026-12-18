@@ -52,20 +52,21 @@ generates it from, and a hand edit to it is [generated edit](#generated-edit)'s 
 secret is one wherever it is pasted.
 The files in the table are each linter's default, which a project's [settings](#the-gates-settings) can replace.
 
-A finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line can still be the change's: a mypy error at
-an untouched caller of a function whose signature it altered, ruff's F401 on an `import` whose last use it removed. So
-each of these five linters with such a finding runs once more, over a copy of the base alone, with the same rules,
-copied to the same place in the copy, and the same files as at the head, each base file taken or left by the path the
-change gives it, renamed or not; a linter with no finding off the added lines starts no such run. A finding off the added lines fails the gate when the base had fewer findings of its
-[fingerprint](#the-report-as-a-contract) (path, rule and message without its digits, so a finding that moved still
+A finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line can still be the change's: a mypy error
+at an untouched caller of a function whose signature it altered, ruff's F401 on an `import` whose last use it removed.
+So each of these five linters with such a finding runs once more, over a copy of the base, with the same rules, copied
+to the same place in the copy, and the same files as at the head, each base file taken or left by the path the change
+gives it, renamed or not; a linter with no finding off the added lines starts no such run. The files and directories git
+ignores in the working tree are linked into the copy, so that a module generated into one, which the head's mypy
+imports, is there for the base's too. A finding off the added lines fails the gate when the base had fewer findings of
+its [fingerprint](#the-report-as-a-contract) (path, rule and message without its digits, so a finding that moved still
 matches) than the working tree has, on added lines or not. Where the base had some, every finding of that fingerprint
 fails, none being guessed to be the new one, and its message ends by saying how many the base had. A base run that
-cannot be made, as when the copy fails or the linter fails over the base, is a `linters-at-base not-run` finding to
-weigh naming the linter, whose older findings are then only counted: a broken base never fails a change. So is a mypy
-run over the base that cannot find a module the working tree has, as one generated into a file git ignores, which
-the copy lacks. A finding on a file the copy lacks, as one `.gitattributes` marks `export-ignore`, is only counted. `timings`
-gives the base runs as the step `linters-at-base`. clippy and golangci-lint are not compared, as their base run would
-be a second build, nor gitleaks and the formatters.
+cannot be made, as when the copy fails, the rules cannot be copied into it or the linter fails over the base, is a
+`linters-at-base not-run` finding to weigh naming the linter, whose older findings are then only counted: a broken base
+never fails a change. A finding on a file the copy lacks, as one `.gitattributes` marks `export-ignore`, is only
+counted. `timings` gives the base runs as the step `linters-at-base`. clippy and golangci-lint are not compared, as
+their base run would be a second build, nor gitleaks and the formatters.
 
 | Linter | Files | Rules |
 |---|---|---|
@@ -1765,14 +1766,15 @@ another line or its message counts something else; every failing test, with its 
 gate read them, line breaks included. The failed conditions, and the text each fingerprint is taken over, are instead as
 the quality file writes them, a line break escaped, so that a reader gets the same condition and fingerprint from either
 file; that text leaves out the "(the base had k findings like this one)" a linter finding's message ends with when it
-fails for the base having fewer of it ([the gate](#the-gate)), so the finding keeps the fingerprint it has without. Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command,
-linter and check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with
-how many findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per
-language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them
-as a report that was not timed writes them. `metrics` gives numbers that say how much better or worse the change
-left the code ([below](#the-changes-metrics)). A reader checks itself against the
-`tests/golden/*.json` files, which the gate's tests hold its report to (`crates/gate/tests/golden_reports.rs`) and a
-release ships as `golden/`, each beside the quality file of the same report.
+fails for the base having fewer of it ([the gate](#the-gate)), so the finding keeps the fingerprint it has without.
+Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command, linter and
+check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with how many
+findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per language:
+the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them as a report
+that was not timed writes them. `metrics` gives numbers that say how much better or worse the change left the code
+([below](#the-changes-metrics)). A reader checks itself against the `tests/golden/*.json` files, which the gate's tests
+hold its report to (`crates/gate/tests/golden_reports.rs`) and a release ships as `golden/`, each beside the quality
+file of the same report.
 
 ### The change's metrics
 

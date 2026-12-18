@@ -159,9 +159,19 @@ fn a_finding_in_a_file_the_base_s_copy_leaves_out_for_export_ignore_is_only_coun
     assert_eq!(findings(&quality, "ruff F401"), [], "{quality:#}");
 }
 
+/// Asserts that the gate passed `repo`'s change with no mypy finding listed, comparing mypy with the base: no
+/// `linters-at-base` warning, and the step of the base runs there.
+fn passes_with_mypy_compared(repo: &Repo) {
+    let (code, quality) = gate(repo);
+    assert_eq!(code, 0, "{quality:#}");
+    assert_eq!(findings(&quality, "mypy"), [], "{quality:#}");
+    assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
+    assert!(base_step(&quality).is_some(), "{quality:#}");
+}
+
 #[test]
-fn a_module_git_ignores_leaves_mypy_s_findings_uncompared_with_a_warning() {
-    // The base's copy lacks the ignored module, so mypy there finds no `Foo` to say has no `bar`.
+fn a_module_git_ignores_is_beside_the_base_s_copy_for_mypy_to_find() {
+    // Without the ignored module, mypy at the base would find no `Foo` to say has no `bar`.
     let repo = repo(&[
         (".gitignore", "api_pb2.py\n"),
         ("client.py", "import api_pb2\n\napi_pb2.Foo().bar\n"),
@@ -169,14 +179,105 @@ fn a_module_git_ignores_leaves_mypy_s_findings_uncompared_with_a_warning() {
     ]);
     repo.put("api_pb2.py", b"class Foo:\n    pass\n");
     repo.put("other.py", b"x = 1\ny = 2\n");
+    passes_with_mypy_compared(&repo);
+}
+
+#[test]
+fn an_ignored_module_imported_from_its_package_is_beside_the_base_s_copy() {
+    // mypy says nothing of `import-not-found` here: without the module it reports `pkg` has no `api_pb2`.
+    let repo = repo(&[
+        (".gitignore", "pkg/api_pb2.py\n"),
+        ("pkg/__init__.py", ""),
+        ("client.py", "from pkg import api_pb2\n\napi_pb2.Foo().bar\n"),
+        ("other.py", "x = 1\n"),
+    ]);
+    repo.put("pkg/api_pb2.py", b"class Foo:\n    pass\n");
+    repo.put("other.py", b"x = 1\ny = 2\n");
+    passes_with_mypy_compared(&repo);
+}
+
+#[test]
+fn an_ignored_module_mypy_may_miss_without_a_word_is_beside_the_base_s_copy() {
+    // Under ignore_missing_imports, mypy at the base would type the missing module as Any and report nothing.
+    let repo = repo(&[
+        ("pyproject.toml", "[tool.ruff]\n\n[tool.mypy]\nignore_missing_imports = true\n"),
+        (".gitignore", "api_pb2.py\n"),
+        ("client.py", "import api_pb2\n\napi_pb2.Foo().bar\n"),
+        ("other.py", "x = 1\n"),
+    ]);
+    repo.put("api_pb2.py", b"class Foo:\n    pass\n");
+    repo.put("other.py", b"x = 1\ny = 2\n");
+    passes_with_mypy_compared(&repo);
+}
+
+#[test]
+fn a_change_that_fixes_an_unresolved_import_is_still_compared_with_the_base() {
+    // The base's misspelt `import utl` is an import-not-found the head lacks, which says nothing of what is missing
+    // from the base's copy: the caller the change breaks still fails.
+    let repo = repo(&[
+        ("util.py", "U = 1\n"),
+        ("lib.py", "def area(w: int) -> int:\n    return w * w\n"),
+        ("main.py", "import utl\n\nprint(utl.U)\n"),
+        ("caller.py", "from lib import area\n\nprint(area(2))\n"),
+    ]);
+    repo.put("main.py", b"import util\n\nprint(util.U)\n");
+    repo.put("lib.py", b"def area(w: int, h: int) -> int:\n    return w * h\n");
     let (code, quality) = gate(&repo);
+    assert_eq!(code, 1, "{quality:#}");
+    let message = "Missing positional argument \"h\" in call to \"area\"";
+    assert_eq!(findings(&quality, "mypy"), [("caller.py", Some(3), message, true)], "{quality:#}");
+    assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
+}
+
+/// The repository whose base tracks `ci` as `make_ci` makes it, and f.py with an F401 on a line no change touches,
+/// whose working tree has a directory `ci` in its place holding the gate.toml and pyproject.toml that judge it, and a
+/// line added to g.py; then the gate's exit status and quality.json, run with `--config ci/gate.toml`.
+fn judged_by_ci_settings(make_ci: impl FnOnce(&Repo)) -> (Repo, i32, Value) {
+    let repo = Repo::with(&[("f.py", b"import os\n"), ("g.py", b"x = 1\n")]);
+    make_ci(&repo);
+    repo.commit(&[], "ci");
+    std::fs::remove_file(repo.repo.join("ci")).unwrap();
+    repo.put("ci/gate.toml", b"[linters]\nruff-format = []\ngitleaks = []\nmypy = []\n");
+    repo.put("ci/pyproject.toml", b"[tool.ruff]\n");
+    repo.put("g.py", b"x = 1\ny = 2\n");
+    let json = repo.outside.join("quality.json");
+    let mut command = repo.gate_command("HEAD");
+    command.arg("--config").arg("ci/gate.toml").arg("--json").arg(&json);
+    command.args(["--mutation-budget", "1", "--base-run-budget", "1"]);
+    let done = command.output().unwrap();
+    let code = done.status.code().unwrap();
+    assert!(matches!(code, 0 | 1), "{}", String::from_utf8_lossy(&done.stderr));
+    (repo, code, serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap())
+}
+
+/// Asserts that `quality` holds one `linters-at-base not-run` warning, of exactly that rule, saying the rules could
+/// not be copied into the base's copy, and that the gate passed, ruff's F401 only counted.
+fn the_rules_could_not_be_copied(code: i32, quality: &Value) {
     assert_eq!(code, 0, "{quality:#}");
-    assert_eq!(findings(&quality, "mypy"), [], "{quality:#}");
-    let warnings = findings(&quality, "linters-at-base not-run");
+    let all = quality["findings"].as_array().unwrap();
+    let warnings: Vec<&Value> = all.iter().filter(|f| f["check"] == "linters-at-base").collect();
     assert_eq!(warnings.len(), 1, "{quality:#}");
-    let (_, _, message, _) = warnings[0];
-    assert!(message.starts_with("the run of `mypy` over the base could not be made"), "{message}");
-    assert!(message.contains("could not find a module there that it finds in the working tree"), "{message}");
+    assert_eq!(warnings[0]["rule"], "linters-at-base not-run", "{quality:#}");
+    let message = warnings[0]["message"].as_str().unwrap();
+    assert!(message.starts_with("could not copy the rules into the base's copy: "), "{message}");
+}
+
+#[test]
+fn the_rules_are_not_copied_through_a_link_the_base_tracks() {
+    let (repo, code, quality) = judged_by_ci_settings(|repo| {
+        let target = repo.outside.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("pyproject.toml"), "kept\n").unwrap();
+        std::os::unix::fs::symlink(&target, repo.repo.join("ci")).unwrap();
+    });
+    assert_eq!(std::fs::read_to_string(repo.outside.join("target/pyproject.toml")).unwrap(), "kept\n");
+    the_rules_could_not_be_copied(code, &quality);
+}
+
+#[test]
+fn the_rules_are_not_copied_where_the_base_has_a_file_on_the_way() {
+    let (_repo, code, quality) = judged_by_ci_settings(|repo| repo.put("ci", b"a file\n"));
+    the_rules_could_not_be_copied(code, &quality);
 }
 
 #[test]

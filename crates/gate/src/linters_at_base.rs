@@ -3,17 +3,17 @@
 //! fingerprint (docs/quality-gate.md, "The gate").
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::change::{still_held, under_mutmut_state, Change};
-use crate::copies::{failed, in_base_alone_copy, remove_entry, OnCopy};
+use crate::copies::{failed, finding, in_base_alone_copy, remove_entry, OnCopy};
 use crate::diff::ChangedLines;
 use crate::linters::{Linter, LINTERS};
 use crate::report::{finding_fingerprint, with_base_had, Finding};
-use crate::text::series;
+use crate::text::{self, series};
 use crate::timings::Step;
 use crate::tool::JudgedFiles;
 use crate::{git, Unjudged};
@@ -40,12 +40,13 @@ pub struct SinceBase {
 /// ones on files it did not touch), the change caused; `on_line` are the rest of the head's findings.
 ///
 /// Each linter that prints a finding a line ([`Linter::prints_lines`]) and has a finding in `off_line` runs once over
-/// a copy of the base alone, as [`Linter::run`] runs it at the head: with `rules`, the pyproject.toml whose rules
-/// decide at the head, an absolute path or None, and `change`'s settings' globs, over the files the base tracks that
-/// they take by the path the change gives each, renamed or not. A base finding's path is that path too. A linter with
-/// no off-line finding starts no run, so a change that leaves none pays nothing. A base run that cannot be made is a
-/// warning, and the linter's off-line findings are then counted, never failed; so is a finding on a file the base
-/// tracks that its copy lacks, as one `.gitattributes` marks `export-ignore`.
+/// a copy of the base, beside the files git ignores in the working tree, as [`Linter::run`] runs it at the head: with
+/// `rules`, the pyproject.toml whose rules decide at the head, an absolute path or None, and `change`'s settings'
+/// globs, over the files the base tracks that they take by the path the change gives each, renamed or not. A base
+/// finding's path is that path too. A linter with no off-line finding starts no run, so a change that leaves none pays
+/// nothing. A base run that cannot be made is a warning, and the linter's off-line findings are then counted, never
+/// failed; so is a finding on a file the base tracks that its copy lacks, as one `.gitattributes` marks
+/// `export-ignore`.
 ///
 /// Where the base had k > 0 findings of a fingerprint the head has more of, the message of each head finding of it,
 /// in `on_line` too, ends by saying so.
@@ -65,7 +66,7 @@ pub fn new_since_base(
     for f in on_line.iter().chain(&off_line) {
         *at_head.entry(finding_fingerprint(f)).or_default() += 1;
     }
-    let (base, warnings) = base_runs(change, rules, &linters, &at_head);
+    let (base, warnings) = base_runs(change, rules, &linters);
     // The fingerprints the change has more findings of than the base had, by how many the base had.
     let had = |f: &Finding| -> Option<usize> {
         if !base.made.contains(f.check()) || f.path.as_ref().is_some_and(|p| base.unread.contains(p)) {
@@ -109,14 +110,9 @@ struct BaseRuns {
     unread: HashSet<OsString>,
 }
 
-/// The runs of `linters` over one copy of `change`'s base, as [`new_since_base`] says, and the warnings for those that
-/// could not be made; `at_head` counts the head's findings by fingerprint.
-fn base_runs(
-    change: &Change,
-    rules: Option<&Path>,
-    linters: &[&Linter],
-    at_head: &HashMap<String, usize>,
-) -> (BaseRuns, Vec<Finding>) {
+/// The runs of `linters` over one copy of `change`'s base, as [`new_since_base`] says, beside the files git ignores in
+/// the working tree ([`link_ignored`]), and the warnings for those that could not be made.
+fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (BaseRuns, Vec<Finding>) {
     let names: Vec<String> = linters.iter().map(|l| format!("`{}`", l.name)).collect();
     let unjudged = format!(
         "the findings of {} off the lines the change added were only counted, not compared with the base",
@@ -138,9 +134,17 @@ fn base_runs(
     let mut base = BaseRuns::default();
     let mut ran: Vec<(&Linter, Vec<Finding>, Vec<String>)> = vec![];
     let run: OnCopy = Box::new(|copy| {
+        // In `in_copy`'s shape: a rule of its own, which the caller names after the check below.
+        if let Err(e) = link_ignored(change, &copy.tree) {
+            let message = format!("could not link the files git ignores into the base's copy: {e}; {unjudged}.");
+            return vec![finding(None, None, "not-run", message)];
+        }
         let rules = match rules_in_copy(change, rules, &copy.tree) {
             Ok(rules) => rules,
-            Err(e) => return vec![warning(format!("could not copy the rules into the base's copy: {e}; {unjudged}."))],
+            Err(e) => {
+                let message = format!("could not copy the rules into the base's copy: {e}; {unjudged}.");
+                return vec![finding(None, None, "not-run", message)];
+            }
         };
         for &linter in linters {
             let mut files = vec![];
@@ -178,19 +182,9 @@ fn base_runs(
             warnings.push(not_compared(linter.name, &problems.join(" ")));
             continue;
         }
-        let found: Vec<Finding> =
-            found.into_iter().map(|f| Finding { path: f.path.as_ref().map(at_head_path), ..f }).collect();
-        if let Some(lost) =
-            found.iter().find(|f| f.rule == "mypy import-not-found" && !at_head.contains_key(&finding_fingerprint(f)))
-        {
-            // A module the working tree has and the base's copy lacks, as one generated into a file git ignores,
-            // would turn every finding on its uses into one the base did not have.
-            let why = format!("it could not find a module there that it finds in the working tree: {}", lost.message);
-            warnings.push(not_compared(linter.name, &why));
-            continue;
-        }
         base.made.insert(linter.name);
         for f in found {
+            let f = Finding { path: f.path.as_ref().map(at_head_path), ..f };
             *base.counts.entry(finding_fingerprint(&f)).or_default() += 1;
         }
     }
@@ -200,16 +194,53 @@ fn base_runs(
 /// The rules the base runs take: `rules`, the head's, but where they lie in `change`'s working tree, a copy of them at
 /// the same path in `tree`, the base's copy, replacing the base's file there, so that what they name relative to their
 /// own directory, as mypy's `$MYPY_CONFIG_FILE_DIR`, is the base's. Errs, a clause, when the copy cannot be written.
+/// Errs too when a link or a file lies on the way to that path in `tree`, through which the copy would land elsewhere.
 fn rules_in_copy(change: &Change, rules: Option<&Path>, tree: &Path) -> Result<Option<PathBuf>, String> {
     let Some(rules) = rules else { return Ok(None) };
     let Ok(within) = rules.strip_prefix(&change.root) else { return Ok(Some(rules.to_path_buf())) };
-    let dest = tree.join(within);
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| failed("make", parent, &e))?;
-    }
+    let Some(dest) = within_copy(tree, within)? else {
+        return Err(format!("a link or a file lies on the way to {} there", text::shown_path(within.as_os_str())));
+    };
     remove_entry(&dest).map_err(|e| failed("remove", &dest, &e))?;
     std::fs::copy(rules, &dest).map_err(|e| failed("copy", rules, &e))?;
     Ok(Some(dest))
+}
+
+/// Links into `tree`, the base's copy, each file and directory git ignores in `change`'s working tree, at the same
+/// path, a directory whose files it all ignores as one link: what the working tree has that git never tracks, as a
+/// module generated into an ignored file, is there for a linter that resolves imports to find, as at the head, where
+/// mypy would otherwise report it missing, or type it as `Any` under `ignore_missing_imports`, and so lack the
+/// findings on its uses the head has. None of it is among the files a linter reads. A path the
+/// copy already holds, or that a link or a file lies on the way to there ([`within_copy`]), is left alone. Errs, a
+/// clause, when git cannot list them or a directory or link cannot be made.
+fn link_ignored(change: &Change, tree: &Path) -> Result<(), String> {
+    let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"];
+    let listed = git::output(&change.root, &args).map_err(|Unjudged(e)| e)?;
+    for path in listed.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+        let within = Path::new(OsStr::from_bytes(path.strip_suffix(b"/").unwrap_or(path)));
+        let Some(dest) = within_copy(tree, within)? else { continue };
+        if dest.symlink_metadata().is_err() {
+            let src = change.root.join(within);
+            std::os::unix::fs::symlink(&src, &dest).map_err(|e| failed("link", &dest, &e))?;
+        }
+    }
+    Ok(())
+}
+
+/// `tree`/`within`, `within` a path from the top of the copy `tree`, after making each missing directory above it;
+/// None when a link or anything but a directory is already there on the way, so that nothing written or removed at the
+/// path lands outside the copy, as copy_base_with_tests keeps it. Errs, a clause, when a directory cannot be made.
+fn within_copy(tree: &Path, within: &Path) -> Result<Option<PathBuf>, String> {
+    let mut at = tree.to_path_buf();
+    for part in within.parent().into_iter().flat_map(Path::components) {
+        at.push(part);
+        match at.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(None),
+            Err(_) => std::fs::create_dir(&at).map_err(|e| failed("make", &at, &e))?,
+        }
+    }
+    Ok(Some(tree.join(within)))
 }
 
 /// The files git tracks at `change`'s base, by path from the top, in byte order, but for submodules, which hold no file

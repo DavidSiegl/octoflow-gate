@@ -583,3 +583,28 @@ fn a_tracked_link_that_leads_nowhere_keeps_actionlint_compared() {
     assert_eq!(failing, [".github/workflows/ci.yml"], "{quality:#}");
     assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
 }
+
+#[test]
+fn a_tracked_link_to_an_action_only_the_working_tree_has_turns_actionlint_s_comparison_off() {
+    // .github/actions/a leads into the ignored vendor/, built in the tree, so it leads nowhere in the base's copy,
+    // whose actionlint then says nothing of the input the action does not define.
+    let call =
+        "on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/a\n        \
+                with:\n          nope: x\n";
+    let action =
+        "name: a\ndescription: a\ninputs:\n  x:\n    description: x\nruns:\n  using: composite\n  steps:\n    \
+                  - run: echo hi\n      shell: bash\n";
+    let repo =
+        Repo::with(&[RUFF_AND_MYPY, (".gitignore", b"vendor/\n"), (".github/workflows/ci.yml", call.as_bytes())]);
+    std::fs::create_dir_all(repo.repo.join(".github/actions")).unwrap();
+    std::os::unix::fs::symlink("../../vendor/a", repo.repo.join(".github/actions/a")).unwrap();
+    repo.commit(&[], "the action's link");
+    repo.put("vendor/a/action.yml", action.as_bytes());
+    repo.put(".github/workflows/ci.yml", call.replacen("on: push", "on: [push]", 1).as_bytes());
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 0, "{quality:#}");
+    assert_eq!(findings(&quality, "actionlint").iter().filter(|f| f.3).count(), 0, "{quality:#}");
+    let warnings = findings(&quality, "linters-at-base not-run");
+    let why = "the base's copy lacks `.github/actions/a`, which the base tracks";
+    assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(why)), "{quality:#}");
+}

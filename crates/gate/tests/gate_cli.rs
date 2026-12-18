@@ -304,23 +304,32 @@ fn a_change_it_cannot_judge_gets_an_unjudged_report_and_exits_2() {
     std::os::unix::fs::symlink("nowhere.toml", repo.outside.join("pyproject.toml")).unwrap();
     std::fs::write(repo.outside.join("gate.toml"), "").unwrap();
     let unruled = repo.outside.join("gate.toml");
-    for (args, said) in [
-        (&["--config", "missing/gate.toml"][..], "cannot read the gate's settings"),
-        (&["--config", unruled.to_str().unwrap()][..], "pyproject.toml is not a file"),
-        (&["--base", "no-such-rev"][..], "no-such-rev names no commit in"),
+    // A directory in no git checkout: git looks no higher than `outside` for one.
+    let untracked = repo.outside.join("plain");
+    std::fs::create_dir(&untracked).unwrap();
+    let to_files = ["--out", out.to_str().unwrap(), "--json", json.to_str().unwrap()];
+    for (args, cwd, said) in [
+        (&["--config", "missing/gate.toml"][..], &repo.repo, "cannot read the gate's settings"),
+        (&["--config", unruled.to_str().unwrap()][..], &repo.repo, "pyproject.toml is not a file"),
+        (&["--base", "no-such-rev"][..], &repo.repo, "no-such-rev names no commit in"),
+        (&["--coverage", "missing.xml"][..], &repo.repo, "missing.xml"),
+        (&[][..], &untracked, "is not in a git work tree"),
     ] {
-        let done = repo.gate(
-            "HEAD",
-            &[args, &["--out", out.to_str().unwrap()]].concat().iter().map(OsStr::new).collect::<Vec<_>>(),
-        );
-        assert_eq!(done.status.code(), Some(2));
+        let mut gate = repo.gate_command("HEAD");
+        gate.args(args).args(to_files).current_dir(cwd).env("GIT_CEILING_DIRECTORIES", &repo.outside);
+        let done = gate.output().unwrap();
+        assert_eq!(done.status.code(), Some(2), "{said}");
         let reason = reason_said(&done);
         assert!(reason.contains(said), "{reason}");
         assert_eq!(done.stdout, b"");
         let written = std::fs::read_to_string(&out).unwrap();
         assert_eq!(written, format!("GATE: UNJUDGED\n\n{}\n", gate::one_line(&reason)));
-        assert_eq!(written, gate::UnjudgedReport { reason: reason.clone() }.markdown());
-        assert_unjudged_json(&std::fs::read_to_string(&json).unwrap(), &reason);
+        let report = gate::UnjudgedReport { reason: reason.clone() };
+        assert_eq!(written, report.markdown());
+        // UnjudgedReport::json is held to tests/golden/quality_report_unjudged.json, which follows the schema.
+        let written_json = std::fs::read_to_string(&json).unwrap();
+        assert_eq!(written_json, report.json());
+        assert_unjudged_json(&written_json, &reason);
         std::fs::remove_file(&out).unwrap();
         std::fs::remove_file(&json).unwrap();
     }
@@ -364,6 +373,23 @@ fn bad_arguments_and_a_report_it_cannot_write_leave_nothing_and_exit_2() {
         let err = String::from_utf8_lossy(&done.stderr);
         assert!(err.contains("error: cannot write ") && err.contains("nodir/q.json"), "{base}: {err}");
         assert_eq!(done.stdout, b"", "{base}");
+    }
+    assert_eq!(std::fs::read_dir(&repo.outside).unwrap().count(), 0, "nothing is written");
+}
+
+/// A quality file that cannot go to standard output, here /dev/full, leaves quality.json unwritten too, for a judged
+/// change and an unjudged one: the report is written whole or not at all (cross-review 121 R1-1).
+#[test]
+fn a_standard_output_it_cannot_write_leaves_quality_json_unwritten() {
+    let repo = repo();
+    let json = repo.outside.join("q.json");
+    for base in ["HEAD", "no-such-rev"] {
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let done = repo.gate_command(base).arg("--json").arg(&json).stdout(full).output().unwrap();
+        assert_eq!(done.status.code(), Some(2), "{base}");
+        let err = String::from_utf8_lossy(&done.stderr);
+        assert!(err.contains("error: cannot write the quality file to standard output"), "{base}: {err}");
+        assert!(!json.exists(), "{base}: {err}");
     }
     assert_eq!(std::fs::read_dir(&repo.outside).unwrap().count(), 0, "nothing is written");
 }

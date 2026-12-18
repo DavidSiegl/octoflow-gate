@@ -171,9 +171,9 @@ fn gate_command(args: &Args) -> ExitCode {
 }
 
 /// Writes a report's quality file `markdown` to `args.out`, else to standard output, and its quality.json `json` to
-/// `args.json`, if given: the files whole or not at all (write_files), before standard output. Returns the files
-/// written, as shown_path shows them; errs, with the message for after "error: ", when a file or standard output could
-/// not be written. Ctrl-C, SIGTERM or SIGHUP while the files are written ends the process, as write_files says.
+/// `args.json`, if given, all of it or none (write_files). Returns the files written, as shown_path shows them; errs,
+/// with the message for after "error: ", when a file or standard output could not be written. Ctrl-C, SIGTERM or
+/// SIGHUP while it writes ends the process, as write_files says.
 fn write_report(args: &Args, markdown: &str, json: String) -> Result<Vec<String>, Unjudged> {
     let mut contents: Vec<(&Path, String)> = vec![];
     if let Some(out) = &args.out {
@@ -182,14 +182,7 @@ fn write_report(args: &Args, markdown: &str, json: String) -> Result<Vec<String>
     if let Some(path) = &args.json {
         contents.push((path, json));
     }
-    write_files(&contents)?;
-    if args.out.is_none() {
-        let mut stdout = std::io::stdout().lock();
-        stdout
-            .write_all(markdown.as_bytes())
-            .and_then(|()| stdout.flush())
-            .map_err(|e| Unjudged(format!("cannot write the quality file to standard output: {e}")))?;
-    }
+    write_files(&contents, args.out.is_none().then_some(markdown))?;
     Ok(contents.iter().map(|(path, _)| shown_path(path.as_os_str())).collect())
 }
 
@@ -330,25 +323,33 @@ fn json_path_for(out: &Path) -> PathBuf {
 }
 
 /// Makes each text the whole contents of the file at its path, for each (path, text) of `contents`, so that each
-/// file is written whole or keeps what it held.
+/// file is written whole or keeps what it held; and writes `stdout`, if given, the quality file, to standard output.
 ///
-/// Each is written aside, and only once every one is written are they renamed into place, so a file that cannot be
-/// written, or Ctrl-C, SIGTERM or SIGHUP before the renames, leaves every file as it was; only a rename that fails
-/// after another succeeded leaves some new and some old. A symlink at a path is followed, so the link stays and its
-/// target changes, and an existing file keeps its permissions. Errs naming the file, as given, that cannot be written.
+/// Each file is written aside, then `stdout` is written, and only then are the files renamed into place, so a file
+/// or standard output that cannot be written, or Ctrl-C, SIGTERM or SIGHUP before the renames, leaves every file as
+/// it was; only a rename that fails after standard output was written or another rename succeeded leaves part of it
+/// written. A symlink at a path is followed, so the link stays and its target changes, and an existing file keeps its
+/// permissions. Errs naming the file, as given, that cannot be written, or saying standard output could not be.
 /// Ctrl-C, SIGTERM or SIGHUP ends the process (gate::exit_interrupted) with every file as it was.
-fn write_files(contents: &[(&Path, String)]) -> Result<(), Unjudged> {
+fn write_files(contents: &[(&Path, String)], stdout: Option<&str>) -> Result<(), Unjudged> {
+    let cannot_write = |path: &Path, e| Unjudged(format!("cannot write {}: {e}", shown_path(path.as_os_str())));
     // (path as given, its real path, the file written aside)
     let mut aside: Vec<(&Path, PathBuf, PathBuf)> = vec![];
-    let written = write_aside(contents, &mut aside).and_then(|()| {
+    let written = write_aside(contents, &mut aside).map_err(|(path, e)| cannot_write(path, e)).and_then(|()| {
         if interrupted() {
             remove_aside(&aside);
             exit_interrupted();
         }
-        aside.iter().try_for_each(|(given, real, tmp)| std::fs::rename(tmp, real).map_err(|e| (*given, e)))
+        if let Some(text) = stdout {
+            let mut out = std::io::stdout().lock();
+            out.write_all(text.as_bytes())
+                .and_then(|()| out.flush())
+                .map_err(|e| Unjudged(format!("cannot write the quality file to standard output: {e}")))?;
+        }
+        aside.iter().try_for_each(|(given, real, tmp)| std::fs::rename(tmp, real).map_err(|e| cannot_write(given, e)))
     });
     remove_aside(&aside);
-    written.map_err(|(path, e)| Unjudged(format!("cannot write {}: {e}", shown_path(path.as_os_str()))))
+    written
 }
 
 /// Writes each of `contents` beside its real path, as [`write_files`] does, noting each file written in `aside`;
@@ -482,20 +483,20 @@ mod tests {
         symlink(&target, dir.join("link.md")).unwrap();
         let link = dir.join("link.md");
         let other = dir.join("q.json");
-        write_files(&[(&link, "new\r\n".into()), (&other, "{}".into())]).unwrap();
+        write_files(&[(&link, "new\r\n".into()), (&other, "{}".into())], None).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\r\n");
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "{}");
         let dangling = dir.join("dangling.md");
         symlink("unwritten.md", &dangling).unwrap();
-        write_files(&[(&dangling, "first".into())]).unwrap();
+        write_files(&[(&dangling, "first".into())], None).unwrap();
         assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(dir.join("unwritten.md")).unwrap(), "first");
         std::fs::remove_file(&dangling).unwrap();
         std::fs::remove_file(dir.join("unwritten.md")).unwrap();
         let missing = dir.join("no/such/dir/q.md");
-        let err = write_files(&[(&other, "changed".into()), (&missing, "x".into())]).unwrap_err();
+        let err = write_files(&[(&other, "changed".into()), (&missing, "x".into())], None).unwrap_err();
         assert!(err.0.starts_with(&format!("cannot write {}: ", missing.display())), "{}", err.0);
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "{}");
         let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();

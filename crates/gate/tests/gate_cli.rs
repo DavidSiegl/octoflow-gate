@@ -112,12 +112,17 @@ fn the_file_of_a_passing_change_is_golden() {
 fn the_file_of_a_failing_change_is_golden() {
     let repo = repo();
     let tests = "def test_one():\n    assert 1\n\n\ndef test_two():\n    assert 2\n";
-    repo.commit(&[("tests/test_f.py", tests.as_bytes()), ("uv.lock", b"version = 1\n")], "tests");
+    let settings = "[complexity]\nexempt = [\"tests/**\"]\n\n[[test]]\nname = \"unit\"\ncommand = [\"pytest\"]\n";
+    let files =
+        [("tests/test_f.py", tests.as_bytes()), ("uv.lock", b"version = 1\n"), ("gate.toml", settings.as_bytes())];
+    repo.commit(&files, "tests");
     let base = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
     repo.commit(&[("README.md", b"Read me.\n")], "head");
     let head = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
     repo.put("tests/test_f.py", b"import pytest\n\n\n@pytest.mark.skip\ndef test_one():\n    assert 1\n");
     repo.put("uv.lock", b"version = 2\n");
+    // Loosened: an exempt glob widened and the one `[[test]]` dropped, which `--tests` would replace anyway.
+    repo.put("gate.toml", b"[complexity]\nexempt = [\"tests/**\", \"gen/**\"]\n");
     let new: String = (4..23).map(|k| format!("new{k} = {k}\n")).collect();
     repo.put("f.py", format!("line1 = 1\nline2 = 2\nline3 = 3\n{new}import os  # noqa: F401\n").as_bytes());
     junit(&repo, &[("test_limit", "AssertionError: 3 != 2")]);

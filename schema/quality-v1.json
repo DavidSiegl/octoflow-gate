@@ -126,6 +126,12 @@
                 }
               }
             }
+          },
+          "loosened": {
+            "description": "For the item about the top-level gate.toml, each way the edit judges more leniently than the base did by a key docs/quality-gate.md's Build configuration passage names, one sentence without its full stop naming the key and what changed, as \"`complexity.exempt` adds `gen/**`\"; listed, never failed. A gate.toml the change adds is compared against the gate's defaults. Absent where the edit loosens nothing, where a side does not parse (the item's text says so), for any other item, and from a report of a gate before 0.28.0.",
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1
           }
         }
       }

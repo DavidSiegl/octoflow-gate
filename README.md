@@ -85,7 +85,7 @@ golangci-lint's `depguard` covers, and `declared-dependencies`, since `go mod ti
 requirements. Rust gets every check but `flaky-tests`. `slow-tests` and `never-ran` need JUnit reports.
 
 The quality file also lists, without judging them, the suppressions the change adds, the build configuration it edits,
-and the packages it adds, removes or moves to another version in its lock files.
+what its edit to `gate.toml` loosens, and the packages it adds, removes or moves to another version in its lock files.
 
 [docs/quality-gate.md](docs/quality-gate.md) says what each of these judges and why.
 

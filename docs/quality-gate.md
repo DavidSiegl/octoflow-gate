@@ -1270,6 +1270,23 @@ as one list, issues first, at most 50 in all, then a count:
   whose packages could not be listed, as one that does not parse or is a symlink on either side, is named with why. A
   rename from one of those names to another, as from `Cargo.lock` to `uv.lock`, is listed as the one deleted and the
   other added.
+  For an edit to the top-level `gate.toml`, it lists what the edit loosens, comparing the settings at the base with
+  those in the working tree key by key, a key left out standing for its default (`crates/gate/src/loosened.rs`): a
+  glob added to `test-files.python`, `.rust`, `.support` or `.golden`, to any `exempt`, or as a `generated` entry; a
+  glob dropped from a `linters.<name>`, the whole entry's removal included, or the list set to `[]`;
+  `budgets.mutation`, `budgets.base-run` or `budgets.test-reach` lowered, or `budgets.changed-test`,
+  `complexity.growth` or `duplicated-blocks.min-tokens` raised; `licenses.allow` grown or `[licenses]` removed;
+  `[advisories]` removed; a `layers` rule removed, or a glob dropped from its list; a `[[test]]` removed, matched by
+  `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` from true to false; and a
+  `build-config` entry removed. Each is one sentence naming the key and what changed, as `` `complexity.exempt` adds
+  `gen/**` ``; the quality file lists the first ten under the item and counts the rest, and quality.json's
+  `loosened` holds all of them. Globs and names are compared as written: a glob replaced by a wider one reads as one
+  dropped and one added, not as a widening. A tightening, and an edit to any other key, lists nothing, and an edit
+  that loosens nothing has no `loosened`. A `gate.toml` the change adds is compared against the gate's defaults, and
+  one it deletes lists nothing. When either side does not parse or is no regular file, nothing is listed and the
+  item's text says what the edit loosens could not be compared. A loosening is listed, never failed, as a
+  suppression is: a CI that passes `main`'s settings with `--config` judges this change by them already, and what
+  the edit loosens bites on the changes after it, so it is shown to whoever reviews this one.
 
 ### Generated edit
 
@@ -1656,7 +1673,8 @@ The linters' rules stay in their own files, as below. A CI that passes `main`'s 
 `main`'s `pyproject.toml` beside it when `main` has one, judges a change by the settings and the rules of `main`, so a
 change cannot loosen how it is judged through its own `gate.toml` either. An edit to the tree's own `gate.toml` is noted
 under build configuration as one that did not change how the change was judged when the settings came from another file
-or from the defaults, and as one that did when they came from the tree's own.
+or from the defaults, and as one that did when they came from the tree's own; either way with what the edit loosens
+([Build configuration](#the-gate)).
 
 `gate init`, run anywhere in a git checkout, writes a starter `gate.toml` at its top level (`init` in
 `crates/gate/src/init.rs`), guessed from the files there alone, not from what is on `PATH`, with only keys the same

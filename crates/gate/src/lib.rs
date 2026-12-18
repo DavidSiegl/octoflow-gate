@@ -47,6 +47,7 @@ mod licenses;
 mod linters;
 mod lock_edits;
 mod lock_files;
+mod loosened;
 mod metrics;
 mod misses_change;
 mod never_ran;
@@ -83,6 +84,7 @@ pub use glob::Globs;
 pub use init::{init, Init};
 pub use judge::{judge_change, Given};
 pub use lock_edits::{LockEdit, PackageEdit};
+pub use loosened::Loosened;
 pub use metrics::{Duplication, Metrics, MutantCounts, Size};
 pub use parser_checks::{
     added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, import_layers, too_complex, vague_names,

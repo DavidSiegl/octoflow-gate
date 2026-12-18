@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::config_edits::ToolConfig;
 use crate::coverage::NewCoverage;
 use crate::lock_edits::{LockEdit, PackageEdit};
+use crate::loosened::Loosened;
 use crate::metrics::Metrics;
 use crate::settings::{RULES_FILE, SETTINGS_FILE};
 use crate::text::{self, fingerprint, one_line, series};
@@ -93,6 +94,9 @@ pub struct QualityReport {
     pub timings: Timings,
     /// The lock files the change edits whose packages it alters, as lock_edits::lock_edits gives them.
     pub lock_edits: Vec<LockEdit>,
+    /// What the change's edit to each configuration file whose loosenings are compared loosens, by the file's path,
+    /// as loosened::config_loosenings gives it; listed under the file's item, judging nothing.
+    pub loosened: Vec<(OsString, Loosened)>,
     /// How much better or worse the change left the code, in numbers that judge nothing; quality.json alone gives
     /// them.
     pub metrics: Metrics,
@@ -140,7 +144,15 @@ impl QualityReport {
         let config = self.config_items();
         if !config.is_empty() {
             out.extend([String::new(), "## Build configuration".into(), String::new()]);
-            out.extend(config.iter().map(|item| one_line(&format!("- {}", item.text))));
+            for item in &config {
+                out.push(one_line(&format!("- {}", item.text)));
+                let loosened = item.loosened.as_deref().unwrap_or_default();
+                let mut named: Vec<String> = loosened.iter().take(LOOSENINGS_NAMED).cloned().collect();
+                if loosened.len() > LOOSENINGS_NAMED {
+                    named.push(format!("and {} more", loosened.len() - LOOSENINGS_NAMED));
+                }
+                out.extend(named.iter().map(|l| one_line(&format!("  - {l}"))));
+            }
         }
         out.join("\n") + "\n"
     }
@@ -225,7 +237,7 @@ impl QualityReport {
             ));
         }
         if edited(SETTINGS_FILE) {
-            out.push(ConfigItem::of(
+            out.push(self.loosening_item(
                 SETTINGS_FILE,
                 match &self.settings_from {
                     Some(settings) => format!(
@@ -248,12 +260,29 @@ impl QualityReport {
             let files: Vec<String> = tool.files.iter().map(|p| text::shown_path(p)).collect();
             let named = series(&files.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>(), Some(5));
             let text = format!("The change edits {named}, which {}.", tool.what);
-            out.push(ConfigItem { text, files, packages: None });
+            out.push(ConfigItem { text, files, packages: None, loosened: None });
         }
         out.extend(self.lock_edits.iter().map(lock_item));
         out
     }
+
+    /// The item about `file`, a configuration file whose loosenings are compared, saying `text`, with what the edit
+    /// loosens as [`QualityReport::loosened`] has it: listed, or why it could not be compared, added to the text.
+    fn loosening_item(&self, file: &str, text: String) -> ConfigItem {
+        let mut item = ConfigItem::of(file, text);
+        match self.loosened.iter().find(|(path, _)| path == file).map(|(_, l)| l) {
+            Some(Loosened::Listed(found)) if !found.is_empty() => item.loosened = Some(found.clone()),
+            Some(Loosened::Uncompared(why)) => {
+                item.text += &format!(" What the edit loosens could not be compared: `{file}` {why}.")
+            }
+            _ => {}
+        }
+        item
+    }
 }
+
+/// How many loosenings an item in the quality file lists before it counts the rest.
+const LOOSENINGS_NAMED: usize = 10;
 
 /// How many packages a lock file's item in the quality file names before it counts the rest.
 const PACKAGES_NAMED: usize = 10;
@@ -269,7 +298,7 @@ fn lock_item(edit: &LockEdit) -> ConfigItem {
             (format!("The change to `{file}` {}.", series(&what, Some(PACKAGES_NAMED))), Some(packages.clone()))
         }
     };
-    ConfigItem { files: vec![file], text, packages }
+    ConfigItem { files: vec![file], text, packages, loosened: None }
 }
 
 /// What the change does to `p`, as a clause of [`lock_item`]'s sentence: "adds `a` 1.0", "removes `a` 1.0" or
@@ -292,11 +321,15 @@ struct ConfigItem {
     /// whose packages could not be listed.
     #[serde(skip_serializing_if = "Option::is_none")]
     packages: Option<Vec<PackageEdit>>,
+    /// Each loosening of the edit, as loosened::Loosened::Listed words it, for the item of a configuration file whose
+    /// loosenings are compared; None when it loosens nothing or could not be compared, and for any other item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loosened: Option<Vec<String>>,
 }
 
 impl ConfigItem {
     fn of(file: &str, text: String) -> Self {
-        ConfigItem { files: vec![file.into()], text, packages: None }
+        ConfigItem { files: vec![file.into()], text, packages: None, loosened: None }
     }
 }
 
@@ -513,6 +546,35 @@ mod tests {
             failure_summary("thread 'a' panicked at a.rs:1:2:\n\nnote: run with"),
             "thread 'a' panicked at a.rs:1:2:"
         );
+    }
+
+    #[test]
+    fn a_gate_toml_whose_loosenings_could_not_be_compared_says_so_and_lists_none() {
+        let report = |loosened| QualityReport {
+            edited_config: vec![SETTINGS_FILE.into()],
+            loosened: vec![(SETTINGS_FILE.into(), loosened)],
+            ..Default::default()
+        };
+        let uncompared = report(Loosened::Uncompared("does not parse at the base".into()));
+        let json: serde_json::Value = serde_json::from_str(&uncompared.json()).unwrap();
+        let item = &json["build_config"][0];
+        assert!(item.get("loosened").is_none(), "{item}");
+        let said = "settings; the change was judged by the edited settings. What the edit loosens could not be \
+                    compared: `gate.toml` does not parse at the base.";
+        assert!(item["text"].as_str().unwrap().ends_with(said), "{item}");
+        assert!(uncompared.markdown().ends_with(&format!("{said}\n")));
+        let none = report(Loosened::Listed(vec![]));
+        let json: serde_json::Value = serde_json::from_str(&none.json()).unwrap();
+        assert!(json["build_config"][0].get("loosened").is_none());
+    }
+
+    #[test]
+    fn a_loosening_changes_no_verdict() {
+        let loosened = Loosened::Listed(vec!["`budgets.mutation` is lowered from 600 to 60".into()]);
+        let report =
+            |loosened| QualityReport { edited_config: vec![SETTINGS_FILE.into()], loosened, ..Default::default() };
+        assert_eq!(report(vec![(SETTINGS_FILE.into(), loosened)]).verdict(), Verdict::Ok);
+        assert_eq!(report(vec![]).verdict(), Verdict::Ok);
     }
 
     #[test]

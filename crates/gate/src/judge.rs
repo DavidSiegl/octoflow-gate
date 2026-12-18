@@ -23,6 +23,7 @@ use crate::licenses::licenses;
 use crate::linters::{Linter, LINTERS};
 use crate::lock_edits::{lock_edits, lock_files, LockEdit, LockFile};
 use crate::lock_files::stale_lock_files;
+use crate::loosened::config_loosenings;
 use crate::metrics::{Duplication, Metrics, Size};
 use crate::misses_change::misses_change;
 use crate::never_ran::never_ran;
@@ -90,8 +91,9 @@ pub struct Given {
 /// being listed to weigh after the advisories; or when the coverage reports put new code below the minimum
 /// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's and a generated
 /// file's ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the linters.
-/// Suppressions the change added are listed, not counted against it. The report times the judgement and each test
-/// command, linter and check it ran (timings::Timings).
+/// Suppressions the change added are listed, not counted against it, and so is what its edit to the configuration
+/// loosens (loosened::config_loosenings). The report times the judgement and each test command, linter and check it
+/// ran (timings::Timings).
 ///
 /// Errs when it cannot judge: `cwd` is not in a git work tree, `base` names no commit, the settings cannot be read
 /// or the rules are no file, a test or coverage report cannot be read, a report a test command names cannot be
@@ -118,6 +120,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     // the change is judged by the lock files it left.
     let stale_locks = stale_lock_files(&change);
     let locks = lock_files(&change)?;
+    let loosened = config_loosenings(&change)?;
     let mut tests = test_results(&root, &change.settings.test_commands, &given.tests, &given.coverage)?;
 
     let sources = Sources::read(&change)?;
@@ -187,6 +190,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         edited_config: edited_config(&touched, &change.settings),
         tool_config: tool_config(&root, &touched, cargo_home_in(&root, &tool_env()).as_deref()),
         lock_edits: edits,
+        loosened,
         rules_from,
         settings_from,
         config_notes: change.settings.build_config.clone(),

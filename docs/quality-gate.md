@@ -54,14 +54,16 @@ The files in the table are each linter's default, which a project's [settings](#
 
 A finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line can still be the change's: a mypy error at
 an untouched caller of a function whose signature it altered, ruff's F401 on an `import` whose last use it removed. So
-each of these five linters with such a finding runs once more, over a copy of the base alone, with the same rules and
-files as at the head, a file the change renames read at its new path; a linter with no finding off the added lines
-starts no such run. A finding off the added lines fails the gate when the base had fewer findings of its
+each of these five linters with such a finding runs once more, over a copy of the base alone, with the same rules,
+copied to the same place in the copy, and the same files as at the head, each base file taken or left by the path the
+change gives it, renamed or not; a linter with no finding off the added lines starts no such run. A finding off the added lines fails the gate when the base had fewer findings of its
 [fingerprint](#the-report-as-a-contract) (path, rule and message without its digits, so a finding that moved still
 matches) than the working tree has, on added lines or not. Where the base had some, every finding of that fingerprint
 fails, none being guessed to be the new one, and its message ends by saying how many the base had. A base run that
 cannot be made, as when the copy fails or the linter fails over the base, is a `linters-at-base not-run` finding to
-weigh naming the linter, whose older findings are then only counted: a broken base never fails a change. `timings`
+weigh naming the linter, whose older findings are then only counted: a broken base never fails a change. So is a mypy
+run over the base that cannot find a module the working tree has, as one generated into a file git ignores, which
+the copy lacks. A finding on a file the copy lacks, as one `.gitattributes` marks `export-ignore`, is only counted. `timings`
 gives the base runs as the step `linters-at-base`. clippy and golangci-lint are not compared, as their base run would
 be a second build, nor gitleaks and the formatters.
 

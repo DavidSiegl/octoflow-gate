@@ -95,7 +95,7 @@ fn a_finding_the_base_had_in_a_file_the_change_renames_is_only_counted() {
 }
 
 #[test]
-fn every_finding_of_a_fingerprint_the_change_has_more_of_fails_saying_how_many_the_base_had() {
+fn every_finding_of_a_fingerprint_the_change_has_more_of_fails_each_saying_how_many_the_base_had() {
     let repo = repo(&[("f.py", "def f():\n    n = 1\n")]);
     repo.put("f.py", b"def f():\n    n = 1\ndef g():\n    n = 2\n");
     let (code, quality) = gate(&repo);
@@ -104,7 +104,7 @@ fn every_finding_of_a_fingerprint_the_change_has_more_of_fails_saying_how_many_t
     let had = format!("{message} (the base had 1 findings like this one)");
     assert_eq!(
         findings(&quality, "ruff F841"),
-        [("f.py", Some(2), had.as_str(), true), ("f.py", Some(4), message, true)],
+        [("f.py", Some(2), had.as_str(), true), ("f.py", Some(4), had.as_str(), true)],
         "{quality:#}"
     );
 }
@@ -131,4 +131,70 @@ fn a_change_with_no_finding_off_its_lines_starts_no_base_run() {
     let (code, quality) = gate(&repo);
     assert_eq!(code, 0, "{quality:#}");
     assert!(base_step(&quality).is_none(), "{quality:#}");
+}
+
+#[test]
+fn a_finding_in_a_file_renamed_into_the_linter_s_globs_is_only_counted() {
+    // gate.toml's globs take the file at its new path only; the base is read by the paths the change gives its files.
+    let settings = "[linters]\nruff-format = []\ngitleaks = []\nmypy = []\nruff = [\"src/**/*.py\"]\n";
+    let repo = Repo::with(&[("gate.toml", settings.as_bytes()), ("lib/util.py", b"import os\nx = 1\n")]);
+    std::fs::create_dir(repo.repo.join("src")).unwrap();
+    repo.git(&["mv", "lib/util.py", "src/util.py"]);
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 0, "{quality:#}");
+    assert_eq!(findings(&quality, "ruff F401"), [], "{quality:#}");
+    assert!(base_step(&quality).is_some(), "{quality:#}");
+}
+
+#[test]
+fn a_finding_in_a_file_the_base_s_copy_leaves_out_for_export_ignore_is_only_counted() {
+    let repo = repo(&[
+        (".gitattributes", "tests/** export-ignore\n"),
+        ("tests/test_a.py", "import os\n"),
+        ("b.py", "x = 1\n"),
+    ]);
+    repo.put("b.py", b"x = 1\ny = 2\n");
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 0, "{quality:#}");
+    assert_eq!(findings(&quality, "ruff F401"), [], "{quality:#}");
+}
+
+#[test]
+fn a_module_git_ignores_leaves_mypy_s_findings_uncompared_with_a_warning() {
+    // The base's copy lacks the ignored module, so mypy there finds no `Foo` to say has no `bar`.
+    let repo = repo(&[
+        (".gitignore", "api_pb2.py\n"),
+        ("client.py", "import api_pb2\n\napi_pb2.Foo().bar\n"),
+        ("other.py", "x = 1\n"),
+    ]);
+    repo.put("api_pb2.py", b"class Foo:\n    pass\n");
+    repo.put("other.py", b"x = 1\ny = 2\n");
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 0, "{quality:#}");
+    assert_eq!(findings(&quality, "mypy"), [], "{quality:#}");
+    let warnings = findings(&quality, "linters-at-base not-run");
+    assert_eq!(warnings.len(), 1, "{quality:#}");
+    let (_, _, message, _) = warnings[0];
+    assert!(message.starts_with("the run of `mypy` over the base could not be made"), "{message}");
+    assert!(message.contains("could not find a module there that it finds in the working tree"), "{message}");
+}
+
+#[test]
+fn mypy_s_config_file_dir_is_the_base_s_copy_in_the_base_run() {
+    // mypy reads app.py alone and finds pkg.lib through mypy_path, which names src/ by $MYPY_CONFIG_FILE_DIR: from
+    // the head's rules file, the base run would find the changed signature in the head's src/ and have the caller's
+    // finding too.
+    let settings = "[linters]\nruff-format = []\ngitleaks = []\nmypy = [\"app.py\"]\n";
+    let repo = Repo::with(&[
+        ("gate.toml", settings.as_bytes()),
+        ("pyproject.toml", b"[tool.ruff]\n\n[tool.mypy]\nmypy_path = \"$MYPY_CONFIG_FILE_DIR/src\"\n"),
+        ("src/pkg/__init__.py", b""),
+        ("src/pkg/lib.py", b"def area(w: int) -> int:\n    return w * w\n"),
+        ("app.py", b"from pkg.lib import area\n\nprint(area(2))\n"),
+    ]);
+    repo.put("src/pkg/lib.py", b"def area(w: int, h: int) -> int:\n    return w * h\n");
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 1, "{quality:#}");
+    let message = "Missing positional argument \"h\" in call to \"area\"";
+    assert_eq!(findings(&quality, "mypy"), [("app.py", Some(3), message, true)], "{quality:#}");
 }

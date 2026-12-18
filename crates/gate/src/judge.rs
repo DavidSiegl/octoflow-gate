@@ -142,7 +142,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         reads.push((linter, files));
     }
     let (mut issues, off_line) = on_changed_lines(findings, changed);
-    let since_base = new_since_base(&change, rules, &issues, off_line);
+    let since_base = new_since_base(&change, rules, &mut issues, off_line);
     steps.extend(since_base.step);
     let elsewhere = since_base.counted;
     let mut failed = vec![];

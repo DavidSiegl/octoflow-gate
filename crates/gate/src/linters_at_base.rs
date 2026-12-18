@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::ops::ControlFlow;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -140,10 +141,9 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
         .filter_map(|f| Some((f.before.as_ref()?, f.after.as_ref()?)))
         .filter(|(before, after)| before != after)
         .collect();
-    let at_head_path = |p: &OsString| renamed.get(p).map_or_else(|| p.clone(), |&to| to.clone());
     // Each linter's findings over the base, or why they cannot be compared.
     let mut ran: Vec<(&Linter, Result<Vec<Finding>, String>)> = vec![];
-    let mut unread_elsewhere: Vec<OsString> = vec![];
+    let mut unread: Vec<OsString> = vec![];
     let run: OnCopy = Box::new(|copy| {
         let rules = match rules_in_copy(change, rules, &copy.tree) {
             Ok(rules) => rules,
@@ -153,47 +153,16 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
                 return vec![finding(None, None, "not-run", message)];
             }
         };
+        let in_copy = InCopy { change, tree: &copy.tree, rules: rules.as_deref(), judged: &judged, renamed: &renamed };
         for &linter in linters {
-            if let Some(doubt) = doubts.of_linter(linter) {
-                ran.push((linter, Err(doubt)));
-                continue;
-            }
-            let mut files = vec![];
-            let mut unread = vec![];
-            for p in &judged.listed {
-                let now = at_head_path(p);
-                let reads = linter.reads(&change.settings, &now);
-                if under_mutmut_state(&now) || !(reads || linter.reads_any_file()) {
-                    continue;
-                }
-                // A file only `reads_any_file` brings in is held when the copy has an entry there that leads where the
-                // working tree's does: a link the base tracks is kept as that link, which may lead nowhere in both.
-                let held = match reads {
-                    true => still_held(&copy.tree, p),
-                    false => {
-                        copy.tree.join(p).symlink_metadata().is_ok()
-                            && (still_held(&copy.tree, p) || !still_held(&change.root, &now))
-                    }
-                };
-                match held {
-                    true if reads => files.push(p.clone()),
-                    true => {}
-                    false => unread.push(now),
-                }
-            }
-            if !unread.is_empty() && linter.reads_other_files() {
-                let named: Vec<String> = unread.iter().map(|p| format!("`{}`", text::shown_path(p))).collect();
-                let why = format!("the base's copy lacks {}, which the base tracks", series(&named, Some(3)));
-                ran.push((linter, Err(why)));
-                continue;
-            }
-            unread_elsewhere.extend(unread);
-            // With no file to read, a linter has nothing to say, and mypy, given none, would print its usage.
-            let (found, problems) = match files.is_empty() {
-                true => (vec![], vec![]),
-                false => linter.run(&copy.tree, rules.as_deref(), &files, &judged, &ChangedLines::new()),
+            let found = match doubts.of_linter(linter) {
+                Some(doubt) => Err(doubt),
+                None => in_copy.run(linter).map(|(found, lacked)| {
+                    unread.extend(lacked);
+                    found
+                }),
             };
-            ran.push((linter, if problems.is_empty() { Ok(found) } else { Err(problems.join(" ")) }));
+            ran.push((linter, found));
         }
         vec![]
     });
@@ -201,26 +170,112 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
         .into_iter()
         .map(|f| Finding { rule: format!("{CHECK} {}", f.rule), ..f })
         .collect();
-    let mut base = BaseRuns { unread: unread_elsewhere.into_iter().collect(), ..BaseRuns::default() };
-    for (linter, found) in ran {
-        let found = match found {
-            Ok(found) => found,
-            Err(why) => {
-                warnings.push(warning(format!(
-                    "the run of `{}` over the base could not be made, so its findings off the lines the change added \
-                     were only counted, not compared with the base: {why}",
-                    linter.name
-                )));
-                continue;
+    let base = BaseRuns::from_runs(ran, unread, &renamed, &mut warnings);
+    (base, warnings)
+}
+
+impl BaseRuns {
+    /// What `ran`, each linter's findings over the base or why its run could not be made, adds up to, with `unread`
+    /// as [`BaseRuns::unread`]; a base path in a finding is read through `renamed`, from the base's path to the
+    /// head's. Pushes onto `warnings` a warning for each run not made.
+    fn from_runs(
+        ran: Vec<(&Linter, Result<Vec<Finding>, String>)>,
+        unread: Vec<OsString>,
+        renamed: &HashMap<&OsString, &OsString>,
+        warnings: &mut Vec<Finding>,
+    ) -> BaseRuns {
+        let mut base = BaseRuns { unread: unread.into_iter().collect(), ..BaseRuns::default() };
+        for (linter, found) in ran {
+            let found = match found {
+                Ok(found) => found,
+                Err(why) => {
+                    warnings.push(warning(format!(
+                        "the run of `{}` over the base could not be made, so its findings off the lines the change \
+                         added were only counted, not compared with the base: {why}",
+                        linter.name
+                    )));
+                    continue;
+                }
+            };
+            base.made.insert(linter.name);
+            for f in found {
+                let f = Finding { path: f.path.as_ref().map(|p| at_head(renamed, p)), ..f };
+                *base.counts.entry(finding_fingerprint(&f)).or_default() += 1;
             }
-        };
-        base.made.insert(linter.name);
-        for f in found {
-            let f = Finding { path: f.path.as_ref().map(at_head_path), ..f };
-            *base.counts.entry(finding_fingerprint(&f)).or_default() += 1;
+        }
+        base
+    }
+}
+
+/// `p`, a path at the base, at the head: where `renamed`, from the base's path to the head's, moves it, else itself.
+fn at_head(renamed: &HashMap<&OsString, &OsString>, p: &OsString) -> OsString {
+    renamed.get(p).map_or_else(|| p.clone(), |&to| to.clone())
+}
+
+/// The base's copy as [`base_runs`] runs a linter over it, once no doubt keeps the linter's comparison off.
+struct InCopy<'a> {
+    change: &'a Change,
+    /// The copy's top.
+    tree: &'a Path,
+    /// The rules the runs take, as [`rules_in_copy`] gives them.
+    rules: Option<&'a Path>,
+    /// The files git tracks at the base, by their path there ([`base_files`]).
+    judged: &'a JudgedFiles,
+    /// Each path the change renames, from the base's path to the head's.
+    renamed: &'a HashMap<&'a OsString, &'a OsString>,
+}
+
+impl InCopy<'_> {
+    /// `linter`'s findings over the copy, and the head paths of the files it would have read there that the copy
+    /// lacks, whose findings are then not compared ([`BaseRuns::unread`]). Errs, a clause, when the run fails, or when
+    /// the copy lacks such a file and the linter reads other files beside the ones it is given, which a missing one
+    /// may change.
+    fn run(&self, linter: &Linter) -> Result<(Vec<Finding>, Vec<OsString>), String> {
+        let (files, unread) = self.reading(linter);
+        if !unread.is_empty() && linter.reads_other_files() {
+            let named: Vec<String> = unread.iter().map(|p| format!("`{}`", text::shown_path(p))).collect();
+            return Err(format!("the base's copy lacks {}, which the base tracks", series(&named, Some(3))));
+        }
+        // With no file to read, a linter has nothing to say, and mypy, given none, would print its usage.
+        if files.is_empty() {
+            return Ok((vec![], unread));
+        }
+        let (found, problems) = linter.run(self.tree, self.rules, &files, self.judged, &ChangedLines::new());
+        match problems.is_empty() {
+            true => Ok((found, unread)),
+            false => Err(problems.join(" ")),
         }
     }
-    (base, warnings)
+
+    /// The files of the base `linter` takes, as the change gives their paths, split into those the copy holds, by
+    /// their path at the base, and those it lacks, by their path at the head. A file the linter takes only because it
+    /// reads any file ([`Linter::reads_any_file`]) is never given it, but counts as lacked when missing.
+    fn reading(&self, linter: &Linter) -> (Vec<OsString>, Vec<OsString>) {
+        let mut files = vec![];
+        let mut unread = vec![];
+        for p in &self.judged.listed {
+            let now = at_head(self.renamed, p);
+            let reads = linter.reads(&self.change.settings, &now);
+            if under_mutmut_state(&now) || !(reads || linter.reads_any_file()) {
+                continue;
+            }
+            // A file only `reads_any_file` brings in is held when the copy has an entry there that leads where the
+            // working tree's does: a link the base tracks is kept as that link, which may lead nowhere in both.
+            let held = match reads {
+                true => still_held(self.tree, p),
+                false => {
+                    self.tree.join(p).symlink_metadata().is_ok()
+                        && (still_held(self.tree, p) || !still_held(&self.change.root, &now))
+                }
+            };
+            match held {
+                true if reads => files.push(p.clone()),
+                true => {}
+                false => unread.push(now),
+            }
+        }
+        (files, unread)
+    }
 }
 
 /// The rules the base runs take: `rules`, the head's, but where they lie in `change`'s working tree, a copy of them at
@@ -285,53 +340,67 @@ fn ignored_python(change: &Change) -> Option<String> {
         Ok(listed) => listed,
         Err(Unjudged(e)) => return Some(format!("git could not list the files it ignores in the working tree: {e}")),
     };
-    let python = |p: &Path| p.extension().is_some_and(|e| e == "py" || e == "pyi");
-    let venv = |dir: &Path| dir.join("pyvenv.cfg").symlink_metadata().is_ok();
-    let shown = |p: &Path| text::shown_path(p.as_os_str());
     for path in listed.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         let within = Path::new(OsStr::from_bytes(path.strip_suffix(b"/").unwrap_or(path)));
-        if within.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && venv(&change.root.join(a))) {
+        if within.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && virtual_env(&change.root.join(a))) {
             continue;
         }
         let mut stack = vec![within.to_path_buf()];
         while let Some(at) = stack.pop() {
-            let full = change.root.join(&at);
-            let unreadable = |e: std::io::Error| {
-                Some(format!("`{}`, which git ignores in the working tree, cannot be read ({e})", shown(&at)))
-            };
-            let meta = match full.symlink_metadata() {
-                Ok(meta) => meta,
-                Err(e) => return unreadable(e),
-            };
-            // A link to a virtual environment is one too: `venv` follows it.
-            if venv(&full) {
-                continue;
-            }
-            if python(&at) {
-                return Some(format!("`{}`, a Python file git ignores in the working tree, is not in it", shown(&at)));
-            }
-            if meta.file_type().is_symlink() && full.is_dir() {
-                return Some(format!(
-                    "`{}`, a link to a directory git ignores in the working tree, is not in it",
-                    shown(&at)
-                ));
-            }
-            if !meta.is_dir() {
-                continue;
-            }
-            let entries = match std::fs::read_dir(&full) {
-                Ok(entries) => entries,
-                Err(e) => return unreadable(e),
-            };
-            for entry in entries {
-                match entry {
-                    Ok(entry) => stack.push(at.join(entry.file_name())),
-                    Err(e) => return unreadable(e),
-                }
+            match entries_to_search(&change.root, &at) {
+                ControlFlow::Continue(beneath) => stack.extend(beneath),
+                ControlFlow::Break(why) => return Some(why),
             }
         }
     }
     None
+}
+
+/// Whether `dir` is a virtual environment, one holding `pyvenv.cfg` (PEP 405), a link to one counting as one.
+fn virtual_env(dir: &Path) -> bool {
+    dir.join("pyvenv.cfg").symlink_metadata().is_ok()
+}
+
+/// What `at`, a path from `root`, the working tree's top, to an entry git ignores or one beneath it, says about a
+/// Python module missing from the base's copy, as [`ignored_python`] reads it: Break with the clause when it may hide
+/// one, a `.py` or `.pyi` file, a link to a directory or an entry that cannot be read; else Continue with the entries
+/// of a directory to search in turn, paths from `root`, none for a file, a virtual environment or a link to one.
+fn entries_to_search(root: &Path, at: &Path) -> ControlFlow<String, Vec<PathBuf>> {
+    let full = root.join(at);
+    let shown = text::shown_path(at.as_os_str());
+    let unreadable = |e: std::io::Error| {
+        ControlFlow::Break(format!("`{shown}`, which git ignores in the working tree, cannot be read ({e})"))
+    };
+    let meta = match full.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) => return unreadable(e),
+    };
+    if virtual_env(&full) {
+        return ControlFlow::Continue(vec![]);
+    }
+    if at.extension().is_some_and(|e| e == "py" || e == "pyi") {
+        return ControlFlow::Break(format!("`{shown}`, a Python file git ignores in the working tree, is not in it"));
+    }
+    if meta.file_type().is_symlink() && full.is_dir() {
+        return ControlFlow::Break(format!(
+            "`{shown}`, a link to a directory git ignores in the working tree, is not in it"
+        ));
+    }
+    if !meta.is_dir() {
+        return ControlFlow::Continue(vec![]);
+    }
+    let entries = match std::fs::read_dir(&full) {
+        Ok(entries) => entries,
+        Err(e) => return unreadable(e),
+    };
+    let mut beneath = vec![];
+    for entry in entries {
+        match entry {
+            Ok(entry) => beneath.push(at.join(entry.file_name())),
+            Err(e) => return unreadable(e),
+        }
+    }
+    ControlFlow::Continue(beneath)
 }
 
 /// A clause for each submodule of `change`'s base, `at_base`, or of its working tree's index that has files in the

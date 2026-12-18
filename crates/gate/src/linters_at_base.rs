@@ -39,13 +39,13 @@ pub struct SinceBase {
 /// Which of `off_line`, the findings of the linters at the head of `change` off the lines it added (and the lineless
 /// ones on files it did not touch), the change caused; `on_line` are the rest of the head's findings.
 ///
-/// Each linter that prints a finding a line ([`Linter::prints_lines`]) and has a finding in `off_line` runs once over
-/// a copy of the base, beside the files git ignores in the working tree that it may import, as [`Linter::run`] runs it
-/// at the head: with `rules`, the pyproject.toml whose rules decide at the head, an absolute path or None, and
-/// `change`'s settings' globs, over the files the base tracks that they take by the path the change gives each,
-/// renamed or not. A base finding's path is that path too. A linter with no off-line finding starts no run, so a
-/// change that leaves none pays nothing. A base run that cannot be made, or whose copy may lack a module the working
-/// tree has (base_runs), is a warning, and the linter's off-line findings are then counted, never failed.
+/// Each linter that prints a finding a line ([`Linter::prints_lines`]) and has a finding in `off_line` runs once over a
+/// copy of the base, as [`Linter::run`] runs it at the head: with `rules`, the pyproject.toml whose rules decide at the
+/// head, an absolute path or None, and `change`'s settings' globs, over the files the base tracks that they take by the
+/// path the change gives each, renamed or not. A base finding's path is that path too. A linter with no off-line
+/// finding starts no run, so a change that leaves none pays nothing. A base run that cannot be made, or whose copy may
+/// lack a file the working tree has that the linter reads (base_runs), is a warning, and the linter's off-line findings
+/// are then counted, never failed.
 ///
 /// Where the base had k > 0 findings of a fingerprint the head has more of, the message of each head finding of it,
 /// in `on_line` too, ends by saying so.
@@ -103,27 +103,31 @@ struct BaseRuns {
     made: HashSet<&'static str>,
     /// How many findings of each fingerprint those runs had, a path the change renames counted as the new one.
     counts: HashMap<String, usize>,
-    /// The paths, as the change gives them, of files the base tracks and a linter that resolves no imports reads, but
+    /// The paths, as the change gives them, of files the base tracks and a linter that reads no other file reads, but
     /// which the copy lacks, as one `.gitattributes` marks `export-ignore`: their findings were not compared.
     unread: HashSet<OsString>,
 }
 
-/// The runs of `linters` over one copy of `change`'s base, as [`new_since_base`] says, beside the files git ignores in
-/// the working tree that a linter may import ([`link_ignored`]), and the warnings for those that could not be made.
+/// The runs of `linters` over one copy of `change`'s base, as [`new_since_base`] says, and the warnings for those that
+/// could not be made. Nothing from the working tree goes into the copy but the rules ([`rules_in_copy`]), so nothing a
+/// base run writes reaches the tree the gate judges.
 ///
-/// Where the copy may lack a module the working tree has, the comparison of each linter that resolves imports
-/// ([`Linter::resolves_imports`]) is off with a warning, as for a base run that failed (spec Decision 3, "when in
-/// doubt, don't fail"): when an ignored file or directory that may be imported has no place in the copy, when a
-/// submodule the working tree has files in is empty or missing there, or when a file the base tracks and the linter
-/// reads is missing from the copy, as one `.gitattributes` marks `export-ignore`. For another linter such a file's
-/// findings alone are not compared ([`BaseRuns::unread`]).
+/// Where the copy may lack a file the working tree has that a linter reads beside its own
+/// ([`Linter::reads_other_files`]), that linter's comparison is off with a warning, as for a base run that failed (spec
+/// Decision 3, "when in doubt, don't fail"): for ruff and mypy when the working tree holds a Python file git ignores
+/// ([`ignored_python`]); for those and actionlint when a submodule of the base's or the working tree's has files in the
+/// working tree, or when a file the base tracks and the linter reads is missing from the copy, as one `.gitattributes`
+/// marks `export-ignore`. For a linter that reads no other file, such a file's findings alone are not compared
+/// ([`BaseRuns::unread`]).
 fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (BaseRuns, Vec<Finding>) {
     let names: Vec<String> = linters.iter().map(|l| format!("`{}`", l.name)).collect();
     let unjudged = format!(
         "the findings of {} off the lines the change added were only counted, not compared with the base",
         series(&names, None)
     );
-    let (judged, submodules) = match base_files(change) {
+    let listed =
+        base_files(change).and_then(|(judged, submodules)| Ok((judged, Doubts::of(change, linters, submodules)?)));
+    let (judged, doubts) = match listed {
         Ok(listed) => listed,
         Err(e) => {
             return (BaseRuns::default(), vec![warning(format!("could not list the base's files: {e}; {unjudged}."))])
@@ -140,32 +144,17 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
     let mut ran: Vec<(&Linter, Result<Vec<Finding>, String>)> = vec![];
     let mut unread_elsewhere: Vec<OsString> = vec![];
     let run: OnCopy = Box::new(|copy| {
-        // Each early return is in `in_copy`'s shape: a rule of its own, which the caller names after the check below.
-        let not_run = |why: String| vec![finding(None, None, "not-run", format!("{why}; {unjudged}."))];
-        // The rules first, so that the directory they lie in is a real one before an ignored one could be linked there.
         let rules = match rules_in_copy(change, rules, &copy.tree) {
             Ok(rules) => rules,
-            Err(e) => return not_run(format!("could not copy the rules into the base's copy: {e}")),
-        };
-        let mut doubts = match link_ignored(change, &copy.tree) {
-            Ok(doubts) => doubts,
-            Err(e) => return not_run(format!("could not link the files git ignores into the base's copy: {e}")),
-        };
-        // A submodule the working tree has not checked out lacks nothing there that the copy does.
-        let holds_files = |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
-        for path in submodules.iter().filter(|p| holds_files(&change.root.join(p))) {
-            if !holds_files(&copy.tree.join(path)) {
-                doubts.push(format!(
-                    "the submodule `{}`, which the working tree has files in, is empty or missing there",
-                    text::shown_path(path)
-                ));
+            Err(e) => {
+                // In `in_copy`'s shape: a rule of its own, which the caller names after the check below.
+                let message = format!("could not copy the rules into the base's copy: {e}; {unjudged}.");
+                return vec![finding(None, None, "not-run", message)];
             }
-        }
-        let doubt = (!doubts.is_empty())
-            .then(|| format!("the base's copy may lack a module the working tree has: {}", series(&doubts, Some(3))));
+        };
         for &linter in linters {
-            if let Some(doubt) = doubt.as_ref().filter(|_| linter.resolves_imports()) {
-                ran.push((linter, Err(doubt.clone())));
+            if let Some(doubt) = doubts.of_linter(linter) {
+                ran.push((linter, Err(doubt)));
                 continue;
             }
             let mut files = vec![];
@@ -180,7 +169,7 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
                     false => unread.push(now),
                 }
             }
-            if !unread.is_empty() && linter.resolves_imports() {
+            if !unread.is_empty() && linter.reads_other_files() {
                 let named: Vec<String> = unread.iter().map(|p| format!("`{}`", text::shown_path(p))).collect();
                 let why = format!("the base's copy lacks {}, which the base tracks", series(&named, Some(3)));
                 ran.push((linter, Err(why)));
@@ -229,7 +218,7 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
 fn rules_in_copy(change: &Change, rules: Option<&Path>, tree: &Path) -> Result<Option<PathBuf>, String> {
     let Some(rules) = rules else { return Ok(None) };
     let Ok(within) = rules.strip_prefix(&change.root) else { return Ok(Some(rules.to_path_buf())) };
-    let Some(dest) = within_copy(tree, within, true)? else {
+    let Some(dest) = within_copy(tree, within)? else {
         return Err(format!(
             "a link out of it or a file lies on the way to {} there",
             text::shown_path(within.as_os_str())
@@ -240,86 +229,106 @@ fn rules_in_copy(change: &Change, rules: Option<&Path>, tree: &Path) -> Result<O
     Ok(Some(dest))
 }
 
-/// Links into `tree`, the base's copy, each file and directory git ignores in `change`'s working tree that a linter
-/// may import ([`importable`]), at the same path, a directory whose files git all ignores as one link: what the working
-/// tree has that git never tracks, as a module generated into an ignored file, is there for mypy at the base to find,
-/// as at the head, where it would otherwise report it missing, or type it as `Any` under `ignore_missing_imports`, and
-/// so lack the findings on its uses the head has. Nothing else is linked, so that what a linter writes, as a report
-/// mypy's rules ask for under an ignored `build/`, stays in the copy. None of it is among the files a linter reads.
-///
-/// Gives back, each a clause, why the copy may still lack such a module: one whose directory the copy has not, as
-/// where the change renames the package that holds it, or which a link out of `tree` or a file stands in the way of
-/// ([`within_copy`]), and a directory of them the copy already holds, which the base tracks files in. A file the copy
-/// holds is the base's own. Errs, a clause, when git cannot list them or a link cannot be made.
-fn link_ignored(change: &Change, tree: &Path) -> Result<Vec<String>, String> {
+/// What in `change`'s working tree the base's copy may lack, which a linter that reads other files may read
+/// ([`base_runs`]).
+struct Doubts {
+    /// A clause for each submodule with files in the working tree ([`checked_out_submodules`]).
+    submodules: Vec<String>,
+    /// A Python file git ignores in the working tree ([`ignored_python`]); None when there is none, or no linter to
+    /// compare reads Python modules.
+    python: Option<String>,
+}
+
+impl Doubts {
+    /// The doubts about `change`, whose base's submodules are `at_base`, for `linters`. Errs, a clause, as
+    /// [`checked_out_submodules`] and [`ignored_python`] do.
+    fn of(change: &Change, linters: &[&Linter], at_base: Vec<OsString>) -> Result<Doubts, String> {
+        let submodules = checked_out_submodules(change, at_base)?;
+        let python = match linters.iter().any(|l| l.reads_python_modules()) {
+            true => ignored_python(change)?,
+            false => None,
+        };
+        Ok(Doubts { submodules, python })
+    }
+
+    /// Why the copy may lack what `linter` reads beside its own files, a clause; None when it may not.
+    fn of_linter(&self, linter: &Linter) -> Option<String> {
+        let mut these = vec![];
+        if linter.reads_other_files() {
+            these.extend(self.submodules.iter().cloned());
+        }
+        if let Some(p) = self.python.as_ref().filter(|_| linter.reads_python_modules()) {
+            these.push(format!("`{p}`, a Python file git ignores in the working tree, is not in it"));
+        }
+        (!these.is_empty())
+            .then(|| format!("the base's copy may lack a file the working tree has: {}", series(&these, Some(3))))
+    }
+}
+
+/// The first Python file (`.py` or `.pyi`) git ignores in `change`'s working tree, by its path from the top, but for
+/// those in a virtual environment (a directory holding `pyvenv.cfg`, PEP 405), which mypy and ruff reach through the
+/// interpreter's absolute path in both runs; None for none. A directory git ignores whole is searched, without
+/// following links. Errs, a clause, when git cannot list them or a directory cannot be read.
+fn ignored_python(change: &Change) -> Result<Option<String>, String> {
     let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"];
     let listed = git::output(&change.root, &args).map_err(|Unjudged(e)| e)?;
-    let mut doubts = vec![];
+    let python = |p: &Path| p.extension().is_some_and(|e| e == "py" || e == "pyi");
+    let venv = |dir: &Path| dir.join("pyvenv.cfg").symlink_metadata().is_ok();
     for path in listed.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         let within = Path::new(OsStr::from_bytes(path.strip_suffix(b"/").unwrap_or(path)));
-        let src = change.root.join(within);
-        if !importable(&src) {
+        if within.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && venv(&change.root.join(a))) {
             continue;
         }
-        let shown = text::shown_path(within.as_os_str());
-        let Some(dest) = within_copy(tree, within, false)? else {
-            doubts.push(format!("`{shown}`, which git ignores in the working tree, has no place there"));
-            continue;
-        };
-        match dest.symlink_metadata() {
-            Err(_) => std::os::unix::fs::symlink(&src, &dest).map_err(|e| failed("link", &dest, &e))?,
-            Ok(meta) if meta.is_dir() => {
-                doubts.push(format!("`{shown}`, which git ignores in the working tree, is a directory the base tracks"))
+        let mut stack = vec![within.to_path_buf()];
+        while let Some(at) = stack.pop() {
+            let full = change.root.join(&at);
+            let meta = full.symlink_metadata().map_err(|e| failed("read", &full, &e))?;
+            if !meta.is_dir() {
+                if python(&at) {
+                    return Ok(Some(text::shown_path(at.as_os_str())));
+                }
+                continue;
             }
-            Ok(_) => {}
-        }
-    }
-    Ok(doubts)
-}
-
-/// Whether `path` may be imported by a linter that resolves Python imports: a `.py` or `.pyi` file, or a directory
-/// holding one at any depth, as a package or a namespace or stub root does. A directory too deep or too large to search
-/// within [`IMPORTABLE_DEPTH`] and [`IMPORTABLE_ENTRIES`] counts as one, so that when in doubt it is linked.
-fn importable(path: &Path) -> bool {
-    let python = |p: &Path| p.extension().is_some_and(|e| e == "py" || e == "pyi");
-    if !path.is_dir() {
-        return python(path);
-    }
-    let mut seen = 0;
-    let mut level = vec![path.to_path_buf()];
-    for _ in 0..IMPORTABLE_DEPTH {
-        let mut next = vec![];
-        for dir in level {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                seen += 1;
-                let at = entry.path();
-                if python(&at) || seen > IMPORTABLE_ENTRIES {
-                    return true;
-                }
-                if at.is_dir() {
-                    next.push(at);
-                }
+            if venv(&full) {
+                continue;
+            }
+            for entry in std::fs::read_dir(&full).map_err(|e| failed("read", &full, &e))? {
+                let entry = entry.map_err(|e| failed("read", &full, &e))?;
+                stack.push(at.join(entry.file_name()));
             }
         }
-        if next.is_empty() {
-            return false;
-        }
-        level = next;
     }
-    true
+    Ok(None)
 }
 
-/// How many levels of directories, and how many entries in all, [`importable`] searches.
-const IMPORTABLE_DEPTH: usize = 8;
-const IMPORTABLE_ENTRIES: usize = 10_000;
+/// A clause for each submodule of `change`'s base, `at_base`, or of its working tree's index that has files in the
+/// working tree, where the copy of the base may hold other files or none, a moved one counted at its new path. Errs, a
+/// clause, when git cannot list the index.
+fn checked_out_submodules(change: &Change, at_base: Vec<OsString>) -> Result<Vec<String>, String> {
+    let staged = git::output(&change.root, &["ls-files", "-z", "--stage"]).map_err(|Unjudged(e)| e)?;
+    let mut paths = at_base;
+    // Each entry is `<mode> <object> <stage>\t<path>`; a submodule's mode is 160000.
+    for entry in staged.split(|&b| b == 0) {
+        let Some(tab) = entry.iter().position(|&b| b == b'\t') else { continue };
+        if entry.starts_with(b"160000 ") {
+            paths.push(OsString::from_vec(entry[tab + 1..].to_vec()));
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let holds_files = |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
+    Ok(paths
+        .iter()
+        .filter(|p| holds_files(&change.root.join(p)))
+        .map(|p| format!("the submodule `{}` has files in the working tree", text::shown_path(p)))
+        .collect())
+}
 
 /// `tree`/`within`, `within` a path from the top of the copy `tree`, once each directory above it there is a real
-/// one, or a link to one inside `tree`, making those missing when `make` holds; None when one is missing and `make`
-/// does not hold, or when a link out of `tree`, or to no directory, or a file is on the way, so that nothing written or
-/// removed at the path lands outside the copy, as copy_base_with_tests keeps it. Errs, a clause, when `tree` cannot be
-/// resolved or a directory cannot be made.
-fn within_copy(tree: &Path, within: &Path, make: bool) -> Result<Option<PathBuf>, String> {
+/// one, or a link to one inside `tree`, making those missing; None when a link out of `tree`, or to no directory, or a
+/// file is on the way, so that nothing written or removed at the path lands outside the copy, as copy_base_with_tests
+/// keeps it. Errs, a clause, when `tree` cannot be resolved or a directory cannot be made.
+fn within_copy(tree: &Path, within: &Path) -> Result<Option<PathBuf>, String> {
     let top = tree.canonicalize().map_err(|e| failed("resolve", tree, &e))?;
     let mut at = tree.to_path_buf();
     for part in within.parent().into_iter().flat_map(Path::components) {
@@ -331,8 +340,7 @@ fn within_copy(tree: &Path, within: &Path, make: bool) -> Result<Option<PathBuf>
                 _ => return Ok(None),
             },
             Ok(_) => return Ok(None),
-            Err(_) if make => std::fs::create_dir(&at).map_err(|e| failed("make", &at, &e))?,
-            Err(_) => return Ok(None),
+            Err(_) => std::fs::create_dir(&at).map_err(|e| failed("make", &at, &e))?,
         }
     }
     Ok(Some(tree.join(within)))

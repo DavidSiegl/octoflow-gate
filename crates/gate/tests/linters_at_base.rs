@@ -164,57 +164,6 @@ fn a_finding_in_a_file_the_base_s_copy_leaves_out_for_export_ignore_is_only_coun
     assert_eq!(findings(&quality, "ruff F401"), [], "{quality:#}");
 }
 
-/// Asserts that the gate passed `repo`'s change with no mypy finding listed, comparing mypy with the base: no
-/// `linters-at-base` warning, and the step of the base runs there.
-fn passes_with_mypy_compared(repo: &Repo) {
-    let (code, quality) = gate(repo);
-    assert_eq!(code, 0, "{quality:#}");
-    assert_eq!(findings(&quality, "mypy"), [], "{quality:#}");
-    assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
-    assert!(base_step(&quality).is_some(), "{quality:#}");
-}
-
-#[test]
-fn a_module_git_ignores_is_beside_the_base_s_copy_for_mypy_to_find() {
-    // Without the ignored module, mypy at the base would find no `Foo` to say has no `bar`.
-    let repo = repo(&[
-        (".gitignore", "api_pb2.py\n"),
-        ("client.py", "import api_pb2\n\napi_pb2.Foo().bar\n"),
-        ("other.py", "x = 1\n"),
-    ]);
-    repo.put("api_pb2.py", b"class Foo:\n    pass\n");
-    repo.put("other.py", b"x = 1\ny = 2\n");
-    passes_with_mypy_compared(&repo);
-}
-
-#[test]
-fn an_ignored_module_imported_from_its_package_is_beside_the_base_s_copy() {
-    // mypy says nothing of `import-not-found` here: without the module it reports `pkg` has no `api_pb2`.
-    let repo = repo(&[
-        (".gitignore", "pkg/api_pb2.py\n"),
-        ("pkg/__init__.py", ""),
-        ("client.py", "from pkg import api_pb2\n\napi_pb2.Foo().bar\n"),
-        ("other.py", "x = 1\n"),
-    ]);
-    repo.put("pkg/api_pb2.py", b"class Foo:\n    pass\n");
-    repo.put("other.py", b"x = 1\ny = 2\n");
-    passes_with_mypy_compared(&repo);
-}
-
-#[test]
-fn an_ignored_module_mypy_may_miss_without_a_word_is_beside_the_base_s_copy() {
-    // Under ignore_missing_imports, mypy at the base would type the missing module as Any and report nothing.
-    let repo = repo(&[
-        ("pyproject.toml", "[tool.ruff]\n\n[tool.mypy]\nignore_missing_imports = true\n"),
-        (".gitignore", "api_pb2.py\n"),
-        ("client.py", "import api_pb2\n\napi_pb2.Foo().bar\n"),
-        ("other.py", "x = 1\n"),
-    ]);
-    repo.put("api_pb2.py", b"class Foo:\n    pass\n");
-    repo.put("other.py", b"x = 1\ny = 2\n");
-    passes_with_mypy_compared(&repo);
-}
-
 #[test]
 fn a_change_that_fixes_an_unresolved_import_is_still_compared_with_the_base() {
     // The base's misspelt `import utl` is an import-not-found the head lacks, which says nothing of what is missing
@@ -353,6 +302,24 @@ fn a_base_run_writes_no_report_into_the_judged_tree() {
     assert!(report.contains("d.py"), "{report}");
 }
 
+#[test]
+fn an_ignored_build_directory_holding_python_takes_no_report_from_a_base_run() {
+    // setuptools leaves build/lib/ behind; nothing of build/ is in the base's copy, so the base's mypy cannot write
+    // its report through to the working tree's.
+    let repo = repo(&[
+        ("pyproject.toml", "[tool.ruff]\n\n[tool.mypy]\njunit_xml = \"build/mypy.xml\"\n"),
+        (".gitignore", "build/\n"),
+        ("c.py", "n: int = \"s\"\n"),
+        ("d.py", "x = 1\n"),
+    ]);
+    repo.put("build/lib/pkg/mod.py", b"x = 1\n");
+    repo.put("d.py", b"x = 1\nm: str = 2\n");
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 1, "{quality:#}");
+    let report = std::fs::read_to_string(repo.repo.join("build/mypy.xml")).unwrap();
+    assert!(report.contains("d.py"), "{report}");
+}
+
 /// Asserts that the gate passed `repo`'s change, its mypy findings only counted, with a `linters-at-base not-run`
 /// warning whose message holds `why`.
 fn passes_with_mypy_uncompared(repo: &Repo, why: &str) {
@@ -379,7 +346,7 @@ fn an_ignored_module_in_a_package_the_change_renames_turns_the_comparison_off() 
     repo.put("newpkg/api_pb2.py", b"class Foo:\n    pass\n");
     passes_with_mypy_uncompared(
         &repo,
-        "`newpkg/api_pb2.py`, which git ignores in the working tree, has no place there",
+        "`newpkg/api_pb2.py`, a Python file git ignores in the working tree, is not in it",
     );
 }
 
@@ -397,8 +364,9 @@ fn a_tracked_module_the_base_s_copy_leaves_out_turns_the_comparison_off() {
 }
 
 #[test]
-fn an_ignored_directory_whose_python_lies_deeper_down_is_beside_the_base_s_copy() {
-    // gen/ holds no Python file itself, only proto/, a namespace package: git lists the ignored gen/ as one entry.
+fn a_python_file_git_ignores_at_any_depth_turns_the_comparison_off() {
+    // gen/ holds no Python file itself, only proto/, a namespace package: git lists the ignored gen/ as one entry. The
+    // base's copy lacks foo_pb2.py, so mypy there would find no `Foo` to say has no `bar`.
     let repo = repo(&[
         (".gitignore", "gen/\n"),
         ("client.py", "from gen.proto import foo_pb2\n\nfoo_pb2.Foo().bar\n"),
@@ -406,7 +374,20 @@ fn an_ignored_directory_whose_python_lies_deeper_down_is_beside_the_base_s_copy(
     ]);
     repo.put("gen/proto/foo_pb2.py", b"class Foo:\n    pass\n");
     repo.put("other.py", b"x = 1\ny = 2\n");
-    passes_with_mypy_compared(&repo);
+    passes_with_mypy_uncompared(
+        &repo,
+        "`gen/proto/foo_pb2.py`, a Python file git ignores in the working tree, is not in it",
+    );
+}
+
+#[test]
+fn python_files_in_a_virtual_environment_leave_the_comparison_on() {
+    // An in-tree .venv, as `uv sync` makes, is read through the interpreter's path in both runs, not through the copy.
+    let repo = Repo::with(&[IMPORT_USED, RUFF_AND_MYPY, (".gitignore", b".venv/\n")]);
+    repo.put(".venv/pyvenv.cfg", b"home = /usr/bin\n");
+    repo.put(".venv/lib/python3/site-packages/dep/__init__.py", b"x = 1\n");
+    repo.put("f.py", IMPORT_UNUSED);
+    fails_on_the_kept_import(&repo, &[]);
 }
 
 #[test]
@@ -421,7 +402,7 @@ fn a_submodule_the_working_tree_has_not_checked_out_leaves_the_comparison_on() {
 }
 
 #[test]
-fn a_file_the_base_s_copy_leaves_out_keeps_a_linter_that_resolves_no_imports_compared() {
+fn a_file_the_base_s_copy_leaves_out_keeps_a_linter_that_reads_no_other_file_compared() {
     // ci/check.sh is export-ignored, so the copy lacks it; shellcheck's other findings are still compared.
     let repo = repo(&[
         (".gitattributes", "ci/** export-ignore\n"),
@@ -434,4 +415,53 @@ fn a_file_the_base_s_copy_leaves_out_keeps_a_linter_that_resolves_no_imports_com
     let failing: Vec<_> = findings(&quality, "shellcheck SC2034").into_iter().map(|(p, l, _, f)| (p, l, f)).collect();
     assert_eq!(failing, [("a.sh", Some(2), true)], "{quality:#}");
     assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
+}
+
+#[test]
+fn a_submodule_the_change_moves_turns_the_comparison_off() {
+    // The head's rules put third_party/ on mypy's path, where the base's copy holds nothing, so mypy there would type
+    // `lib` as Any and find no `bar` missing.
+    let repo = repo(&[
+        ("pyproject.toml", "[tool.ruff]\n\n[tool.mypy]\nmypy_path = \"vendor\"\n"),
+        ("client.py", "import lib\n\nlib.Foo().bar\n"),
+        ("other.py", "x = 1\n"),
+    ]);
+    let lib = repo.outside.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("__init__.py"), "class Foo:\n    pass\n").unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git").current_dir(&lib).args(args).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    git(&["add", "__init__.py"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "lib"]);
+    repo.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib.to_str().unwrap(), "vendor/lib"]);
+    repo.commit(&[], "a submodule");
+    std::fs::create_dir(repo.repo.join("third_party")).unwrap();
+    repo.git(&["mv", "vendor/lib", "third_party/lib"]);
+    repo.put("pyproject.toml", b"[tool.ruff]\n\n[tool.mypy]\nmypy_path = \"third_party\"\n");
+    repo.put("other.py", b"x = 1\ny = 2\n");
+    passes_with_mypy_uncompared(&repo, "the submodule `third_party/lib` has files in the working tree");
+}
+
+#[test]
+fn a_local_workflow_the_base_s_copy_leaves_out_turns_actionlint_s_comparison_off() {
+    // actionlint checks ci.yml's inputs against reusable.yml; without it the base's run says only that it cannot read
+    // it, so the undefined input would look new.
+    let call = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n    with:\n      nope: x\n";
+    let reusable = "on:\n  workflow_call:\n    inputs:\n      x:\n        type: string\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+    let repo = Repo::with(&[
+        RUFF_AND_MYPY,
+        (".gitattributes", b".github/workflows/reusable.yml export-ignore\n"),
+        (".github/workflows/ci.yml", call.as_bytes()),
+        (".github/workflows/reusable.yml", reusable.as_bytes()),
+    ]);
+    repo.put(".github/workflows/ci.yml", call.replacen("on: push", "on: [push]", 1).as_bytes());
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 0, "{quality:#}");
+    assert_eq!(findings(&quality, "actionlint").iter().filter(|f| f.3).count(), 0, "{quality:#}");
+    let warnings = findings(&quality, "linters-at-base not-run");
+    let why = "the base's copy lacks `.github/workflows/reusable.yml`, which the base tracks";
+    assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(why)), "{quality:#}");
 }

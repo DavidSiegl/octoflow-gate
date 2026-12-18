@@ -56,20 +56,20 @@ A finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line c
 at an untouched caller of a function whose signature it altered, ruff's F401 on an `import` whose last use it removed.
 So each of these five linters with such a finding runs once more, over a copy of the base, with the same rules, copied
 to the same place in the copy, and the same files as at the head, each base file taken or left by the path the change
-gives it, renamed or not; a linter with no finding off the added lines starts no such run. The Python files git ignores
-in the working tree, and the ignored directories holding them at any depth, are linked into the copy, so that a module
-generated into one, which the head's mypy imports, is there for the base's too; nothing else is, so a report a linter
-writes stays in the copy. A finding off the added lines fails the gate when the base had fewer findings of its
-[fingerprint](#the-report-as-a-contract) (path, rule and message without its digits, so a finding that moved still
-matches) than the working tree has, on added lines or not. Where the base had some, every finding of that fingerprint
-fails, none being guessed to be the new one, and its message ends by saying how many the base had. When in doubt the
-gate does not fail: a base run that cannot be made, as when the copy fails, the rules cannot be copied into it or the
-linter fails over the base, is a `linters-at-base not-run` finding to weigh naming the linter, whose older findings are
-then only counted. So, for ruff and mypy, whose findings in a file depend on the modules other files hold, is a copy
-that may lack a module the working tree has: an ignored Python file with no place in it (as in a package the change
-renames), an ignored directory the base tracks files in, a submodule the working tree has files in that is empty there,
-or a file the base tracks that the copy leaves out, as one `.gitattributes` marks `export-ignore`. For pymarkdown,
-shellcheck and actionlint only the findings on such a file are counted. `timings` gives the base runs as the step
+gives it, renamed or not; a linter with no finding off the added lines starts no such run. Nothing else of the working
+tree goes into the copy, so a report a linter writes stays there. A finding off the added lines fails the gate when the
+base had fewer findings of its [fingerprint](#the-report-as-a-contract) (path, rule and message without its digits, so a
+finding that moved still matches) than the working tree has, on added lines or not. Where the base had some, every
+finding of that fingerprint fails, none being guessed to be the new one, and its message ends by saying how many the
+base had. When in doubt the gate does not fail: a base run that cannot be made, as when the copy fails, the rules cannot
+be copied into it or the linter fails over the base, is a `linters-at-base not-run` finding to weigh naming the linter,
+whose older findings are then only counted. So, for ruff, mypy and actionlint, whose findings in a file depend on what
+other files hold (modules, or the local workflows and actions a workflow uses), is a copy that may lack a file the
+working tree has: a submodule, at the base or the working tree, whose checkout in the working tree has files, or a file
+the base tracks that the copy leaves out, as one `.gitattributes` marks `export-ignore`; for ruff and mypy also a Python
+file git ignores in the working tree, at any depth, such as a generated module, unless it is inside a virtual
+environment (a directory holding `pyvenv.cfg`), which both runs reach through the interpreter. For pymarkdown and
+shellcheck only the findings on a file the copy leaves out are counted. `timings` gives the base runs as the step
 `linters-at-base`. clippy and golangci-lint are not compared, as their base run would be a second build, nor gitleaks
 and the formatters.
 

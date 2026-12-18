@@ -216,6 +216,12 @@ impl Linter {
         formatter_reads && settings.linter_globs(self.name).or(own).is_some_and(|globs| globs.matches(path))
     }
 
+    /// Whether it is one of the linters that print a finding a line: ruff, mypy, pymarkdown, shellcheck and
+    /// actionlint, whose run over a copy of the base costs no build (linters_at_base::new_since_base).
+    pub fn prints_lines(&self) -> bool {
+        matches!(self.kind, Kind::Lines { .. })
+    }
+
     /// The files of `judged` the linter reads, by `settings`, in byte order, none under mutmut's state, which no
     /// part of the judgement reads, and none the working tree at `root` no longer holds ([`still_held`]), which the
     /// tool could not read.

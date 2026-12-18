@@ -58,6 +58,16 @@ pub fn in_base_copy(
     })
 }
 
+/// The findings of `runs`, each run in turn on one copy of the base of `change` alone: the files git tracked there,
+/// each submodule's as [`unpack_commit`] writes them, a submodule it cannot fill left empty without a finding. No copy
+/// is made when `runs` is empty. Otherwise as [`in_working_tree_copy`] says.
+pub fn in_base_alone_copy(change: &Change, rule: &str, unjudged: &str, runs: Vec<OnCopy>) -> Vec<Finding> {
+    in_copy("base", rule, unjudged, runs, |dir, tree| {
+        std::fs::create_dir(tree).map_err(|e| failed("make", tree, &e))?;
+        unpack_commit(&change.root, &change.base, tree, &dir.join("base.tar"), "").map(|_| vec![])
+    })
+}
+
 /// The findings of `runs` on a copy of `what`, as "base", that `make(dir, tree)` writes to `tree` in `dir`, a
 /// [`ScratchDirectory`], giving its own findings or why it could not, a clause; as [`in_working_tree_copy`] says.
 fn in_copy(

@@ -44,6 +44,7 @@ mod judge;
 mod junit;
 mod licenses;
 mod linters;
+mod linters_at_base;
 mod lock_edits;
 mod lock_files;
 mod metrics;

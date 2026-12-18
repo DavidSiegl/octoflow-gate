@@ -43,13 +43,27 @@ workspace's tests and measures their coverage and takes [cargo-llvm-cov and
 cargo-nextest](#rust-tests-and-coverage).
 
 It runs eleven linters over the working tree's files outside `mutants/` (below), each over the files it reads, and keeps
-only the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are
-counted, never listed and never held against the change, so the gate judges the change rather than the codebase.
+the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are counted,
+never listed and never held against the change, so the gate judges the change rather than the codebase, but for those
+the change caused there, which the base did not have (below).
 Every linter but gitleaks also drops its findings on a Python, Rust or Go file a tool generated, as
 [reading the source](#reading-the-source) tells one, as golangci-lint does: such a file is fixed in what the tool
 generates it from, and a hand edit to it is [generated edit](#generated-edit)'s to weigh. gitleaks keeps them, since a
 secret is one wherever it is pasted.
 The files in the table are each linter's default, which a project's [settings](#the-gates-settings) can replace.
+
+A finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line can still be the change's: a mypy error at
+an untouched caller of a function whose signature it altered, ruff's F401 on an `import` whose last use it removed. So
+each of these five linters with such a finding runs once more, over a copy of the base alone, with the same rules and
+files as at the head, a file the change renames read at its new path; a linter with no finding off the added lines
+starts no such run. A finding off the added lines fails the gate when the base had fewer findings of its
+[fingerprint](#the-report-as-a-contract) (path, rule and message without its digits, so a finding that moved still
+matches) than the working tree has, on added lines or not. Where the base had some, every finding of that fingerprint
+fails, none being guessed to be the new one, and its message ends by saying how many the base had. A base run that
+cannot be made, as when the copy fails or the linter fails over the base, is a `linters-at-base not-run` finding to
+weigh naming the linter, whose older findings are then only counted: a broken base never fails a change. `timings`
+gives the base runs as the step `linters-at-base`. clippy and golangci-lint are not compared, as their base run would
+be a second build, nor gitleaks and the formatters.
 
 | Linter | Files | Rules |
 |---|---|---|
@@ -1146,7 +1160,8 @@ or, where it adds none, on the first file it removes code from.
 
 The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
 
-- a finding on a line the change adds, or a finding of a failing check that it does not weigh;
+- a finding on a line the change adds, a finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line
+  whose fingerprint the base had fewer of ([above](#the-gate)), or a finding of a failing check that it does not weigh;
 - a linter that is missing, fails, or exits "found something" with nothing the gate can read, or a Cargo workspace
   that clippy cannot compile. A gate that cannot run a check never reports it as passed;
 - a file a linter reads, by the globs in the table above or the settings', with a character that linter ends a line at
@@ -1221,8 +1236,9 @@ unjudged (exit 2).
 
 The quality file starts with the `GATE:` line and a sentence that names what was judged, "`gate` judged the working tree
 at `<commit>` against the base `<commit>`", with "by the rules from ..." and "with the settings from ..." where those
-were not the tree's own `pyproject.toml` and `gate.toml`. Then it has the failed conditions, the issues (the findings on
-added lines, then the failing checks' that they do not weigh), the findings to weigh, the failing tests, coverage of new
+were not the tree's own `pyproject.toml` and `gate.toml`. Then it has the failed conditions, the issues (the linters'
+findings on added lines and those on older lines the base did not have, then the failing checks' that they do not
+weigh), the findings to weigh, the failing tests, coverage of new
 code, the suppressions the change adds, and the build configuration it edits. Issues and findings to weigh are numbered
 as one list, issues first, at most 50 in all, then a count:
 

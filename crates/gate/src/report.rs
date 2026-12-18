@@ -71,7 +71,8 @@ pub struct QualityReport {
     pub issues: Vec<Finding>,
     /// The findings to weigh, which do not fail the gate.
     pub to_weigh: Vec<Finding>,
-    /// How many linter findings were left out for not being on lines the change added.
+    /// How many linter findings were left out for not being on lines the change added and, for a linter compared with
+    /// the base, for the base having had as many of their fingerprint (linters_at_base::new_since_base).
     pub elsewhere: usize,
     /// The (name, detail) of the failing tests of every test report read; None when none was read.
     pub failing_tests: Option<Vec<(String, String)>>,
@@ -332,17 +333,11 @@ struct JsonFinding {
 }
 
 impl JsonFinding {
-    /// `f` as quality.json lists it; `fails` says whether it fails the gate. Its fingerprint is of the text the
-    /// quality file writes, where [`one_line`] has escaped each line break, so either rendering reads the same.
+    /// `f` as quality.json lists it; `fails` says whether it fails the gate.
     fn of(f: &Finding, fails: bool) -> Self {
-        let path = f.path.as_deref().map(text::shown_path);
         JsonFinding {
-            fingerprint: fingerprint(
-                path.as_deref().map(one_line).as_deref(),
-                &one_line(&f.rule),
-                &one_line(&f.message),
-            ),
-            path,
+            fingerprint: finding_fingerprint(f),
+            path: f.path.as_deref().map(text::shown_path),
             line: f.line,
             severity: f.severity.clone(),
             rule: f.rule.clone(),
@@ -351,6 +346,14 @@ impl JsonFinding {
             fails,
         }
     }
+}
+
+/// `f`'s fingerprint in quality.json (text::fingerprint), of the text the quality file writes, where [`one_line`] has
+/// escaped each line break, so either rendering reads the same: two findings share it when they differ only in their
+/// lines and the ASCII digits of their messages.
+pub fn finding_fingerprint(f: &Finding) -> String {
+    let path = f.path.as_deref().map(|p| one_line(&text::shown_path(p)));
+    fingerprint(path.as_deref(), &one_line(&f.rule), &one_line(&f.message))
 }
 
 #[derive(Serialize)]

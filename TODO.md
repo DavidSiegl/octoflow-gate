@@ -145,6 +145,11 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
   built is listed, unrun. A test whose own program holds none of the changed Rust files is then `misses-change`
   rather than `not-run` (docs/quality-gate.md, misses-change); both say it runs none of them. Closes with each run's
   report limited to the binaries it built, or the difference judged not worth it.
+- **The quality file lists a linter finding the base did not have under "Issues on changed lines", though it is on an
+  older line.** hold-the-line/01 put the linters' findings that the base run did not have
+  (`crates/gate/src/linters_at_base.rs`) among the issues, and `issues_section` (`crates/gate/src/report.rs`) still
+  heads them all "Issues on changed lines". Every golden quality file holds that heading, so renaming it was left out of
+  that ticket. Closes with a heading true of both, as "Issues", and the golden files regenerated.
 - **agent-estate's template, as rendered here at 12fa358 and still at cd8d16f, has these flaws to fix there, not here**
   (`copier update` rewrites these files; cross-review 99). Auto-merge's update-branch can rebuild a pull request that
   keeps falling behind main without end, starving the slowest one, and nothing bounds or says so (R2). Its "updating it

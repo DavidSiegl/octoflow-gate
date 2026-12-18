@@ -42,8 +42,10 @@ The gate runs these linters and formatters, each over the files git tracks or do
 | actionlint | GitHub workflows |
 | gitleaks | every file, for secrets |
 
-A finding on a line the change added fails the gate. For a formatter, a finding is a hunk it would rewrite. The gate
-also fails when a linter is missing or fails, or when a Cargo workspace or Go module does not compile.
+A finding on a line the change added fails the gate. For a formatter, a finding is a hunk it would rewrite. So does a
+finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line that the same linter, run over the base,
+did not have, as a mypy error at an untouched caller of a function whose signature the change altered. The gate also
+fails when a linter is missing or fails, or when a Cargo workspace or Go module does not compile.
 
 ### Tests, coverage and lock files
 

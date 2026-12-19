@@ -4,8 +4,8 @@ What `gate` judges and why: the [gate](#the-gate) itself, its [Rust tests and
 coverage](#rust-tests-and-coverage), a Go project's [tests and coverage](#go-tests-and-coverage), how it [reads Rust,
 Python and Go](#reading-the-source),
 [whose rules judge a change](#whose-rules-judge-a-change), and [the report as a contract](#the-report-as-a-contract)
-with the programs that read it back. [README.md](../README.md) says how to
-run it in a project.
+with the programs that read it back. [README.md](../README.md) and [usage.md](usage.md) say how
+to run it in a project.
 
 The quality file is for whoever answers it, the change's author, a person or an agent, and for whoever reviews the
 answer; `quality.json` is for programs. The gate was written inside

@@ -6,7 +6,7 @@
 #   <dir>/octoflow-gate-<version>-aarch64.tar.gz          the release for Linux aarch64
 #   <dir>/octoflow-gate-<version>-aarch64.tar.gz.sha256   its sha256
 #
-# as README.md's "Running the gate in a project" lists them. The two hold the same members, alike but for `gate`.
+# as docs/usage.md's "Running the gate in a project" lists them. The two hold the same members, alike but for `gate`.
 #
 # Each tarball holds, at its top: `gate`; `golden/`, which is tests/golden; and, where they lie in the repository,
 # README.md, the licenses, `schema/`, and every file README.md and the shipped docs link to (`shipped` below), so that
@@ -47,8 +47,8 @@ stage=$(mktemp -d)
 trap 'rm -rf "$src" "$stage"' EXIT
 # Every relative link and image of these must name a file of the tarball, or `cargo xtask smoke-release` fails the
 # build.
-shipped=(README.md LICENSE-APACHE LICENSE-MIT schema docs/logo.svg docs/quality-gate.md docs/port-differences.md
-    ci/fetch-gate.sh ci/image/Containerfile)
+shipped=(README.md LICENSE-APACHE LICENSE-MIT schema docs/logo.svg docs/usage.md docs/quality-gate.md
+    docs/port-differences.md ci/fetch-gate.sh ci/image/Containerfile)
 git archive HEAD "${shipped[@]}" | tar -x -C "$stage"
 git archive HEAD tests/golden Cargo.toml Cargo.lock crates xtask | tar -x -C "$src"
 # cargo names the package as <source>#gate@<version>, or <source>#<version> where the source's last part is its name.

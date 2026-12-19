@@ -1,12 +1,12 @@
 #!/bin/sh
 # Download the octoflow-gate release that <pin> names from its GitHub release, as the tarball for this machine,
-# check it against the pinned sha256, and unpack it into <dir>, made if missing: <dir>/gate and the rest README.md's
-# "Running the gate in a project" lists, and print the release's version. `uname -m` picks the tarball: x86_64 gets
-# octoflow-gate-<version>.tar.gz, aarch64 octoflow-gate-<version>-aarch64.tar.gz. Exits 0 when <dir> holds the
-# release; exits non-zero, saying why on standard error, when <pin> cannot be read or has no `<version> <sha256>`
-# line, the machine is neither, the download fails, or the tarball does not match the sha256 (as the other machine's
-# tarball does not), in which case nothing is unpacked. What <dir> held before is overwritten where the release has the
-# same file and otherwise left in place.
+# check it against the pinned sha256, and unpack it into <dir>, made if missing: <dir>/gate and the rest
+# docs/usage.md's "Running the gate in a project" lists, and print the release's version. `uname -m` picks the
+# tarball: x86_64 gets octoflow-gate-<version>.tar.gz, aarch64 octoflow-gate-<version>-aarch64.tar.gz. Exits 0 when
+# <dir> holds the release; exits non-zero, saying why on standard error, when <pin> cannot be read or has no
+# `<version> <sha256>` line, the machine is neither, the download fails, or the tarball does not match the sha256 (as
+# the other machine's tarball does not), in which case nothing is unpacked. What <dir> held before is overwritten where
+# the release has the same file and otherwise left in place.
 #
 #   ci/fetch-gate.sh <pin> <dir>
 #
@@ -40,7 +40,7 @@ x86_64) asset=octoflow-gate-$version.tar.gz ;;
 aarch64)
     asset=octoflow-gate-$version-aarch64.tar.gz
     missing="; releases before 0.30.0 have no aarch64 tarball, and the x86_64 one, for emulation, is fetched by hand"
-    missing="$missing (README.md, \"Running the gate in a project\")"
+    missing="$missing (docs/usage.md, \"Running the gate in a project\")"
     ;;
 *)
     echo "fetch-gate.sh: octoflow-gate releases no gate for the machine $machine; build it from source" \

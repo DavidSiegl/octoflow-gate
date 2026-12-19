@@ -573,7 +573,7 @@ fn a_failed_download_on_aarch64_says_older_releases_have_no_aarch64_tarball() {
     let said = "fetch-gate.sh: cannot download \
                 https://github.com/DavidSiegl/octoflow-gate/releases/download/v0.29.0/octoflow-gate-0.29.0-aarch64.tar.gz; \
                 releases before 0.30.0 have no aarch64 tarball, and the x86_64 one, for emulation, is fetched by hand \
-                (README.md, \"Running the gate in a project\")\n";
+                (docs/usage.md, \"Running the gate in a project\")\n";
     assert_eq!(fetched.stderr, said);
     assert_eq!(fetched.gate, None);
 }

@@ -170,7 +170,7 @@ Chosen by the user from the project review of 2026-12-18 (`.scratch/project-revi
 - **never-ran judges a platform constraint against the platform the gate binary was built for, not the one its
   `[[test]]` commands built the tests for.** As cross-review 97 put it (R1-2, 2026-12-11): "They differ for a command
   that cross-builds (`GOARCH=386 gotestsum …`, `GOOS=…`, `cargo test --target …`), for tests run in a container of
-  another OS, and for an x86_64 gate under Rosetta on arm64 (ci/package.sh builds the host's target only). Then e.g. a
+  another OS, and for an x86_64 gate under Rosetta on arm64 (ci/package.sh builds for x86_64 only). Then e.g. a
   new test in `calc_amd64_test.go` under `GOARCH=386` on a linux/amd64 agent is `unreported` (error) for a test that
   was not meant to run" (`here` in `crates/lang-go/src/constraint.rs` and `crates/lang-rust/src/skips.rs`, read
   through model::WeakeningKind::PlatformOnly's `holds_here`). Closes by judging against each command's own platform,

@@ -9,6 +9,8 @@
 //!
 //! - hold a file for each relative link and image of each of its Markdown files, README.md and the docs, so that the
 //!   unpacked README shows its logo and its links lead to what was shipped with it;
+//! - have a `gate` that is a statically linked 64-bit ELF, static-pie included: one that names a dynamic loader
+//!   would run only where that loader and the libraries it was built against are;
 //! - answer `gate --help` with exit status 0;
 //! - judge a fixture project as a project runs it, `gate --base REV --out quality.md`. The project has no
 //!   pyproject.toml, its gate.toml lists one `[[test]]` command, and its change adds a Rust function over the
@@ -22,6 +24,7 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
@@ -90,7 +93,11 @@ fn main() -> ExitCode {
 /// Runs every check of the module comment on the release in `tarball`, in a temporary directory it removes; errs
 /// with the first check that fails and why.
 fn smoke_release(tarball: &Path) -> Result<(), String> {
-    let tmp = std::env::temp_dir().join(format!("xtask-smoke-release-{}", std::process::id()));
+    // How many smoke_release calls this process has started, so that each, the tests' run at once among them, has a
+    // directory of its own.
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("xtask-smoke-release-{}-{call}", std::process::id()));
     // One already there is a killed earlier run's, of the same process id: it goes, so that nothing it unpacked can
     // stand in for what this tarball lacks.
     let made = match std::fs::create_dir(&tmp) {
@@ -109,6 +116,7 @@ fn smoke_release(tarball: &Path) -> Result<(), String> {
         })
         .and_then(|()| unpack(tarball, &release))
         .and_then(|()| check_links(&release))
+        .and_then(|()| check_static(&release))
         .and_then(|()| check_help(&release))
         .and_then(|()| check_fixture_project(&release, &project));
     if let Err(e) = std::fs::remove_dir_all(&tmp) {
@@ -311,6 +319,60 @@ fn inside(dir: &Path, path: &Path) -> Option<PathBuf> {
         }
     }
     Some(out)
+}
+
+/// Errs unless the gate of the release unpacked at `release` is a statically linked ELF ([`interpreter`]), naming the
+/// dynamic loader it asks for when it is not; errs too when it cannot be read or is no 64-bit ELF.
+fn check_static(release: &Path) -> Result<(), String> {
+    let gate = release.join("gate");
+    let elf = std::fs::read(&gate).map_err(|e| format!("cannot read the release's gate: {e}"))?;
+    match interpreter(&elf).map_err(|e| format!("the release's gate {e}"))? {
+        None => Ok(()),
+        Some(loader) => Err(format!("the release's gate is dynamically linked: it needs the loader {loader}")),
+    }
+}
+
+/// The dynamic loader the 64-bit ELF `elf` names in its `PT_INTERP` program header, which every dynamically linked
+/// executable has and a static one, static-pie included, lacks; None when it has none. Errs, saying what `elf` is
+/// not, when it is no 64-bit ELF or its program headers lie outside it.
+fn interpreter(elf: &[u8]) -> Result<Option<String>, String> {
+    const PT_INTERP: u32 = 3;
+    if elf.get(..4) != Some(b"\x7fELF") || elf.get(4) != Some(&2) {
+        return Err("is no 64-bit ELF".to_string());
+    }
+    let big = match elf.get(5) {
+        Some(1) => false,
+        Some(2) => true,
+        _ => return Err("is an ELF of no known byte order".to_string()),
+    };
+    let truncated = || "is a truncated ELF".to_string();
+    // The unsigned integer of `len` bytes, at most 8, at offset `at`, in the ELF's byte order.
+    let int = |at: usize, len: usize| -> Result<usize, String> {
+        let bytes = elf.get(at..at.saturating_add(len)).ok_or_else(truncated)?;
+        let mut buf = [0u8; 8];
+        let n = if big {
+            buf[8 - len..].copy_from_slice(bytes);
+            u64::from_be_bytes(buf)
+        } else {
+            buf[..len].copy_from_slice(bytes);
+            u64::from_le_bytes(buf)
+        };
+        usize::try_from(n).map_err(|_| truncated())
+    };
+    // The ELF header's e_phoff, e_phentsize and e_phnum; each program header opens with its p_type, and a
+    // PT_INTERP's p_offset and p_filesz place the loader's NUL-terminated path.
+    let (phoff, phentsize, phnum) = (int(0x20, 8)?, int(0x36, 2)?, int(0x38, 2)?);
+    for i in 0..phnum {
+        let ph = phoff.saturating_add(i.saturating_mul(phentsize));
+        if int(ph, 4)? != PT_INTERP as usize {
+            continue;
+        }
+        let (at, len) = (int(ph.saturating_add(8), 8)?, int(ph.saturating_add(32), 8)?);
+        let path = elf.get(at..at.saturating_add(len)).ok_or_else(truncated)?;
+        let path = path.split(|b| *b == 0).next().unwrap_or_default();
+        return Ok(Some(String::from_utf8_lossy(path).into_owned()));
+    }
+    Ok(None)
 }
 
 /// Errs unless the gate of the release unpacked at `release` answers `--help` with exit status 0.
@@ -520,6 +582,92 @@ mod tests {
         let checked = check_links(&release);
         std::fs::remove_dir_all(&release).expect("removes the scratch directory");
         assert_eq!(checked, Ok(()));
+    }
+
+    /// The loader of x86_64 glibc programs.
+    const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+
+    /// A 64-bit ELF, big-endian when `big`, of a program header of each type of `types`, a PT_INTERP among them
+    /// naming [`LOADER`]; nothing else of it holds anything.
+    fn elf(big: bool, types: &[u32]) -> Vec<u8> {
+        let int = |n: u64, len: usize| match big {
+            true => n.to_be_bytes()[8 - len..].to_vec(),
+            false => n.to_le_bytes()[..len].to_vec(),
+        };
+        let (phoff, phentsize) = (64u64, 56u64);
+        let interp_at = phoff + phentsize * types.len() as u64;
+        let mut out = vec![0u8; 64];
+        out[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, if big { 2 } else { 1 }]);
+        out[0x20..0x28].copy_from_slice(&int(phoff, 8));
+        out[0x36..0x38].copy_from_slice(&int(phentsize, 2));
+        out[0x38..0x3a].copy_from_slice(&int(types.len() as u64, 2));
+        for &kind in types {
+            let mut ph = vec![0u8; 56];
+            ph[..4].copy_from_slice(&int(u64::from(kind), 4));
+            ph[8..16].copy_from_slice(&int(interp_at, 8));
+            ph[32..40].copy_from_slice(&int(LOADER.len() as u64 + 1, 8));
+            out.extend(ph);
+        }
+        out.extend(LOADER.as_bytes());
+        out.push(0);
+        out
+    }
+
+    // Program header types: PT_LOAD, PT_DYNAMIC, PT_INTERP.
+    const LOAD: u32 = 1;
+    const DYNAMIC: u32 = 2;
+    const INTERP: u32 = 3;
+
+    #[test]
+    fn a_static_elf_static_pie_included_names_no_loader() {
+        assert_eq!(interpreter(&elf(false, &[LOAD])), Ok(None));
+        assert_eq!(interpreter(&elf(false, &[LOAD, DYNAMIC])), Ok(None), "static-pie");
+    }
+
+    #[test]
+    fn a_dynamically_linked_elf_names_its_loader_in_either_byte_order() {
+        for big in [false, true] {
+            assert_eq!(interpreter(&elf(big, &[LOAD, INTERP, DYNAMIC])), Ok(Some(LOADER.to_string())), "big: {big}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_whole_64_bit_elf_is_refused_saying_so() {
+        let mut elf32 = elf(false, &[LOAD]);
+        elf32[4] = 1;
+        let mut no_order = elf(false, &[LOAD]);
+        no_order[5] = 0;
+        let mut cut = elf(false, &[LOAD, INTERP]);
+        cut.truncate(64 + 56 + 4);
+        for (bytes, expected) in [
+            (&b"#!/bin/sh\n"[..], "is no 64-bit ELF"),
+            (&elf32, "is no 64-bit ELF"),
+            (&no_order, "is an ELF of no known byte order"),
+            (&cut, "is a truncated ELF"),
+        ] {
+            assert_eq!(interpreter(bytes), Err(expected.to_string()));
+        }
+    }
+
+    #[test]
+    fn smoke_release_fails_a_tarball_whose_gate_is_dynamically_linked() {
+        let tmp = scratch("smoke-dynamic");
+        std::fs::create_dir(tmp.join("staged")).expect("makes the staging directory");
+        std::fs::write(tmp.join("staged/gate"), elf(false, &[LOAD, INTERP, DYNAMIC])).expect("writes the gate");
+        let tarball = tmp.join("release.tar.gz");
+        let packed = Command::new("tar")
+            .arg("-czf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(tmp.join("staged"))
+            .arg("gate")
+            .status()
+            .expect("starts tar");
+        assert!(packed.success(), "tar packs the release");
+        let checked = smoke_release(&tarball);
+        std::fs::remove_dir_all(&tmp).expect("removes the scratch directory");
+        let expected = format!("the release's gate is dynamically linked: it needs the loader {LOADER}");
+        assert_eq!(checked, Err(expected));
     }
 
     #[test]

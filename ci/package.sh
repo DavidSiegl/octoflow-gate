@@ -11,9 +11,18 @@
 #
 # <version> is that of HEAD's crates/gate/Cargo.toml, the gate's own. Every file, and the source the gate is built
 # from, comes from HEAD's commit, never the working tree, so a tarball is the commit's whatever the checkout holds
-# besides; the gate is built for the machine that runs this, which on Jenkins is the agent, Linux x86_64. Members are
-# sorted, owned by root, dated with HEAD's commit time, and readable by all, writable by the owner alone. Exits
-# non-zero, the failing tool saying why, when the gate does not build, HEAD lacks a file or its version cannot be read.
+# besides. Members are sorted, owned by root, dated with HEAD's commit time, and readable by all, writable by the owner
+# alone. Exits non-zero, the failing tool saying why, when the gate does not build, HEAD lacks a file or its version
+# cannot be read.
+#
+# The gate is built for x86_64-unknown-linux-musl, statically linked (a static-pie ELF), so that it runs on any x86_64
+# Linux whatever its libc. The build needs that rustup target, and a C compiler for the tree-sitter grammars that
+# compiles against musl's headers, as the Jenkins agent's environment gives it (Homelab jenkins/Dockerfile.agent):
+#
+#   CC_x86_64_unknown_linux_musl=clang
+#   CFLAGS_x86_64_unknown_linux_musl="--target=x86_64-linux-musl -nostdlibinc -isystem /usr/include/x86_64-linux-musl"
+#
+# with Debian's clang and musl-dev. Without them the build fails or, worse, compiles the C against glibc's headers.
 # Jenkins's Package stage runs it on every build, and `cargo xtask smoke-release` then checks the tarball before the
 # Release stage publishes it.
 set -euo pipefail
@@ -37,9 +46,11 @@ id=$(cargo pkgid --locked --manifest-path "$src/Cargo.toml" --package gate)
 version=${id##*[#@]}
 name=octoflow-gate-$version.tar.gz
 
+target=x86_64-unknown-linux-musl
 # crates/gate of the workspace, which holds xtask as a member and so needs its manifest.
-cargo build --release --locked --manifest-path "$src/Cargo.toml" --package gate --target-dir "$src/target"
-mv "$src/target/release/gate" "$stage/"
+cargo build --release --locked --manifest-path "$src/Cargo.toml" --package gate --target "$target" \
+    --target-dir "$src/target"
+mv "$src/target/$target/release/gate" "$stage/"
 mv "$src/tests/golden" "$stage/golden"
 
 mtime=$(git log -1 --format=%ct)

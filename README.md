@@ -138,7 +138,7 @@ contract](docs/quality-gate.md#the-report-as-a-contract) says more.
 Pin a [release](https://github.com/DavidSiegl/octoflow-gate/releases) by its version and sha256. Each release
 `v<version>` has two assets:
 
-- `octoflow-gate-<version>.tar.gz` holds `gate`, built for Linux x86_64, the JSON Schema in `schema/`, golden quality
+- `octoflow-gate-<version>.tar.gz` holds `gate`, a static binary for Linux x86_64, the JSON Schema in `schema/`, golden quality
   files in both formats in `golden/`, and this README with every file it links to: the docs of `docs/` it links, the
   licenses, and the two files of `ci/` named below.
 - `octoflow-gate-<version>.tar.gz.sha256` holds its sha256.
@@ -167,8 +167,8 @@ merge into `main` that raises the version publishes that version's release, and 
 Releases up to 0.6.0 ran `gate.py`, the gate's first form, in Python. For a project that raises its pin from one of
 them, [docs/port-differences.md](docs/port-differences.md) lists where `gate` judges differently.
 
-The release's `gate` needs a glibc at least as new as the Jenkins agent's that built it. On an older machine, run
-[the release image](#the-release-image). On another platform, build it from this repository at the release's tag:
+The release's `gate` is statically linked from 0.30.0, so it runs on any Linux x86_64, whatever its libc. On another
+platform, build it from this repository at the release's tag:
 
 ```bash
 cargo build --release --locked --manifest-path path/to/octoflow-gate/Cargo.toml --package gate

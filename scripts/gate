@@ -3,9 +3,9 @@
 # tests need, then run the judge's gate with the judge's settings (gate.toml) and rules (its
 # pyproject.toml), so that a change cannot loosen how it is itself judged
 # (docs/quality-gate.md says what each check means). The gate is the release the judge's
-# ci/gate.pin names, fetched with the judge's ci/fetch-gate.sh as a project fetches it. A
-# release's gate is built for Linux x86_64 alone (README.md, "Running the gate in a project"),
-# so on any other machine the change cannot be judged. The gate runs the tests, with the
+# ci/gate.pin names, fetched with the judge's ci/fetch-gate.sh as a project fetches it. The pin
+# is the sha256 of the release's x86_64 tarball (README.md, "Running the gate in a project"),
+# so on any machine but Linux x86_64 the change cannot be judged. The gate runs the tests, with the
 # `[[test]]` commands of the judge's gate.toml.
 #
 #   scripts/gate [BASE]     BASE is any git revision; default the branch main, read as
@@ -113,7 +113,8 @@ if [[ -n ${JENKINS_URL:-} ]]; then
 fi
 
 if [[ $(uname -sm) != "Linux x86_64" ]]; then
-	echo "gate: the release's gate is built for Linux x86_64, not $(uname -sm)" >&2
+	echo "gate: this repo pins the x86_64 release of octoflow-gate (ci/gate.pin), whose gate runs on Linux x86_64," \
+		"not $(uname -sm)" >&2
 	exit 2
 fi
 # The judge's settings, rules and gate.

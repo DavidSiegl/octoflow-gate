@@ -8,7 +8,7 @@ keeps what was done. An entry that a fix only narrows is rewritten to say what i
 Chosen by the user from the project review of 2026-12-18 (`.scratch/project-reviews/2026-12-18.md`, P1, P3, P5, P8).
 
 - **The weigh-only budgeted checks wait while the gate already fails.** surviving-mutants, flaky-tests, passes-at-base
-  and misses-change fail nothing (README.md, "Checks of what the change did"), yet run after `judge_checks` already
+  and misses-change fail nothing (docs/usage.md, "Checks of what the change did"), yet run after `judge_checks` already
   knows the linters' and tests' conditions (`crates/gate/src/judge.rs`), and their budgets fill most of octoflow's
   1200-second quality round (docs/quality-gate.md, the mutation budget's paragraph; octoflow-ai's `QUALITY_TIMEOUT`).
   A round that is `GATE: ERROR` either way spends them on findings nobody must answer to pass. Done when such a run
@@ -52,7 +52,7 @@ Chosen by the user from the project review of 2026-12-18 (`.scratch/project-revi
   untried, `fail-on` exits 12 (read as "gremlins failed"), `timeout-min` and `timeout-max` (from 0.8) and
   `compile-allowance` (0.9) can time every mutant out, which counts it caught, and `mutant` (0.8) tests one alone.
   `run_module` (`crates/gate/src/surviving_mutants/go.rs`) pins only the flags gremlins 0.6 knows, since an older
-  gremlins refuses a flag it does not know, and the gate supports whatever gremlins a host has (README.md, "What it
+  gremlins refuses a flag it does not know, and the gate supports whatever gremlins a host has (docs/usage.md, "What it
   needs on the machine"). Two keys of 0.9 have no flag at all, as cross-review 117 put it (R1-2, 2026-12-18): "gremlins
   0.9.2 adds `unleash.threshold.packages` and `unleash.threshold.min-mutants`. `--threshold-efficacy 0` and
   `--threshold-mcover 0` do not reach them: `assess` exits `EfficacyThreshold` (10) or `MutantCoverageThreshold` (11) on

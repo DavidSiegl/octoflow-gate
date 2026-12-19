@@ -28,8 +28,8 @@ stage=$(mktemp -d)
 trap 'rm -rf "$src" "$stage"' EXIT
 # Every relative link and image of these must name a file of the tarball, or `cargo xtask smoke-release` fails the
 # build.
-shipped=(README.md LICENSE-APACHE LICENSE-MIT schema docs/logo.svg docs/quality-gate.md docs/port-differences.md
-    ci/fetch-gate.sh ci/image/Containerfile)
+shipped=(README.md LICENSE-APACHE LICENSE-MIT schema docs/logo.svg docs/usage.md docs/quality-gate.md
+    docs/port-differences.md ci/fetch-gate.sh ci/image/Containerfile)
 git archive HEAD "${shipped[@]}" | tar -x -C "$stage"
 git archive HEAD tests/golden Cargo.toml Cargo.lock crates xtask | tar -x -C "$src"
 # cargo names the package as <source>#gate@<version>, or <source>#<version> where the source's last part is its name.

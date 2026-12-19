@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the release of HEAD into <dir>, made if missing, and print the tarball's path:
 #
-#   <dir>/octoflow-gate-<version>.tar.gz          the release, as README.md's "Running the gate in a project" lists it
+#   <dir>/octoflow-gate-<version>.tar.gz          the release, as docs/usage.md's "Running the gate in a project"
+#                                                 lists it
 #   <dir>/octoflow-gate-<version>.tar.gz.sha256   its sha256, as `sha256sum -c` reads it in <dir>
 #
 # The tarball holds, at its top: `gate`; `golden/`, which is tests/golden; and, where they lie in the repository,

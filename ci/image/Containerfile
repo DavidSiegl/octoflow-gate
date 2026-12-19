@@ -1,4 +1,4 @@
-# The release image, ghcr.io/davidsiegl/octoflow-gate:v<version> (README.md, "The release image"): the release
+# The release image, ghcr.io/davidsiegl/octoflow-gate:v<version> (docs/usage.md, "The release image"): the release
 # tarball's gate, with git and every linter and test tool the gate runs, so that it judges alike wherever the image
 # runs. Not ready for every project: the project's own toolchain, a Rust from its rust-toolchain.toml or a Go its
 # go.mod asks for, its Python dependencies, is the project's to add.

@@ -118,19 +118,24 @@ contract](quality-gate.md#the-report-as-a-contract) says more.
 ## Running the gate in a project
 
 Pin a [release](https://github.com/DavidSiegl/octoflow-gate/releases) by its version and sha256. Each release
-`v<version>` has two assets:
+`v<version>` has four assets, a tarball and its sha256 for each machine:
 
-- `octoflow-gate-<version>.tar.gz` holds `gate`, built for Linux x86_64, the JSON Schema in `schema/`, golden quality
-  files in both formats in `golden/`, and the README with every file it and these docs link to: the docs of `docs/` they
-  link, the licenses, and the two files of `ci/` named below.
-- `octoflow-gate-<version>.tar.gz.sha256` holds its sha256.
+- `octoflow-gate-<version>.tar.gz` holds `gate`, a static binary for Linux x86_64, the JSON Schema in `schema/`, golden
+  quality files in both formats in `golden/`, and the README with every file it and these docs link to: the docs of
+  `docs/` they link, the licenses, and the two files of `ci/` named below.
+- `octoflow-gate-<version>-aarch64.tar.gz`, from 0.30.0, holds the same with `gate` a static binary for Linux aarch64
+  (arm64). Releases before 0.30.0 have none: on aarch64, an older release, or the x86_64 gate run under emulation, is
+  fetched by the steps below with the plain tarball's name, not by ci/fetch-gate.sh, which asks for this one there.
+- `octoflow-gate-<version>.tar.gz.sha256` and `octoflow-gate-<version>-aarch64.tar.gz.sha256` hold their sha256s.
 
-Unpack it outside the working tree, which is the change, and run `gate` in the project:
+Pin the sha256 of the tarball for the machine the gate runs on, as `uname -m` names it: the plain one on `x86_64`, the
+`-aarch64` one on `aarch64`. A project whose builds run on both pins per machine. Unpack it outside the working tree,
+which is the change, and run `gate` in the project:
 
 ```bash
 v=<version> gate=$(mktemp -d)
 release=https://github.com/DavidSiegl/octoflow-gate/releases/download/v$v
-curl -fsSL -o "$gate/gate.tar.gz" "$release/octoflow-gate-$v.tar.gz"
+curl -fsSL -o "$gate/gate.tar.gz" "$release/octoflow-gate-$v.tar.gz"   # on aarch64: octoflow-gate-$v-aarch64.tar.gz
 echo "<sha256>  $gate/gate.tar.gz" | sha256sum -c -
 tar -xzf "$gate/gate.tar.gz" -C "$gate"
 "$gate/gate" --base main --out quality.md
@@ -144,13 +149,14 @@ nextest profile its command runs, `.config/nextest.toml`. It replaces no file: i
 error, such as outside a git checkout. Its comments name the tools each command needs; check its guesses before
 committing it.
 
-[ci/fetch-gate.sh](../ci/fetch-gate.sh) does the first five lines from a pin file, as this repository's builds do. A
-merge into `main` that raises the version publishes that version's release, and every release stays published.
+[ci/fetch-gate.sh](../ci/fetch-gate.sh) does the first five lines from a pin file, as this repository's builds do,
+downloading the tarball for `uname -m`. A merge into `main` that raises the version publishes that version's release,
+and every release stays published.
 Releases up to 0.6.0 ran `gate.py`, the gate's first form, in Python. For a project that raises its pin from one of
 them, [docs/port-differences.md](port-differences.md) lists where `gate` judges differently.
 
-The release's `gate` needs a glibc at least as new as the Jenkins agent's that built it. On an older machine, run
-[the release image](#the-release-image). On another platform, build it from this repository at the release's tag:
+The release's `gate` is statically linked from 0.30.0, so it runs on any Linux x86_64 or aarch64, whatever its libc.
+On another platform, build it from this repository at the release's tag:
 
 ```bash
 cargo build --release --locked --manifest-path path/to/octoflow-gate/Cargo.toml --package gate

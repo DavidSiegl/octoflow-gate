@@ -43,12 +43,13 @@ each one judges and why.
 ## Running the gate in a project
 
 Each [release](https://github.com/DavidSiegl/octoflow-gate/releases) has `octoflow-gate-<version>.tar.gz`, holding
-`gate` for Linux x86_64, and its `.sha256`. Unpack it outside the working tree and run `gate` in the project:
+`gate` as a static binary for Linux x86_64, `octoflow-gate-<version>-aarch64.tar.gz`, the same for Linux aarch64, and
+a `.sha256` for each. Unpack the one for your machine outside the working tree and run `gate` in the project:
 
 ```bash
 v=<version> gate=$(mktemp -d)
 release=https://github.com/DavidSiegl/octoflow-gate/releases/download/v$v
-curl -fsSL -o "$gate/gate.tar.gz" "$release/octoflow-gate-$v.tar.gz"
+curl -fsSL -o "$gate/gate.tar.gz" "$release/octoflow-gate-$v.tar.gz"   # on aarch64: octoflow-gate-$v-aarch64.tar.gz
 echo "<sha256>  $gate/gate.tar.gz" | sha256sum -c -
 tar -xzf "$gate/gate.tar.gz" -C "$gate"
 "$gate/gate" init                       # once: a starter gate.toml with the project's test commands
@@ -66,9 +67,9 @@ tests with the `[[test]]` commands of its `gate.toml`, or reads the JUnit and co
 | 2 | it could not judge the change (`GATE: UNJUDGED`), or its arguments were wrong |
 | 130 | interrupted |
 
-The gate needs git, gitleaks and the linters of the languages the project uses on `PATH`, and a glibc at least as new
-as the one it was built against. On another platform, build it from this repository at the release's tag
-with `cargo build --release --locked --package gate`. [Using octoflow-gate](docs/usage.md#running-the-gate-in-a-project)
+The gate needs git, gitleaks and the linters of the languages the project uses on `PATH`. On a platform other than
+Linux x86_64 or aarch64, build it from this repository at the release's tag with
+`cargo build --release --locked --package gate`. [Using octoflow-gate](docs/usage.md#running-the-gate-in-a-project)
 has the details: every tool it needs, the files it writes, and `gate init`.
 
 ### The release image

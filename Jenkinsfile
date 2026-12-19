@@ -27,7 +27,8 @@ Map stageMinutes() {
         // second was cut off at 120 with 560 run). PR-142's fourth build, cut off at 89 with half its tests run, ran at
         // cpus 2, before jenkins/agentbox0.yaml's 4 (Homelab).
         'Gate': 260,
-        // Has taken 1 to 19 minutes (PR-171's third build).
+        // Has taken 1 to 19 minutes (PR-171's third build) when it built for x86_64 alone; the aarch64 build beside it
+        // (static-binaries/03) nearly doubled packaging on a dev machine, so up to about 36.
         'Package': 45,
         // Has taken 2 to 41 minutes. Its bound covers the wait for octoflow's lock as well (the stage's comment): two
         // runs that each wait behind one of octoflow's cargo steps, which have held the lock for up to 78 minutes (the
@@ -168,12 +169,14 @@ pipeline {
             }
         }
 
-        // The release tarball, built and checked on every build, so a pull request shows that its merge would
-        // release; RELEASE_TARBALL is its path, which the Release stage publishes. CARGO_HOME and TMPDIR as
-        // scripts/gate sets them, for the reasons its header gives: package.sh builds Rust in TMPDIR, and the smoke
-        // check runs the gate and clippy there. The smoke check's gate also runs gitleaks, which the agent image does
-        // not provide: install-tools.sh puts it in .tools/bin, where scripts/gate puts it too. Then the release image
-        // of that tarball, built and smoke-checked inside itself by the BuildKit daemon beside the agent
+        // The release tarballs, built and checked on every build, so a pull request shows that its merge would
+        // release; RELEASE_TARBALL is the x86_64 one's path and RELEASE_TARBALL_AARCH64 the aarch64 one's, in the
+        // order ci/package.sh prints them, which the Release stage publishes. smoke-release runs the aarch64 gate
+        // through qemu-aarch64-static, which the agent has (Homelab jenkins/Dockerfile.agent). CARGO_HOME and TMPDIR
+        // as scripts/gate sets them, for the reasons its header gives: package.sh builds Rust in TMPDIR, and the
+        // smoke check runs the gate and clippy there. The smoke check's gate also runs gitleaks, which the agent image
+        // does not provide: install-tools.sh puts it in .tools/bin, where scripts/gate puts it too. Then the release
+        // image of the x86_64 tarball, built and smoke-checked inside itself by the BuildKit daemon beside the agent
         // (ci/image.sh build), and pushed by no build but Release's.
         stage('Package') {
             options { timeout(time: minutesOf('Package'), unit: 'MINUTES') }
@@ -183,12 +186,15 @@ pipeline {
             }
             steps {
                 script {
-                    env.RELEASE_TARBALL = sh(returnStdout: true,
-                                             script: 'mkdir -p "$TMPDIR" && ci/package.sh dist').trim()
+                    def tarballs = sh(returnStdout: true,
+                                      script: 'mkdir -p "$TMPDIR" && ci/package.sh dist').trim().split('\n')
+                    env.RELEASE_TARBALL = tarballs[0]
+                    env.RELEASE_TARBALL_AARCH64 = tarballs[1]
                 }
                 sh '''
                     ci/install-tools.sh "$WORKSPACE/.tools/bin"
                     PATH="$WORKSPACE/.tools/bin:$PATH" cargo xtask smoke-release "$RELEASE_TARBALL"
+                    PATH="$WORKSPACE/.tools/bin:$PATH" cargo xtask smoke-release "$RELEASE_TARBALL_AARCH64"
                     ci/image.sh build "$RELEASE_TARBALL"
                 '''
             }
@@ -229,8 +235,9 @@ pipeline {
                                  usernamePassword(credentialsId: 'GitHub-CR', usernameVariable: 'REGISTRY_USER',
                                                   passwordVariable: 'REGISTRY_TOKEN')]) {
                     sh '''
-                        # Package built and checked it in this build; a restart from this stage has none.
-                        [ -f "${RELEASE_TARBALL:-}" ] || { echo "no release tarball; run the whole build" >&2; exit 1; }
+                        # Package built and checked them in this build; a restart from this stage has none.
+                        [ -f "${RELEASE_TARBALL:-}" ] && [ -f "${RELEASE_TARBALL_AARCH64:-}" ] ||
+                            { echo "no release tarballs; run the whole build" >&2; exit 1; }
                         version=${RELEASE_TARBALL##*/octoflow-gate-}
                         tag="v${version%.tar.gz}"
                         if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>&1); then
@@ -268,6 +275,7 @@ pipeline {
                         [ ! -f "docs/releases/$tag.md" ] || { cat "docs/releases/$tag.md"; echo; } >"$notes"
                         printf 'The release image (README.md, "The release image"): `%s`\\n' "$image" >>"$notes"
                         gh release create "$tag" --notes-file "$notes" "$RELEASE_TARBALL" "$RELEASE_TARBALL.sha256" \\
+                            "$RELEASE_TARBALL_AARCH64" "$RELEASE_TARBALL_AARCH64.sha256" \\
                             --target "$(git rev-parse HEAD)" --title "$tag" --generate-notes
                     '''
                 }
@@ -277,8 +285,8 @@ pipeline {
 
     post {
         always {
-            // The release candidate too, on every build, so that octoflow's change for a gate change it must follow
-            // first can be made against it (ci/octoflow-check.sh).
+            // The release candidates too, both tarballs and their sha256s, on every build, so that octoflow's change
+            // for a gate change it must follow first can be made against the x86_64 one (ci/octoflow-check.sh).
             archiveArtifacts allowEmptyArchive: true,
                              artifacts: 'quality.md, quality.json, dist/octoflow-gate-*.tar.gz*'
             // The JUnit report the gate's test command wrote (gate.toml's [[test]]), shown as the

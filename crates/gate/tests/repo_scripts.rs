@@ -446,13 +446,15 @@ fn a_containerfile_that_pins_no_one_version_of_a_go_tool_is_refused() {
     assert!(judged.stderr.ends_with(refused), "{}", judged.stderr);
 }
 
-/// ci/fetch-gate.sh's world: a tarball to serve, and a curl that serves it.
+/// ci/fetch-gate.sh's world: a tarball to serve, a curl that serves it, and a uname that names the machine.
 struct Release {
     repo: Repo,
     /// The sha256 of the tarball, which holds one file, `gate`.
     sha256: String,
     /// Whether curl finds the tarball; false has it fail as `curl -f` does on an HTTP error.
     served: bool,
+    /// What `uname -m` prints.
+    machine: &'static str,
 }
 
 /// What a run of ci/fetch-gate.sh left.
@@ -479,7 +481,7 @@ impl Release {
         let summed = Command::new("sha256sum").arg(&tarball).output().unwrap();
         assert!(summed.status.success());
         let sha256 = String::from_utf8(summed.stdout).unwrap()[..64].to_string();
-        Release { repo, sha256, served: true }
+        Release { repo, sha256, served: true, machine: "x86_64" }
     }
 
     /// Runs fetch-gate.sh on a pin holding `pin_text`, or on a pin that is missing when None, into a directory that
@@ -492,6 +494,7 @@ impl Release {
                     while [ $# -gt 0 ]; do\n    if [ \"$1\" = -o ]; then cp \"$FAKE_TARBALL\" \"$2\"; exit 0; fi\n    \
                     shift\ndone\nexit 2";
         let bin = self.repo.stub("curl", curl);
+        self.repo.stub("uname", &format!("echo {}", self.machine));
         let outside = &self.repo.outside;
         let (pin, out, log) = (outside.join("gate.pin"), outside.join("out"), outside.join("curl.log"));
         for left in [&pin, &log] {
@@ -529,6 +532,23 @@ fn a_matching_release_is_unpacked_and_its_version_printed() {
 }
 
 #[test]
+fn the_tarball_asked_for_is_the_machine_s_and_another_machine_is_refused_naming_it() {
+    let release = Release { machine: "aarch64", ..Release::new() };
+    let fetched = release.fetch(Some(&format!("0.30.0 {}\n", release.sha256)));
+    assert_eq!((fetched.status, fetched.stdout.as_str()), (Some(0), "0.30.0\n"), "{}", fetched.stderr);
+    let url =
+        "https://github.com/DavidSiegl/octoflow-gate/releases/download/v0.30.0/octoflow-gate-0.30.0-aarch64.tar.gz";
+    assert_eq!(fetched.urls, [url]);
+    let release = Release { machine: "riscv64", ..Release::new() };
+    let fetched = release.fetch(Some(&format!("0.30.0 {}\n", release.sha256)));
+    assert_eq!(fetched.status, Some(1));
+    let refused = "fetch-gate.sh: octoflow-gate releases no gate for the machine riscv64; build it from source \
+                   (README.md, \"Running the gate in a project\")\n";
+    assert_eq!(fetched.stderr, refused);
+    assert_eq!((fetched.urls, fetched.gate), (vec![], None));
+}
+
+#[test]
 fn a_tarball_that_does_not_match_the_sha256_unpacks_nothing() {
     let fetched = Release::new().fetch(Some(&pin("0.7.0")));
     assert_eq!(fetched.status, Some(1));
@@ -542,6 +562,19 @@ fn a_failed_download_fails() {
     let fetched = release.fetch(Some(&format!("0.7.0 {}\n", release.sha256)));
     assert_eq!(fetched.status, Some(1));
     assert!(fetched.stderr.contains("cannot download"), "{}", fetched.stderr);
+    assert_eq!(fetched.gate, None);
+}
+
+#[test]
+fn a_failed_download_on_aarch64_says_older_releases_have_no_aarch64_tarball() {
+    let release = Release { served: false, machine: "aarch64", ..Release::new() };
+    let fetched = release.fetch(Some(&format!("0.29.0 {}\n", release.sha256)));
+    assert_eq!(fetched.status, Some(1));
+    let said = "fetch-gate.sh: cannot download \
+                https://github.com/DavidSiegl/octoflow-gate/releases/download/v0.29.0/octoflow-gate-0.29.0-aarch64.tar.gz; \
+                releases before 0.30.0 have no aarch64 tarball, and the x86_64 one, for emulation, is fetched by hand \
+                (README.md, \"Running the gate in a project\")\n";
+    assert_eq!(fetched.stderr, said);
     assert_eq!(fetched.gate, None);
 }
 

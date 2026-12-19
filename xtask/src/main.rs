@@ -5,10 +5,15 @@
 //! ```
 //!
 //! `smoke-release` checks a release tarball that ci/package.sh built, before Jenkins's Release stage publishes it.
+//! The tarball's name says the machine it is for, as ci/package.sh names it: `…-aarch64.tar.gz` is for aarch64, any
+//! other name for x86_64. Its gate runs as it is on a host of that machine, and through `qemu-<machine>-static`,
+//! qemu's user-mode emulator, on any other; only the gate is emulated, the git and tools it starts run natively.
 //! Unpacked into an empty directory, the release must:
 //!
 //! - hold a file for each relative link and image of each of its Markdown files, README.md and the docs, so that the
 //!   unpacked README shows its logo and its links lead to what was shipped with it;
+//! - have a `gate` that is a statically linked 64-bit ELF for the tarball's machine, static-pie included: one that
+//!   names a dynamic loader would run only where that loader and the libraries it was built against are;
 //! - answer `gate --help` with exit status 0;
 //! - judge a fixture project as a project runs it, `gate --base REV --out quality.md`. The project has no
 //!   pyproject.toml, its gate.toml lists one `[[test]]` command, and its change adds a Rust function over the
@@ -16,12 +21,14 @@
 //!   report, and write a quality.json that the release's schema/quality-v2.json accepts.
 //!
 //! It exits 0 when all hold, saying so; 1, naming the first that does not on standard error, otherwise; and 2 when
-//! the arguments are bad. It needs tar, git, sh, gitleaks, and cargo with clippy and rustfmt on PATH: without clippy,
-//! rustfmt or gitleaks the gate raises a condition for it, which fails the check.
+//! the arguments are bad. It needs tar, git, sh, gitleaks, and cargo with clippy and rustfmt on PATH, and
+//! `qemu-<machine>-static` for another machine's tarball: without clippy, rustfmt or gitleaks the gate raises a
+//! condition for it, which fails the check.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
@@ -67,6 +74,38 @@ const EXPECTED_CONDITION: &str = "1 findings of the `cognitive-complexity` check
 /// QUALITY_SCHEMA_VERSION.
 const QUALITY_SCHEMA: &str = "schema/quality-v2.json";
 
+/// A machine a release is built for, as the release's tarball name, `uname -m` and `std::env::consts::ARCH` name it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Arch {
+    name: &'static str,
+    /// The ELF header's `e_machine` of a program for it.
+    e_machine: u16,
+}
+
+/// The machines releases are built for, x86_64, whose tarball's name has no suffix, first (ci/package.sh).
+const ARCHES: [Arch; 2] = [Arch { name: "x86_64", e_machine: 62 }, Arch { name: "aarch64", e_machine: 183 }];
+
+impl Arch {
+    /// The machine the release in `tarball` is for, as its file name says: `…-<name>.tar.gz` for each machine but the
+    /// first of [`ARCHES`], that one for any other name.
+    fn of(tarball: &Path) -> Arch {
+        let file = tarball.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        let suffixed = |arch: &&Arch| file.ends_with(&format!("-{}.tar.gz", arch.name));
+        *ARCHES[1..].iter().find(suffixed).unwrap_or(&ARCHES[0])
+    }
+
+    /// A command that runs the program `gate`, built for this machine, on this host: `gate` itself on a host of this
+    /// machine, `qemu-<name>-static gate` on any other.
+    fn command(self, gate: &Path) -> Command {
+        if self.name == std::env::consts::ARCH {
+            return Command::new(gate);
+        }
+        let mut qemu = Command::new(format!("qemu-{}-static", self.name));
+        qemu.arg(gate);
+        qemu
+    }
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let (task, tarball, more) = (args.next(), args.next(), args.next());
@@ -90,7 +129,11 @@ fn main() -> ExitCode {
 /// Runs every check of the module comment on the release in `tarball`, in a temporary directory it removes; errs
 /// with the first check that fails and why.
 fn smoke_release(tarball: &Path) -> Result<(), String> {
-    let tmp = std::env::temp_dir().join(format!("xtask-smoke-release-{}", std::process::id()));
+    // How many smoke_release calls this process has started, so that each, the tests' run at once among them, has a
+    // directory of its own.
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("xtask-smoke-release-{}-{call}", std::process::id()));
     // One already there is a killed earlier run's, of the same process id: it goes, so that nothing it unpacked can
     // stand in for what this tarball lacks.
     let made = match std::fs::create_dir(&tmp) {
@@ -99,7 +142,7 @@ fn smoke_release(tarball: &Path) -> Result<(), String> {
         }
         made => made,
     };
-    let (release, project) = (tmp.join("release"), tmp.join("project"));
+    let (release, project, arch) = (tmp.join("release"), tmp.join("project"), Arch::of(tarball));
     let checked = made
         .map_err(|e| format!("cannot make {}: {e}", tmp.display()))
         .and_then(|()| {
@@ -109,8 +152,9 @@ fn smoke_release(tarball: &Path) -> Result<(), String> {
         })
         .and_then(|()| unpack(tarball, &release))
         .and_then(|()| check_links(&release))
-        .and_then(|()| check_help(&release))
-        .and_then(|()| check_fixture_project(&release, &project));
+        .and_then(|()| check_elf(&release, arch))
+        .and_then(|()| check_help(&release, arch))
+        .and_then(|()| check_fixture_project(&release, arch, &project));
     if let Err(e) = std::fs::remove_dir_all(&tmp) {
         eprintln!("xtask smoke-release: cannot remove {}: {e}", tmp.display());
     }
@@ -313,9 +357,85 @@ fn inside(dir: &Path, path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Errs unless the gate of the release unpacked at `release` answers `--help` with exit status 0.
-fn check_help(release: &Path) -> Result<(), String> {
-    let done = run(Command::new(release.join("gate")).arg("--help"), "`gate --help`")?;
+/// Errs unless the gate of the release unpacked at `release` is an ELF for `arch` that is statically linked
+/// ([`Elf::interpreter`]), naming the machine it is for or the dynamic loader it asks for when it is not; errs too
+/// when it cannot be read or is no 64-bit ELF.
+fn check_elf(release: &Path, arch: Arch) -> Result<(), String> {
+    let gate = release.join("gate");
+    let bytes = std::fs::read(&gate).map_err(|e| format!("cannot read the release's gate: {e}"))?;
+    let elf = read_elf(&bytes).map_err(|e| format!("the release's gate {e}"))?;
+    if elf.machine != arch.e_machine {
+        let built_for = ARCHES
+            .iter()
+            .find(|known| known.e_machine == elf.machine)
+            .map_or_else(|| format!("the ELF machine {}", elf.machine), |known| known.name.to_string());
+        return Err(format!(
+            "the release's gate is built for {built_for}, not {} as the tarball's name says",
+            arch.name
+        ));
+    }
+    match elf.interpreter {
+        None => Ok(()),
+        Some(loader) => Err(format!("the release's gate is dynamically linked: it needs the loader {loader}")),
+    }
+}
+
+/// What the header and program headers of a 64-bit ELF say of the program it holds.
+#[derive(Debug, PartialEq)]
+struct Elf {
+    /// The header's `e_machine`, the machine it is built for ([`Arch::e_machine`]).
+    machine: u16,
+    /// The dynamic loader it names in its `PT_INTERP` program header, which every dynamically linked executable has
+    /// and a static one, static-pie included, lacks; None when it has none.
+    interpreter: Option<String>,
+}
+
+/// Reads the [`Elf`] in `elf`. Errs, saying what `elf` is not, when it is no 64-bit ELF or its program headers lie
+/// outside it.
+fn read_elf(elf: &[u8]) -> Result<Elf, String> {
+    const PT_INTERP: u32 = 3;
+    if elf.get(..4) != Some(b"\x7fELF") || elf.get(4) != Some(&2) {
+        return Err("is no 64-bit ELF".to_string());
+    }
+    let big = match elf.get(5) {
+        Some(1) => false,
+        Some(2) => true,
+        _ => return Err("is an ELF of no known byte order".to_string()),
+    };
+    let truncated = || "is a truncated ELF".to_string();
+    // The unsigned integer of `len` bytes, at most 8, at offset `at`, in the ELF's byte order.
+    let int = |at: usize, len: usize| -> Result<usize, String> {
+        let bytes = elf.get(at..at.saturating_add(len)).ok_or_else(truncated)?;
+        let mut buf = [0u8; 8];
+        let n = if big {
+            buf[8 - len..].copy_from_slice(bytes);
+            u64::from_be_bytes(buf)
+        } else {
+            buf[..len].copy_from_slice(bytes);
+            u64::from_le_bytes(buf)
+        };
+        usize::try_from(n).map_err(|_| truncated())
+    };
+    let machine = u16::try_from(int(0x12, 2)?).map_err(|_| truncated())?;
+    // The ELF header's e_phoff, e_phentsize and e_phnum; each program header opens with its p_type, and a
+    // PT_INTERP's p_offset and p_filesz place the loader's NUL-terminated path.
+    let (phoff, phentsize, phnum) = (int(0x20, 8)?, int(0x36, 2)?, int(0x38, 2)?);
+    for i in 0..phnum {
+        let ph = phoff.saturating_add(i.saturating_mul(phentsize));
+        if int(ph, 4)? != PT_INTERP as usize {
+            continue;
+        }
+        let (at, len) = (int(ph.saturating_add(8), 8)?, int(ph.saturating_add(32), 8)?);
+        let path = elf.get(at..at.saturating_add(len)).ok_or_else(truncated)?;
+        let path = path.split(|b| *b == 0).next().unwrap_or_default();
+        return Ok(Elf { machine, interpreter: Some(String::from_utf8_lossy(path).into_owned()) });
+    }
+    Ok(Elf { machine, interpreter: None })
+}
+
+/// Errs unless the gate of the release unpacked at `release`, built for `arch`, answers `--help` with exit status 0.
+fn check_help(release: &Path, arch: Arch) -> Result<(), String> {
+    let done = run(arch.command(&release.join("gate")).arg("--help"), "`gate --help`")?;
     match done.status.success() {
         true => Ok(()),
         false => Err(format!("`gate --help` ended with {}: {}", done.status, said(&done))),
@@ -347,12 +467,12 @@ fn make_fixture_project(project: &Path) -> Result<String, String> {
     git(&["rev-parse", "HEAD"])
 }
 
-/// Errs unless the gate of the release at `release` judges [`make_fixture_project`]'s change, made in `project`,
-/// GATE: ERROR for tangled.rs's function alone, with no failing test read from the test command's report, and
-/// writes a quality.json that the release's schema accepts.
-fn check_fixture_project(release: &Path, project: &Path) -> Result<(), String> {
+/// Errs unless the gate of the release at `release`, built for `arch`, judges [`make_fixture_project`]'s change, made
+/// in `project`, GATE: ERROR for tangled.rs's function alone, with no failing test read from the test command's
+/// report, and writes a quality.json that the release's schema accepts.
+fn check_fixture_project(release: &Path, arch: Arch, project: &Path) -> Result<(), String> {
     let base = make_fixture_project(project)?;
-    let mut gate = Command::new(release.join("gate"));
+    let mut gate = arch.command(&release.join("gate"));
     let done = run(gate.current_dir(project).args(["--base", &base, "--out", "quality.md"]), "the release's gate")?;
     let said = said(&done);
     if done.status.code() != Some(1) {
@@ -520,6 +640,148 @@ mod tests {
         let checked = check_links(&release);
         std::fs::remove_dir_all(&release).expect("removes the scratch directory");
         assert_eq!(checked, Ok(()));
+    }
+
+    /// The loader of x86_64 glibc programs.
+    const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+
+    /// A 64-bit ELF for `arch`, big-endian when `big`, of a program header of each type of `types`, a PT_INTERP
+    /// among them naming [`LOADER`]; nothing else of it holds anything.
+    fn elf(arch: Arch, big: bool, types: &[u32]) -> Vec<u8> {
+        let int = |n: u64, len: usize| match big {
+            true => n.to_be_bytes()[8 - len..].to_vec(),
+            false => n.to_le_bytes()[..len].to_vec(),
+        };
+        let (phoff, phentsize) = (64u64, 56u64);
+        let interp_at = phoff + phentsize * types.len() as u64;
+        let mut out = vec![0u8; 64];
+        out[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, if big { 2 } else { 1 }]);
+        out[0x12..0x14].copy_from_slice(&int(u64::from(arch.e_machine), 2));
+        out[0x20..0x28].copy_from_slice(&int(phoff, 8));
+        out[0x36..0x38].copy_from_slice(&int(phentsize, 2));
+        out[0x38..0x3a].copy_from_slice(&int(types.len() as u64, 2));
+        for &kind in types {
+            let mut ph = vec![0u8; 56];
+            ph[..4].copy_from_slice(&int(u64::from(kind), 4));
+            ph[8..16].copy_from_slice(&int(interp_at, 8));
+            ph[32..40].copy_from_slice(&int(LOADER.len() as u64 + 1, 8));
+            out.extend(ph);
+        }
+        out.extend(LOADER.as_bytes());
+        out.push(0);
+        out
+    }
+
+    const X86_64: Arch = ARCHES[0];
+    const AARCH64: Arch = ARCHES[1];
+
+    // Program header types: PT_LOAD, PT_DYNAMIC, PT_INTERP.
+    const LOAD: u32 = 1;
+    const DYNAMIC: u32 = 2;
+    const INTERP: u32 = 3;
+
+    #[test]
+    fn a_static_elf_static_pie_included_names_no_loader() {
+        let read = |types: &[u32]| read_elf(&elf(X86_64, false, types)).map(|elf| elf.interpreter);
+        assert_eq!(read(&[LOAD]), Ok(None));
+        assert_eq!(read(&[LOAD, DYNAMIC]), Ok(None), "static-pie");
+    }
+
+    #[test]
+    fn an_elf_s_machine_and_loader_are_read_in_either_byte_order() {
+        for (arch, big) in [(X86_64, false), (AARCH64, false), (AARCH64, true)] {
+            let expected = Elf { machine: arch.e_machine, interpreter: Some(LOADER.to_string()) };
+            assert_eq!(read_elf(&elf(arch, big, &[LOAD, INTERP, DYNAMIC])), Ok(expected), "{arch:?} big: {big}");
+        }
+    }
+
+    #[test]
+    fn a_tarball_s_name_says_its_machine_x86_64_unless_it_says_another() {
+        for (name, arch) in [
+            ("dist/octoflow-gate-0.30.0.tar.gz", X86_64),
+            ("dist/octoflow-gate-0.30.0-aarch64.tar.gz", AARCH64),
+            ("octoflow-gate-0.30.0-aarch64.tar.gz.sha256", X86_64),
+            ("aarch64/release.tar.gz", X86_64),
+        ] {
+            assert_eq!(Arch::of(Path::new(name)), arch, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_gate_for_the_host_s_machine_runs_as_it_is_and_one_for_another_through_qemu() {
+        let gate = Path::new("/r/gate");
+        let (host, other) = match std::env::consts::ARCH == X86_64.name {
+            true => (X86_64, AARCH64),
+            false => (AARCH64, X86_64),
+        };
+        let direct = host.command(gate);
+        assert_eq!((direct.get_program(), direct.get_args().count()), (gate.as_os_str(), 0));
+        let emulated = other.command(gate);
+        let qemu = format!("qemu-{}-static", other.name);
+        assert_eq!(emulated.get_program(), OsStr::new(&qemu));
+        assert_eq!(emulated.get_args().collect::<Vec<_>>(), [gate.as_os_str()]);
+    }
+
+    #[test]
+    fn what_is_no_whole_64_bit_elf_is_refused_saying_so() {
+        let mut elf32 = elf(X86_64, false, &[LOAD]);
+        elf32[4] = 1;
+        let mut no_order = elf(X86_64, false, &[LOAD]);
+        no_order[5] = 0;
+        let mut cut = elf(X86_64, false, &[LOAD, INTERP]);
+        cut.truncate(64 + 56 + 4);
+        for (bytes, expected) in [
+            (&b"#!/bin/sh\n"[..], "is no 64-bit ELF"),
+            (&elf32, "is no 64-bit ELF"),
+            (&no_order, "is an ELF of no known byte order"),
+            (&cut, "is a truncated ELF"),
+        ] {
+            assert_eq!(read_elf(bytes), Err(expected.to_string()));
+        }
+    }
+
+    /// What smoke_release says of a tarball named `name` that holds only `gate`, the bytes `gate`, packed in a scratch
+    /// directory named for `test`.
+    fn smoke_gate(test: &str, name: &str, gate: &[u8]) -> Result<(), String> {
+        let tmp = scratch(test);
+        std::fs::create_dir(tmp.join("staged")).expect("makes the staging directory");
+        std::fs::write(tmp.join("staged/gate"), gate).expect("writes the gate");
+        let tarball = tmp.join(name);
+        let packed = Command::new("tar")
+            .arg("-czf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(tmp.join("staged"))
+            .arg("gate")
+            .status()
+            .expect("starts tar");
+        assert!(packed.success(), "tar packs the release");
+        let checked = smoke_release(&tarball);
+        std::fs::remove_dir_all(&tmp).expect("removes the scratch directory");
+        checked
+    }
+
+    #[test]
+    fn smoke_release_fails_a_tarball_whose_gate_is_dynamically_linked() {
+        let checked = smoke_gate("smoke-dynamic", "release.tar.gz", &elf(X86_64, false, &[LOAD, INTERP, DYNAMIC]));
+        let expected = format!("the release's gate is dynamically linked: it needs the loader {LOADER}");
+        assert_eq!(checked, Err(expected));
+    }
+
+    #[test]
+    fn smoke_release_fails_a_tarball_whose_gate_is_for_another_machine_than_its_name_says() {
+        let x86_64 = elf(X86_64, false, &[LOAD, DYNAMIC]);
+        let checked = smoke_gate("smoke-x86-as-aarch64", "octoflow-gate-0.30.0-aarch64.tar.gz", &x86_64);
+        let expected = "the release's gate is built for x86_64, not aarch64 as the tarball's name says";
+        assert_eq!(checked, Err(expected.to_string()));
+        let checked = smoke_gate("smoke-aarch64-as-x86", "octoflow-gate-0.30.0.tar.gz", &elf(AARCH64, false, &[LOAD]));
+        let expected = "the release's gate is built for aarch64, not x86_64 as the tarball's name says";
+        assert_eq!(checked, Err(expected.to_string()));
+        let mut riscv = elf(X86_64, false, &[LOAD]);
+        riscv[0x12..0x14].copy_from_slice(&243u16.to_le_bytes());
+        let checked = smoke_gate("smoke-riscv", "octoflow-gate-0.30.0.tar.gz", &riscv);
+        let expected = "the release's gate is built for the ELF machine 243, not x86_64 as the tarball's name says";
+        assert_eq!(checked, Err(expected.to_string()));
     }
 
     #[test]

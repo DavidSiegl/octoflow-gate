@@ -142,7 +142,8 @@ Pin a [release](https://github.com/DavidSiegl/octoflow-gate/releases) by its ver
   quality files in both formats in `golden/`, and this README with every file it links to: the docs of `docs/` it
   links, the licenses, and the two files of `ci/` named below.
 - `octoflow-gate-<version>-aarch64.tar.gz`, from 0.30.0, holds the same with `gate` a static binary for Linux aarch64
-  (arm64).
+  (arm64). Releases before 0.30.0 have none: on aarch64, an older release, or the x86_64 gate run under emulation, is
+  fetched by the steps below with the plain tarball's name, not by ci/fetch-gate.sh, which asks for this one there.
 - `octoflow-gate-<version>.tar.gz.sha256` and `octoflow-gate-<version>-aarch64.tar.gz.sha256` hold their sha256s.
 
 Pin the sha256 of the tarball for the machine the gate runs on, as `uname -m` names it: the plain one on `x86_64`, the

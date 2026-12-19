@@ -566,6 +566,19 @@ fn a_failed_download_fails() {
 }
 
 #[test]
+fn a_failed_download_on_aarch64_says_older_releases_have_no_aarch64_tarball() {
+    let release = Release { served: false, machine: "aarch64", ..Release::new() };
+    let fetched = release.fetch(Some(&format!("0.29.0 {}\n", release.sha256)));
+    assert_eq!(fetched.status, Some(1));
+    let said = "fetch-gate.sh: cannot download \
+                https://github.com/DavidSiegl/octoflow-gate/releases/download/v0.29.0/octoflow-gate-0.29.0-aarch64.tar.gz; \
+                releases before 0.30.0 have no aarch64 tarball, and the x86_64 one, for emulation, is fetched by hand \
+                (README.md, \"Running the gate in a project\")\n";
+    assert_eq!(fetched.stderr, said);
+    assert_eq!(fetched.gate, None);
+}
+
+#[test]
 fn a_malformed_pin_is_refused_before_any_download() {
     let release = Release::new();
     let sha256 = &release.sha256;

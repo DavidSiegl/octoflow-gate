@@ -27,7 +27,8 @@ Map stageMinutes() {
         // second was cut off at 120 with 560 run). PR-142's fourth build, cut off at 89 with half its tests run, ran at
         // cpus 2, before jenkins/agentbox0.yaml's 4 (Homelab).
         'Gate': 260,
-        // Has taken 1 to 19 minutes (PR-171's third build).
+        // Has taken 1 to 19 minutes (PR-171's third build) when it built for x86_64 alone; the aarch64 build beside it
+        // (static-binaries/03) nearly doubled packaging on a dev machine, so up to about 36.
         'Package': 45,
         // Has taken 2 to 41 minutes. Its bound covers the wait for octoflow's lock as well (the stage's comment): two
         // runs that each wait behind one of octoflow's cargo steps, which have held the lock for up to 78 minutes (the

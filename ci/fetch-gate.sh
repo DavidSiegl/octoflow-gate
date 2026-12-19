@@ -33,9 +33,15 @@ if [ -z "$version" ] || [ ${#sha256} -ne 64 ]; then
 fi
 
 machine=$(uname -m)
+# missing: why a download of the machine's tarball can fail besides the network or a version never released.
+missing=
 case $machine in
 x86_64) asset=octoflow-gate-$version.tar.gz ;;
-aarch64) asset=octoflow-gate-$version-aarch64.tar.gz ;;
+aarch64)
+    asset=octoflow-gate-$version-aarch64.tar.gz
+    missing="; releases before 0.30.0 have no aarch64 tarball, and the x86_64 one, for emulation, is fetched by hand"
+    missing="$missing (README.md, \"Running the gate in a project\")"
+    ;;
 *)
     echo "fetch-gate.sh: octoflow-gate releases no gate for the machine $machine; build it from source" \
         "(README.md, \"Running the gate in a project\")" >&2
@@ -46,7 +52,7 @@ esac
 tarball=$(mktemp)
 trap 'rm -f "$tarball"' EXIT
 url=https://github.com/DavidSiegl/octoflow-gate/releases/download/v$version/$asset
-curl -fsSL -o "$tarball" "$url" || { echo "fetch-gate.sh: cannot download $url" >&2; exit 1; }
+curl -fsSL -o "$tarball" "$url" || { echo "fetch-gate.sh: cannot download $url$missing" >&2; exit 1; }
 echo "$sha256  $tarball" | sha256sum -c --quiet - || {
     echo "fetch-gate.sh: $url does not match the sha256 $pin pins" >&2
     exit 1

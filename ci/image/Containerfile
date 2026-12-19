@@ -19,7 +19,8 @@ ARG GO_VERSION=1.27.4
 # The sha256 of go.dev's go$GO_VERSION.linux-amd64.tar.gz: a GO_VERSION given at build time needs its own.
 ARG GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
 
-# Debian 13, whose glibc, 2.41, is the Jenkins agent's, which builds the gate.
+# Debian 13, for the toolchains and tools below; the gate the image unpacks is static (ci/package.sh) and needs no
+# particular libc.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS toolchain
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

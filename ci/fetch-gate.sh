@@ -40,7 +40,7 @@ x86_64) asset=octoflow-gate-$version.tar.gz ;;
 aarch64)
     asset=octoflow-gate-$version-aarch64.tar.gz
     missing="; releases before 0.30.0 have no aarch64 tarball, and the x86_64 one, for emulation, is fetched by hand"
-    missing="$missing (README.md, \"Running the gate in a project\")"
+    missing="$missing (docs/usage.md, \"Running the gate in a project\")"
     ;;
 *)
     echo "fetch-gate.sh: octoflow-gate releases no gate for the machine $machine; build it from source" \

@@ -44,7 +44,8 @@ each one judges and why.
 
 Each [release](https://github.com/DavidSiegl/octoflow-gate/releases) has `octoflow-gate-<version>.tar.gz`, holding
 `gate` as a static binary for Linux x86_64, `octoflow-gate-<version>-aarch64.tar.gz`, the same for Linux aarch64, and
-a `.sha256` for each. Unpack the one for your machine outside the working tree and run `gate` in the project:
+a `.sha256` for each (from 0.30.0; older releases have only the x86_64 tarball, linked against glibc). Unpack the one
+for your machine outside the working tree and run `gate` in the project:
 
 ```bash
 v=<version> gate=$(mktemp -d)

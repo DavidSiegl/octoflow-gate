@@ -353,8 +353,10 @@ fn write_files(contents: &[(&Path, String)], stdout: Option<&str>) -> Result<(),
                 .and_then(|()| out.flush())
                 .map_err(|e| Unjudged(format!("cannot write the quality file to standard output: {e}")))
         });
+        // Before the pipes below, which another program reads.
+        stop_if_interrupted();
         let printed = printed.and_then(|()| {
-            in_place.iter().try_for_each(|(path, text)| std::fs::write(path, text).map_err(|e| cannot_write(path, e)))
+            in_place.iter().try_for_each(|(path, text)| write_in_place(path, text).map_err(|e| cannot_write(path, e)))
         });
         // The signal handler only sets a flag, and write_all retries on EINTR, so a signal that came while a write
         // above blocked (a pipe nobody reads) is seen here or not at all (cross-review 121 R2-1).
@@ -364,6 +366,44 @@ fn write_files(contents: &[(&Path, String)], stdout: Option<&str>) -> Result<(),
     });
     remove_aside(&aside);
     written
+}
+
+/// Writes `text` into the pipe or device at `path`, waiting for a pipe's reader to open it and to make room, as a
+/// plain write does; but Ctrl-C, SIGTERM or SIGHUP ends the wait, as an error of kind `Interrupted`, where std's
+/// writes retry.
+fn write_in_place(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    let is_pipe = std::fs::metadata(path)?.file_type().is_fifo();
+    // A pipe no one has open to read refuses a non-blocking open to write with ENXIO.
+    let unread = |e: &std::io::Error| is_pipe && e.raw_os_error() == Some(libc::ENXIO);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).custom_flags(libc::O_NONBLOCK);
+    let mut file = retried_while(unread, || options.open(path))?;
+    let mut left = text.as_bytes();
+    while !left.is_empty() {
+        match retried_while(|e| e.kind() == std::io::ErrorKind::WouldBlock, || file.write(left))? {
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            n => left = &left[n..],
+        }
+    }
+    Ok(())
+}
+
+/// What `attempt` gives, made again every 20 ms while it errs as `waits` says; an error of kind `Interrupted` once
+/// Ctrl-C, SIGTERM or SIGHUP came.
+fn retried_while<T>(
+    waits: impl Fn(&std::io::Error) -> bool,
+    mut attempt: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    loop {
+        if interrupted() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        match attempt() {
+            Err(e) if waits(&e) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            done => return done,
+        }
+    }
 }
 
 /// Writes each of `contents` beside its real path, as [`write_files`] does, noting each file written in `aside`;

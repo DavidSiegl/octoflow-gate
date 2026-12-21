@@ -681,13 +681,13 @@ before and after the change, and runs nothing: whether a test ran is known only 
 these is a finding:
 
 - `unreported`: no case is the test, or one of its parameter sets, as rstest's `adds::case_1`, or, for a Python
-  method, the same method run in a class that inherits it and does not override it, by the classes' names, in any file;
-  though the reports hold cases of its language's tests in its project: a case of one of the tree's Python files, of its
-  Rust package, or of its Go module. Its file is not collected, as pytest's `test_*.py` and `*_test.py` leave out a
-  `tests/check_calc.py`; its module is never declared, or its Cargo target never built, as a `tests/*.rs` under
-  `autotests = false` that no `[[test]]` names; or no test command runs it. It fails the gate. So does a Go function of
-  a `_test.go` file named as a test, `TestX` or `FuzzX`, whose signature go test does not take, as `func TestX(t
-  testing.T)`, whatever the reports hold.
+  method, the same method run in a class that inherits it, by the classes' names, in any file, and does not override it
+  with one that never calls the base's; though the reports hold cases of its language's tests in its project: a case of
+  one of the tree's Python files, of its Rust package, or of its Go module. Its file is not collected, as pytest's
+  `test_*.py` and `*_test.py` leave out a `tests/check_calc.py`; its module is never declared, or its Cargo target never
+  built, as a `tests/*.rs` under `autotests = false` that no `[[test]]` names; or no test command runs it. It fails the
+  gate. So does a Go function of a `_test.go` file named as a test, `TestX` or `FuzzX`, whose signature go test does not
+  take, as `func TestX(t testing.T)`, whatever the reports hold.
 - `skipped`: every case of the test was skipped, the skip's reason quoted; or no case is the test, but something in
   its file turns it off: a skip, `#[ignore]`, a platform-only `#[cfg]` or Go build constraint (the code
   `test-integrity` reads as such: in the test; outside every test and function, on or in the class or module that
@@ -1103,8 +1103,8 @@ as for untested-edit. A test is judged by that language's changed code alone, an
 - Go: one `go test -json -count=1 -coverprofile=<file> -coverpkg=<module>/... -run '^TestX$' .` per changed test, from
   its package's directory in the copy, so that the profile counts every package of the test's module;
 - Rust: one `cargo llvm-cov nextest --ignore-run-fail` per changed test and Cargo target that builds it, the target
-  found as passes-at-base finds it, filtered to the test, with the parameter sets of one that rstest or test_case runs
-  in several (`-E 'test(=path::name) | test(/^path::name::/)'`), `--locked` where the copy holds the workspace's
+  found as passes-at-base finds it, filtered to the test, with the parameter sets of one a macro, as rstest, may run in
+  several (`-E 'test(=path::name) | test(/^path::name::/)'`), `--locked` where the copy holds the workspace's
   `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member given to
   `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside the copy
   that every run builds in (`--no-clean`).

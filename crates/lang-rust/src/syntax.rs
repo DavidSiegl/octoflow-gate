@@ -82,7 +82,7 @@ impl Lines {
 }
 
 /// An item that holds a `fn`, as the fn's qualified name and the resolution of its calls read it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Holder {
     Mod(String),
     /// An `impl`: its type and its trait, each as written, without the spaces Rust allows around punctuation.
@@ -179,6 +179,9 @@ pub struct Items {
     /// Every `fn`, in the order they start.
     pub fns: Vec<Fn>,
     pub mods: Vec<Mod>,
+    /// Every module, one whose body is another file, `mod name;`, included: the items holding it, outermost first, and
+    /// its name.
+    pub mod_places: Vec<(Vec<Holder>, String)>,
     pub bindings: Vec<Binding>,
     /// Every inner attribute, `#![...]`, written outside the bodies of fns. A fn holds those in its body: the ones
     /// opening it among [`Fn::attrs`], the rest among [`Fn::body_attrs`].
@@ -519,10 +522,11 @@ impl Walk<'_> {
     }
 
     fn module(&mut self, node: Node, text: Text) {
+        let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string()).unwrap_or_default();
+        self.items.mod_places.push((self.holders.clone(), name.clone()));
         let Some(body) = node.child_by_field_name("body") else { return };
         let line = self.line(text, node);
         let (attrs_line, attrs) = outer_attributes(node, text, self.lines);
-        let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string()).unwrap_or_default();
         self.items.mods.push(Mod {
             name: name.clone(),
             line,

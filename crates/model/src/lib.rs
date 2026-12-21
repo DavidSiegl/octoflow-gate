@@ -159,8 +159,8 @@ pub struct Test {
     /// Whether it is a benchmark, run to measure the code rather than to check it, so that it asserts nothing by
     /// design, as Go's `BenchmarkX`.
     pub is_benchmark: bool,
-    /// Whether its runner can report it as tests named below its own name, one per parameter set, as cargo-nextest
-    /// does `adds::case_1` for an rstest `adds`. Always false in a language whose runner names them otherwise, as
+    /// Whether its runner may report it as tests named below its own name, one per parameter set, as cargo-nextest
+    /// does `adds::case_1` for an rstest `adds`: the tests so named are then its own. Always false in a language whose runner names them otherwise, as
     /// pytest's `test_add[1]`.
     pub parametrized: bool,
 }

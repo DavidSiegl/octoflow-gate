@@ -6,11 +6,9 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::LazyLock;
 
 use checks::ChangedFile;
 use model::{SourceFile, Test};
-use regex::Regex;
 
 use crate::cargo_manifest::PackageManifest;
 use crate::changed_tests::{changed_tests, ChangedTest};
@@ -140,9 +138,8 @@ fn names_two<'n>(mut names: impl Iterator<Item = &'n str>) -> bool {
 
 /// [`changed_cases`]'s Python tests.
 ///
-/// A method no case is named by takes the cases of the classes that inherit it, in any file ([`Subclasses`]), but for
-/// one that overrides it: pytest names an inherited test by the class it runs in. Errs when a file of the working tree
-/// cannot be read.
+/// A method no case is named by takes the cases of the classes that inherit it, in any file ([`inheriting`]): pytest
+/// names an inherited test by the class it runs in. Errs when a file of the working tree cannot be read.
 fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<TestCases<'s, 'c>>, Unjudged> {
     let (tests, _) = pytest::changed_tests(&sources.python);
     let collected = |name: &str| {
@@ -158,7 +155,8 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
     if pytest_cases.is_empty() {
         return Ok(vec![]);
     }
-    let mut subclasses: Option<Subclasses> = None;
+    // The classes of the tree, read once a test needs them.
+    let mut classes_now: Option<Vec<lang_python::Class>> = None;
     let mut out = vec![];
     for ((path, name), line) in tests {
         let module = pytest::junit_case(&path);
@@ -170,13 +168,16 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
         let mut of_it: Vec<&PytestCase> =
             pytest_cases.iter().filter(|c| ends(&test, c.name) || ends(&module, c.name)).collect();
         if let (true, Some((classes, method))) = (of_it.is_empty(), name.rsplit_once('.')) {
-            let known = match &mut subclasses {
+            let known = match &mut classes_now {
                 Some(known) => known,
-                none => none.insert(Subclasses::of(&sources.tree_now(b".py")?)),
+                none => {
+                    let files = sources.tree_now(b".py")?;
+                    none.insert(files.iter().flat_map(|(_, source)| lang_python::classes(source)).collect())
+                }
             };
             let class = classes.rsplit('.').next().unwrap_or(classes);
             let inherited: Vec<String> =
-                known.running(class, method).iter().map(|sub| format!("{sub}.{method}")).collect();
+                inheriting(known, class, method).iter().map(|sub| format!("{sub}.{method}")).collect();
             of_it = pytest_cases.iter().filter(|c| inherited.iter().any(|test| ends(c.name, test))).collect();
         }
         let shared = names_two(of_it.iter().map(|c| c.name)) || of_it.iter().any(|c| c.of_two_files);
@@ -187,53 +188,22 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
     Ok(out)
 }
 
-/// The classes of a tree's Python files that name another as a base, by the classes' own names alone: two of one name
-/// in two modules are one here, so a class can be given a subclass of its namesake's.
-#[derive(Default)]
-struct Subclasses {
-    /// The names of the classes that name a class as a base, by its name.
-    of: HashMap<String, Vec<String>>,
-    /// Each method a class defines itself, as `C.test_m`.
-    methods: HashSet<String>,
-}
-
-impl Subclasses {
-    /// Those `files`, (path, bytes) of Python files, define, read by their `class X(Y, m.Z):` headers. A file that
-    /// cannot be parsed, whose classes' own methods cannot be told, defines none.
-    fn of(files: &[(OsString, Vec<u8>)]) -> Subclasses {
-        static CLASS: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?m)^[ \t]*class\s+(\w+)\s*\(([^)]*)\)").expect("a valid regex"));
-        let mut out = Subclasses::default();
-        for (path, source) in files {
-            let Ok(parsed) = lang_python::read(source, Path::new(path), true) else { continue };
-            out.methods.extend(parsed.functions.iter().filter_map(|f| {
-                let (classes, method) = f.name.rsplit_once('.')?;
-                Some(format!("{}.{method}", classes.rsplit('.').next().unwrap_or(classes)))
-            }));
-            for class in CLASS.captures_iter(&String::from_utf8_lossy(source)) {
-                for base in class[2].split(',') {
-                    let base = base.split('[').next().unwrap_or(base).rsplit('.').next().unwrap_or(base).trim();
-                    out.of.entry(base.to_string()).or_default().push(class[1].to_string());
-                }
+/// The names of those of `classes`, a tree's Python classes, that may run the `method` of the class named `class`,
+/// inheriting it at any depth: neither a class that replaces the method ([`lang_python::Class::replaces`]) nor one
+/// below only such classes. Classes are told by their own names alone, so one can be given what its namesake in
+/// another module inherits: a run too many, never one too few, since an unreported test fails the gate.
+fn inheriting<'k>(classes: &'k [lang_python::Class], class: &'k str, method: &str) -> HashSet<&'k str> {
+    let mut out = HashSet::new();
+    let mut next = vec![class];
+    while let Some(base) = next.pop() {
+        let below = classes.iter().filter(|c| c.bases.iter().any(|b| b == base));
+        for sub in below.filter(|c| !c.replaces.iter().any(|m| m == method)) {
+            if out.insert(sub.name.as_str()) {
+                next.push(&sub.name);
             }
         }
-        out
     }
-
-    /// The names of the classes that inherit `method` from `class`, at any depth: neither `class` itself nor one that
-    /// overrides the method, nor those below such a one.
-    fn running(&self, class: &str, method: &str) -> HashSet<&str> {
-        let mut out = HashSet::new();
-        let mut next = vec![class];
-        while let Some(base) = next.pop() {
-            for sub in self.of.get(base).into_iter().flatten().filter(|sub| *sub != class) {
-                if !self.methods.contains(&format!("{sub}.{method}")) && out.insert(sub.as_str()) {
-                    next.push(sub);
-                }
-            }
-        }
-        out
-    }
+    out
 }
 
 /// A case of pytest's, as [`pytest_cases`] gives it.

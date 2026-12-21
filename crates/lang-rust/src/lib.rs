@@ -73,11 +73,15 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
     Ok(model(&items, top, among_tests, lines.count(), code_lines))
 }
 
-/// Whether an attribute of `test` is one of the macros that run a fn once per parameter set, each in a test of its own
-/// in a module of the fn's name: rstest's, rstest_reuse's `apply` and test_case's.
-fn is_parametrized(test: &Fn) -> bool {
-    let macros = ["rstest", "apply", "test_case", "test_matrix"];
-    test.attrs.iter().any(|a| a.path.rsplit("::").next().is_some_and(|name| macros.contains(&name)))
+/// Whether an attribute of `test`, a test of the file whose items are `items`, may be a macro that runs it once per
+/// parameter set, each in a test of its own in a module of the fn's name, as rstest and test_case do: any attribute but
+/// the compiler's own and those that make it a test, since a `use` can rename the macro and a `cfg_attr` hold it. A
+/// module of that name beside the test rules it out: the macro's own would clash with it.
+fn may_be_parametrized(test: &Fn, items: &Items) -> bool {
+    const PLAIN: [&str; 8] = ["test", "allow", "cfg", "deny", "expect", "ignore", "should_panic", "warn"];
+    let plain = |path: &str| path.rsplit("::").next().is_some_and(|name| PLAIN.contains(&name));
+    let beside = |(holders, name): &(Vec<Holder>, String)| *holders == test.holders && *name == test.name;
+    test.attrs.iter().any(|a| !plain(&a.path)) && !items.mod_places.iter().any(beside)
 }
 
 /// The model of a file of `n` lines whose items are `items`, those at its top `top`, and whose code is on `code_lines`.
@@ -120,7 +124,7 @@ fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_l
                 body: t.body.clone().unwrap_or_default(),
                 assertions: assertions(t, &items.bindings),
                 is_benchmark: false,
-                parametrized: is_parametrized(t),
+                parametrized: may_be_parametrized(t, items),
             })
             .collect(),
         test_groups: items

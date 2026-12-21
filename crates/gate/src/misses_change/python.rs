@@ -204,7 +204,9 @@ struct Run<'a> {
 
 impl Run<'_> {
     /// The findings on `tests`, the `n`th group's, keyed by their paths from `group`'s directory, run under coverage
-    /// by `group`'s configuration; the findings' paths are from the tree's top (pytest::Group::in_tree).
+    /// by `group`'s configuration; one pytest does not collect is a `not-run` finding, and keeps none of the others
+    /// from running, as its id on pytest's command line would. The findings' paths are from the tree's top
+    /// (pytest::Group::in_tree).
     /// [`Turn::Stopped`] when the budget stopped the run, or left no time to start it.
     fn group_findings(&self, n: usize, group: &Group, tests: &Tests) -> Turn {
         let in_tree = |found: Vec<Finding>| found.into_iter().map(|f| group.in_tree(f)).collect::<Vec<_>>();
@@ -220,6 +222,20 @@ impl Run<'_> {
         if left.is_zero() {
             return reached("before it ran");
         }
+        let problem = |problem: pytest::Problem, when: &str| match problem.stopped {
+            Some(_) => reached(when),
+            None => not_run(problem.clause),
+        };
+        let collected: BTreeSet<(OsString, String)> = match pytest::collect(&group.setup, tests, left, self.env) {
+            Ok(ids) => ids.iter().map(|id| node_parts(id)).map(|(path, name, _)| (path, name)).collect(),
+            Err(e) => return problem(e, "before it ran"),
+        };
+        let (tests, uncollected): (Tests, Tests) =
+            tests.iter().map(|(test, line)| (test.clone(), *line)).partition(|(test, _)| collected.contains(test));
+        let mut out = each_unjudged(&uncollected, "pytest does not collect it");
+        if tests.is_empty() {
+            return Turn::Finished(in_tree(out));
+        }
         let (report, data_file) = (self.tmp.join(format!("pytest-{n}.xml")), self.tmp.join(format!("coverage-{n}")));
         let ids: Vec<OsString> = tests.keys().map(|(path, name)| node_id(path, name)).collect();
         let option = |name: &str, set_to: &OsStr| {
@@ -234,10 +250,9 @@ impl Run<'_> {
         args.extend(ids.iter().map(|id| group.setup.argument(id)));
         let mut env = self.env.to_vec();
         env.push(("COVERAGE_FILE", data_file.as_os_str()));
-        let ran = match pytest::run(&group.setup, RUNNING, &args, left, &[0, 1], &env) {
+        let ran = match pytest::run(&group.setup, RUNNING, &args, self.budget.left(), &[0, 1], &env) {
             Ok(ran) => ran,
-            Err(pytest::Problem { stopped: Some(_), .. }) => return reached("while it ran"),
-            Err(problem) => return not_run(problem.clause),
+            Err(e) => return problem(e, "while it ran"),
         };
         let cases = match junit_outcomes(&report) {
             Ok(cases) => cases,
@@ -258,7 +273,7 @@ impl Run<'_> {
                     && case.name.strip_prefix(&named).is_some_and(|rest| rest.is_empty() || rest.starts_with('['))
             })
         };
-        let (mut out, mut judged) = (vec![], Tests::new());
+        let mut judged = Tests::new();
         for (((path, name), line), id) in tests.iter().zip(&ids) {
             match ran_test(id) {
                 true => _ = judged.insert((path.clone(), name.clone()), *line),

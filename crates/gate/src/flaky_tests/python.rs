@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::copies::{finding, OnCopy, ScratchCopy};
 use crate::junit::{junit_outcomes, Outcome};
-use crate::pytest::{self, changed_tests, junit_case, labels, listed_tests, node_parts, Group, Setup, Tests};
+use crate::pytest::{self, changed_tests, junit_case, labels, node_parts, Group, Setup, Tests};
 use crate::report::Finding;
 use crate::sources::PythonChange;
 use crate::Unjudged;
@@ -77,9 +77,9 @@ fn rerun_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests) -> V
 /// there, rerun by `group`'s configuration, with the runs' reports in `reports`, an empty directory; their paths are
 /// from `group`'s directory too. `label` names the group's tests in a finding about all of them (pytest::labels).
 fn group_rerun_findings(group: &Group, tests: &Tests, reports: &Path, label: Option<&str>) -> Vec<Finding> {
-    let (ids, problem) = match collect(&group.setup, tests) {
+    let (ids, problem) = match pytest::collect(&group.setup, tests, run_timeout(), &[]) {
         Ok(ids) => (ids, None),
-        Err(problem) => (vec![], Some(problem)),
+        Err(problem) => (vec![], Some(problem.clause)),
     };
     let reruns = if ids.is_empty() {
         Reruns::default()
@@ -98,19 +98,6 @@ fn group_rerun_findings(group: &Group, tests: &Tests, reports: &Path, label: Opt
         out.push(stopped_not_rerun(&problem, label, &reruns.seeds));
     }
     out
-}
-
-/// The pytest node ids of `tests`, keyed by their paths from `setup`'s root, one per parameter set and sorted, as
-/// `setup` collects them. Errs with the problem, a clause, when pytest could not collect them.
-fn collect(setup: &Setup, tests: &Tests) -> Result<Vec<OsString>, String> {
-    let doing = "collecting the changed tests";
-    let files: BTreeSet<&OsString> = tests.keys().map(|(path, _)| path).collect();
-    // Without pytest-randomly, which only shuffles the list, and cannot hash a node id that is not UTF-8.
-    let mut args: Vec<OsString> = ["-p", "no:randomly", "--collect-only"].map(OsString::from).into();
-    args.extend(files.into_iter().map(|file| setup.argument(file)));
-    // Exit status 5: pytest collected no test from the files, as for a file of helpers named test_*.
-    let collected = pytest::run(setup, doing, &args, run_timeout(), &[0, 5], &[]).map_err(|problem| problem.clause)?;
-    listed_tests(&collected, doing, tests)
 }
 
 /// The outcome of each of `ids` that pytest reported when it ran them by `setup`, in the order pytest-randomly's

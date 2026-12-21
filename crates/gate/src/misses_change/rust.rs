@@ -5,12 +5,12 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use crate::budget::{run_in_turn, Budget, Turn};
-use crate::cargo_targets::{write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
+use crate::cargo_targets::{nextest_filter, write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::copies::{failed, OnCopy, ScratchCopy};
 use crate::coverage::covered_lines;
 use crate::diff::ChangedLines;
-use crate::junit::{junit_outcomes, nextest_case, Outcome};
+use crate::junit::{cases_of_test, junit_outcomes, nextest_path, Outcome};
 use crate::process::{run_with, Extras};
 use crate::report::Finding;
 use crate::sources::RustChange;
@@ -170,7 +170,7 @@ impl Run<'_> {
         argv.push(OsStr::new("--config-file"));
         argv.extend([self.config.as_os_str(), OsStr::new("--profile"), OsStr::new(NEXTEST_PROFILE)]);
         argv.extend(target.args.iter().map(OsStr::new));
-        let filter = format!("test(={named})");
+        let filter = nextest_filter(named);
         argv.extend([OsStr::new("-E"), OsStr::new(&filter), OsStr::new("--lcov"), OsStr::new("--output-path")]);
         argv.push(report.as_os_str());
         let env = [("CARGO_TERM_COLOR", OsStr::new("never")), ("CARGO_LLVM_COV_TARGET_DIR", target_dir.as_os_str())];
@@ -199,10 +199,7 @@ impl Run<'_> {
                 ))
             }
         };
-        let ran = cases.iter().any(|case| {
-            let name = nextest_case(&case.name).map_or(case.name.as_str(), |(_, name)| name);
-            name == named && case.outcome != Outcome::Skipped
-        });
+        let ran = cases_of_test(&cases, named, nextest_path).iter().any(|case| case.outcome != Outcome::Skipped);
         if !ran {
             return Reach::Unreported;
         }

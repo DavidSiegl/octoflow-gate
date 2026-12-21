@@ -630,3 +630,36 @@ fn a_rust_platform_cfg_the_gate_s_platform_meets_turns_off_no_test_its_own_comma
     let (found, said) = findings_given(&repo, &["--tests", given.to_str().unwrap()]);
     assert_eq!(found, [at(path, here, "skipped", "warning"), at(path, there, "skipped", "warning")], "{said}");
 }
+
+#[test]
+fn a_rust_test_reported_once_per_parameter_set_ran() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
+    let tests = "#[cfg(test)]\nmod tests {\n    #[rstest::rstest]\n    #[case(1)]\n    #[tokio::test]\n    \
+                 async fn adds(#[case] n: i32) {\n        assert_eq!(n + 1, 2);\n    }\n\n    #[test]\n    \
+                 fn lost() {\n        assert_eq!(1 + 1, 2);\n    }\n}\n";
+    repo.put("src/lib.rs", tests.as_bytes());
+    let report = repo.outside.join("junit.xml");
+    let cases =
+        "<testsuites><testsuite><testcase classname=\"calc\" name=\"tests::adds::case_1\"/></testsuite></testsuites>";
+    std::fs::write(&report, cases).unwrap();
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    assert_eq!(found, [at("src/lib.rs", line_of(&repo, "src/lib.rs", "fn lost"), "unreported", "error")], "{said}");
+}
+
+#[test]
+fn a_python_test_that_runs_only_in_the_classes_that_inherit_it_ran() {
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+    let contract = "class TestContract:\n    def test_put(self):\n        assert self.put(1)\n\n    \
+                    def test_get(self):\n        assert self.get()\n";
+    repo.put("tests/contract.py", contract.as_bytes());
+    let memory = b"from tests import contract\n\n\nclass TestBase(contract.TestContract):\n    pass\n\n\n\
+                   class TestMemory(TestBase):\n    pass\n";
+    repo.put("tests/test_memory.py", memory);
+    let report = repo.outside.join("junit.xml");
+    let cases = "<testsuites><testsuite><testcase classname=\"tests.test_memory.TestMemory\" name=\"test_put\"/>\
+                 </testsuite></testsuites>";
+    std::fs::write(&report, cases).unwrap();
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    assert_eq!(found, [at("tests/contract.py", 5, "unreported", "error")], "{said}");
+}

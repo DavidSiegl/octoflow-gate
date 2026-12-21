@@ -391,3 +391,14 @@ fn a_cargo_llvm_cov_that_fails_leaves_each_rust_test_not_run_with_its_reason() {
     };
     assert_eq!(judge(&repo, &[], Some(&path)).found, [failed(2, "adds"), failed(7, "subtracts")]);
 }
+
+#[test]
+fn a_python_test_pytest_does_not_collect_keeps_no_other_from_being_judged() {
+    let repo = python_repo();
+    change_python(&repo);
+    let helper = "\n\nclass Client:\n    def test_connection(self):\n        return True\n";
+    repo.put("test_calc.py", format!("{TEST_CALC_PY}{helper}").as_bytes());
+    let judged = judge(&repo, &["--python".as_ref(), python().as_os_str()], None);
+    let uncollected = unjudged("test_calc.py", 13, "Client.test_connection", "pytest does not collect it");
+    assert_eq!(judged.found, [misses("test_calc.py", 4, "test_add", "`calc.py`"), uncollected]);
+}

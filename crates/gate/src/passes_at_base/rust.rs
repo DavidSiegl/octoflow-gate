@@ -1,17 +1,16 @@
 //! Rust's half of the passes-at-base check (mod.rs): the Rust tests a change adds or edits, run with cargo-nextest
 //! against the code the change started from.
 
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
 use checks::Finding;
 
 use crate::budget::{run_in_turn, Budget, Turn};
-use crate::cargo_targets::{write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
+use crate::cargo_targets::{nextest_filter, write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::copies::{finding, OnCopy, ScratchCopy};
-use crate::junit::{junit_outcomes, nextest_case, Outcome};
+use crate::junit::{cases_of_test, junit_outcomes, nextest_path, Outcome};
 use crate::process::{run_with, Extras};
 use crate::sources::RustChange;
 use crate::{text, Unjudged};
@@ -208,7 +207,7 @@ fn run_target(run: &Run, target: &Target, named: &[&str], budget: &Budget) -> Ra
     if left.is_zero() {
         return reached(format!("before it built {}", target.label()));
     }
-    let mut filter: Vec<String> = named.iter().map(|t| format!("test(={t})")).collect();
+    let mut filter: Vec<String> = named.iter().map(|t| nextest_filter(t)).collect();
     filter.sort();
     filter.dedup();
     let report = run.store.join(NEXTEST_PROFILE).join("junit.xml");
@@ -260,13 +259,12 @@ fn run_target(run: &Run, target: &Target, named: &[&str], budget: &Budget) -> Ra
         }
     };
     // A name the target builds into several binaries, as --bins can, or that two tests of one module share under
-    // cfgs, passed only if each passed.
-    let mut passed: BTreeMap<String, bool> = BTreeMap::new();
-    for case in cases {
-        let name = nextest_case(&case.name).map_or(case.name.as_str(), |(_, name)| name).to_string();
-        *passed.entry(name).or_insert(true) &= case.outcome == Outcome::Passed;
-    }
-    Ran::Outcomes(named.iter().map(|&t| passed.get(t) == Some(&true)).collect())
+    // cfgs, or that runs once per parameter set, passed only if each passed.
+    let passed = |named: &&str| {
+        let of_it = cases_of_test(&cases, named, nextest_path);
+        !of_it.is_empty() && of_it.iter().all(|case| case.outcome == Outcome::Passed)
+    };
+    Ran::Outcomes(named.iter().map(passed).collect())
 }
 
 #[cfg(test)]

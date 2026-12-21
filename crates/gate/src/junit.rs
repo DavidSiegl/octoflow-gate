@@ -86,6 +86,24 @@ pub fn nextest_case(case: &str) -> Option<(&str, &str)> {
     case.rsplit_once('.')
 }
 
+/// The path in its target of `case`, a case of cargo-nextest's report, as [`nextest_case`] splits its name; the whole
+/// name of one with no binary id.
+pub fn nextest_path(case: &Case) -> &str {
+    nextest_case(&case.name).map_or(case.name.as_str(), |(_, path)| path)
+}
+
+/// Those of `cases`, of a cargo-nextest report, that are the test `named`'s, a case's name being what `name_of` gives:
+/// the cases of that very name, or, where there is none, those whose names go on from it after `::`. A macro that runs
+/// a test once per parameter set, as rstest's `#[case]` and test_case's do, makes the fn a module that holds them.
+pub fn cases_of_test<'c>(cases: &'c [Case], named: &str, name_of: impl Fn(&'c Case) -> &'c str) -> Vec<&'c Case> {
+    let of_name: Vec<&Case> = cases.iter().filter(|case| name_of(case) == named).collect();
+    if !of_name.is_empty() {
+        return of_name;
+    }
+    let below = |case: &&'c Case| name_of(case).strip_prefix(named).is_some_and(|rest| rest.starts_with("::"));
+    cases.iter().filter(below).collect()
+}
+
 /// What failed, of a failing test case whose failure or error has `message` and `text`, "" for one it lacks, as
 /// [`junit_outcomes`] gives it.
 fn what_failed(message: &str, text: &str) -> String {
@@ -241,5 +259,25 @@ mod tests {
                 ("t.b".into(), "Failed".into()),
             ]
         );
+    }
+
+    #[test]
+    fn a_test_s_cases_are_those_of_its_name_else_those_of_its_parameter_sets() {
+        let case = |name: &str| Case {
+            name: name.into(),
+            outcome: Outcome::Passed,
+            detail: String::new(),
+            time: None,
+            writer: Writer::Unknown,
+        };
+        let cases =
+            ["c.t::adds::case_1", "c.t::adds::case_2", "c.t::adds_more", "c.t::one", "c.t::one::other"].map(case);
+        let of = |named: &str| -> Vec<&str> {
+            cases_of_test(&cases, named, nextest_path).iter().map(|case| case.name.as_str()).collect()
+        };
+        assert_eq!(of("t::adds"), ["c.t::adds::case_1", "c.t::adds::case_2"]);
+        // A module can share its name with a test beside it.
+        assert_eq!(of("t::one"), ["c.t::one"]);
+        assert_eq!(of("t::none"), Vec::<&str>::new());
     }
 }

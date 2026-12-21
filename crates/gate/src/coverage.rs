@@ -410,7 +410,8 @@ const GO_PROFILE_MODE: &[u8] = b"mode: ";
 /// <count>`, each place a `<line>.<column>`, the end exclusive. `<file>` is the file's package import path and its
 /// name, as [`go_profile_names`] reads it, else a path, absolute or from the current directory, as an LCOV `SF:` line
 /// gives one. A block covers each line from its start up to its end, its end's line only when the block holds some of
-/// it (an end column past 1), and a block of no statements, as an empty function's, none; a line is covered when a
+/// it (an end column past 1), and a block of no statements, as an empty function's, or one that ends before it starts,
+/// none; a line is covered when a
 /// block that covers it ran (a count above 0). Go counts no branches.
 ///
 /// Errs, with why, when a line after the first is not a block, as in a truncated profile.
@@ -438,6 +439,11 @@ fn go_profile_lines(
         });
         let Some((path, added)) = file.as_ref().filter(|_| block.statements > 0) else { continue };
         let after = if block.end.1 > 1 { block.end.0.saturating_add(1) } else { block.end.0 };
+        // Go before 1.27 writes a block that ends before it starts for source with `//line` directives, as goyacc's
+        // output: it covers no line, and a range of it would panic.
+        if after <= block.start.0 {
+            continue;
+        }
         for n in added.range(block.start.0..after) {
             *hits.entry((path.clone(), *n)).or_default() |= block.count > 0;
         }
@@ -460,7 +466,7 @@ struct GoBlock<'a> {
 }
 
 impl GoBlock<'_> {
-    /// The block `line` writes, None when it writes none, or one that ends before it starts.
+    /// The block `line` writes, None when it writes none.
     fn parse(line: &[u8]) -> Option<GoBlock<'_>> {
         let number = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u64>().ok();
         let position = |field: &[u8]| {
@@ -474,8 +480,7 @@ impl GoBlock<'_> {
         let place = fields.next()?;
         let colon = place.iter().rposition(|&b| b == b':')?;
         let (start, end) = place[colon + 1..].split_at(place[colon + 1..].iter().position(|&b| b == b',')?);
-        let (start, end) = (position(start)?, position(&end[1..])?);
-        (start <= end).then_some(GoBlock { file: &place[..colon], start, end, statements, count })
+        Some(GoBlock { file: &place[..colon], start: position(start)?, end: position(&end[1..])?, statements, count })
     }
 }
 
@@ -705,6 +710,17 @@ mod tests {
     }
 
     #[test]
+    fn a_go_block_that_ends_before_it_starts_covers_no_line() {
+        let reports = ScratchDir::new();
+        let root = ScratchDir::new();
+        std::fs::write(root.join("go.mod"), "module example.com/a\n").unwrap();
+        let profile = "mode: set\nexample.com/a/a.go:9.1,7.2 1 1\nexample.com/a/a.go:8.1,8.5 1 1\n";
+        let report = write_report(&reports, "go-back.out", profile);
+        let got = new_coverage(&[report], &root, &changed(&[("a.go", &[7, 8, 9])])).unwrap();
+        assert_eq!((got.lines, got.covered_lines), (1, 1));
+    }
+
+    #[test]
     fn a_go_profile_with_a_line_that_is_no_block_is_an_error() {
         let reports = ScratchDir::new();
         let root = std::env::temp_dir();
@@ -713,7 +729,6 @@ mod tests {
             ("go-cut.out", "mode: set\nexample.com/a/a.go:1.1,2\n"),
             ("go-words.out", "mode: set\nexample.com/a/a.go:1.1,2.1 one 1\n"),
             ("go-place.out", "mode: set\na.go 1 1\n"),
-            ("go-back.out", "mode: set\nexample.com/a/a.go:9.1,7.2 1 1\n"),
         ] {
             let problem = new_coverage(&[write_report(&reports, name, text)], &root, &a).unwrap_err().0;
             assert!(problem.contains("its line 2 is not a block of a Go coverage profile"), "{name}: {problem}");

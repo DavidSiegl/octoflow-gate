@@ -32,15 +32,26 @@ pub enum Formatter {
 /// The runs of a formatter, each its options and the files it is given.
 type Runs<'a> = Vec<(Vec<OsString>, Vec<&'a OsString>)>;
 
-/// One rewrite a formatter would make, a hunk of its diff, or a line it says it cannot format.
+/// One rewrite a formatter would make, a hunk of its diff or the line ends of a file, or a line it says it cannot
+/// format.
 struct Hunk {
     /// The file, as the formatter printed it: absolute from rustfmt, as it was given from ruff and gofmt.
     path: Vec<u8>,
     /// From 1: the lines of the working tree's file the hunk would rewrite or remove, and the two either side of a
-    /// line it would insert; the one line it cannot format.
+    /// line it would insert; those whose line ends it would change; the one line it cannot format.
     lines: BTreeSet<u32>,
-    /// Why the formatter cannot format the line, as it said; None for a rewrite.
-    cannot: Option<String>,
+    what: What,
+}
+
+/// What a formatter says of a [`Hunk`]'s lines.
+#[derive(Debug, PartialEq, Eq)]
+enum What {
+    /// It would rewrite them.
+    Rewrite,
+    /// It would change only how they end, between `\n` and `\r\n`.
+    LineEnds,
+    /// It cannot format the line, for the reason held, as it said it.
+    Cannot(String),
 }
 
 /// The findings of `formatter`, the linter `name`, over `files`, the judged files it reads ([`Formatter::reads`]
@@ -48,8 +59,8 @@ struct Hunk {
 /// says. Each hunk of what it would rewrite in one of `files` is one `error` named `name`, at the first of the hunk's
 /// lines that `changed`, the lines the change added, holds, else at the hunk's first line, so that the finding is only
 /// counted, and so is each line rustfmt says it cannot format (an `error[internal]`, as trailing whitespace it leaves
-/// behind); a Rust file is judged by its own edition and configuration alone, never by those of a file that declares
-/// it as a module. `rules` is the pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its
+/// behind), and each file whose line ends alone rustfmt would change, by its `newline_style`; a Rust file is judged
+/// by its own edition and configuration alone, never by those of a file that declares it as a module. `rules` is the pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its
 /// defaults. A formatter that is missing, does not finish, says it could not read a file, as one that does not parse,
 /// or says it would rewrite something and prints nothing the gate can read, is a failed condition quoting what it
 /// said. So is each of `files` that [`Formatter::refusal`] refuses, and each `rustfmt.toml` or `Cargo.toml` that
@@ -103,10 +114,11 @@ fn finding(name: &str, path: OsString, hunk: &Hunk, changed: &ChangedLines) -> F
     let lines = &hunk.lines;
     let (first, last) = (*lines.first().expect("a hunk rewrites a line"), *lines.last().expect("as above"));
     let added = changed.get(&path).and_then(|added| lines.iter().find(|n| added.contains(n)));
-    let message = match &hunk.cannot {
-        Some(why) => format!("cannot format line {first}: {why}"),
-        None if first == last => format!("would reformat line {first}"),
-        None => format!("would reformat lines {first} to {last}"),
+    let message = match &hunk.what {
+        What::Cannot(why) => format!("cannot format line {first}: {why}"),
+        What::LineEnds => "would change the file's line ends".into(),
+        What::Rewrite if first == last => format!("would reformat line {first}"),
+        What::Rewrite => format!("would reformat lines {first} to {last}"),
     };
     Finding {
         path: Some(path),
@@ -161,7 +173,13 @@ impl Formatter {
             return Err(format!("`{name}` failed with exit status {}: {}", done.status, done.said()));
         }
         let hunks: Vec<Hunk> = match self {
-            Formatter::Rustfmt => rustfmt_hunks(&done.stdout).into_iter().chain(rustfmt_cannot(&done.stderr)).collect(),
+            Formatter::Rustfmt => {
+                let wants_crlf = options.last().is_some_and(|config| wants_crlf(Path::new(config)));
+                let mut hunks = rustfmt_hunks(&done.stdout);
+                hunks.extend(rustfmt_line_ends(&done.stdout, wants_crlf));
+                hunks.extend(rustfmt_cannot(&done.stderr));
+                hunks
+            }
             Formatter::RuffFormat | Formatter::Gofmt => unified_hunks(&done.stdout),
         };
         if done.status == 1 && hunks.is_empty() {
@@ -316,7 +334,7 @@ fn unified_hunks(output: &[u8]) -> Vec<Hunk> {
         let Some(header) = hunk_header(header) else { continue };
         let rewritten = hunk_lines(&mut lines, header);
         if !rewritten.is_empty() {
-            out.push(Hunk { path: path.clone(), lines: rewritten, cannot: None });
+            out.push(Hunk { path: path.clone(), lines: rewritten, what: What::Rewrite });
         }
     }
     out
@@ -367,7 +385,7 @@ fn rustfmt_hunks(output: &[u8]) -> Vec<Hunk> {
     let mut open: Option<(Vec<u8>, Walk)> = None;
     let mut close = |open: Option<(Vec<u8>, Walk)>| {
         if let Some((path, walk)) = open.filter(|(_, w)| !w.lines.is_empty()) {
-            out.push(Hunk { path, lines: walk.lines, cannot: None });
+            out.push(Hunk { path, lines: walk.lines, what: What::Rewrite });
         }
     };
     for line in output.split(|&b| b == b'\n') {
@@ -382,6 +400,31 @@ fn rustfmt_hunks(output: &[u8]) -> Vec<Hunk> {
     out
 }
 
+/// The files `rustfmt --check` prints that it would change only the line ends of, `Incorrect newline style in <path>`,
+/// each a hunk of the lines that end otherwise than in `\r\n` when `wants_crlf`, else in `\n` alone, as the working
+/// tree holds them; of line 1 for a file that cannot be read.
+fn rustfmt_line_ends(output: &[u8], wants_crlf: bool) -> Vec<Hunk> {
+    let mut out = vec![];
+    for path in output.split(|&b| b == b'\n').filter_map(|line| line.strip_prefix(b"Incorrect newline style in ")) {
+        let source = std::fs::read(OsStr::from_bytes(path)).unwrap_or_default();
+        let ended = source.split_inclusive(|&b| b == b'\n').filter(|line| line.ends_with(b"\n"));
+        let wrong = (1..).zip(ended).filter(|(_, line)| line.ends_with(b"\r\n") != wants_crlf).map(|(n, _)| n);
+        let mut lines: BTreeSet<u32> = wrong.collect();
+        if lines.is_empty() {
+            lines.insert(1);
+        }
+        out.push(Hunk { path: path.to_vec(), lines, what: What::LineEnds });
+    }
+    out
+}
+
+/// Whether the rustfmt configuration at `config` has a file's lines end in `\r\n`; its other styles that change line
+/// ends want `\n` on the platforms the gate runs on.
+fn wants_crlf(config: &Path) -> bool {
+    let read = std::fs::read_to_string(config).ok().and_then(|source| source.parse::<toml::Table>().ok());
+    read.is_some_and(|table| table.get("newline_style").and_then(toml::Value::as_str) == Some("Windows"))
+}
+
 /// How rustfmt begins what it says of a line it cannot format: `error[internal]: <why>`, then ` --> <path>:<line>:…`.
 const RUSTFMT_CANNOT: &str = "error[internal]: ";
 
@@ -393,7 +436,11 @@ fn rustfmt_cannot(stderr: &[u8]) -> Vec<Hunk> {
         if let Some(said) = line.strip_prefix(RUSTFMT_CANNOT.as_bytes()) {
             why = Some(String::from_utf8_lossy(said).into_owned());
         } else if let Some(why) = why.take() {
-            out.extend(rustfmt_location(line).map(|(path, n)| Hunk { path, lines: [n].into(), cannot: Some(why) }));
+            out.extend(rustfmt_location(line).map(|(path, n)| Hunk {
+                path,
+                lines: [n].into(),
+                what: What::Cannot(why),
+            }));
         }
     }
     out
@@ -494,8 +541,8 @@ mod tests {
         let stderr = b"error[internal]: left behind trailing whitespace\n --> /r/a:b.rs:7:7:32\n  |\n\
                        error[internal]: line formatted, but exceeded maximum width\n --> /r/c.rs:3:9\n\
                        warning: rustfmt has failed to format. See previous 2 errors.\n";
-        let found: Vec<_> = rustfmt_cannot(stderr).into_iter().map(|h| (h.path.clone(), lines(&h), h.cannot)).collect();
-        let why = |s: &str| Some(s.to_string());
+        let found: Vec<_> = rustfmt_cannot(stderr).into_iter().map(|h| (h.path.clone(), lines(&h), h.what)).collect();
+        let why = |s: &str| What::Cannot(s.to_string());
         let left = why("left behind trailing whitespace");
         let exceeded = why("line formatted, but exceeded maximum width");
         assert_eq!(found, [(b"/r/a:b.rs".to_vec(), vec![7], left), (b"/r/c.rs".to_vec(), vec![3], exceeded)]);
@@ -503,7 +550,7 @@ mod tests {
 
     #[test]
     fn a_finding_lies_at_the_first_added_line_of_its_hunk_else_at_its_first() {
-        let hunk = Hunk { path: vec![], lines: [3, 4, 5].into(), cannot: None };
+        let hunk = Hunk { path: vec![], lines: [3, 4, 5].into(), what: What::Rewrite };
         let added: ChangedLines = [(OsString::from("a.rs"), [4, 5].into())].into();
         let at = |path: &str| finding("rustfmt", path.into(), &hunk, &added);
         assert_eq!((at("a.rs").line, at("a.rs").message.as_str()), (Some(4), "would reformat lines 3 to 5"));

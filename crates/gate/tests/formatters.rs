@@ -290,3 +290,15 @@ fn a_file_rustfmt_would_change_only_the_line_ends_of_is_found_beside_another_s_r
     let (_, out) = gate(&repo);
     assert!(out.contains("\n2 other open issues in the project"), "{out}");
 }
+
+#[test]
+fn a_line_that_ends_against_a_windows_newline_style_is_found_however_the_style_is_written() {
+    for style in ["Windows", "windows"] {
+        let repo = Repo::with(&[
+            ("rustfmt.toml", format!("newline_style = \"{style}\"\n").as_bytes()),
+            ("a.rs", b"fn a() {}\r\nfn b() {}\r\n"),
+        ]);
+        repo.put("a.rs", b"fn a() {}\r\nfn b() {}\r\nfn c() {}\n");
+        fails_on(&repo, "`a.rs:3` error rustfmt: would change the file's line ends");
+    }
+}

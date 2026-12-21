@@ -60,12 +60,13 @@ enum What {
 /// lines that `changed`, the lines the change added, holds, else at the hunk's first line, so that the finding is only
 /// counted, and so is each line rustfmt says it cannot format (an `error[internal]`, as trailing whitespace it leaves
 /// behind), and each file whose line ends alone rustfmt would change, by its `newline_style`; a Rust file is judged
-/// by its own edition and configuration alone, never by those of a file that declares it as a module. `rules` is the pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its
-/// defaults. A formatter that is missing, does not finish, says it could not read a file, as one that does not parse,
-/// or says it would rewrite something and prints nothing the gate can read, is a failed condition quoting what it
-/// said. So is each of `files` that [`Formatter::refusal`] refuses, and each `rustfmt.toml` or `Cargo.toml` that
-/// may decide a Rust file's settings and cannot be stat'ed ([`rustfmt_config`], [`edition`]), naming it and the error;
-/// the formatter is then not run at all.
+/// by its own edition and configuration alone, never by those of a file that declares it as a module. `rules` is the
+/// pyproject.toml whose rules decide, for ruff's formatter; with None it runs on its defaults. A formatter that is
+/// missing, does not finish, says it could not read a file, as one that does not parse, or says it would rewrite
+/// something and prints nothing the gate can read, is a failed condition quoting what it said. So is each of `files`
+/// that [`Formatter::refusal`] refuses, and each `rustfmt.toml` or `Cargo.toml` that may decide a Rust file's settings
+/// and cannot be stat'ed ([`rustfmt_config`], [`edition`]), naming it and the error; the formatter is then not run at
+/// all.
 pub fn run(
     formatter: Formatter,
     name: &str,
@@ -418,11 +419,17 @@ fn rustfmt_line_ends(output: &[u8], wants_crlf: bool) -> Vec<Hunk> {
     out
 }
 
-/// Whether the rustfmt configuration at `config` has a file's lines end in `\r\n`; its other styles that change line
+/// Whether the rustfmt configuration at `config` has a file's lines end in `\r\n`: its `newline_style` is `Windows`,
+/// which rustfmt takes in any case; its other styles that change line
 /// ends want `\n` on the platforms the gate runs on.
 fn wants_crlf(config: &Path) -> bool {
     let read = std::fs::read_to_string(config).ok().and_then(|source| source.parse::<toml::Table>().ok());
-    read.is_some_and(|table| table.get("newline_style").and_then(toml::Value::as_str) == Some("Windows"))
+    read.is_some_and(|table| {
+        table
+            .get("newline_style")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|style| style.eq_ignore_ascii_case("Windows"))
+    })
 }
 
 /// How rustfmt begins what it says of a line it cannot format: `error[internal]: <why>`, then ` --> <path>:<line>:…`.

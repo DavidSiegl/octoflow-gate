@@ -29,6 +29,11 @@ pub fn change_diff(tree: &UntrackedAdded, base: &str, pathspecs: &[&str]) -> Res
         "-M",
         "--no-color",
         "--no-ext-diff",
+        // Each has a git config key: hunks joined over the lines between them, a file diffed as its textconv prints
+        // it, and a submodule's commits or files in place of the one line of its commit id.
+        "--inter-hunk-context=0",
+        "--no-textconv",
+        "--submodule=short",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         base,
@@ -247,6 +252,8 @@ pub fn unquote(name: &[u8]) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git;
+    use crate::scratch::ScratchDir;
 
     fn lines(entries: &[(&str, &[u32])]) -> ChangedLines {
         entries.iter().map(|(p, ns)| (OsString::from(p), ns.iter().copied().collect())).collect()
@@ -285,5 +292,42 @@ mod tests {
         assert_eq!(unquote(br#""\303\251\t\\""#).as_bytes(), "\u{e9}\t\\".as_bytes());
         assert_eq!(unquote(b"plain").as_bytes(), b"plain");
         assert_eq!(unquote(br#""\377""#).as_bytes(), b"\xff");
+    }
+
+    #[test]
+    fn the_user_s_git_config_changes_no_line_of_the_diff() {
+        let dir = ScratchDir::new();
+        let git = |args: &[&str]| git::output(&dir, args).unwrap();
+        let commit_all = |message: &str| {
+            git(&["add", "-A"]);
+            let committer = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+            git(&[&committer[..], &["commit", "--quiet", "-m", message]].concat());
+            String::from_utf8(git::first_line(git(&["rev-parse", "HEAD"]))).unwrap()
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(dir.join("near"), "").unwrap();
+        let pinned = commit_all("pinned");
+        std::fs::write(dir.join(".gitattributes"), "*.shown diff=shown\n").unwrap();
+        std::fs::write(dir.join("near"), "1\n2\n3\n4\n5\n").unwrap();
+        std::fs::write(dir.join("a.shown"), "1\n2\n").unwrap();
+        // A submodule as the index records one; its repository need not be there to be diffed.
+        git(&["update-index", "--add", "--cacheinfo", &format!("160000,{pinned},sub")]);
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        let base = commit_all("base");
+        std::fs::write(dir.join("near"), "one\n2\n3\n4\nfive\n").unwrap();
+        std::fs::write(dir.join("a.shown"), "1\ntwo\n").unwrap();
+        git(&["update-index", "--cacheinfo", &format!("160000,{base},sub")]);
+        let tree = UntrackedAdded::new(&dir).unwrap();
+        let read = || changed_lines(&change_diff(&tree, &base, &[]).unwrap());
+
+        let wanted = lines(&[("a.shown", &[2]), ("near", &[1, 5]), ("sub", &[1])]);
+        assert_eq!(read(), wanted);
+        for (key, value) in
+            [("diff.interHunkContext", "9"), ("diff.shown.textconv", "sed p"), ("diff.submodule", "log")]
+        {
+            git(&["config", key, value]);
+            assert_eq!(read(), wanted, "under {key}={value}");
+            git(&["config", "--unset", key]);
+        }
     }
 }

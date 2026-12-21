@@ -16,6 +16,10 @@ use crate::Unjudged;
 /// says; a file with no lines maps to an empty set, which differs from its absence.
 pub type ChangedLines = BTreeMap<OsString, BTreeSet<u32>>;
 
+/// The option that has `git diff` list each submodule at another commit, or with edits to its tracked files: git's
+/// default, whatever `diff.ignoreSubmodules` or a `.gitmodules` says.
+const SUBMODULES_KEPT: &str = "--ignore-submodules=untracked";
+
 /// `git diff -U0` from `base` to the files of `tree`, those git tracks and those it neither tracks nor ignores, in
 /// the one shape [`changed_lines`] parses, whatever the user's git config. With `pathspecs`, git's, only the files
 /// they match: a rename from a file they leave out is an added file. Only git's `\n` ends a line of it, so nothing
@@ -29,11 +33,13 @@ pub fn change_diff(tree: &UntrackedAdded, base: &str, pathspecs: &[&str]) -> Res
         "-M",
         "--no-color",
         "--no-ext-diff",
-        // Each has a git config key: hunks joined over the lines between them, a file diffed as its textconv prints
-        // it, and a submodule's commits or files in place of the one line of its commit id.
+        // Each has a git config key, and the last a key in `.gitmodules` too, which the change itself may set: hunks
+        // joined over the lines between them, a file diffed as its textconv prints it, a submodule's commits or files
+        // in place of the one line of its commit id, and submodules left out.
         "--inter-hunk-context=0",
         "--no-textconv",
         "--submodule=short",
+        SUBMODULES_KEPT,
         "--src-prefix=a/",
         "--dst-prefix=b/",
         base,
@@ -54,7 +60,7 @@ pub struct ChangedFile {
 /// Each file of `tree` changed since `base`, of those [`change_diff`] diffs; `pathspecs` as for it. Errs as
 /// [`UntrackedAdded::output`] does.
 pub fn changed_files(tree: &UntrackedAdded, base: &str, pathspecs: &[&str]) -> Result<Vec<ChangedFile>, Unjudged> {
-    let mut args = vec!["diff", "--name-status", "-z", "-M", "--no-ext-diff", base, "--"];
+    let mut args = vec!["diff", "--name-status", "-z", "-M", "--no-ext-diff", SUBMODULES_KEPT, base, "--"];
     args.extend_from_slice(pathspecs);
     let listed = tree.output(&args)?;
     let fields: Vec<&[u8]> = listed.split(|&b| b == 0).collect();
@@ -322,11 +328,18 @@ mod tests {
 
         let wanted = lines(&[("a.shown", &[2]), ("near", &[1, 5]), ("sub", &[1])]);
         assert_eq!(read(), wanted);
-        for (key, value) in
-            [("diff.interHunkContext", "9"), ("diff.shown.textconv", "sed p"), ("diff.submodule", "log")]
-        {
+        let paths = || -> Vec<_> {
+            changed_files(&tree, &base, &[]).unwrap().into_iter().filter_map(|file| file.after).collect()
+        };
+        for (key, value) in [
+            ("diff.interHunkContext", "9"),
+            ("diff.shown.textconv", "sed p"),
+            ("diff.submodule", "log"),
+            ("diff.ignoreSubmodules", "all"),
+        ] {
             git(&["config", key, value]);
             assert_eq!(read(), wanted, "under {key}={value}");
+            assert_eq!(paths(), ["a.shown", "near", "sub"], "under {key}={value}");
             git(&["config", "--unset", key]);
         }
     }

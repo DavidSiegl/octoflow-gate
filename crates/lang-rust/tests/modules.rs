@@ -146,3 +146,24 @@ fn a_file_could_import_another_of_its_crate_that_neither_holds_unless_it_is_test
     // No crate in common, or not a file of the tree.
     assert!(!pair("src/b.rs", "other/lib.rs") && !pair("src/b.rs", "src/missing.rs"));
 }
+
+#[test]
+fn a_file_a_path_attribute_names_declares_its_modules_beside_it() {
+    let files = [
+        ("src/lib.rs", "#[path = \"foo_impl.rs\"] mod foo;\n#[cfg(test)] #[path = \"lib_tests.rs\"] mod tests;\n"),
+        ("src/foo_impl.rs", "mod bar;\n"),
+        ("src/bar.rs", "mod deep;\n"),
+        ("src/bar/deep.rs", "pub fn d() {}\n"),
+        ("src/lib_tests.rs", "mod helpers;\n"),
+        ("src/helpers.rs", "pub fn h() {}\n"),
+    ];
+    assert_eq!(test_modules(&files), paths(&["src/lib_tests.rs", "src/helpers.rs"]));
+    let tree: Vec<(OsString, Vec<u8>)> =
+        files.iter().map(|&(path, source)| (path.into(), source.as_bytes().to_vec())).collect();
+    let placed = lang_rust::modules(&tree);
+    let place = |path: &str| placed[std::ffi::OsStr::new(path)].clone();
+    let below = |names: &[&str]| vec![("src/lib.rs".into(), names.iter().map(|n| (*n).to_string()).collect())];
+    assert_eq!(place("src/bar.rs"), below(&["foo", "bar"]));
+    // A module `mod bar;` declares is again looked for below its own name.
+    assert_eq!(place("src/bar/deep.rs"), below(&["foo", "bar", "deep"]));
+}

@@ -23,8 +23,8 @@ use syntax::{Fn, Holder, Items, Text};
 
 /// The Rust source `source`, as the model has it. `among_tests` says whether the file is among the project's tests
 /// as a whole, as by gate.toml's `test-files.rust` or as one only test code takes in ([`test_modules`]), which makes
-/// the whole of it test code; otherwise its test code is its items marked `#[cfg(test)]`, an inline module, a `fn` or
-/// an `impl` among them.
+/// the whole of it test code; otherwise its test code is its items marked `#[cfg(test)]`, an inline module, a `fn`, an
+/// `impl`, a `use` or a macro call among them.
 ///
 /// What the model's parts are in Rust:
 /// - a [`Function`] is a `fn` with a body that no other `fn` holds, in an `impl`, a `trait` or an inline module or
@@ -225,8 +225,9 @@ const ANY_TRAIT: &str = "*";
 /// trait; `self.f(...)` and `Self::f(...)` to the fn f of the caller's impl or trait, failing that of an inherent impl
 /// of its type, failing that of each impl of its type that has one; and `T::f(...)` to the fn f of an inherent impl of
 /// the type T, failing that of each impl of T that has one, failing that of the trait T. Not to a trait's default fn
-/// from an impl of it. A longer path, such as `crate::f(...)` or `super::f(...)`, `m::f(...)` for a module m, a local
-/// closure of a fn's name, a method on anything but self and a call through a trait object resolve to none.
+/// from an impl of it. A longer path, such as `crate::f(...)` or `super::f(...)`, `m::f(...)` for a module m, a method on
+/// anything but self and a call through a trait object resolve to none. Local names are not followed: `f(...)` where a
+/// parameter, a local closure or a nested fn is named f resolves to the module's fn f all the same.
 fn calls(functions: &[&Fn]) -> Vec<Vec<usize>> {
     let scopes: Vec<_> = functions.iter().map(|f| scope(f)).collect();
     let mut by_key: HashMap<FnKey, Vec<usize>> = HashMap::new();

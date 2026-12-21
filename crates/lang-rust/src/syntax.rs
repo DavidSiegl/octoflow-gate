@@ -341,7 +341,14 @@ impl Walk<'_> {
     /// Records `node`'s lines in [`Items::test_code`] when it is an item compiled only under `cfg(test)`.
     fn test_item(&mut self, node: Node, text: Text) {
         let kind = node.kind();
-        if !kind.ends_with("_item") || matches!(kind, "attribute_item" | "inner_attribute_item") {
+        let item = match kind {
+            "attribute_item" | "inner_attribute_item" => false,
+            "use_declaration" | "extern_crate_declaration" | "macro_definition" | "macro_invocation" => true,
+            // A macro call with a `;` after it.
+            "expression_statement" => first_held(node).is_some_and(|held| held.kind() == "macro_invocation"),
+            _ => kind.ends_with("_item"),
+        };
+        if !item {
             return;
         }
         let body = node.child_by_field_name("body").filter(|_| kind == "mod_item");
@@ -768,7 +775,7 @@ impl FlowWalk<'_> {
             let nested = node.child_by_field_name("consequence").map(|c| self.part(c, text)).unwrap_or_default();
             out.push(Flow::Increment { nesting, level, nested });
             nesting = false;
-            let Some(otherwise) = node.child_by_field_name("alternative").and_then(|e| e.named_child(0)) else {
+            let Some(otherwise) = node.child_by_field_name("alternative").and_then(first_held) else {
                 return;
             };
             if otherwise.kind() == "if_expression" {
@@ -835,7 +842,7 @@ fn logical_run<'t>(node: Node<'t>, text: Text, ands: &mut Vec<bool>, operands: &
 
 fn logical_operand<'t>(node: Node<'t>, text: Text, ands: &mut Vec<bool>, operands: &mut Vec<Node<'t>>) {
     if node.kind() == "parenthesized_expression" {
-        if let Some(inner) = named(node).into_iter().next() {
+        if let Some(inner) = first_held(node) {
             return logical_operand(inner, text, ands, operands);
         }
     }
@@ -1011,6 +1018,11 @@ fn sub_patterns(node: Node) -> Vec<Node> {
             return out;
         }
     }
+}
+
+/// The first of `node`'s named children that is no comment, as what an `else` or a pair of parentheses holds.
+pub fn first_held(node: Node) -> Option<Node> {
+    named(node).into_iter().find(|child| !child.is_extra())
 }
 
 /// The attribute items right before the item `node`, in order: tree-sitter makes them its siblings.

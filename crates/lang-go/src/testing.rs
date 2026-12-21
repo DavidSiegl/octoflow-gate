@@ -288,10 +288,12 @@ impl<'t> Walk<'t> {
     }
 
     /// Whether the call `node` is a testify assertion: a function of a package the file imports testify's `assert`
-    /// or `require` under, but `New`, or a method of one of [`Walk::assertors`].
+    /// or `require` under, or a method of one of [`Walk::assertors`]; but not `New`, whose value may take the package's
+    /// name, as in `assert := assert.New(t)`.
     fn testify(&self, node: Node) -> bool {
         let Some((operand, field)) = self.selector_call(node) else { return false };
-        (self.imports.testify.iter().any(|n| n == operand) && field != "New") || self.assertors.contains(operand)
+        let asserts = self.imports.testify.iter().any(|n| n == operand) || self.assertors.contains(operand);
+        asserts && field != "New"
     }
 
     /// Whether the testify assertion `node` cannot fail, as [`read`] tells: its operands are the arguments after the

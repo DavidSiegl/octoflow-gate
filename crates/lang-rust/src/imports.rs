@@ -19,9 +19,9 @@ use crate::syntax::{
 ///
 /// The files make modules as rustc reads them: a crate root is a file no `mod` declaration of the tree reaches (a
 /// `lib.rs`, a `main.rs`, a binary, a test or an example), and `mod x;` in a file is `x.rs` or `x/mod.rs` beside it
-/// when the file is a crate root, a `mod.rs` or one a `#[path]` names, below the directory of the file's own name otherwise, below the inline
-/// modules it sits in, or the file a `#[path = "..."]` on a declaration outside inline modules names. A file reached
-/// from several crate roots, as `tests/common/mod.rs`, is a module of each.
+/// when the file is a crate root, a `mod.rs` or one a `#[path]` names, below the directory of the file's own name
+/// otherwise, below the inline modules it sits in, or the file a `#[path = "..."]` on a declaration outside inline
+/// modules names. A file reached from several crate roots, as `tests/common/mod.rs`, is a module of each.
 ///
 /// An import is a path, in a `use` (each of a `use` tree's leaves) or in code, that starts at `crate`, `self` or
 /// `super`, of the file of the longest of its prefixes that is a module, an inline module being its file's; it lies at

@@ -197,6 +197,7 @@ impl<'t> Walk<'t> {
                 body: digest(body, self.text),
                 assertions: output.into_iter().collect(),
                 is_benchmark: self.function.starts_with("Benchmark"),
+                parametrized: false,
             });
         }
         let depth = self.scope.len();
@@ -357,6 +358,7 @@ impl<'t> Walk<'t> {
             body: digest(body, self.text),
             assertions: vec![],
             is_benchmark: self.tests[parent].is_benchmark,
+            parametrized: false,
         });
         self.node(*literal);
         self.owner = Some(parent);

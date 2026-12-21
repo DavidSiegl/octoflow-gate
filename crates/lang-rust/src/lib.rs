@@ -73,6 +73,13 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
     Ok(model(&items, top, among_tests, lines.count(), code_lines))
 }
 
+/// Whether an attribute of `test` is one of the macros that run a fn once per parameter set, each in a test of its own
+/// in a module of the fn's name: rstest's, rstest_reuse's `apply` and test_case's.
+fn is_parametrized(test: &Fn) -> bool {
+    let macros = ["rstest", "apply", "test_case", "test_matrix"];
+    test.attrs.iter().any(|a| a.path.rsplit("::").next().is_some_and(|name| macros.contains(&name)))
+}
+
 /// The model of a file of `n` lines whose items are `items`, those at its top `top`, and whose code is on `code_lines`.
 fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_lines: BTreeSet<u32>) -> SourceFile {
     let test_lines: Vec<Lines> = if among_tests { vec![Lines { first: 1, last: n }] } else { items.test_code.clone() };
@@ -113,6 +120,7 @@ fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_l
                 body: t.body.clone().unwrap_or_default(),
                 assertions: assertions(t, &items.bindings),
                 is_benchmark: false,
+                parametrized: is_parametrized(t),
             })
             .collect(),
         test_groups: items
@@ -225,9 +233,9 @@ const ANY_TRAIT: &str = "*";
 /// trait; `self.f(...)` and `Self::f(...)` to the fn f of the caller's impl or trait, failing that of an inherent impl
 /// of its type, failing that of each impl of its type that has one; and `T::f(...)` to the fn f of an inherent impl of
 /// the type T, failing that of each impl of T that has one, failing that of the trait T. Not to a trait's default fn
-/// from an impl of it. A longer path, such as `crate::f(...)` or `super::f(...)`, `m::f(...)` for a module m, a method on
-/// anything but self and a call through a trait object resolve to none. Local names are not followed: `f(...)` where a
-/// parameter, a local closure or a nested fn is named f resolves to the module's fn f all the same.
+/// from an impl of it. A longer path, such as `crate::f(...)` or `super::f(...)`, `m::f(...)` for a module m, a method
+/// on anything but self and a call through a trait object resolve to none. Local names are not followed: `f(...)`
+/// where a parameter, a local closure or a nested fn is named f resolves to the module's fn f all the same.
 fn calls(functions: &[&Fn]) -> Vec<Vec<usize>> {
     let scopes: Vec<_> = functions.iter().map(|f| scope(f)).collect();
     let mut by_key: HashMap<FnKey, Vec<usize>> = HashMap::new();

@@ -119,7 +119,7 @@ impl Run<'_> {
         for (k, (target, module)) in targets.iter().enumerate() {
             let named = module.iter().chain([&t.name]).cloned().collect::<Vec<_>>().join("::");
             let report = self.scratch.join(format!("rust-{n}-{k}.lcov"));
-            match self.run_target(target, &named, &report) {
+            match self.run_target(target, &named, t.parametrized, &report) {
                 Reach::Covered(lines) => {
                     ran = true;
                     for (path, lines) in lines {
@@ -140,9 +140,10 @@ impl Run<'_> {
         Turn::Finished(judged(&t.path, t.line, &t.name, self.code, &reached).into_iter().collect())
     }
 
-    /// The reach of the test named `named`, its path within `target`, as `calc::tests::adds`, run there alone under
-    /// cargo-llvm-cov with its LCOV report written to `report`.
-    fn run_target(&self, target: &Target, named: &str, report: &Path) -> Reach {
+    /// The reach of the test named `named`, its path within `target`, as `calc::tests::adds`, run there alone, in each
+    /// parameter set of one that is `parametrized` (model::Test::parametrized), under cargo-llvm-cov with its LCOV
+    /// report written to `report`.
+    fn run_target(&self, target: &Target, named: &str, parametrized: bool, report: &Path) -> Reach {
         let left = self.budget.left();
         if left.is_zero() {
             return Reach::Stopped;
@@ -170,7 +171,7 @@ impl Run<'_> {
         argv.push(OsStr::new("--config-file"));
         argv.extend([self.config.as_os_str(), OsStr::new("--profile"), OsStr::new(NEXTEST_PROFILE)]);
         argv.extend(target.args.iter().map(OsStr::new));
-        let filter = nextest_filter(named);
+        let filter = nextest_filter(named, parametrized);
         argv.extend([OsStr::new("-E"), OsStr::new(&filter), OsStr::new("--lcov"), OsStr::new("--output-path")]);
         argv.push(report.as_os_str());
         let env = [("CARGO_TERM_COLOR", OsStr::new("never")), ("CARGO_LLVM_COV_TARGET_DIR", target_dir.as_os_str())];
@@ -199,7 +200,9 @@ impl Run<'_> {
                 ))
             }
         };
-        let ran = cases_of_test(&cases, named, nextest_path).iter().any(|case| case.outcome != Outcome::Skipped);
+        let ran = cases_of_test(&cases, named, parametrized, nextest_path)
+            .iter()
+            .any(|case| case.outcome != Outcome::Skipped);
         if !ran {
             return Reach::Unreported;
         }

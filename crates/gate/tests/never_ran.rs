@@ -663,3 +663,39 @@ fn a_python_test_that_runs_only_in_the_classes_that_inherit_it_ran() {
     let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
     assert_eq!(found, [at("tests/contract.py", 5, "unreported", "error")], "{said}");
 }
+
+/// A report of one passed case of `classname` and `name`, outside `repo`, and the `--tests` that names it.
+fn one_case_report(repo: &Repo, classname: &str, name: &str) -> [String; 2] {
+    let report = repo.outside.join("junit.xml");
+    let case = format!("<testcase classname=\"{classname}\" name=\"{name}\"/>");
+    std::fs::write(&report, format!("<testsuites><testsuite>{case}</testsuite></testsuites>")).unwrap();
+    ["--tests".into(), report.to_str().unwrap().into()]
+}
+
+#[test]
+fn a_python_test_a_subclass_overrides_did_not_run_there_or_below() {
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+    repo.put("tests/contract.py", b"class TestContract:\n    def test_get(self):\n        assert self.get()\n");
+    let memory = b"from tests.contract import TestContract\n\n\nclass TestMemory(TestContract):\n    \
+                   def test_get(self):\n        assert 1 < 2\n\n\nclass TestCache(TestMemory):\n    pass\n";
+    repo.put("tests/test_memory.py", memory);
+    for class in ["TestMemory", "TestCache"] {
+        let [flag, report] = one_case_report(&repo, &format!("tests.test_memory.{class}"), "test_get");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert!(found.contains(&at("tests/contract.py", 2, "unreported", "error")), "{class}: {found:?} {said}");
+    }
+}
+
+#[test]
+fn a_rust_test_beside_a_module_of_its_name_did_not_run_by_the_module_s_cases() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
+    let tests =
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn parse() {\n        assert_eq!(1 + 1, 2);\n    }\n\n    \
+                 mod parse {\n        #[test]\n        fn other() {\n            assert_eq!(1 + 1, 2);\n        }\n    \
+                 }\n}\n";
+    repo.put("src/lib.rs", tests.as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc", "tests::parse::other");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("src/lib.rs", 4, "unreported", "error")], "{said}");
+}

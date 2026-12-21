@@ -42,10 +42,14 @@ impl CopyOf {
     }
 }
 
-/// The nextest filter that runs the test `named`, its path in its target, whole, as `tests::adds`, and, where a macro
-/// makes it a module of one test per parameter set, each of those: the tests junit::cases_of_test finds the cases of.
-pub fn nextest_filter(named: &str) -> String {
-    format!("test(={named}) | test(/^{named}::/)")
+/// The nextest filter that runs the test `named`, its path in its target, whole, as `tests::adds`, and, when it is
+/// `parametrized` (model::Test::parametrized), each test below that name: those junit::cases_of_test finds the cases
+/// of.
+pub fn nextest_filter(named: &str, parametrized: bool) -> String {
+    match parametrized {
+        true => format!("test(={named}) | test(/^{named}::/)"),
+        false => format!("test(={named})"),
+    }
 }
 
 /// Writes, to a new file at `path`, the nextest configuration of a check's runs in a copy, given to cargo-nextest

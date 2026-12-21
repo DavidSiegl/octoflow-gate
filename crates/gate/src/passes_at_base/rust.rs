@@ -144,7 +144,7 @@ fn run_groups(run: &Run, groups: &[Group], tests: &[ChangedTest], budget: &Budge
     let mut out = run_in_turn(
         groups.iter().zip(&mut outcomes),
         |((target, mine), outcome)| {
-            let named: Vec<&str> = mine.iter().map(|(_, named)| named.as_str()).collect();
+            let named: Vec<_> = mine.iter().map(|(i, named)| (named.as_str(), tests[*i].parametrized)).collect();
             match run_target(run, target, &named, budget) {
                 Ran::Outcomes(each) => {
                     *outcome = Some(each);
@@ -198,16 +198,16 @@ enum Ran {
     Stopped(Finding),
 }
 
-/// The outcome of the tests named `named`, each by its path within `target`, as `calc::tests::adds`, built and run
-/// with cargo-nextest as `run` says, within `budget`.
-fn run_target(run: &Run, target: &Target, named: &[&str], budget: &Budget) -> Ran {
+/// The outcome of the tests `named`, each its path within `target`, as `calc::tests::adds`, and whether it is
+/// parametrized (model::Test::parametrized), built and run with cargo-nextest as `run` says, within `budget`.
+fn run_target(run: &Run, target: &Target, named: &[(&str, bool)], budget: &Budget) -> Ran {
     let reached = |when: String| Ran::Stopped(budget_reached(budget, "cargo nextest", &when));
     let not_run = |message: String| Ran::NotRun(finding(None, None, "not-run", message));
     let left = budget.left();
     if left.is_zero() {
         return reached(format!("before it built {}", target.label()));
     }
-    let mut filter: Vec<String> = named.iter().map(|t| nextest_filter(t)).collect();
+    let mut filter: Vec<String> = named.iter().map(|&(t, parametrized)| nextest_filter(t, parametrized)).collect();
     filter.sort();
     filter.dedup();
     let report = run.store.join(NEXTEST_PROFILE).join("junit.xml");
@@ -260,8 +260,8 @@ fn run_target(run: &Run, target: &Target, named: &[&str], budget: &Budget) -> Ra
     };
     // A name the target builds into several binaries, as --bins can, or that two tests of one module share under
     // cfgs, or that runs once per parameter set, passed only if each passed.
-    let passed = |named: &&str| {
-        let of_it = cases_of_test(&cases, named, nextest_path);
+    let passed = |&(t, parametrized): &(&str, bool)| {
+        let of_it = cases_of_test(&cases, t, parametrized, nextest_path);
         !of_it.is_empty() && of_it.iter().all(|case| case.outcome == Outcome::Passed)
     };
     Ran::Outcomes(named.iter().map(passed).collect())
@@ -292,7 +292,8 @@ mod tests {
             put(&tree, path);
             std::fs::write(tree.join(path), source).unwrap();
         }
-        let test = |path: &str, name: &str| ChangedTest { path: path.into(), name: name.into(), line: 2 };
+        let test =
+            |path: &str, name: &str| ChangedTest { path: path.into(), name: name.into(), line: 2, parametrized: false };
         let tests = [test("src/a.rs", "one"), test("src/b.rs", "two")];
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let (found, groups) = group_by_target(CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap(), &tests, &budget);
@@ -313,7 +314,9 @@ mod tests {
         let target =
             Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
         let budget = Budget::ending_in(60, Duration::from_secs(60));
-        let Ran::NotRun(found) = run_target(&run, &target, &["adds"], &budget) else { panic!("the run started") };
+        let Ran::NotRun(found) = run_target(&run, &target, &[("adds", false)], &budget) else {
+            panic!("the run started")
+        };
         assert!(
             found.message.starts_with(
                 "could not start cargo nextest to run the changed Rust tests of `--test \
@@ -331,7 +334,9 @@ mod tests {
         let target =
             Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
         let budget = Budget::ending_in(1, Duration::ZERO);
-        let Ran::Stopped(found) = run_target(&run, &target, &["adds"], &budget) else { panic!("the run went on") };
+        let Ran::Stopped(found) = run_target(&run, &target, &[("adds", false)], &budget) else {
+            panic!("the run went on")
+        };
         assert_eq!(
             found,
             finding(

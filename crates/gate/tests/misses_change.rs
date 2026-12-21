@@ -402,3 +402,12 @@ fn a_python_test_pytest_does_not_collect_keeps_no_other_from_being_judged() {
     let uncollected = unjudged("test_calc.py", 13, "Client.test_connection", "pytest does not collect it");
     assert_eq!(judged.found, [misses("test_calc.py", 4, "test_add", "`calc.py`"), uncollected]);
 }
+
+#[test]
+fn a_rust_test_is_not_credited_with_what_a_module_of_its_name_runs() {
+    let tests = "#[test]\nfn parse() {\n    assert_eq!(calc::add(1, 2), 3);\n}\n\nmod parse {\n    #[test]\n    \
+                 fn other() {\n        assert_eq!(calc::sub(3, 1), 2);\n    }\n}\n";
+    let fixed = fixed_rs();
+    let repo = Repo::calc_package(&[("src/lib.rs", LIB_RS)], &[("src/lib.rs", &fixed), ("tests/calc.rs", tests)]);
+    assert_eq!(judge(&repo, &[], None).found, [misses("tests/calc.rs", 2, "parse", "`src/lib.rs`")]);
+}

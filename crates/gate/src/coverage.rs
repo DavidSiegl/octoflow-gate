@@ -411,8 +411,7 @@ const GO_PROFILE_MODE: &[u8] = b"mode: ";
 /// name, as [`go_profile_names`] reads it, else a path, absolute or from the current directory, as an LCOV `SF:` line
 /// gives one. A block covers each line from its start up to its end, its end's line only when the block holds some of
 /// it (an end column past 1), and a block of no statements, as an empty function's, or one that ends before it starts,
-/// none; a line is covered when a
-/// block that covers it ran (a count above 0). Go counts no branches.
+/// none; a line is covered when a block that covers it ran (a count above 0). Go counts no branches.
 ///
 /// Errs, with why, when a line after the first is not a block, as in a truncated profile.
 fn go_profile_lines(
@@ -438,12 +437,12 @@ fn go_profile_lines(
             None => changed_file(OsStr::from_bytes(block.file), &here, real_root, changed),
         });
         let Some((path, added)) = file.as_ref().filter(|_| block.statements > 0) else { continue };
-        let after = if block.end.1 > 1 { block.end.0.saturating_add(1) } else { block.end.0 };
         // Go before 1.27 writes a block that ends before it starts for source with `//line` directives, as goyacc's
-        // output: it covers no line, and a range of it would panic.
-        if after <= block.start.0 {
+        // output: it covers no line, and a range of it could panic.
+        if block.end < block.start {
             continue;
         }
+        let after = if block.end.1 > 1 { block.end.0.saturating_add(1) } else { block.end.0 };
         for n in added.range(block.start.0..after) {
             *hits.entry((path.clone(), *n)).or_default() |= block.count > 0;
         }
@@ -714,7 +713,8 @@ mod tests {
         let reports = ScratchDir::new();
         let root = ScratchDir::new();
         std::fs::write(root.join("go.mod"), "module example.com/a\n").unwrap();
-        let profile = "mode: set\nexample.com/a/a.go:9.1,7.2 1 1\nexample.com/a/a.go:8.1,8.5 1 1\n";
+        let profile = "mode: set\nexample.com/a/a.go:9.1,7.2 1 1\nexample.com/a/a.go:9.29,9.4 1 0\n\
+                       example.com/a/a.go:8.1,8.5 1 1\n";
         let report = write_report(&reports, "go-back.out", profile);
         let got = new_coverage(&[report], &root, &changed(&[("a.go", &[7, 8, 9])])).unwrap();
         assert_eq!((got.lines, got.covered_lines), (1, 1));

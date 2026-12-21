@@ -420,8 +420,7 @@ fn rustfmt_line_ends(output: &[u8], wants_crlf: bool) -> Vec<Hunk> {
 }
 
 /// Whether the rustfmt configuration at `config` has a file's lines end in `\r\n`: its `newline_style` is `Windows`,
-/// which rustfmt takes in any case; its other styles that change line
-/// ends want `\n` on the platforms the gate runs on.
+/// which rustfmt takes in any case; its other styles that change line ends want `\n` on the platforms the gate runs on.
 fn wants_crlf(config: &Path) -> bool {
     let read = std::fs::read_to_string(config).ok().and_then(|source| source.parse::<toml::Table>().ok());
     read.is_some_and(|table| {

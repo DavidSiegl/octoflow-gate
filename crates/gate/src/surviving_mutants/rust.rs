@@ -189,7 +189,9 @@ fn run_workspace(run: &Run, root: &OsStr, functions: &[&Edited], budget: &Budget
     // build go to scratch, outside it, as the tools after it run in the copy.
     let dir = run.tree.join(root);
     let (minimum, multiplier) = (MINIMUM_TEST_TIMEOUT.to_string(), TIMEOUT_MULTIPLIER.to_string());
-    let mut argv: Vec<&OsStr> = ["cargo", "mutants", "--in-place", "--no-shuffle", "--dir"].map(OsStr::new).to_vec();
+    // --workspace: at a workspace whose root is a package too, cargo-mutants would mutate that package alone.
+    let mut argv: Vec<&OsStr> =
+        ["cargo", "mutants", "--in-place", "--no-shuffle", "--workspace", "--dir"].map(OsStr::new).to_vec();
     argv.push(dir.as_os_str());
     let wanted: Vec<OsString> = functions.iter().map(|f| mutants_of(root, f).into()).collect();
     argv.extend(wanted.iter().flat_map(|re| [OsStr::new("--re"), re.as_os_str()]));

@@ -225,6 +225,7 @@ fn cargo_mutants_runs_in_the_copy_uncoloured_on_the_edited_functions_and_is_stop
         "mutants",
         "--in-place",
         "--no-shuffle",
+        "--workspace",
         "--dir",
         dir.to_str().unwrap(),
         "--re",
@@ -467,4 +468,19 @@ fn mutmut_cargo_mutants_and_gremlins_run_in_one_copy() {
     }
     assert_eq!(tools.into_iter().collect::<Vec<_>>(), ["cargo-mutants", "gremlins", "python"], "{logged}");
     assert_eq!(copies.len(), 1, "{logged}");
+}
+
+#[test]
+fn a_member_of_a_workspace_whose_root_is_a_package_is_mutated() {
+    let repo = repo(&[("x/", "member")]);
+    let root =
+        "[workspace]\nmembers = [\"x\"]\n\n[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let lock = "version = 4\n\n[[package]]\nname = \"calc\"\nversion = \"0.1.0\"\n\n\
+                [[package]]\nname = \"member\"\nversion = \"0.1.0\"\n";
+    repo.git(&["rm", "--quiet", "x/Cargo.lock"]);
+    repo.commit(&[("Cargo.toml", root.as_bytes()), ("Cargo.lock", lock.as_bytes())], "a workspace");
+    add_functions(&repo, "x/", "member", "");
+    let found = findings(&repo, None, &[]);
+    let at: Vec<_> = found.iter().map(|(path, line, rule, _)| (path.as_deref(), *line, rule.as_str())).collect();
+    assert_eq!(at, [(Some("x/src/lib.rs"), Some(9), "survived")], "{found:?}");
 }

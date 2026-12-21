@@ -39,13 +39,14 @@ const PYTHON_SUPPRESSION: &str = concat!(
 
 /// The kinds of file, the first that holds a file deciding; a file of none holds only [`GITLEAKS_ALLOW`].
 static SYNTAXES: [Syntax; 4] = [
-    // A comment for shellcheck, whose `disable` may follow other directives, as in `shell=sh disable=SC2086`.
+    // A comment for shellcheck, whose `disable` may follow other directives, as in `shell=sh disable=SC2086`,
+    // whose values may be quoted.
     Syntax {
         holds: |path| {
             path.ends_with(b".sh")
                 || (path.starts_with(b".github/workflows/") && (path.ends_with(b".yml") || path.ends_with(b".yaml")))
         },
-        pattern: r"#.*\bshellcheck\s+(?:[\w-]+=\S+\s+)*disable\b",
+        pattern: r#"#.*\bshellcheck\s+(?:[\w-]+=(?:"[^"]*"|'[^']*'|\S+)\s+)*disable\b"#,
     },
     // pymarkdown's pragma, an HTML comment from the line's first column to its end (pymarkdownlnt 0.9.41's
     // PragmaToken.look_for_pragmas).
@@ -423,12 +424,17 @@ x = 1
             "x = 1  # pragma:no branch",
             "x = 1  # pragma: no mutate",
         ];
-        let shell = ["# shellcheck disable=SC2086", "# shellcheck shell=sh disable=SC2086"];
+        let shell = [
+            "# shellcheck disable=SC2086",
+            "# shellcheck shell=sh disable=SC2086",
+            "# shellcheck source=\"a b\" disable=SC2086",
+            "# shellcheck source='a b' shell=sh disable=SC2086",
+        ];
         let root = tree(&[
             ("a.py", (python.join("\n") + "\n# pragmatic: no covering\n").as_bytes()),
             ("a.sh", (shell.join("\n") + "\n# shellcheck shell=sh\n").as_bytes()),
         ]);
-        let added = lines(&[("a.py", &[1, 2, 3, 4, 5, 6]), ("a.sh", &[1, 2, 3])]);
+        let added = lines(&[("a.py", &[1, 2, 3, 4, 5, 6]), ("a.sh", &[1, 2, 3, 4, 5])]);
         let found: Vec<String> = added_suppressions(&root, &added).unwrap().into_iter().map(|(_, _, t)| t).collect();
         assert_eq!(found, [&python[..], &shell].concat());
     }

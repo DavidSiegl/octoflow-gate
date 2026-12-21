@@ -114,21 +114,21 @@ cargo's own: a change that deletes a function an old line calls breaks the build
 that outlives its timeout is killed with every process it started, such as cargo's rustc.
 
 golangci-lint runs as `golangci-lint run --allow-serial-runners --output.json.path stdout --show-stats=false
---max-issues-per-linter 0 --max-same-issues 0 --issues-exit-code 1 --path-mode abs ./...` in the directory of each
-go.mod among its files, its tests included, but for a module the go tool leaves out of `./...`, as one under `testdata`
-or `vendor` (`linted_module` in `crates/gate/src/golangci.rs`). Which linters it runs, and how, is the module's own
-choice, as clippy's lints are the workspace's: the gate passes `--config` with the configuration golangci-lint would
-find itself from the module's directory up, but no higher than the tree's top, or `--no-config` where there is none
-(`config_flags`), so that a `.golangci.yml` above the tree or in the home directory, which no change shows, cannot
-change the findings. Without one it runs its standard set (errcheck, govet, ineffassign, staticcheck, unused). The gate
-asks for every finding, none held back as a repeat of another, and for exit status 1 on findings, whatever the
-configuration says, and each is an `error` named by its linter, as `golangci-lint errcheck`. Code that does not compile
-is a failed condition naming the type checker's first error, as clippy's is, since golangci-lint places it at the
-package clause, on no line the change added. A module with no Go file of its own, its code all in modules nested in it,
-has nothing to lint (exit status 5). A run that exits with any other status but 0 or 1, or prints no JSON report, as for
-a configuration it cannot read, is a failed condition quoting what it said. Another golangci-lint running with the same
-`TMPDIR`, where golangci-lint keeps its lock, as another gate's on a CI agent whose executors share one, makes it wait
-for that one to finish, within its timeout, rather than fail with "parallel golangci-lint is running".
+--max-issues-per-linter 0 --max-same-issues 0 --issues-exit-code 1 --fix=false --path-mode abs ./...` in the directory
+of each go.mod among its files, its tests included, but for a module the go tool leaves out of `./...`, as one under
+`testdata` or `vendor` (`linted_module` in `crates/gate/src/golangci.rs`). Which linters it runs, and how, is the
+module's own choice, as clippy's lints are the workspace's: the gate passes `--config` with the configuration
+golangci-lint would find itself from the module's directory up, but no higher than the tree's top, or `--no-config`
+where there is none (`config_flags`), so that a `.golangci.yml` above the tree or in the home directory, which no change
+shows, cannot change the findings. Without one it runs its standard set (errcheck, govet, ineffassign, staticcheck,
+unused). The gate asks for every finding, none held back as a repeat of another, and for exit status 1 on findings,
+whatever the configuration says, and each is an `error` named by its linter, as `golangci-lint errcheck`. Code that does
+not compile is a failed condition naming the type checker's first error, as clippy's is, since golangci-lint places it
+at the package clause, on no line the change added. A module with no Go file of its own, its code all in modules nested
+in it, has nothing to lint (exit status 5). A run that exits with any other status but 0 or 1, or prints no JSON report,
+as for a configuration it cannot read, is a failed condition quoting what it said. Another golangci-lint running with
+the same `TMPDIR`, where golangci-lint keeps its lock, as another gate's on a CI agent whose executors share one, makes
+it wait for that one to finish, within its timeout, rather than fail with "parallel golangci-lint is running".
 
 gitleaks looks for secrets, such as an API key or a private key, in the files as the working tree holds them, not in
 git's history. It scans a directory rather than a list of files, so it runs as `gitleaks dir . --config FILE --redact
@@ -154,22 +154,25 @@ lines 3 to 5`. The finding lies at the first of the hunk's lines that the change
 added line fails the gate, and at the hunk's first line otherwise, where it is only counted; a line it would insert
 counts the two either side of it. A line rustfmt says it cannot format, an `error[internal]` such as trailing
 whitespace it leaves behind, is one `error` at that line too, as `rustfmt: cannot format line 2: left behind trailing
-whitespace`. rustfmt runs as `cargo fmt` would: each file with its package's edition (the nearest
-`Cargo.toml` above it with a `[package]`, inheriting `[workspace.package]`'s; 2015, Cargo's default, without one or when
-the nearest cannot be read), and with the `.rustfmt.toml` or `rustfmt.toml` nearest it within the tree, passed as
-`--config-path`, else `/dev/null`, so that a configuration above the tree or the user's own under `~/.config/rustfmt`,
-which no change shows, cannot change the findings; a module with a configuration of its own is judged by that one alone,
-where `cargo fmt` would format it by its crate root's, so that each file has one form that passes; an edit to one in the
-tree is noted under build configuration. ruff's formatter takes the `pyproject.toml` whose rules decide, as ruff's
-linter does. gofmt leaves out what the go tool leaves out of a module's packages: a file under a `testdata` or `vendor`
-directory, or one whose name starts with `.` or `_`, where a project keeps Go that need not parse. A file the formatter
-cannot read, as one that does not parse, is a failed condition quoting what it said, and so is a run that says it would
-rewrite something and prints nothing the gate can read; a project that tracks a file that does not parse on purpose
-leaves it out of the formatter's files in its settings. So is each `.rustfmt.toml`, `rustfmt.toml` or `Cargo.toml` that
-could decide a file's settings above and cannot be stat'ed, for a reason other than not being there (a loop of links, an
-I/O error, a directory without search permission), naming it and the error: rustfmt is then run on no file, since which
-settings judge them cannot be told. One that is not there, a dangling link included, is passed over as described above.
-A warning, as rustfmt's for an option of its configuration only nightly takes, is not one.
+whitespace`. A file whose text rustfmt would leave but whose line ends it would change, by its configuration's
+`newline_style`, is one `error` at the first added line that ends otherwise, as `rustfmt: would change the file's line
+ends`, or counted with the older findings when none does. rustfmt runs as `cargo fmt` would: each file with its
+package's edition (the nearest `Cargo.toml` above it with a `[package]`, inheriting `[workspace.package]`'s; 2015,
+Cargo's default, without one or when the nearest cannot be read), and with the `.rustfmt.toml` or `rustfmt.toml` nearest
+it within the tree, passed as `--config-path`, else `/dev/null`, so that a configuration above the tree or the user's
+own under `~/.config/rustfmt`, which no change shows, cannot change the findings; a module with a configuration of its
+own is judged by that one alone, where `cargo fmt` would format it by its crate root's, so that each file has one form
+that passes; an edit to one in the tree is noted under build configuration. ruff's formatter takes the `pyproject.toml`
+whose rules decide, as ruff's linter does. gofmt leaves out what the go tool leaves out of a module's packages: a file
+under a `testdata` or `vendor` directory, or one whose name starts with `.` or `_`, where a project keeps Go that need
+not parse. A file the formatter cannot read, as one that does not parse, is a failed condition quoting what it said, and
+so is a run that says it would rewrite something and prints nothing the gate can read; a project that tracks a file that
+does not parse on purpose leaves it out of the formatter's files in its settings. So is each `.rustfmt.toml`,
+`rustfmt.toml` or `Cargo.toml` that could decide a file's settings above and cannot be stat'ed, for a reason other than
+not being there (a loop of links, an I/O error, a directory without search permission), naming it and the error: rustfmt
+is then run on no file, since which settings judge them cannot be told. One that is not there, a dangling link included,
+is passed over as described above. A warning, as rustfmt's for an option of its configuration only nightly takes, is not
+one.
 
 What a change leaves unfinished, a stub or a debugging leftover, has no check of the gate's own: the linters have the
 lints, and a linter's finding on a line the change adds fails the gate. A project switches them on in its own rules,
@@ -677,12 +680,14 @@ found unreported. It is a check of its own rather than part of `test-integrity`,
 before and after the change, and runs nothing: whether a test ran is known only from the reports of a run. Each of
 these is a finding:
 
-- `unreported`: no case is the test, though the reports hold cases of its language's tests in its project: a case
-  of one of the tree's Python files, of its Rust package, or of its Go module. Its file is not collected, as
-  pytest's `test_*.py` and `*_test.py` leave out a `tests/check_calc.py`; its module is never declared, or its Cargo
-  target never built, as a `tests/*.rs` under `autotests = false` that no `[[test]]` names; or no test command runs
-  it. It fails the gate. So does a Go function of a `_test.go` file named as a test, `TestX` or `FuzzX`, whose
-  signature go test does not take, as `func TestX(t testing.T)`, whatever the reports hold.
+- `unreported`: no case is the test, or one of its parameter sets, as rstest's `adds::case_1`, or, for a Python
+  method, the same method run in a class that inherits it, by the classes' names, in any file; though the reports hold
+  cases of its language's tests in its project: a case of one of the tree's Python files, of its Rust package, or of its
+  Go module. Its file is not collected, as pytest's `test_*.py` and `*_test.py` leave out a `tests/check_calc.py`; its
+  module is never declared, or its Cargo target never built, as a `tests/*.rs` under `autotests = false` that no
+  `[[test]]` names; or no test command runs it. It fails the gate. So does a Go function of a `_test.go` file named as a
+  test, `TestX` or `FuzzX`, whose signature go test does not take, as `func TestX(t testing.T)`, whatever the reports
+  hold.
 - `skipped`: every case of the test was skipped, the skip's reason quoted; or no case is the test, but something in
   its file turns it off: a skip, `#[ignore]`, a platform-only `#[cfg]` or Go build constraint (the code
   `test-integrity` reads as such: in the test; outside every test and function, on or in the class or module that
@@ -1091,17 +1096,17 @@ as for untested-edit. A test is judged by that language's changed code alone, an
 - Python: the coverage contexts of `--test-contexts`, a coverage.py data file of the tree's test run with a context per
   test, as `pytest --cov-context=test` writes it, when it is given, with no pytest run; a test's node ids, each
   parameter set, count together. Without it, the changed tests run once more, once for each pytest configuration they
-  fall under (as for passes-at-base), in a copy of the working tree, by the project's Python with pytest-cov
-  (`--cov=<copy> --cov-context=test`) and coverage.py's `ctrace` core, which records each line for every test that runs
-  it, with the copy and its `src/` ahead of an editable install on `PYTHONPATH`, as for passes-at-base; a project
-  without pytest-cov gets a `not-run` finding at each test saying so;
+  fall under (as for passes-at-base), those pytest collects, in a copy of the working tree, by the project's Python with
+  pytest-cov (`--cov=<copy> --cov-context=test`) and coverage.py's `ctrace` core, which records each line for every test
+  that runs it, with the copy and its `src/` ahead of an editable install on `PYTHONPATH`, as for passes-at-base; a
+  project without pytest-cov gets a `not-run` finding at each test saying so;
 - Go: one `go test -json -count=1 -coverprofile=<file> -coverpkg=<module>/... -run '^TestX$' .` per changed test, from
   its package's directory in the copy, so that the profile counts every package of the test's module;
 - Rust: one `cargo llvm-cov nextest --ignore-run-fail` per changed test and Cargo target that builds it, the target
-  found as passes-at-base finds it, filtered to the test (`-E 'test(=path::name)'`), `--locked` where the copy holds the
-  workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member given to
-  `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside the copy
-  that every run builds in (`--no-clean`).
+  found as passes-at-base finds it, filtered to the test and its parameter sets (`-E 'test(=path::name) |
+  test(/^path::name::/)'`), `--locked` where the copy holds the workspace's `Cargo.lock`, with an LCOV report of the
+  whole workspace (`--workspace`, every other member given to `--exclude-from-test`), read as `--coverage` reads one,
+  and one target directory and nextest store outside the copy that every run builds in (`--no-clean`).
 
 The runs share one copy of the working tree, made only when a language has tests to run, so a coverage file a run
 writes never replaces the build's. They run in turn, Python's, Rust's, then Go's, within one budget,
@@ -1112,13 +1117,13 @@ lines, and is judged. The findings:
 - `misses-change`: a test whose coverage reaches none of its language's changed lines of code, at its `def`, `fn` or
   `func`, naming the files of that code;
 - `budget-reached`: the budget stopped a run or left no time to start it, at each test the run was for;
-- `not-run`, each at its test: a test the budget left unrun; a test its run skipped or did not report, or that
-  `--test-contexts` records no context of; a test whose coverage could not be collected or read: the tool could not
-  start or failed, as on a compile error or a package whose tests do not build, its report or data file did not parse,
-  or its Cargo target cannot be told; `--test-contexts` that cannot tell the tests' reach, for the reasons
-  surviving-mutants gives; a test whose coverage data measured none of its language's changed files, as when the
-  project's coverage settings omit them all. A changed test file that could not be read or parsed is one on the file,
-  and a copy that could not be made one with no place. Never a `misses-change` in its place;
+- `not-run`, each at its test: a test the budget left unrun; a Python test pytest does not collect; a test its run
+  skipped or did not report, or that `--test-contexts` records no context of; a test whose coverage could not be
+  collected or read: the tool could not start or failed, as on a compile error or a package whose tests do not build,
+  its report or data file did not parse, or its Cargo target cannot be told; `--test-contexts` that cannot tell the
+  tests' reach, for the reasons surviving-mutants gives; a test whose coverage data measured none of its language's
+  changed files, as when the project's coverage settings omit them all. A changed test file that could not be read or
+  parsed is one on the file, and a copy that could not be made one with no place. Never a `misses-change` in its place;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 
 The files the data measured decide: a changed file it did not measure, beside one it did, counts as run by none of
@@ -1273,17 +1278,19 @@ as one list, issues first, at most 50 in all, then a count:
   the coverage condition, a `# pragma: no mutate` because it takes them out of the surviving-mutants check, and a
   formatter's skip because it takes them out of the formatter's. Each counts only in the syntax of the files that what
   it silences reads: in a Python file (a `.py` file or a `#!` python script), only within a comment, so the same words
-  in a string or a docstring are not one, but in a file that does not parse, where the two cannot be told apart, on any
-  line; `# shellcheck disable` in a `.sh` file or a workflow under `.github/workflows/`; in Markdown, a
-  `<!-- pyml disable` pragma that is a line of its own, from its first column, as pymarkdown reads one; the attributes
-  in Rust; in Go, golangci-lint's `//nolint`, with or without a space after the `//`, staticcheck's `//lint:ignore` and
-  `//lint:file-ignore`, and the generated-code header `// Code generated ... DO NOT EDIT.`, which takes the whole file
-  out of the checks that read Go ([reading the source](#reading-the-source)); in a Python or Rust file, also a line
-  among its first 5 that holds the generated-file marker, a comment opening with `@generated` or `This file is
-  @generated` (the full rule, a string included, under [reading the source](#reading-the-source)), which takes the
-  whole file out of the linters but gitleaks, the parser checks and coverage. Any other file has none of these. In every
-  file, a line that holds `gitleaks:allow`, anywhere on it, is listed too, since gitleaks leaves out what it finds on
-  it; its text is shown as `gitleaks:allow` alone, since the rest of it may be the secret.
+  in a string or a docstring are not one, and in each spelling the tool takes, as `# NOQA`, `# PRAGMA: NO COVER` and
+  `# pragma no cover`, but in a file that does not parse, where the two cannot be told apart, on any
+  line; `# shellcheck disable`, also after other directives, as `# shellcheck shell=sh disable=SC2086`, in a `.sh` file
+  or a workflow under `.github/workflows/`; in Markdown, a `<!-- pyml disable` pragma that is a line of its own, from
+  its first column, as pymarkdown reads one; the attributes in Rust; in Go, golangci-lint's `//nolint`, with or without
+  a space after the `//`, staticcheck's `//lint:ignore` and `//lint:file-ignore`, and the generated-code header `// Code
+  generated ... DO NOT EDIT.`, which takes the whole file out of the checks that read Go ([reading the
+  source](#reading-the-source)); in a Python or Rust file, also a line among its first 5 that holds the generated-file
+  marker, a comment opening with `@generated` or `This file is @generated` (the full rule, a string included, under
+  [reading the source](#reading-the-source)), which takes the whole file out of the linters but gitleaks, the parser
+  checks and coverage. Any other file has none of these. In every file, a line that holds `gitleaks:allow`, anywhere on
+  it, is listed too, since gitleaks leaves out what it finds on it; its text is shown as `gitleaks:allow` alone, since
+  the rest of it may be the secret.
 - **Build configuration**: an edit to `pyproject.toml` or `uv.lock` (`BUILD_CONFIG_FILES`), to the `gate.toml` at the
   top level, or to a file the settings add with a note of their own is noted, since each can change how the change was
   judged, as is one to a file anywhere in the tree that clippy takes its rules or its toolchain from

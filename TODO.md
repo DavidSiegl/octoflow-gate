@@ -210,6 +210,21 @@ Chosen by the user from the project review of 2026-12-18 (`.scratch/project-revi
   (hold-the-line Decision 3; cross-review 116 R6-4, deferred by the user on 2026-12-18, widened in the ticket's Round
   8). Closes with those left out too, or with only ignored Python the head's runs could resolve counted (mypy's
   `mypy_path` and `files`, ruff's `src`, the judged files' roots).
+- **passes-at-base says nothing of tests in files marked `export-ignore`.** `unpack_commit`
+  (`crates/gate/src/copies.rs`) writes the base's copy with `git archive`, which leaves such files out, so with
+  `/tests export-ignore` in `.gitattributes` the copy lacks the tests' helpers and fixtures, the changed tests fail
+  there for want of them, and one that would pass at the base gets no finding (found in the bug hunt of 2026-12-21).
+  docs/quality-gate.md describes the copy as `git archive` writes it, and tests hold what it does to submodules.
+  Closes with a copy that holds every tracked file, or a `not-run` finding naming the attribute.
+- **mypy errors only in files git ignores fail the gate as output it cannot read.** mypy follows an import into an
+  ignored file and exits 1 for its errors; `read_run` (`crates/gate/src/linters.rs`) keeps findings in judged files
+  alone, so it is left with none and says mypy "reported findings, but none the gate could read". It fails closed, on
+  code the change may not have touched (bug hunt of 2026-12-21). Closes with the findings of files not judged told
+  apart from output that is no finding.
+- **A Rust fn that calls a local of its own name counts as recursive.** `calls` (`crates/lang-rust/src/lib.rs`) does not
+  follow local names, so a call of a closure, parameter or nested fn named as the fn around it scores as recursion.
+  Leaving out every name bound locally would lose real recursion, as in `let parse = parse(n - 1)` (bug hunt of
+  2026-12-21). Closes with the calls resolved by where the binding starts.
 - **actionlint's comparison with the base is turned off where it need not be.** For actionlint,
   `linters_at_base::base_runs` counts a tracked file the base's copy lacks as a doubt, whatever the file
   (`Linter::reads_any_file`), and that turns the comparison off with a `linters-at-base not-run` warning, so a finding

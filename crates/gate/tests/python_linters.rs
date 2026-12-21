@@ -28,6 +28,12 @@ fn gate(repo: &Repo, env: &[(&str, &str)]) -> (Option<i32>, String) {
     (done.status.code(), String::from_utf8(done.stdout).unwrap())
 }
 
+/// What ruff is given whatever the rules, between them and the files: how it prints, and to rewrite nothing.
+const RUFF_OUTPUT: [&str; 5] = ["--output-format", "concise", "--no-cache", "--no-fix", "--no-fix-only"];
+/// What mypy is given whatever the rules, between them and the files: how it prints, and to keep no cache.
+const MYPY_OUTPUT: [&str; 6] =
+    ["--show-column-numbers", "--hide-error-end", "--no-pretty", "--no-error-summary", "--cache-dir", "/dev/null"];
+
 #[test]
 fn ruff_and_mypy_are_given_the_rules_and_every_python_file_where_the_rules_name_no_mypy_targets() {
     let repo = repo();
@@ -40,10 +46,9 @@ fn ruff_and_mypy_are_given_the_rules_and_every_python_file_where_the_rules_name_
     // Whatever syntax the environment gives git's pathspecs, every tracked file is listed.
     for name in ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS"] {
         assert_eq!(gate(&repo, &[(name, "1")]).0, Some(0), "{name}");
-        let given = ["check", "--config", rules, "--output-format", "concise", "--no-cache", "--", "f.py", "sub/g.py"];
-        assert_eq!(repo.argv("ruff"), given, "{name}");
-        let given = ["--config-file", rules, "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null"];
-        assert_eq!(repo.argv("mypy"), [&given[..], &["--", "f.py", "sub/g.py"]].concat(), "{name}");
+        let files = ["--", "f.py", "sub/g.py"];
+        assert_eq!(repo.argv("ruff"), [&["check", "--config", rules], &RUFF_OUTPUT[..], &files].concat(), "{name}");
+        assert_eq!(repo.argv("mypy"), [&["--config-file", rules], &MYPY_OUTPUT[..], &files].concat(), "{name}");
     }
 }
 
@@ -51,14 +56,13 @@ fn ruff_and_mypy_are_given_the_rules_and_every_python_file_where_the_rules_name_
 fn mypy_is_given_the_rules_alone_where_they_name_its_files_packages_or_modules() {
     let repo = repo();
     let rules = repo.repo.join("pyproject.toml");
-    let given =
-        ["--config-file", rules.to_str().unwrap(), "--show-column-numbers", "--no-error-summary", "--cache-dir"];
+    let given = [&["--config-file", rules.to_str().unwrap()], &MYPY_OUTPUT[..], &["--"]].concat();
     for (k, named) in ["files = [\"f.py\"]", "packages = [\"p\"]", "modules = \"m\""].iter().enumerate() {
         repo.commit(&[("pyproject.toml", format!("[tool.mypy]\n{named}\n").as_bytes())], named);
         repo.put("f.py", &appended(format!("new{k} = {k}\n").as_bytes()));
         let (status, file) = gate(&repo, &[]);
         assert_eq!(status, Some(0), "{named}: {file}");
-        assert_eq!(repo.argv("mypy"), [&given[..], &["/dev/null", "--"]].concat(), "{named}");
+        assert_eq!(repo.argv("mypy"), given, "{named}");
     }
 }
 
@@ -84,10 +88,8 @@ fn without_a_pyproject_toml_ruff_and_mypy_run_on_their_defaults_whatever_the_tre
     repo.put("f.py", b"line1 = 1\nnew2 = 2\n");
     let (status, file) = gate(&repo, &[]);
     assert_eq!(status, Some(0), "{file}");
-    assert_eq!(repo.argv("ruff"), ["check", "--isolated", "--output-format", "concise", "--no-cache", "--", "f.py"]);
-    let given =
-        ["--config-file", "", "--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null", "--", "f.py"];
-    assert_eq!(repo.argv("mypy"), given);
+    assert_eq!(repo.argv("ruff"), [&["check", "--isolated"], &RUFF_OUTPUT[..], &["--", "f.py"]].concat());
+    assert_eq!(repo.argv("mypy"), [&["--config-file", ""], &MYPY_OUTPUT[..], &["--", "f.py"]].concat());
     assert!(file.contains("judged the working tree at"), "{file}");
     assert!(!file.contains("by the rules from"), "{file}");
 }

@@ -437,8 +437,8 @@ fn go_profile_lines(
             None => changed_file(OsStr::from_bytes(block.file), &here, real_root, changed),
         });
         let Some((path, added)) = file.as_ref().filter(|_| block.statements > 0) else { continue };
-        let last = if block.end.1 > 1 { block.end.0 } else { block.end.0.saturating_sub(1) };
-        for n in added.range(block.start.0..=last) {
+        let after = if block.end.1 > 1 { block.end.0.saturating_add(1) } else { block.end.0 };
+        for n in added.range(block.start.0..after) {
             *hits.entry((path.clone(), *n)).or_default() |= block.count > 0;
         }
     }
@@ -460,7 +460,7 @@ struct GoBlock<'a> {
 }
 
 impl GoBlock<'_> {
-    /// The block `line` writes, None when it writes none.
+    /// The block `line` writes, None when it writes none, or one that ends before it starts.
     fn parse(line: &[u8]) -> Option<GoBlock<'_>> {
         let number = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u64>().ok();
         let position = |field: &[u8]| {
@@ -474,7 +474,8 @@ impl GoBlock<'_> {
         let place = fields.next()?;
         let colon = place.iter().rposition(|&b| b == b':')?;
         let (start, end) = place[colon + 1..].split_at(place[colon + 1..].iter().position(|&b| b == b',')?);
-        Some(GoBlock { file: &place[..colon], start: position(start)?, end: position(&end[1..])?, statements, count })
+        let (start, end) = (position(start)?, position(&end[1..])?);
+        (start <= end).then_some(GoBlock { file: &place[..colon], start, end, statements, count })
     }
 }
 
@@ -712,6 +713,7 @@ mod tests {
             ("go-cut.out", "mode: set\nexample.com/a/a.go:1.1,2\n"),
             ("go-words.out", "mode: set\nexample.com/a/a.go:1.1,2.1 one 1\n"),
             ("go-place.out", "mode: set\na.go 1 1\n"),
+            ("go-back.out", "mode: set\nexample.com/a/a.go:9.1,7.2 1 1\n"),
         ] {
             let problem = new_coverage(&[write_report(&reports, name, text)], &root, &a).unwrap_err().0;
             assert!(problem.contains("its line 2 is not a block of a Go coverage profile"), "{name}: {problem}");

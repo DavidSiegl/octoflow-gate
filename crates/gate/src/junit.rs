@@ -48,6 +48,18 @@ pub enum Writer {
     Command { runs_pytest: bool },
 }
 
+impl Writer {
+    /// Whether the cases of its reports are pytest's; None when the gate cannot tell.
+    pub fn is_pytest(self) -> Option<bool> {
+        match self {
+            Writer::Unknown => None,
+            Writer::Pytest => Some(true),
+            Writer::Nextest => Some(false),
+            Writer::Command { runs_pytest } => Some(runs_pytest),
+        }
+    }
+}
+
 /// Each test case of the JUnit report at `report`, in the report's order, its writer the one the report's
 /// suites name: never a [`Writer::Command`], which only the caller that ran the command knows.
 ///

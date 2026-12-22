@@ -117,7 +117,8 @@ pub struct TestCommand {
     pub junit: Vec<String>,
     pub coverage: Vec<String>,
     /// True when its JUnit reports are pytest's, every one of them, as gate.toml's `pytest = true` says: of the
-    /// commands' cases, only theirs judge the tree's Python tests (changed_cases::changed_cases).
+    /// commands' cases, only theirs judge the tree's Python tests, and none of theirs judges a Rust or Go test
+    /// (changed_cases::changed_cases).
     pub runs_pytest: bool,
 }
 

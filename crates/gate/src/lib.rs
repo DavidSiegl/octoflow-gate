@@ -59,6 +59,7 @@ mod paths;
 mod process;
 mod pytest;
 mod report;
+mod rust_test;
 #[cfg(test)]
 mod scratch;
 mod scratch_directory;

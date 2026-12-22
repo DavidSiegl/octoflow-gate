@@ -31,8 +31,8 @@ use crate::sources::Sources;
 ///   `unreported`; reports `--tests` names may come from another platform, where any such constraint turns it off.
 /// - `not-run`, "warning": at each manifest of `changed`'s `unread_manifests`, whose project's tests are not judged.
 ///
-/// Matching by names alone can take one test for another, which lets a test pass unreported but fails one that ran only
-/// where docs/quality-gate.md's "Never ran" says: beside a `mod name;` whose file's own `#![cfg]` leaves it out.
+/// Matching by names alone can take one test for another, which lets a test pass unreported but never fails one that
+/// ran.
 pub fn never_ran(sources: &Sources, changed: &ChangedCases) -> Vec<Finding> {
     let mut out = misnamed_go_tests(&sources.go.files);
     let languages = [

@@ -16,9 +16,6 @@ pub struct Class {
     /// The methods it surely runs in place of a base's: each its body defines outright, not under an `if` or the like,
     /// in a def that mentions no attribute of that name, as `super().test_get()` or `Base.test_get(self)` would.
     pub replaces: Vec<String>,
-    /// Each name a def in it has, at any depth: the methods it may run code of its own for, those of `replaces` among
-    /// them.
-    pub defines: Vec<String>,
 }
 
 /// The classes the Python source `source` defines, at any depth, in no particular order.
@@ -43,10 +40,7 @@ pub fn classes(source: &[u8]) -> Vec<Class> {
                 (!reads_attribute(def, method, text)).then(|| method.to_string())
             })
             .collect();
-        let defs = below(node).into_iter().filter(|n| n.kind() == "function_definition");
-        let defines =
-            defs.filter_map(|d| d.child_by_field_name("name")).map(|name| text.of(name).to_string()).collect();
-        out.push(Class { name: text.of(name).to_string(), bases, replaces, defines });
+        out.push(Class { name: text.of(name).to_string(), bases, replaces });
     }
     out
 }

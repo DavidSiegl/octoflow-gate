@@ -732,12 +732,13 @@ case of one of the package's tests ran in another report, as of a command with o
 package an import of which could not be found gets no case, so never-ran cannot tell that it did not load (TODO.md). Two
 Python test files that share a name, two Rust tests of one path and target in two Cargo projects whose packages share a
 name, or a Rust test in such a file and one whose path ends as its own, can be taken for each other, which can let a
-test pass unreported but never fails one that ran. So can a Rust test with an attribute that may be a macro's, as
-rstest's, be taken to have run by the tests of a module of its name and path that a `#[cfg]` may leave out: the gate
-does not evaluate the `#[cfg]`, so it cannot tell them from the test's own parameter sets. The one parametrized test
-that ran and is reported all the same is one beside a `mod name;` of its name whose file, not the declaration, opens
-with the `#![cfg]` that leaves it out. A Cargo.toml or go.mod of a changed test's project that cannot be
-read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at the manifest.
+test pass unreported but never fails one that ran. A Rust case named below a test, as `adds::case_1` is below `adds`, is
+its parameter set when the test has an attribute that may be a macro's, as rstest's, unless the tree's Rust files hold a
+test of that name, or one above it, in a module named as the test, whatever `#[cfg]` the module is under: it is then
+that module's. The tests a macro call's arguments hold, as proptest's, are not read, so such a module's are taken for
+the test's parameter sets, which can let it pass unreported too. A Cargo.toml or go.mod of a changed test's project that
+cannot be read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at the
+manifest.
 
 **Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran does
 not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5 seconds
@@ -748,10 +749,9 @@ test's case already holds the time of its subtests, and each parameter set of a 
 whose report gives no time counts for nothing. A test whose cases may be another's is not judged, as the time could be
 the other's: a Python test whose case names a module that two test files could be, as pytest names `a/test_calc.py` and
 `b/test_calc.py` both `test_calc` when it roots each in its own directory; one that ran only in a class that inherits
-it, where that class, another of its name or a base of theirs defines a method of the test's name too, as an override
-that calls the test and takes the time itself; or a Rust test in a file whose crate roots are all where Cargo never
-looks for a target, matched by the end of its path. A Rust test of a package whose name another Cargo project of the
-tree gives its own, which the gate takes for one package, can take the time of the other's test of the same path and
+it, whose override may call it and take the time itself; or a Rust test in a file whose crate roots are all where Cargo
+never looks for a target, matched by the end of its path. A Rust test of a package whose name another Cargo project of
+the tree gives its own, which the gate takes for one package, can take the time of the other's test of the same path and
 target. A test the change leaves alone is not judged however slow; with no report of the base's run, the gate cannot
 tell a test the change made slower.
 
@@ -1110,7 +1110,7 @@ as for untested-edit. A test is judged by that language's changed code alone, an
   its package's directory in the copy, so that the profile counts every package of the test's module;
 - Rust: one `cargo llvm-cov nextest --ignore-run-fail` per changed test and Cargo target that builds it, the target
   found as passes-at-base finds it, filtered to the test, with the parameter sets of one a macro, as rstest, may run in
-  several (`-E 'test(=path::name) | test(/^path::name::/)'`), `--locked` where the copy holds the workspace's
+  several (`-E 'test(=path::name) | (test(/^path::name::/))'`, less each test of a module of its name), `--locked` where the copy holds the workspace's
   `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member given to
   `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside the copy
   that every run builds in (`--no-clean`).

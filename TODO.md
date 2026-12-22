@@ -231,6 +231,12 @@ Chosen by the user from the project review of 2026-12-18 (`.scratch/project-revi
   one line and `disable=SC2086` on the next, silences the finding, and the gate says `GATE: OK` with `suppressions`
   empty (cross-review 126 S4, deferred by the user on 2026-12-22; older than that branch). Closes with the pattern read
   over each `run:` script as YAML decodes it, a suppression listed at the line of its `run:`.
+- **slow-tests does not judge a Python test that ran only in classes that inherit it.** Their run of it may be an
+  override's, which takes the time itself, so `python_cases` (`crates/gate/src/changed_cases.rs`) marks such a test
+  `shared`, and a slow test of a contract class that its subclasses only inherit gets no warning (cross-review 126 R4-2,
+  deferred by the user on 2026-12-22). Judging it where no class of the line defines the method blamed it for the time
+  of a method the gate did not see, from a base imported under another name or bound by an assignment (R5-3). Closes
+  with the bases resolved through the imports and every binding of the name read.
 - **actionlint's comparison with the base is turned off where it need not be.** For actionlint,
   `linters_at_base::base_runs` counts a tracked file the base's copy lacks as a doubt, whatever the file
   (`Linter::reads_any_file`), and that turns the comparison off with a `linters-at-base not-run` warning, so a finding

@@ -154,6 +154,17 @@ fn a_test_that_passes_at_the_base_is_found_at_its_fn_and_one_that_fails_there_is
 }
 
 #[test]
+fn a_test_left_out_of_the_build_does_not_pass_at_the_base_by_the_tests_of_a_module_of_its_name() {
+    let repo = calc(&[]);
+    let tests =
+        "#[cfg(windows)]\n#[rustfmt::skip]\n#[test]\nfn parse() {}\n\n#[cfg(unix)]\nmod parse {\n    #[test]\n    \
+                 fn other() {\n        assert_eq!(calc::add(1, 2), 3);\n    }\n}\n";
+    repo.put("tests/it.rs", tests.as_bytes());
+    // The module's own test is new too, and does pass there.
+    assert_eq!(found(&repo), [at("tests/it.rs", fn_line(&repo, "tests/it.rs", "other"), "passes-at-base")]);
+}
+
+#[test]
 fn a_test_file_that_does_not_compile_at_the_base_counts_as_failing() {
     let repo = calc(&[]);
     repo.put("src/lib.rs", format!("{}\npub fn triple(a: u32) -> u32 {{\n    a * 3\n}}\n", fixed_lib()).as_bytes());

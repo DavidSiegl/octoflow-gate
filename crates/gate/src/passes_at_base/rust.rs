@@ -7,11 +7,12 @@ use std::path::Path;
 use checks::Finding;
 
 use crate::budget::{run_in_turn, Budget, Turn};
-use crate::cargo_targets::{nextest_filter, write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
+use crate::cargo_targets::{write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::copies::{finding, OnCopy, ScratchCopy};
-use crate::junit::{cases_of_test, junit_outcomes, nextest_path, Outcome};
+use crate::junit::{junit_outcomes, nextest_path, Outcome};
 use crate::process::{run_with, Extras};
+use crate::rust_test::RustTest;
 use crate::sources::RustChange;
 use crate::{text, Unjudged};
 
@@ -98,9 +99,8 @@ fn base_run_findings(copy: &ScratchCopy, tests: &[ChangedTest], budget: &Budget)
     out
 }
 
-/// A Cargo target with the changed tests it builds, each by its index in the changed tests and its path within the
-/// target, as `calc::tests::adds`.
-type Group = (Target, Vec<(usize, String)>);
+/// A Cargo target with the changed tests it builds, each by its index in the changed tests and as the target has it.
+type Group = (Target, Vec<(usize, RustTest)>);
 
 /// The Cargo targets that build `tests`, as `layout` places their files, each in the order its first test comes, with
 /// the tests it builds; and a `not-run` finding for each test no target builds. When `cargo metadata` is stopped at
@@ -109,7 +109,7 @@ type Group = (Target, Vec<(usize, String)>);
 fn group_by_target(mut layout: CrateLayout, tests: &[ChangedTest], budget: &Budget) -> (Vec<Finding>, Vec<Group>) {
     let (mut out, mut groups): (Vec<Finding>, Vec<Group>) = (vec![], vec![]);
     for (i, t) in tests.iter().enumerate() {
-        let targets = match layout.targets(&t.path) {
+        let targets = match layout.targets(t) {
             Ok(targets) => targets,
             Err(Unplaced::Unbuilt(why)) => {
                 let message = format!("`{}` was not run at the base: {why}.", t.name);
@@ -122,11 +122,10 @@ fn group_by_target(mut layout: CrateLayout, tests: &[ChangedTest], budget: &Budg
                 return (out, vec![]);
             }
         };
-        for (target, module) in targets {
-            let named = module.iter().chain([&t.name]).cloned().collect::<Vec<_>>().join("::");
+        for (target, test) in targets {
             match groups.iter_mut().find(|(seen, _)| *seen == target) {
-                Some((_, mine)) => mine.push((i, named)),
-                None => groups.push((target, vec![(i, named)])),
+                Some((_, mine)) => mine.push((i, test)),
+                None => groups.push((target, vec![(i, test)])),
             }
         }
     }
@@ -144,8 +143,8 @@ fn run_groups(run: &Run, groups: &[Group], tests: &[ChangedTest], budget: &Budge
     let mut out = run_in_turn(
         groups.iter().zip(&mut outcomes),
         |((target, mine), outcome)| {
-            let named: Vec<_> = mine.iter().map(|(i, named)| (named.as_str(), tests[*i].parametrized)).collect();
-            match run_target(run, target, &named, budget) {
+            let there: Vec<_> = mine.iter().map(|(_, test)| test).collect();
+            match run_target(run, target, &there, budget) {
                 Ran::Outcomes(each) => {
                     *outcome = Some(each);
                     Turn::Finished(vec![])
@@ -198,16 +197,16 @@ enum Ran {
     Stopped(Finding),
 }
 
-/// The outcome of the tests `named`, each its path within `target`, as `calc::tests::adds`, and whether it is
-/// parametrized (model::Test::parametrized), built and run with cargo-nextest as `run` says, within `budget`.
-fn run_target(run: &Run, target: &Target, named: &[(&str, bool)], budget: &Budget) -> Ran {
+/// The outcome of `tests`, each as `target` has it, built and run there with cargo-nextest as `run` says, within
+/// `budget`.
+fn run_target(run: &Run, target: &Target, tests: &[&RustTest], budget: &Budget) -> Ran {
     let reached = |when: String| Ran::Stopped(budget_reached(budget, "cargo nextest", &when));
     let not_run = |message: String| Ran::NotRun(finding(None, None, "not-run", message));
     let left = budget.left();
     if left.is_zero() {
         return reached(format!("before it built {}", target.label()));
     }
-    let mut filter: Vec<String> = named.iter().map(|&(t, parametrized)| nextest_filter(t, parametrized)).collect();
+    let mut filter: Vec<String> = tests.iter().map(|t| t.filter()).collect();
     filter.sort();
     filter.dedup();
     let report = run.store.join(NEXTEST_PROFILE).join("junit.xml");
@@ -244,7 +243,7 @@ fn run_target(run: &Run, target: &Target, named: &[(&str, bool)], budget: &Budge
     // Only a compile error is the tests not compiling.
     let compile_error = regex::Regex::new(r"(?m)^error: could not compile ").expect("a valid pattern");
     if done.status == NEXTEST_BUILD_FAILED && compile_error.is_match(&text::lossless(&done.stderr)) {
-        return Ran::Outcomes(vec![false; named.len()]);
+        return Ran::Outcomes(vec![false; tests.len()]);
     }
     let cases = match junit_outcomes(&report) {
         Ok(cases) => cases,
@@ -260,11 +259,11 @@ fn run_target(run: &Run, target: &Target, named: &[(&str, bool)], budget: &Budge
     };
     // A name the target builds into several binaries, as --bins can, or that two tests of one module share under
     // cfgs, or that runs once per parameter set, passed only if each passed.
-    let passed = |&(t, parametrized): &(&str, bool)| {
-        let of_it = cases_of_test(&cases, t, parametrized, nextest_path);
+    let passed = |t: &&RustTest| {
+        let of_it = t.cases(&cases, nextest_path);
         !of_it.is_empty() && of_it.iter().all(|case| case.outcome == Outcome::Passed)
     };
-    Ran::Outcomes(named.iter().map(passed).collect())
+    Ran::Outcomes(tests.iter().map(passed).collect())
 }
 
 #[cfg(test)]
@@ -298,7 +297,8 @@ mod tests {
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let (found, groups) = group_by_target(CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap(), &tests, &budget);
         let lib = Target { package: "".into(), args: vec!["--lib".into()], locked: false, others: vec![] };
-        assert_eq!((found, groups), (vec![], vec![(lib, vec![(0, "a::one".into()), (1, "b::two".into())])]));
+        let there = |name: &str| RustTest::new(name.into(), false, []);
+        assert_eq!((found, groups), (vec![], vec![(lib, vec![(0, there("a::one")), (1, there("b::two"))])]));
         let spent = Budget::ending_in(1, Duration::ZERO);
         let (found, groups) = group_by_target(CrateLayout::of(&tree, &spent, CopyOf::Base).unwrap(), &tests, &spent);
         let message = "cargo metadata was stopped at 1 seconds (`--base-run-budget`) while it read the Cargo targets \
@@ -314,7 +314,7 @@ mod tests {
         let target =
             Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
         let budget = Budget::ending_in(60, Duration::from_secs(60));
-        let Ran::NotRun(found) = run_target(&run, &target, &[("adds", false)], &budget) else {
+        let Ran::NotRun(found) = run_target(&run, &target, &[&RustTest::new("adds".into(), false, [])], &budget) else {
             panic!("the run started")
         };
         assert!(
@@ -334,7 +334,8 @@ mod tests {
         let target =
             Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
         let budget = Budget::ending_in(1, Duration::ZERO);
-        let Ran::Stopped(found) = run_target(&run, &target, &[("adds", false)], &budget) else {
+        let Ran::Stopped(found) = run_target(&run, &target, &[&RustTest::new("adds".into(), false, [])], &budget)
+        else {
             panic!("the run went on")
         };
         assert_eq!(

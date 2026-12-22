@@ -730,14 +730,22 @@ fn a_rust_test_ran_by_the_parameter_sets_of_a_macro_the_gate_does_not_know() {
 }
 
 #[test]
-fn a_rust_test_of_a_known_macro_ran_by_its_parameter_sets_beside_a_module_left_out() {
+fn a_rust_test_ran_by_its_parameter_sets_beside_a_module_left_out() {
     let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     let repo = Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
-    let it = b"#[cfg(windows)]\nmod adds {}\n\n#[test_case(1)]\n#[test]\nfn adds(n: u32) {\n    assert_eq!(n, 1);\n}\n";
-    repo.put("tests/it.rs", it);
-    let [flag, report] = one_case_report(&repo, "calc::it", "adds::test_case_1_1_expects");
-    let (found, said) = findings_given(&repo, &[&flag, &report]);
-    assert_eq!(found, [], "{said}");
+    let windows = "#[test]\nfn other() {\n    assert_eq!(1 + 1, 2);\n}\n";
+    repo.put("tests/adds/mod.rs", format!("#![cfg(windows)]\n\n{windows}").as_bytes());
+    let test = "#[test_case(1)]\n#[test]\nfn adds(n: u32) {\n    assert_eq!(n, 1);\n}\n";
+    for module in [&format!("#[cfg(windows)]\nmod adds {{\n{windows}}}\n"), "mod adds;\n"] {
+        repo.put("tests/it.rs", format!("{test}\n{module}").as_bytes());
+        let [flag, report] = one_case_report(&repo, "calc::it", "adds::test_case_1_1_expects");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        // The module's own test, which no case is.
+        assert!(
+            !found.iter().any(|(path, line, ..)| path == "tests/it.rs" && *line == 3),
+            "{module}: {found:?} {said}"
+        );
+    }
 }
 
 #[test]

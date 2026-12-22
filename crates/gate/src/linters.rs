@@ -52,8 +52,9 @@ enum Kind {
         /// What it reads beside the files it is given, on which what it finds in them can depend
         /// (linters_at_base::new_since_base).
         reads_other: OtherFiles,
-        /// Failures a setting of the project's cures: what a line it prints holds when it fails so, and the clause
-        /// that names the setting. The failed condition quotes that line whole and ends with the clause.
+        /// Failures the project's settings cure: what a line it prints holds when it fails so, and the clause that
+        /// names the settings, true of every failure so matched, whatever is set already. The failed condition quotes
+        /// that line whole and ends with the clause.
         cures: &'static [(&'static str, &'static str)],
     },
     /// cargo clippy over the workspaces of the manifests among the files, as [`clippy::run`] runs it.
@@ -140,9 +141,10 @@ pub static LINTERS: [Linter; 11] = [
             reads_other: OtherFiles::PythonModules,
             cures: &[(
                 ": error: Duplicate module named ",
-                "`explicit_package_bases = true` in `[tool.mypy]` of the `pyproject.toml` beside `gate.toml` names such \
-                 modules by their directories, with `mypy_path` set to the directories imports start from, as \
-                 `\"src\"` in a src layout",
+                "`explicit_package_bases = true` in `[tool.mypy]` of the `pyproject.toml` beside `gate.toml` tells \
+                 apart modules outside a package in directories whose names are Python identifiers, with `mypy_path` \
+                 set to the directories imports start from, as `\"src\"` in a src layout; for others, \
+                 `[linters] mypy` in `gate.toml` can leave one out",
             )],
         },
     },

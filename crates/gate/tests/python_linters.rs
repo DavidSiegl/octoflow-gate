@@ -298,6 +298,34 @@ fn two_same_named_modules_outside_a_package_fail_the_gate_with_both_and_the_sett
     }
 }
 
+/// Asserts that where the tree holds modules `kept` and `left_out`, which mypy gives one name even with
+/// explicit_package_bases, the failed condition names the globs of gate.toml, and that these, leaving `left_out` out,
+/// cure it (review 134, R1-1).
+fn assert_globs_cure_the_clash(kept: &str, left_out: &str) {
+    let repo = real_mypy_repo(b"[tool.mypy]\nexplicit_package_bases = true\n", b"");
+    repo.commit(&[(kept, b""), (left_out, b"")], "two modules of one name");
+    repo.put("f.py", b"one = 1\ntwo = 2\n");
+    let (status, file) = gate_with_real_mypy(&repo);
+    assert_eq!(status, Some(1), "{file}");
+    assert!(file.contains("Duplicate module named"), "{file}");
+    assert!(file.contains("; for others, `[linters] mypy` in `gate.toml` can leave one out"), "{file}");
+    let settings = format!("[linters]\nruff = []\nruff-format = []\nmypy = [\"f.py\", \"{kept}\"]\n");
+    repo.commit(&[("gate.toml", settings.as_bytes())], "one left out");
+    repo.put("f.py", b"one = 1\ntwo = 2\nthree = 3\n");
+    let (status, file) = gate_with_real_mypy(&repo);
+    assert_eq!(status, Some(0), "{file}");
+}
+
+#[test]
+fn a_clash_in_directories_not_named_like_identifiers_names_the_globs_that_cure_it() {
+    assert_globs_cure_the_clash("a-b/conftest.py", "c-d/conftest.py");
+}
+
+#[test]
+fn a_clash_of_a_module_with_a_package_names_the_globs_that_cure_it() {
+    assert_globs_cure_the_clash("pkg/__init__.py", "pkg.py");
+}
+
 /// A repository to run [`gate_with_real_mypy`] in with a src layout, `rules` as its pyproject.toml and an empty file
 /// at each of `conftests`, whose change has tests/a/test_a.py misuse, on line 2, a type it imports from src/pkg.
 fn src_layout_repo(rules: &[u8], conftests: &[&str]) -> Repo {

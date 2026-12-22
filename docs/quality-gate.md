@@ -1885,7 +1885,8 @@ stops on two of one module name outside a package, such as `a/conftest.py` and `
 directory in `mypy_path`. A project whose imports start below the top level needs both, as `mypy_path = "src"` in a
 src layout, or mypy no longer finds what they import; the gate cannot tell where they start, so it does not pass
 mypy the option itself. Two whose directories' names are no Python identifiers, as `a-b/conftest.py` and
-`c-d/conftest.py`, still clash, and `[linters] mypy` can leave one out. A
+`c-d/conftest.py`, still clash, as does a module beside a package of its name, `pkg.py` and `pkg/__init__.py`; the
+condition names `[linters] mypy` for those, which can leave one out. A
 quality build passes `main`'s `gate.toml`, with `main`'s `pyproject.toml` beside it, and runs the release of the gate
 that `main` pins, so a change cannot loosen the rules it is judged by.
 pymarkdown runs in an empty directory of the gate's own, on absolute paths: given a configuration with `--config`,

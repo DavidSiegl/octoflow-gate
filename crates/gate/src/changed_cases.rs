@@ -73,9 +73,10 @@ pub struct TestCases<'s, 'c> {
 /// builds it in none. One whose crate roots are all at places Cargo never looks for targets, as a file a macro declares
 /// or one below a file that does not parse, is one the module tree missed a `mod` to, and may still be built: its tests
 /// are matched by their package and the end of their path, as `tests::adds` ends `calc::tests::adds`, and are
-/// [`TestCases::shared`]. Two tests whose files share a name in Python, two Rust tests of one path and target in two
-/// Cargo projects of the tree whose packages share a name, or one Rust test in such a file and another whose path ends
-/// as its own, can be taken for each other.
+/// [`TestCases::shared`]. A Python case may have more before the test's whole name ([`goes_on_before`]). Two tests
+/// whose files share a name in Python, two Rust tests of one path and target in two Cargo projects of the tree whose
+/// packages share a name, or one Rust test in such a file and another whose path ends as its own, can be taken for each
+/// other.
 ///
 /// The changed tests are those flaky-tests and passes-at-base run: Python's as pytest::changed_tests gives them, of
 /// those pytest collects by its default names (`test*` functions, `test*` methods of `Test*` classes); Rust's and
@@ -167,8 +168,12 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
         let test = pytest::junit_case(&id);
         // A case is the test, or its module's when pytest skipped or could not collect the module whole.
         let ends = |whole: &str, part: &str| whole == part || whole.ends_with(&format!(".{part}"));
-        let mut of_it: Vec<&PytestCase> =
-            pytest_cases.iter().filter(|c| ends(&test, c.name) || ends(&module, c.name)).collect();
+        let is_it = |c: &&PytestCase| {
+            [&test, &module]
+                .iter()
+                .any(|own| ends(own, c.name) || goes_on_before(&sources.change.root, c.name, own, &path))
+        };
+        let mut of_it: Vec<&PytestCase> = pytest_cases.iter().filter(is_it).collect();
         let mut inherited_run = false;
         if let (true, Some((classes, method))) = (of_it.is_empty(), name.rsplit_once('.')) {
             let known = match &mut classes_now {
@@ -192,6 +197,45 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
     Ok(out)
 }
 
+/// Whether the pytest case named `name` is `own`, the whole dotted name of a test of the file at `path` or of that
+/// file's module, with something before it that is no part of the tree at `root`: a `--junit-prefix`, or the
+/// directories from pytest's rootdir down to a tree below it. It is not when what stands before, whole or from any of
+/// its parts on, leads to another file of the tree that the case can be of:
+///
+/// - one of the same path below a directory, judged or not, as a submodule's or one git ignores;
+/// - the test's own, as pytest names the doctest of a docstring by its file's path and then its module and function;
+/// - for a module at the tree's top, whose one part can be a test's name too, one whose module path it is.
+fn goes_on_before(root: &Path, name: &str, own: &str, path: &OsStr) -> bool {
+    let Some(before) = name.strip_suffix(own).and_then(|rest| rest.strip_suffix('.')) else { return false };
+    let file = crate::text::shown_path(path).replace('/', ".");
+    let module = pytest::junit_case(path);
+    let mut tails = std::iter::once(before).chain(before.match_indices('.').map(|(k, _)| &before[k + 1..]));
+    !tails.any(|tail| {
+        tail == module
+            || holds_file(root, &format!("{tail}.{file}"))
+            || (!own.contains('.') && holds_file(root, &format!("{tail}.py")))
+    })
+}
+
+/// Whether the directory `dir` holds, at any depth, a file whose path from it reads `dotted` with a dot for each `/`,
+/// without the dots a hidden file or directory opens with or with them. True too when a directory on the way there
+/// cannot be read, as it may.
+fn holds_file(dir: &Path, dotted: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return true };
+    entries.into_iter().any(|entry| {
+        let Ok(entry) = entry else { return true };
+        let name = crate::text::shown_path(&entry.file_name());
+        let rest = dotted.strip_prefix(&name).or_else(|| dotted.strip_prefix(name.trim_start_matches('.')));
+        match rest {
+            Some("") => entry.path().is_file(),
+            Some(rest) => {
+                rest.strip_prefix('.').is_some_and(|below| entry.path().is_dir() && holds_file(&entry.path(), below))
+            }
+            None => false,
+        }
+    })
+}
+
 /// The names of those of `classes`, a tree's Python classes, that may run the `method` of the class named `class`,
 /// inheriting it at any depth: neither a class that replaces the method ([`lang_python::Class::replaces`]) nor one
 /// below only such classes. Classes are told by their own names alone, so one can be given what its namesake in
@@ -213,8 +257,7 @@ fn inheriting<'k>(classes: &'k [lang_python::Class], class: &'k str, method: &st
 
 /// A case of pytest's, as [`pytest_cases`] gives it.
 struct PytestCase<'c> {
-    /// Its test's dotted name, without parameters, nor the parts the report puts before the tree's path of its file
-    /// ([`from_module`]).
+    /// Its test's dotted name, without parameters.
     name: &'c str,
     /// The report's case: never-ran counts it as a run of its test, slow-tests weighs its time.
     case: &'c Case,
@@ -245,7 +288,6 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
             Writer::Command { runs_pytest: true } | Writer::Pytest => false,
             Writer::Unknown => true,
         };
-        let name = if guessed { name } else { from_module(name, &module_ends) };
         // The longest module path of a test file the name opens with, the whole name for a module's own case; for a
         // guess, of a file pytest collects, without which the case is not pytest's.
         let starts = name.match_indices('.').map(|(k, _)| &name[..k]).chain([name]);
@@ -260,20 +302,7 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
     out
 }
 
-/// `name`, a pytest case's without parameters, from the module path of its file on: pytest puts more before it under a
-/// `--junit-prefix`, or, when its rootdir lies above the tree, the directories between. The module path is the run of
-/// parts that is one of `module_ends` and ends latest, the longest of those, so neither a prefix nor a directory named
-/// as a module, as `calc` of `calc.tests.test_calc.test_add` beside a `calc.py`, is taken for it; the last part, the
-/// test's own name, is in it only when no other run is one, as in a module's own case. `name` whole when none is.
-fn from_module<'n>(name: &'n str, module_ends: &HashMap<String, ModuleEnd>) -> &'n str {
-    let starts: Vec<usize> = std::iter::once(0).chain(name.match_indices('.').map(|(k, _)| k + 1)).collect();
-    let ends = name.match_indices('.').map(|(k, _)| k).rev().chain([name.len()]);
-    ends.flat_map(|end| starts.iter().filter(move |&&start| start < end).map(move |&start| (start, end)))
-        .find(|&(start, end)| module_ends.contains_key(&name[start..end]))
-        .map_or(name, |(start, _)| &name[start..])
-}
-
-/// What the Python files of a tree hold of one run of the last parts of their module paths, dotted, as `test_calc` or
+/// What the test files of a tree hold of one run of the last parts of their module paths, dotted, as `test_calc` or
 /// `tests.test_calc` of `tests/test_calc.py`.
 #[derive(Default)]
 struct ModuleEnd {
@@ -281,11 +310,11 @@ struct ModuleEnd {
     /// `*_test.py`, or a changed test's. A case of an unknown writer's report that opens with it is pytest's.
     of_collected: bool,
     /// How many test files' module paths end with it, those `test-files.python` names that pytest may not collect
-    /// among them; 0 when only other Python files' do.
+    /// among them.
     files: u32,
 }
 
-/// Each run of the last parts of the module path of a judged Python file of `sources`' tree, as [`ModuleEnd`] says,
+/// Each run of the last parts of the module path of a judged test file of `sources`' tree, as [`ModuleEnd`] says,
 /// `changed_files` being the paths of the changed tests' files.
 fn module_ends(sources: &Sources, changed_files: &HashSet<&OsStr>) -> HashMap<String, ModuleEnd> {
     let pytest_collects = |p: &OsStr| {
@@ -296,8 +325,7 @@ fn module_ends(sources: &Sources, changed_files: &HashSet<&OsStr>) -> HashMap<St
     let mut ends: HashMap<String, ModuleEnd> = HashMap::new();
     for path in sources.change.judged.iter().map(|p| p.as_os_str()) {
         let of_collected = pytest_collects(path);
-        let of_tests = of_collected || python_test(&sources.change.settings, path);
-        if !of_tests && !path.as_bytes().ends_with(b".py") {
+        if !of_collected && !python_test(&sources.change.settings, path) {
             continue;
         }
         let module = pytest::junit_case(path);
@@ -305,7 +333,7 @@ fn module_ends(sources: &Sources, changed_files: &HashSet<&OsStr>) -> HashMap<St
         loop {
             let counted = ends.entry(end.to_string()).or_default();
             counted.of_collected |= of_collected;
-            counted.files += u32::from(of_tests);
+            counted.files += 1;
             match end.split_once('.') {
                 Some((_, rest)) => end = rest,
                 None => break,

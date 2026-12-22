@@ -31,8 +31,8 @@ use crate::text::{series, shown_path};
 ///   of gate.toml's `[[test]]` commands, which ran there (changed_cases::ChangedCases::ran_here), so the test is
 ///   `unreported`; reports `--tests` names may come from another platform, where any such constraint turns it off.
 /// - `not-run`, "warning": at each manifest of `changed`'s `unread_manifests`, whose project's tests are not judged;
-///   and one of no path that names the files of `changed`'s `unmarked_python`, whose tests are not judged either, and
-///   the gate.toml key that would have them judged.
+///   and one of no path that names the files of `changed`'s `unjudged_python`, whose tests are not judged either, and
+///   what gate.toml lacks to have them judged: the `pytest` key, or the `junit` report of a command that has the key.
 ///
 /// Matching by names alone can take one test for another, which lets a test pass unreported, and can fail one that
 /// ran: docs/quality-gate.md, "Never ran", says when.
@@ -58,11 +58,25 @@ pub fn never_ran(sources: &Sources, changed: &ChangedCases) -> Vec<Finding> {
         let path = Some(manifest.clone().into_os_string());
         out.push(Finding { path, line: None, severity: "warning".into(), rule: "never-ran not-run".into(), message });
     }
-    if !changed.unmarked_python.is_empty() {
-        let files: Vec<String> = changed.unmarked_python.iter().map(|p| format!("`{}`", shown_path(p))).collect();
+    if !changed.unjudged_python.is_empty() {
+        let files: Vec<String> = changed.unjudged_python.iter().map(|p| format!("`{}`", shown_path(p))).collect();
+        // A marked command, where there is one, names no JUnit report, or the tests would have been judged.
+        let (lack, remedy) = match sources.change.settings.test_commands.iter().find(|command| command.runs_pytest) {
+            None => (
+                "No `[[test]]` command of gate.toml is marked `pytest = true`".to_string(),
+                "Add the key to the command that runs pytest.",
+            ),
+            Some(command) => (
+                format!(
+                    "The `[[test]]` command `{}` of gate.toml is pytest's but names no `junit` report",
+                    command.name
+                ),
+                "Have it write one, with pytest's `--junitxml`, and name it there.",
+            ),
+        };
         let message = format!(
-            "No `[[test]]` command of gate.toml is marked `pytest = true`, so whether the Python tests the change adds \
-             or edits in {} ran, and for how long, was not judged. Add the key to the command that runs pytest.",
+            "{lack}, so whether the Python tests the change adds or edits in {} ran, and for how long, was not judged. \
+             {remedy}",
             series(&files, Some(5))
         );
         let rule = "never-ran not-run".into();

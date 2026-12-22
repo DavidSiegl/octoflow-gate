@@ -16,13 +16,23 @@ fn findings(repo: &Repo) -> (Vec<Found>, String) {
 
 /// [`findings`], the gate given `args` too.
 fn findings_given(repo: &Repo, args: &[&str]) -> (Vec<Found>, String) {
+    findings_in(&report_given(repo, args))
+}
+
+/// The gate's quality.json on the change from HEAD to the working tree of `repo`, every file in it tracked, the gate
+/// given `args` too.
+fn report_given(repo: &Repo, args: &[&str]) -> serde_json::Value {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
     command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]).args(args);
     let done = command.env("CARGO_NET_OFFLINE", "true").output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
-    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap()
+}
+
+/// The check's findings in `report`, a quality.json, as [`findings`] gives them.
+fn findings_in(report: &serde_json::Value) -> (Vec<Found>, String) {
     let (mut out, mut said) = (vec![], String::new());
     for f in report["findings"].as_array().unwrap() {
         let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("never-ran ") else { continue };
@@ -491,12 +501,12 @@ fn a_pytest_command_s_cases_judge_python_tests_whatever_its_files_are_named() {
     assert_eq!(found, [at("tests/check_new.py", 1, "unreported", "error")], "{said}");
 }
 
-/// A repository whose gate.toml has one `[[test]]` command, with the lines `keys` beside its name, that writes a JUnit
-/// report `junit.xml` of `cases`, `<testcase>` elements; and a `tests/calc.py` of one helper.
+/// A repository whose gate.toml runs no linter and has one `[[test]]` command, `keys` its last lines, that writes a
+/// JUnit report `junit.xml` of `cases`, `<testcase>` elements; and a `tests/calc.py` of one helper.
 fn one_command_repo(cases: &str, keys: &str) -> Repo {
     let report = format!("<testsuites><testsuite>{cases}</testsuite></testsuites>").replace('"', "\\\"");
     let gate_toml = format!(
-        "[linters]\nruff = []\nmypy = []\n\n[[test]]\nname = \"tests\"\n\
+        "[linters]\nruff = []\nmypy = []\nruff-format = []\ngitleaks = []\n\n[[test]]\nname = \"tests\"\n\
          command = [\"sh\", \"-c\", \"printf '{report}' > junit.xml\"]\njunit = [\"junit.xml\"]\n{keys}"
     );
     Repo::with(&[
@@ -518,10 +528,24 @@ fn python_tests_changed_where_no_command_is_marked_pytest_s_are_a_warning_that_n
     for cases in [NEXTEST_CASE, ""] {
         let repo = one_command_repo(cases, "");
         repo.put("tests/calc.py", TESTED_HELPER);
-        let (found, said) = findings(&repo);
+        let report = report_given(&repo, &[]);
+        let (found, said) = findings_in(&report);
         assert_eq!(found, [at("", 0, "not-run", "warning")], "{said}");
-        assert!(said.contains("`pytest = true`") && said.contains("`tests/calc.py`"), "{said}");
+        assert!(said.contains("Add the key") && said.contains("`tests/calc.py`"), "{said}");
+        // It is to weigh: the gate passes.
+        assert_eq!(report["gate"], "OK", "{report}");
     }
+}
+
+#[test]
+fn a_command_marked_pytest_s_that_names_no_junit_report_is_a_warning_that_asks_for_one() {
+    // The first command's report has never-ran judge the change; the marked one writes none that could.
+    let marked = "\n[[test]]\nname = \"unit\"\ncommand = [\"true\"]\npytest = true\n";
+    let repo = one_command_repo(NEXTEST_CASE, marked);
+    repo.put("tests/calc.py", TESTED_HELPER);
+    let (found, said) = findings(&repo);
+    assert_eq!(found, [at("", 0, "not-run", "warning")], "{said}");
+    assert!(said.contains("`unit`") && said.contains("`junit`") && !said.contains("Add the key"), "{said}");
 }
 
 #[test]

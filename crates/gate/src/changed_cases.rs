@@ -24,9 +24,9 @@ pub struct ChangedCases<'s, 'c> {
     /// The changed Python tests, in the order of their file's path and their qualified name.
     pub python: Vec<TestCases<'s, 'c>>,
     /// The files of the changed Python tests that no report can judge, each once, by path: those of all of them when
-    /// the cases are of gate.toml's `[[test]]` commands and it marks none as pytest's
-    /// (settings::TestCommand::runs_pytest), `python` then being empty; else none.
-    pub unmarked_python: Vec<OsString>,
+    /// the cases are of gate.toml's `[[test]]` commands and none of these is both marked as pytest's
+    /// (settings::TestCommand::runs_pytest) and names a JUnit report, `python` then being empty; else none.
+    pub unjudged_python: Vec<OsString>,
     /// The changed Rust tests, in the change's order of their files, each file's by where they start.
     pub rust: Vec<TestCases<'s, 'c>>,
     /// The changed Go tests, `TestX` and `FuzzX`, ordered as `rust`.
@@ -95,14 +95,15 @@ pub fn changed_cases<'s, 'c>(
 ) -> Result<ChangedCases<'s, 'c>, Unjudged> {
     let mut unread_manifests = vec![];
     let python_tests = collected_python_tests(sources);
-    let mut unmarked_python = vec![];
-    if ran_here && !sources.change.settings.test_commands.iter().any(|command| command.runs_pytest) {
-        unmarked_python.extend(python_tests.keys().map(|(path, _)| path.clone()));
-        unmarked_python.dedup();
+    let mut unjudged_python = vec![];
+    let commands = &sources.change.settings.test_commands;
+    if ran_here && !commands.iter().any(|command| command.runs_pytest && !command.junit.is_empty()) {
+        unjudged_python.extend(python_tests.keys().map(|(path, _)| path.clone()));
+        unjudged_python.dedup();
     }
     Ok(ChangedCases {
         python: python_cases(sources, python_tests, cases)?,
-        unmarked_python,
+        unjudged_python,
         rust: rust_cases(sources, cases, &mut unread_manifests)?,
         go: go_cases(sources, cases, &mut unread_manifests),
         unread_manifests,

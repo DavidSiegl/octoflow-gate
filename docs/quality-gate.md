@@ -997,8 +997,9 @@ TIMED OUT, did not; a FLAKY one (0.9), killed and then passing every test when r
 setting `confirm-kills` brings about, survived, since the module asked for kills to be confirmed and this one was not;
 one NOT COVERED is on a line no test runs; a NOT VIABLE one, which does not build, was not tried, nor was an ERRORED one
 (gremlins 0.8.0), whose tests could not run or ended without a verdict. gremlins 0.6.0 and 0.7.0, which have no ERRORED,
-print every mutant for the unknown `e`, and 0.8, which has no FLAKY, for the unknown `f`. The findings are mutmut's
-kinds:
+print every mutant for the unknown `e`, and 0.8, which has no FLAKY, for the unknown `f`. A run that tried mutants but
+had none KILLED or LIVED, which gremlins ends with exit status 19 from 0.8, is a finished one, its mutants counted the
+same way; any other status but 0, of a run the budget did not stop, is a failure. The findings are mutmut's kinds:
 
 - `survived`: a function with mutants that lived or were FLAKY, at its `func` line, with how many of its tried mutants
   survived and the first three, each by its line, column and gremlins' kind, such as `line 13, column 11:

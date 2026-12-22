@@ -40,6 +40,11 @@ const TRIED: [&str; 5] = ["LIVED", "FLAKY", "KILLED", "TIMED OUT", "RUN TIMED OU
 const NOT_COVERED: &str = "NOT COVERED";
 const ERRORED: &str = "ERRORED";
 
+/// The status gremlins 0.8 and 0.9 exit with when they finished without a mutant KILLED or LIVED, but with one at least
+/// TIMED OUT, RUN TIMED OUT, ERRORED, NOT VIABLE or FLAKY (`NoVerdict`, internal/report/report.go `assess`). Every
+/// mutant's line is printed by then, as when they exit 0.
+const NO_VERDICT: i32 = 19;
+
 /// How many times as long as the module's tests took in gremlins' first run of them, with their coverage, a mutant's
 /// tests may run before gremlins counts them timed out (its `--timeout-coefficient`; 3 by default up to 0.8, 5 from
 /// 0.9). Up to 0.8 the timeout also covers building the module's packages anew, which the first run took from the build
@@ -328,7 +333,8 @@ fn mark_repository(dir: &Path) -> std::io::Result<()> {
 /// The findings of a finished run of gremlins, `done`, in the module at `module` (named as `place` in them), on
 /// `functions`, under a budget of `budget` seconds: those of the mutants it printed ([`printed_mutants`],
 /// [`function_findings`]), and a `budget-reached` one when the deadline stopped it. A `not-run` finding alone when it
-/// failed, as it does when a test fails before any mutant: gremlins first runs the module's tests for their coverage.
+/// failed, exiting with neither 0 nor [`NO_VERDICT`], as it does when a test fails before any mutant: gremlins first
+/// runs the module's tests for their coverage.
 ///
 /// gremlins writes its JSON report only when it finishes, so the gate reads the line it prints for each mutant, which a
 /// stopped run has printed for those it tried.
@@ -343,7 +349,7 @@ fn run_findings(
     place: &str,
     budget: u64,
 ) -> (Vec<Finding>, Option<MutantCounts>) {
-    if done.status != 0 && !done.stopped {
+    if !done.stopped && ![0, NO_VERDICT].contains(&done.status) {
         let stderr = text::lossless(&done.stderr);
         let error = stderr.split('\n').find_map(|line| line.strip_prefix("ERROR: ")).map(text::shortened);
         let said = error.unwrap_or_else(|| done.said());
@@ -729,6 +735,24 @@ mod tests {
             stopped at 30 seconds (`--mutation-budget`), so the mutants it did not try may survive too."
         );
         assert_eq!(found(&done(0, false, b"Starting...\n", b"")), []);
+    }
+
+    #[test]
+    fn a_run_whose_mutants_reached_no_verdict_is_judged_as_one_that_exits_0() {
+        let big = edited("m/calc.go", "Big", 11, 15);
+        let judged = |exit_code, printed: &[u8]| {
+            run_findings(&done(exit_code, false, printed, b""), Path::new("m"), &[&big], "the module at `m`", 30)
+        };
+        let printed = b"    TIMED OUT X at calc.go:12:3\nRUN TIMED OUT X at calc.go:12:9\n\
+                        \x20  NOT VIABLE X at calc.go:12:5\n      ERRORED X at calc.go:13:2\n\
+                        \x20       FLAKY X at calc.go:13:11\n";
+        let (found, counts) = judged(19, printed);
+        let rules: Vec<&str> = found.iter().map(|f| f.rule.as_str()).collect();
+        assert_eq!(rules, ["survived", "not-run"], "{found:?}");
+        assert_eq!(counts, Some(MutantCounts { killed: 2, survived: 1, ..MutantCounts::default() }));
+        assert_eq!((found, counts), judged(0, printed));
+        // gremlins 0.8's and 0.9's other statuses of its own still say the run failed.
+        assert!(judged(20, printed).0[0].message.starts_with("gremlins failed in the module at `m`, exiting with"));
     }
 
     #[test]

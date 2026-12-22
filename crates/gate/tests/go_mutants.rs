@@ -310,6 +310,50 @@ fn gremlins_0_9_2_s_run_timed_out_mutants_are_caught_and_flaky_ones_survive() {
     );
 }
 
+/// The findings on a change that adds [`ADDED`], under a stub gremlins that prints `mutants` and `ERROR: said`, then
+/// exits with `exit_code`.
+fn findings_at_exit(exit_code: i32, mutants: &str, said: &str) -> Vec<Found> {
+    let repo = repo("");
+    repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
+    let script = format!("cat <<'EOF'\n{mutants}EOF\necho 'ERROR: {said}' >&2\nexit {exit_code}\n");
+    findings(&repo, None, &[("PATH", gremlins_stub(&repo, &script))])
+}
+
+/// A timed-out mutant each of Checked and Unchecked, as gremlins 0.8.0 prints them.
+const TIMED_OUT: &str = "  TIMED OUT ARITHMETIC_BASE at calc.go:10:11 [calc.go:Checked:ARITHMETIC_BASE#1]\n\
+                         \x20 TIMED OUT ARITHMETIC_BASE at calc.go:15:11 [calc.go:Unchecked:ARITHMETIC_BASE#1]\n";
+
+#[test]
+fn a_module_whose_mutants_all_timed_out_has_them_caught() {
+    assert_eq!(findings_at_exit(19, TIMED_OUT, "no mutant reached a verdict"), []);
+}
+
+#[test]
+fn a_module_whose_mutants_all_errored_is_not_run_at_each_function() {
+    let errored = TIMED_OUT.replace("TIMED OUT", "  ERRORED");
+    let at = |line, name: &str, example: &str| {
+        let message = format!(
+            "gremlins could not run the tests of 1 mutants of `{name}`, or they ended without a verdict, so its tests \
+             judged none of them: {example}."
+        );
+        (Some("calc.go".into()), Some(line), "not-run".into(), message)
+    };
+    assert_eq!(
+        findings_at_exit(19, &errored, "no mutant reached a verdict"),
+        [
+            at(9, "Checked", "line 10, column 11: ARITHMETIC_BASE"),
+            at(14, "Unchecked", "line 15, column 11: ARITHMETIC_BASE"),
+        ]
+    );
+}
+
+#[test]
+fn a_gremlins_that_fails_is_not_run_whatever_mutants_it_printed() {
+    let message = "gremlins failed in the module at `.`, exiting with status 1: oh; the change's Go was not \
+                   mutation-tested.";
+    assert_eq!(findings_at_exit(1, TIMED_OUT, "oh"), [(None, None, "not-run".into(), message.into())]);
+}
+
 #[test]
 fn each_module_runs_in_turn_until_the_budget_runs_out() {
     let repo = repo("a/");

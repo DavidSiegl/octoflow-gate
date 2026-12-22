@@ -23,8 +23,9 @@ use toml::Table;
 
 use crate::budget::{Budget, BUDGET_REACHED};
 use crate::change::{Change, MUTMUT_STATE};
-use crate::copies::{finding, remove_entry, OnCopy, ScratchCopy};
+use crate::copies::{finding, remove_entry, rules_in_copy, OnCopy, ScratchCopy};
 use crate::glob::fnmatch;
+use crate::linters::mypy_command;
 use crate::metrics::MutantCounts;
 use crate::paths::normpath;
 use crate::process::{run_with, Extras, Finished};
@@ -42,11 +43,22 @@ const LANGUAGE: &str = "Python";
 /// What the end of a header's line gets for mutmut to skip the def or class whole.
 const SKIP: &[u8] = b"  # pragma: no mutate block";
 
+/// The program mutmut runs for its type check, in the project's Python, given mypy's command line; the file itself says
+/// what it takes and prints.
+const TYPE_CHECK_PROGRAM: &str = include_str!("_mutant_types.py");
+
+/// The `[tool.mutmut]` setting of the command line that tells mutmut which mutants a type checker refuses.
+const TYPE_CHECK_COMMAND: &str = "type_check_command";
+
+/// How `mutmut results` words a mutant the type check refused ([`type_checked`]).
+const REFUSED: &str = "caught by type check";
+
 /// How `mutmut results` words a mutant it did not try against a test: one the budget stopped it before, one of a
-/// function no test calls, and one it skipped. Its other words, `suspicious` and `segfault` among them, are outcomes
-/// the tests noticed, as a timeout is, and count as killed. The check's "N of M mutants" and `metrics.mutation`'s
-/// counts both read this list, so that they agree (gate-additions/20, Ruling (L) on F5).
-const UNTRIED: [&str; 4] = ["not checked", "check was interrupted by user", "no tests", "skipped"];
+/// function no test calls, one it skipped, and one the type check refused, which no test needs to kill. Its other
+/// words, `suspicious` and `segfault` among them, are outcomes the tests noticed, as a timeout is, and count as killed.
+/// The check's "N of M mutants" and `metrics.mutation`'s counts both read this list, so that they agree
+/// (gate-additions/20, Ruling (L) on F5).
+const UNTRIED: [&str; 5] = ["not checked", "check was interrupted by user", "no tests", "skipped", REFUSED];
 
 /// The environment variable that, set to anything, has mutmut's share of the budget count from mutmut's start rather
 /// than from the check's ([`python_mutants`], budget::Budget::restart_now), so that a test whose fake mutmut must run
@@ -99,11 +111,12 @@ pub struct Mutmut<'a> {
 /// `[tool.mutmut]` and its mutants/ alone. It runs there by the `[tool.mutmut]` of `mutmut.rules`, whatever the copy's
 /// says: its source_paths, only_mutate and do_not_mutate decide which files can be mutated, and a changed function
 /// outside them, or one mutmut never mutates, is a `not-mutated` finding saying why; its test selection says which
-/// tests run. mutmut may run until `budget`'s deadline, which counts from the check's start, so what readies its run
-/// takes from it, or, with [`MUTMUT_BUDGET_AT_START_VARIABLE`] set, for the whole of `budget` from mutmut's start;
-/// a run stopped there is a `budget-reached` finding that says how many of the mutants it tried, beside what those
-/// showed, and one that readying left no time to start is a `budget-reached` finding saying so. Listing the results
-/// then takes at most [`LISTING_TIMEOUT`] seconds more.
+/// tests run. Where it names no type check and mypy judges a mutated file, mutmut tries no mutant that mypy refuses
+/// ([`type_checked`]). mutmut may run until `budget`'s deadline, which counts from the check's start, so what readies
+/// its run takes from it, or, with [`MUTMUT_BUDGET_AT_START_VARIABLE`] set, for the whole of `budget` from mutmut's
+/// start; a run stopped there is a `budget-reached` finding that says how many of the mutants it tried, beside what
+/// those showed, and one that readying left no time to start is a `budget-reached` finding saying so. Listing the
+/// results then takes at most [`LISTING_TIMEOUT`] seconds more.
 ///
 /// With `mutmut.test_contexts`, mutmut runs only the tests of its selection, as pytest collects it in the copy with
 /// mutmut's options, that the file records running a line of a mutated function's body ([`recorded_tests`]), which
@@ -204,8 +217,8 @@ fn mutation_test<'a>(
     budget: &'a Budget,
     tally: &'a Tally,
 ) -> (Vec<Finding>, Option<OnCopy<'a>>) {
-    let table = match mutmut.rules.map(mutmut_table) {
-        Some(Ok(table)) => table,
+    let rules = match mutmut.rules.map(|path| mutmut_table(path).map(|table| Rules { path: path.into(), table })) {
+        Some(Ok(rules)) => rules,
         Some(Err(problem)) => return (vec![not_run(&problem, LANGUAGE)], None),
         None => {
             let problem = "there is no pyproject.toml beside the gate's settings, so no [tool.mutmut] names \
@@ -215,7 +228,7 @@ fn mutation_test<'a>(
     };
     let (mut out, mut mutated) = (vec![], vec![]);
     for f in functions {
-        match outside_mutmut(&f.path, &table).or_else(|| unmutatable(&f.unit)) {
+        match outside_mutmut(&f.path, &rules.table).or_else(|| unmutatable(&f.unit)) {
             Some(why) => {
                 let message = format!("`{}` was not mutation-tested: {why}.", f.unit.name);
                 out.push(f.finding("not-mutated", message));
@@ -242,13 +255,21 @@ fn mutation_test<'a>(
     let run: OnCopy = Box::new(move |scratch: &ScratchCopy| {
         let copy = TreeCopy { python: &change.python, tree: &scratch.tree };
         let refs: Vec<&Function> = mutated.iter().collect();
-        let ran = on_copy(&copy, change, &scratch.scratch, &refs, &table, budget, recorded.as_ref());
+        let ran = on_copy(&copy, change, &scratch.scratch, &refs, &rules, budget, recorded.as_ref());
         if let Some(counts) = ran.counts {
             tally.add("python", counts);
         }
         ran.findings
     });
     (out, Some(run))
+}
+
+/// The rules mutmut runs by.
+struct Rules {
+    /// Their pyproject.toml, absolute.
+    path: PathBuf,
+    /// Its `[tool.mutmut]`, as [`mutmut_table`] gives it.
+    table: Table,
 }
 
 /// The `not-narrowed` finding: `--test-contexts` was given, but `why`, a clause, kept the gate from narrowing
@@ -447,20 +468,21 @@ impl TreeCopy<'_> {
 }
 
 /// The findings of mutmut run on `functions` until `budget`'s deadline in `copy`, readied as [`prepare_copy`] says,
-/// with `table`, the rules' `[tool.mutmut]`, in place of its own, and its pytest runs taking the configuration of the
-/// tests they run and no configuration or conftest.py from above the copy ([`give_mutmut`]). `recorded`, when given,
-/// are the node ids of the tests `--test-contexts` records reaching `functions`: mutmut is then given those of them its
-/// selection collects ([`narrowed_table`]), and none collected, it is not started and each function is an `untested`
-/// finding.
+/// with the `[tool.mutmut]` of `rules` in place of its own, mypy its type check where they name none
+/// ([`type_checked`]), and its pytest runs taking the configuration of the tests they run and no configuration or
+/// conftest.py from above the copy ([`give_mutmut`]). `recorded`, when given, are the node ids of the tests
+/// `--test-contexts` records reaching `functions`: mutmut is then given those of them its selection collects
+/// ([`narrowed_table`]), and none collected, it is not started and each function is an `untested` finding.
 fn on_copy(
     copy: &TreeCopy,
     change: &Change,
     tmp: &Path,
     functions: &[&Function],
-    table: &Table,
+    rules: &Rules,
     budget: &Budget,
     recorded: Option<&BTreeSet<String>>,
 ) -> Ran {
+    let table = &rules.table;
     let config = match prepare_copy(copy, change, tmp, functions, table, recorded) {
         Ok(config) => config,
         Err(problem) => return Ran::uncounted(vec![not_run(&problem, LANGUAGE)]),
@@ -493,10 +515,12 @@ fn on_copy(
         out.push(finding(None, None, BUDGET_REACHED, message));
         return Ran { findings: out, counts: Some(MutantCounts::cut_short()) };
     }
-    let ran = give_mutmut(copy, &table, &config).and_then(|()| {
-        copy.mutmut(&["run"], left)
-            .map_err(|e| format!("could not start mutmut with the Python `{}`: {e}", copy.python_named()))
-    });
+    let ran = type_checked(copy, change, functions, &rules.path, &table)
+        .and_then(|given| give_mutmut(copy, &given, &config))
+        .and_then(|()| {
+            copy.mutmut(&["run"], left)
+                .map_err(|e| format!("could not start mutmut with the Python `{}`: {e}", copy.python_named()))
+        });
     let counts = match ran {
         Ok(run) => {
             let ran = mutmut_findings(copy, functions, &run, budget.seconds(), &table);
@@ -551,6 +575,40 @@ fn prepare_copy(
         [group] => Ok(group.setup.inifile.clone()),
         _ => Err(several_configurations(&groups)),
     }
+}
+
+/// `table`, the `[tool.mutmut]` of the pyproject.toml at `rules`, with mypy as mutmut's type check, so that mutmut
+/// tries none of the mutants of `functions` that mypy refuses ([`TYPE_CHECK_PROGRAM`]); `table` as it is where it sets
+/// a type_check_command, an empty one too, or the gate's mypy reads the file of none of `functions`, or a path its
+/// command line holds is not UTF-8. mypy runs as the gate lints with it (linters::mypy_command), in mutmut's state,
+/// where what the rules name is the mutated code. Files they name for mypy to check that mutmut does not copy there
+/// make mypy fail, which refuses no mutant. Errs with the problem, a clause, when the rules cannot be put into the
+/// state (copies::rules_in_copy).
+fn type_checked(
+    copy: &TreeCopy,
+    change: &Change,
+    functions: &[&Function],
+    rules: &Path,
+    table: &Table,
+) -> Result<Table, String> {
+    let mut given = table.clone();
+    if table.contains_key(TYPE_CHECK_COMMAND) {
+        return Ok(given);
+    }
+    let state = copy.state();
+    std::fs::create_dir_all(&state).map_err(not_started)?;
+    let rules = rules_in_copy(change, rules, &state).map_err(not_started)?;
+    let files: BTreeSet<OsString> = functions.iter().map(|f| f.path.clone()).collect();
+    let Some(mypy) = mypy_command(&change.settings, &rules, &files.into_iter().collect::<Vec<_>>()) else {
+        return Ok(given);
+    };
+    // -I: the program runs in mutmut's state, whose modules must not stand in for the ones it imports.
+    let program = [copy.python.as_os_str(), "-I".as_ref(), "-c".as_ref(), TYPE_CHECK_PROGRAM.as_ref()];
+    let words = program.into_iter().chain(mypy.iter().map(OsString::as_os_str));
+    if let Some(words) = words.map(|word| word.to_str().map(String::from)).collect() {
+        set_strings(&mut given, TYPE_CHECK_COMMAND, words);
+    }
+    Ok(given)
 }
 
 /// Puts `table`, a `[tool.mutmut]`, in place of the one in the pyproject.toml of `copy`, with what makes mutmut's
@@ -872,8 +930,8 @@ fn mutmut_findings(copy: &TreeCopy, functions: &[&Function], run: &Finished, sec
 
 /// What mutmut made of `mutants`, each function's as [`mutants_by_function`] gives them, in a run the budget `stopped`
 /// or not: what it tried, killed or survived; those no test calls; and those it did not try for any other reason, the
-/// budget's stop or its own skipping ([`UNTRIED`]), which is how many it left untried when `all_listed`, every
-/// function it was given having mutants listed or none to make, and not known otherwise.
+/// budget's stop, its own skipping or the type check's refusal ([`UNTRIED`]), which is how many it left untried when
+/// `all_listed`, every function it was given having mutants listed or none to make, and not known otherwise.
 fn counted(mutants: &[(usize, Listed)], stopped: bool, all_listed: bool) -> MutantCounts {
     let mut out = MutantCounts { budget_reached: stopped, untried: Some(0), ..MutantCounts::default() };
     // Each mutant's fate, mutmut's word for what became of it (Statuses).
@@ -1043,7 +1101,8 @@ fn prefix_of(mutant: &str) -> &str {
 /// The finding that the budget of `seconds` stopped mutmut, having made the mutants of `statuses` and none yet of
 /// `unreached`, the functions it was given in modules it had not reached; of those, the ones in `cut_off`, paths of
 /// modules whose results the stop lost mid-save, are said to be so. Mutants mutmut skipped count among those it did
-/// not try, as [`UNTRIED`] has it, and are said to be its own doing rather than the budget's.
+/// not try, as [`UNTRIED`] has it, and are said to be its own doing rather than the budget's, as those the type check
+/// refused are said to be its doing.
 fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cut_off: &[OsString]) -> Finding {
     let tried = statuses.iter().filter(|(_, status)| !UNTRIED.contains(&status.as_str())).count();
     let named = |functions: Vec<&&Function>| {
@@ -1063,6 +1122,10 @@ fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cu
     let skipped = statuses.iter().filter(|(_, status)| status == "skipped").count();
     if skipped > 0 {
         message.push_str(&format!("; mutmut skipped {skipped} of them itself"));
+    }
+    let refused = statuses.iter().filter(|(_, status)| status == REFUSED).count();
+    if refused > 0 {
+        message.push_str(&format!("; the type check refused {refused} of them"));
     }
     if !unmade.is_empty() {
         message.push_str(&format!("; mutmut made no mutant of {} before the budget ran out", named(unmade)));
@@ -1310,7 +1373,8 @@ mod tests {
         std::thread::spawn(move || {
             let copy = TreeCopy { python: Path::new("python3"), tree: &tree };
             let budget = Budget::starting_now(60);
-            let ran = on_copy(&copy, &change_at(&root), &tmp, &[], &Table::new(), &budget, None);
+            let rules = Rules { path: root.join("pyproject.toml"), table: Table::new() };
+            let ran = on_copy(&copy, &change_at(&root), &tmp, &[], &rules, &budget, None);
             sent.send(ran.findings).unwrap();
         });
         let findings = received.recv_timeout(Duration::from_secs(10)).expect("own_pyproject read the named pipe");

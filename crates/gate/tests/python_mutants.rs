@@ -6,7 +6,7 @@
 //! passes-at-base checks on the same change with the same Python, so a fake mutmut answers nothing to what is not
 //! mutmut's.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1634,5 +1634,167 @@ fn contexts_that_cannot_tell_the_tests_leave_mutmut_the_whole_selection_and_say_
         std::fs::remove_file(kept).unwrap();
         assert_eq!(places(&found), [whole("not-narrowed"), (Some("calc.py"), Some(1), "not-mutated")], "{why}");
         assert!(found[0].3.contains(why), "{}", found[0].3);
+    }
+}
+
+#[test]
+fn a_run_the_budget_stopped_says_how_many_mutants_the_type_check_refused() {
+    let repo = calc();
+    change_the_functions(&repo, &["unchecked"]);
+    let results = "    calc.x_unchecked__mutmut_1: survived\n    calc.x_unchecked__mutmut_2: caught by type check\n\
+                   \x20   calc.x_unchecked__mutmut_3: not checked\n";
+    let python = fake_mutmut(&repo, "exec sleep 30", Listing::Prints(results), "");
+    let found = findings(&repo, Gate { budget: Some(1), ..Gate::with_python(python) });
+    assert_eq!(places(&found), [whole("budget-reached"), (Some("calc.py"), Some(5), "survived")]);
+    assert_eq!(
+        found[0].3,
+        "budget reached after 1 of 3 mutants: mutmut was stopped at 1 seconds (`--mutation-budget`), so the mutants \
+         it did not try may survive too; the type check refused 1 of them."
+    );
+    assert!(found[1].3.starts_with("1 of 1 mutants of `unchecked` survived its tests"), "{}", found[1].3);
+}
+
+/// label.py at the base: `label`, on line 1, returns a string its test looks at by its length alone, and the edit of
+/// [`typed`] is to its text.
+const TYPED: &str = "def label(n: int) -> str:\n    text: str = \"n\" + str(n)\n    return text\n";
+
+/// A test of label.py whose assertions let the mutant of [`TYPED`] that mypy accepts survive, `str(None)`.
+const TYPED_TEST: &str = "import label\n\n\ndef test_label():\n    assert label.label(1)\n";
+
+/// A repository of `source` as label.py, [`TYPED_TEST`] and a pyproject.toml whose `[tool.mutmut]` mutates label.py
+/// and then holds `rules`, which mypy lints, and whose working tree holds `source` with `"n"` become `"m"`.
+fn typed(source: &str, rules: &str) -> Repo {
+    let rules = format!(
+        "[tool.mutmut]\nsource_paths = [\"label.py\"]\npytest_add_cli_args_test_selection = [\"tests/\"]\n{rules}"
+    );
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\nruff = []\nruff-format = []\n"),
+        ("pyproject.toml", rules.as_bytes()),
+        ("label.py", source.as_bytes()),
+        ("tests/test_label.py", TYPED_TEST.as_bytes()),
+    ]);
+    repo.put("label.py", source.replace("\"n\"", "\"m\"").as_bytes());
+    repo
+}
+
+/// A PATH, for [`Gate`]'s `env`, on which the workspace's mypy comes first.
+fn path_with_mypy() -> (&'static str, OsString) {
+    let bin = common::python().parent().unwrap().to_path_buf();
+    ("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()).into())
+}
+
+/// The gate's quality.json on `repo` with mypy on PATH, and what `mutmut results` listed: each mutant's status by the
+/// mutant's name.
+fn typed_run(repo: &Repo) -> (serde_json::Value, BTreeMap<String, String>) {
+    let (python, listed) = listing_python(repo);
+    let report = quality_json(repo, Gate { env: vec![path_with_mypy()], ..Gate::with_python(python) });
+    let listed = std::fs::read_to_string(listed).unwrap_or_else(|e| panic!("{e}: {report}"));
+    let status = |line: &str| line.trim().split_once(": ").map(|(name, status)| (name.into(), status.into()));
+    (report, listed.lines().filter_map(status).collect())
+}
+
+/// How `mutmut results` words a mutant its type check refused.
+const REFUSED: &str = "caught by type check";
+
+/// The names of the mutants in `statuses` that mypy refused.
+fn refused(statuses: &BTreeMap<String, String>) -> Vec<&str> {
+    statuses.iter().filter(|(_, status)| *status == REFUSED).map(|(name, _)| name.as_str()).collect()
+}
+
+#[test]
+fn a_mutant_mypy_refuses_is_neither_run_nor_a_survivor_and_one_it_accepts_is_weighed() {
+    let repo = typed(TYPED, "");
+    let (report, statuses) = typed_run(&repo);
+    // `text: str = None` and `"m" - str(n)` are refused; `"m" + str(None)` and two edits of "m" are not.
+    let refused = refused(&statuses);
+    assert_eq!(refused.len(), 2, "{statuses:?}");
+    let found = findings_in(&report);
+    assert_eq!(places(&found), at(&[("label.py", 1, "survived")]));
+    let accepted = statuses.len() - refused.len();
+    let opening = format!("{accepted} of {accepted} mutants of `label` survived its tests: ");
+    assert!(found[0].3.starts_with(&opening), "{}", found[0].3);
+    assert!(!found[0].3.contains("= None"), "{}", found[0].3);
+    assert_eq!(
+        report["metrics"]["mutation"]["python"],
+        serde_json::json!({"killed": 0, "survived": accepted, "untested": 0, "budget_reached": false,
+                           "untried": refused.len(), "score": 0.0})
+    );
+}
+
+#[test]
+fn what_mypy_says_of_code_no_mutation_made_refuses_no_mutant() {
+    // An error outside every function, one the changed function has at the base, and attributes mypy takes for
+    // defined again in each of mutmut's copies of a method.
+    let source = "from typing import Final\n\nwrong: int = \"a\"\n\n\n\
+                  def label(n: int) -> str:\n    kept: int = \"a\"\n    text: str = \"n\" + str(n)\n\
+                  \x20   return text + Box().name\n\n\n\
+                  class Box:\n    def __init__(self) -> None:\n        self.name: str = \"n\"\n\
+                  \x20       self.size: Final = 3\n";
+    let repo = typed(source, "");
+    let (report, statuses) = typed_run(&repo);
+    let of = |function: &str| -> Vec<&str> {
+        let mine = statuses.iter().filter(|(name, _)| name.contains(function));
+        mine.map(|(_, status)| status.as_str()).collect()
+    };
+    // The mutants that add an error of their own: None as label's text and a `-` for each `+`; None as each attribute.
+    for (function, refused) in [("x_label__", 3), ("__init__", 2)] {
+        let statuses = of(function);
+        assert_eq!(statuses.iter().filter(|s| **s == REFUSED).count(), refused, "{function}: {statuses:?}");
+        assert!(statuses.contains(&"survived"), "{function}: {statuses:?}");
+    }
+    assert_eq!(places(&findings_in(&report)), at(&[("label.py", 6, "survived"), ("label.py", 13, "survived")]));
+}
+
+#[test]
+fn mypy_checks_the_mutants_by_the_files_and_paths_its_rules_name() {
+    let rules = "[tool.mypy]\nfiles = [\"src\"]\nmypy_path = \"$MYPY_CONFIG_FILE_DIR/src\"\n\
+                 explicit_package_bases = true\n[tool.pytest.ini_options]\npythonpath = [\"src\"]\n";
+    let repo = typed(TYPED, rules);
+    let table = std::fs::read_to_string(repo.repo.join("pyproject.toml")).unwrap();
+    let table = table.replace("[\"label.py\"]", "[\"src\"]");
+    repo.git(&["checkout", "--quiet", "label.py"]);
+    repo.git(&["rm", "--quiet", "label.py"]);
+    repo.commit(&[("pyproject.toml", table.as_bytes()), ("src/label.py", TYPED.as_bytes())], "under src");
+    repo.put("src/label.py", TYPED.replace("\"n\"", "\"m\"").as_bytes());
+    let (report, statuses) = typed_run(&repo);
+    assert_eq!(refused(&statuses).len(), 2, "{statuses:?}");
+    assert_eq!(places(&findings_in(&report)), at(&[("src/label.py", 1, "survived")]));
+}
+
+#[test]
+fn rules_that_set_a_type_check_command_have_mutmut_run_by_theirs() {
+    for theirs in ["[\"mypy\", \"--output\", \"json\", \"label.py\"]", "[]"] {
+        let repo = typed(TYPED, &format!("type_check_command = {theirs}\n"));
+        let (python, kept) = mutmut_that_keeps_its_table(&repo);
+        findings(&repo, Gate { env: vec![path_with_mypy()], ..Gate::with_python(python) });
+        let given = kept_table(&kept).unwrap()["type_check_command"].clone();
+        assert_eq!(given, format!("a = {theirs}").parse::<toml::Table>().unwrap()["a"]);
+    }
+}
+
+#[test]
+fn a_change_mypy_does_not_judge_is_not_type_checked() {
+    let repo = typed(TYPED, "");
+    repo.commit(&[common::NO_PYTHON_LINTERS, ("label.py", TYPED.as_bytes())], "no mypy");
+    repo.put("label.py", TYPED.replace("\"n\"", "\"m\"").as_bytes());
+    let (report, statuses) = typed_run(&repo);
+    assert_eq!(refused(&statuses), [""; 0], "{statuses:?}");
+    assert_eq!(places(&findings_in(&report)), at(&[("label.py", 1, "survived")]));
+}
+
+#[test]
+fn a_mypy_that_is_missing_or_fails_refuses_no_mutant() {
+    let failing = "echo 'label.py:1:1: error: stopped  [syntax]'; exit 2";
+    for stub in [None, Some(failing)] {
+        let repo = typed(TYPED, "");
+        let mut path = std::env::var_os("PATH").unwrap();
+        // With no stub, the PATH of the gate's caller less each directory that has a mypy.
+        let dirs = std::env::split_paths(&path).filter(|dir| !dir.join("mypy").exists());
+        path = std::env::join_paths(stub.map(|script| repo.stub("mypy", script)).into_iter().chain(dirs)).unwrap();
+        let (python, listed) = listing_python(&repo);
+        let found = findings(&repo, Gate { env: vec![("PATH", path)], ..Gate::with_python(python) });
+        assert_eq!(places(&found), at(&[("label.py", 1, "survived")]), "{stub:?}");
+        let listed = std::fs::read_to_string(listed).unwrap();
+        assert!(!listed.contains(REFUSED), "{stub:?}: {listed}");
     }
 }

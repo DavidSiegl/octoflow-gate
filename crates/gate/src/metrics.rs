@@ -44,8 +44,8 @@ pub struct MutantCounts {
     /// True when the budget stopped a run of the tool, or left too little time to start one.
     pub budget_reached: bool,
     /// The mutants the tool made and did not try: those the budget kept it from trying and, for mutmut, those it
-    /// skipped; None where that is not known: the tool does not say how many it would have made (gremlins never
-    /// does), or a run it was kept from was never started.
+    /// skipped or its type check refused; None where that is not known: the tool does not say how many it would have
+    /// made (gremlins never does), or a run it was kept from was never started.
     pub untried: Option<usize>,
 }
 

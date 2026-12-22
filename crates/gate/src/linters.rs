@@ -193,6 +193,16 @@ pub static LINTERS: [Linter; 11] = [
     Linter { name: "gofmt", globs: &["**/*.go"], line_ends: &[], kind: Kind::Formatter(Formatter::Gofmt) },
 ];
 
+/// The command line of mypy as the gate lints with it, by the pyproject.toml at `rules`, over those of `files`, paths
+/// from the top of the tree it is to run in, that it reads by `settings`, or over what the rules name for it to check;
+/// None when it reads none of `files`.
+pub fn mypy_command(settings: &Settings, rules: &Path, files: &[OsString]) -> Option<Vec<OsString>> {
+    let mypy = LINTERS.iter().find(|linter| linter.name == "mypy")?;
+    let Kind::Lines { command, .. } = mypy.kind else { return None };
+    let read: Vec<OsString> = files.iter().filter(|file| mypy.reads(settings, file)).cloned().collect();
+    (!read.is_empty()).then(|| command(Some(rules), &read))
+}
+
 /// Whether the pyproject.toml at `rules` names what mypy checks: a `[tool.mypy]` `files`, `packages` or `modules`
 /// that is a string with more than whitespace, or another value Python takes for true. mypy 2.4.0 checks those when
 /// its command line names nothing, and without any prints its usage and exits 2 (its `main.process_options`); a

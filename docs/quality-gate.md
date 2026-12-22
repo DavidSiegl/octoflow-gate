@@ -929,6 +929,17 @@ so. The defaults were set for octoflow, whose orchestrator gives a quality build
 with the flaky-tests check's three minutes, passes-at-base's two, misses-change's two and the test run, such a build
 stays inside them when Jenkins starts it without a wait in the queue.
 
+**Mutants mypy refuses.** No test needs to kill a mutant that the type checker refuses, so where the rules'
+`[tool.mutmut]` sets no `type_check_command` and mypy judges a mutated file, as `[linters] mypy` or its own globs say,
+the gate gives mutmut mypy as its type check: once mutmut has made its mutants, mypy runs over them in the copy's
+`mutants/`, by the rules' `[tool.mypy]`, as the gate lints with it. mutmut runs no test on a mutant mypy refuses, which
+is neither a survivor nor among the mutants tried, and counts in `metrics.mutation`'s `untried`. A mutant is refused
+when mypy finds more errors in it than in the function as the change leaves it, so an error the function already has,
+or one outside it, refuses none. mypy's run takes from the budget. Where mypy is missing, fails, or is to check a file
+that mutmut does not copy into `mutants/` (`also_copy` adds one), no mutant is refused and mutmut tries them all. A
+`type_check_command` of the rules' own runs in place of it, as mutmut runs it, and an empty list, `[]`, turns the type
+check off.
+
 A table can keep mutmut off texts that no test reads word for word, such as argparse's help and descriptions:
 `do_not_mutate_patterns = ['\bhelp=', '\bdescription=']`. mutmut matches each pattern against each source line and
 skips every expression that starts on a matching line, with all it holds, so a text's later lines are skipped too, and
@@ -1961,10 +1972,10 @@ group, as [schema/quality-v2.json](../schema/quality-v2.json) words it:
   tests `killed`, a timed-out one's included, and those that `survived`, with `score`, killed / (killed + survived),
   null rather than 0 when none was tried; the mutants on code no test runs, `untested`, out of the score;
   `budget_reached` when the budget stopped a run, so that the counts are of the mutants it got to; and `untried`, the
-  mutants it made that the budget kept it from trying, and for Python those mutmut skipped too, where the tool says:
-  mutmut and cargo-mutants do, gremlins does not, so Go's is null. A run the budget kept from starting, or whose
-  results its stop lost, still gives its language an entry, with `budget_reached` and nothing counted; a language with
-  nothing to mutate, whose tool made no mutant, or whose run failed has none.
+  mutants it made that the budget kept it from trying, and for Python those mutmut skipped or its type check refused
+  too, where the tool says: mutmut and cargo-mutants do, gremlins does not, so Go's is null. A run the budget kept from
+  starting, or whose results its stop lost, still gives its language an entry, with `budget_reached` and nothing
+  counted; a language with nothing to mutate, whose tool made no mutant, or whose run failed has none.
 - `size`: the lines added and removed, as `git diff --numstat` counts them from the base over the files the gate sees,
   an untracked file's lines as added; the files touched, and of them the test files; and the tests added and edited,
   as the checks that run changed tests pick them, a test being added when its file's base has none of its name.

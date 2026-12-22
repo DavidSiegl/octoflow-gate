@@ -1880,8 +1880,12 @@ but is no file leaves the change unjudged (exit 2). Given one, mypy checks what 
 without one: on its own, mypy would print its usage and fail. Its `exclude` then leaves none of those files out,
 since mypy applies it only to files it finds itself; `[linters] mypy` narrows them. Given the files it reads, mypy
 stops on two of one module name outside a package, such as `a/conftest.py` and `b/conftest.py` with no
-`__init__.py`, with `Duplicate module named`, a failed condition; `explicit_package_bases = true` in `[tool.mypy]`
-names each by its path instead. A
+`__init__.py`, with `Duplicate module named`, a failed condition that names both and the cure:
+`explicit_package_bases = true` in `[tool.mypy]` names each by its path instead, from the top level or from a
+directory in `mypy_path`. A project whose imports start below the top level needs both, as `mypy_path = "src"` in a
+src layout, or mypy no longer finds what they import; the gate cannot tell where they start, so it does not pass
+mypy the option itself. Two whose directories' names are no Python identifiers, as `a-b/conftest.py` and
+`c-d/conftest.py`, still clash, and `[linters] mypy` can leave one out. A
 quality build passes `main`'s `gate.toml`, with `main`'s `pyproject.toml` beside it, and runs the release of the gate
 that `main` pins, so a change cannot loosen the rules it is judged by.
 pymarkdown runs in an empty directory of the gate's own, on absolute paths: given a configuration with `--config`,

@@ -279,6 +279,72 @@ fn files_named_like_a_mypy_option_or_a_file_of_arguments_are_checked_as_files() 
     assert!(file.contains("`@a.py:1` error mypy assignment: Incompatible types in assignment"), "{file}");
 }
 
+#[test]
+fn two_same_named_modules_outside_a_package_fail_the_gate_with_both_and_the_setting_that_tells_them_apart() {
+    // An option mypy does not know has it print a warning before the error.
+    for rules in ["[project]\nname = \"p\"\nversion = \"0\"\n", "[tool.mypy]\nno_such_option = true\n"] {
+        let repo = real_mypy_repo(rules.as_bytes(), b"");
+        // Paths long enough that the message, cut as another failure's is, would lose the second.
+        let [a, b] = ["a", "b"].map(|dir| format!("{}/conftest.py", dir.repeat(120)));
+        repo.commit(&[(&a, b""), (&b, b"")], "two conftest.py");
+        repo.put("f.py", b"one = 1\ntwo = 2\n");
+        let (status, file) = gate_with_real_mypy(&repo);
+        assert_eq!(status, Some(1), "{rules}{file}");
+        let failed = format!(
+            "`mypy` failed with exit status 2: {b}: error: Duplicate module named \"conftest\" (also at \"{a}\"); \
+             `explicit_package_bases = true` in `[tool.mypy]`"
+        );
+        assert!(file.contains(&failed), "{rules}{file}");
+    }
+}
+
+/// A repository to run [`gate_with_real_mypy`] in with a src layout, `rules` as its pyproject.toml and an empty file
+/// at each of `conftests`, whose change has tests/a/test_a.py misuse, on line 2, a type it imports from src/pkg.
+fn src_layout_repo(rules: &[u8], conftests: &[&str]) -> Repo {
+    let repo = real_mypy_repo(rules, b"");
+    repo.commit(
+        &[
+            ("src/pkg/__init__.py", b""),
+            ("src/pkg/m.py", b"def f() -> int:\n    return 1\n"),
+            ("tests/a/test_a.py", b""),
+        ],
+        "a src layout",
+    );
+    let conftests: Vec<(&str, &[u8])> = conftests.iter().map(|&path| (path, &b""[..])).collect();
+    repo.commit(&conftests, "conftest.py files");
+    repo.put("tests/a/test_a.py", b"from pkg.m import f\nx: str = f()\n");
+    repo
+}
+
+/// Asserts that the gate judges the change of [`src_layout_repo`] with `rules` and `conftests`, and finds the misuse.
+fn assert_misuse_found(rules: &[u8], conftests: &[&str]) {
+    let (status, file) = gate_with_real_mypy(&src_layout_repo(rules, conftests));
+    assert_eq!(status, Some(1), "{file}");
+    assert!(file.contains("- 1 findings on lines the change added"), "{file}");
+    assert!(file.contains("1. `tests/a/test_a.py:2` error mypy assignment: Incompatible types"), "{file}");
+}
+
+#[test]
+fn the_imports_of_a_src_layout_without_a_clash_are_followed() {
+    assert_misuse_found(b"[tool.mypy]\n", &["tests/a/conftest.py"]);
+}
+
+#[test]
+fn the_settings_a_clash_names_cure_it_in_a_src_layout() {
+    let rules = b"[tool.mypy]\nexplicit_package_bases = true\nmypy_path = \"src\"\n";
+    assert_misuse_found(rules, &["tests/a/conftest.py", "tests/b/conftest.py"]);
+}
+
+#[test]
+fn a_clash_in_a_src_layout_fails_the_gate_where_missing_imports_are_ignored() {
+    // There --explicit-package-bases would have mypy exit 0, the misused type unseen behind an import it cannot follow.
+    let rules = b"[tool.mypy]\nignore_missing_imports = true\n";
+    let repo = src_layout_repo(rules, &["tests/a/conftest.py", "tests/b/conftest.py"]);
+    let (status, file) = gate_with_real_mypy(&repo);
+    assert_eq!(status, Some(1), "{file}");
+    assert!(file.contains("Duplicate module named"), "{file}");
+}
+
 /// A repository to run [`gate_with_real_mypy`] in, whose change has f.py import ignored.py, a file git ignores with a
 /// type error, and then hold `added`.
 fn repo_importing_an_ignored_file(added: &[u8]) -> Repo {

@@ -52,6 +52,9 @@ enum Kind {
         /// What it reads beside the files it is given, on which what it finds in them can depend
         /// (linters_at_base::new_since_base).
         reads_other: OtherFiles,
+        /// Failures a setting of the project's cures: what a line it prints holds when it fails so, and the clause
+        /// that names the setting. The failed condition quotes that line whole and ends with the clause.
+        cures: &'static [(&'static str, &'static str)],
     },
     /// cargo clippy over the workspaces of the manifests among the files, as [`clippy::run`] runs it.
     Clippy,
@@ -93,12 +96,21 @@ pub static LINTERS: [Linter; 11] = [
             apart: false,
             detail: r"(?P<rule>[\w-]+):? (?:\[\*\] )?(?P<message>.+)",
             reads_other: OtherFiles::PythonModules,
+            cures: &[],
         },
     },
     // What mypy checks is one of its rules where they name it ([`mypy_targets_named`]), since files on its command
     // line would replace those; otherwise, as without rules, it is the files it reads. A configuration file named ""
     // is none at all, and keeps mypy from looking for one: observed with mypy 2.4.0, which has no flag for it. A note
     // elaborates an error; it is not one.
+    //
+    // mypy stops on two files of one module name outside a package. The gate leaves that a failure rather than pass
+    // --explicit-package-bases, which names modules by their path from the top level or `mypy_path`, and so breaks the
+    // imports of a src layout, whose `mypy_path` only the project knows. Observed with mypy 2.4.0 where src/pkg/u.py
+    // and tests/a/test_a.py import pkg.m and misuse its type: without the flag mypy reports both misuses; with it
+    // `Cannot find implementation or library stub for module named "pkg.m"` at each import and neither misuse, or,
+    // under `ignore_missing_imports`, nothing at all and exit status 0. So giving it only where names clash would
+    // pass type errors mypy never saw.
     Linter {
         name: "mypy",
         globs: &["**/*.py"],
@@ -126,6 +138,12 @@ pub static LINTERS: [Linter; 11] = [
             apart: false,
             detail: r"(?P<severity>error): (?P<message>.+?)(?:  \[(?P<rule>[\w-]+)\])?|note: .+",
             reads_other: OtherFiles::PythonModules,
+            cures: &[(
+                ": error: Duplicate module named ",
+                "`explicit_package_bases = true` in `[tool.mypy]` of the `pyproject.toml` beside `gate.toml` names such \
+                 modules by their directories, with `mypy_path` set to the directories imports start from, as \
+                 `\"src\"` in a src layout",
+            )],
         },
     },
     // pymarkdown adds to the configuration it is given what a pyproject.toml, .pymarkdown, .pymarkdown.yml or
@@ -143,6 +161,7 @@ pub static LINTERS: [Linter; 11] = [
             apart: true,
             detail: r"(?P<rule>(?:MD|PML)\d+): (?P<message>.+)",
             reads_other: OtherFiles::None,
+            cures: &[],
         },
     },
     // shellcheck and actionlint have no table in pyproject.toml, so they run on their defaults: --norc and an empty
@@ -156,6 +175,7 @@ pub static LINTERS: [Linter; 11] = [
             apart: false,
             detail: r"(?P<severity>error|warning|note): (?P<message>.+) \[(?P<rule>SC\d+)\]",
             reads_other: OtherFiles::None,
+            cures: &[],
         },
     },
     // Its YAML parser, ported from libyaml, also ends a line at NEL, U+2028 and U+2029, although YAML 1.2 does not
@@ -169,6 +189,7 @@ pub static LINTERS: [Linter; 11] = [
             apart: false,
             detail: r"(?P<message>.+) \[(?P<rule>[\w-]+)\]",
             reads_other: OtherFiles::LocalWorkflows,
+            cures: &[],
         },
     },
     // rustc numbers lines at "\n" alone, though Rust counts a lone "\r", NEL, U+2028 and U+2029 as whitespace:
@@ -298,8 +319,8 @@ impl Linter {
         judged: &JudgedFiles,
         changed: &ChangedLines,
     ) -> (Vec<Finding>, Vec<String>) {
-        let (command, apart, detail) = match self.kind {
-            Kind::Lines { command, apart, detail, .. } => (command, apart, detail),
+        let (command, apart, detail, cures) = match self.kind {
+            Kind::Lines { command, apart, detail, cures, .. } => (command, apart, detail, cures),
             Kind::Clippy => return crate::clippy::run(self.name, root, files, judged),
             Kind::GolangciLint => return crate::golangci::run(self.name, root, files, judged),
             Kind::Gitleaks => return crate::gitleaks::run(self.name, root, files, judged),
@@ -309,10 +330,10 @@ impl Linter {
         };
         let name = self.name;
         if !apart {
-            return read_run(name, detail, &command(rules, files), root, root, judged);
+            return read_run(name, detail, cures, &command(rules, files), root, root, judged);
         }
         let files: Vec<OsString> = files.iter().map(|f| root.join(f).into_os_string()).collect();
-        in_scratch_directory(name, |dir| read_run(name, detail, &command(rules, &files), dir, root, judged))
+        in_scratch_directory(name, |dir| read_run(name, detail, cures, &command(rules, &files), dir, root, judged))
     }
 }
 
@@ -329,10 +350,12 @@ struct Printed {
 }
 
 /// [`Linter::run`]'s findings and failed conditions for the line-printing linter `name`, run as `argv` in `cwd`:
-/// what it printed is read by `detail` as [`findings`] reads it, against `root` and `judged`.
+/// what it printed is read by `detail` as [`findings`] reads it, against `root` and `judged`, and a failure that one of
+/// `cures` matches is worded as [`Kind::Lines`] says.
 fn read_run(
     name: &str,
     detail: &str,
+    cures: &[(&str, &str)],
     argv: &[OsString],
     cwd: &Path,
     root: &Path,
@@ -352,12 +375,15 @@ fn read_run(
     }
     let printed = [done.stderr, done.stdout].concat();
     let printed = text::lossless(&printed);
-    let said = printed.split('\n').map(text::py_strip).find(|l| !l.is_empty()).unwrap_or("");
-    let said: String = said.chars().take(200).collect();
+    let mut lines = printed.split('\n').map(text::py_strip).filter(|l| !l.is_empty());
+    let first: String = lines.clone().next().unwrap_or("").chars().take(200).collect();
     if done.status == 1 {
-        return (vec![], vec![format!("`{name}` reported findings, but none the gate could read: {said}")]);
+        return (vec![], vec![format!("`{name}` reported findings, but none the gate could read: {first}")]);
     }
-    (vec![], vec![format!("`{name}` failed with exit status {}: {said}", done.status)])
+    // The line a cure is for need not be the first: mypy prints a warning about its settings before it.
+    let cured = lines
+        .find_map(|line| cures.iter().find(|(held, _)| line.contains(held)).map(|(_, cure)| format!("{line}; {cure}")));
+    (vec![], vec![format!("`{name}` failed with exit status {}: {}", done.status, cured.unwrap_or(first))])
 }
 
 /// What the linter `name` printed, `output`, a finding a line whose `detail` is as [`Kind::Lines`] says. A finding's
@@ -566,6 +592,7 @@ mod tests {
             apart: false,
             detail,
             reads_other: OtherFiles::None,
+            cures: &[],
         };
         let missing = Linter { kind, ..*linter("shellcheck") };
         let none = JudgedFiles::new(vec![]);

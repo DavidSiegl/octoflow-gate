@@ -39,7 +39,8 @@ pub enum Writer {
     /// Nothing: no command of gate.toml's wrote it, and its suites name no runner the gate knows, as pytest's under a
     /// `junit_suite_name` of the project's own.
     Unknown,
-    /// pytest, by its suite's name, unless a package of another runner's bears it; of a report `--tests` names, or one of the gate's own runs.
+    /// pytest, by its suite's name, unless a package of another runner's bears it; of a report `--tests` names, or one
+    /// of the gate's own runs.
     Pytest,
     /// cargo-nextest, by its suites' name; of the same reports as `Pytest`.
     Nextest,
@@ -123,13 +124,15 @@ fn writer_named_by(element: &Element) -> Writer {
     }
 }
 
-/// Whether `suite`, a `testsuite`, is named after a package, as gotestsum's and cargo-nextest's are, by what pytest
-/// never writes: gotestsum's `go.version` property, which the suite of a package that did not build has too, or a case
-/// whose classname is the suite's name, as both give each case of a Go package or a Rust library.
+/// Whether `suite`, a `testsuite`, is named after a package, as gotestsum's and cargo-nextest's are: by gotestsum's
+/// `go.version` property, which the suite of a package that did not build has too, or by a case whose classname is the
+/// suite's name, as both give each case of a Go package or a Rust library. pytest gives a module it skipped whole such a
+/// case under a `--junit-prefix` of the suite's name, but names the host on its suite, which the other two do not.
 fn is_a_package_s(suite: &Element) -> bool {
     let properties = suite.child("properties").map_or(&[][..], |p| &p.children[..]);
     properties.iter().any(|property| property.get("name") == Some("go.version"))
-        || suite.children.iter().any(|case| case.name == "testcase" && case.get("classname") == suite.get("name"))
+        || suite.get("hostname").is_none()
+            && suite.children.iter().any(|case| case.name == "testcase" && case.get("classname") == suite.get("name"))
 }
 
 /// (binary id, the test's path in its target) of `case`, a test case of cargo-nextest's JUnit report as

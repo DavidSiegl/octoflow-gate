@@ -1021,6 +1021,25 @@ fn a_report_whose_suite_is_pytest_s_judges_python_tests_whatever_its_files_are_n
 }
 
 #[test]
+fn a_report_of_pytest_s_under_a_junit_prefix_of_its_suite_s_name_judges_python_tests() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        (".gitignore", b"junit.xml\n__pycache__/\n"),
+        ("tests/test_calc.py", b"def test_add():\n    assert True\n"),
+        ("tests/test_off.py", b"import pytest\n\npytest.skip(\"off\", allow_module_level=True)\n"),
+    ]);
+    // No run below holds test_new. Of a module skipped whole, the case's classname is the prefix alone, `pytest`.
+    repo.put("tests/test_calc.py", b"def test_add():\n    assert True\n\n\ndef test_new():\n    assert True\n");
+    let args = ["-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider", "--junitxml=junit.xml"];
+    for ran in [&["tests/test_off.py", "tests/test_calc.py::test_add"][..], &["tests/test_off.py"]] {
+        let args = [&args[..], &["--junit-prefix=pytest"], ran].concat();
+        let [flag, report] = report_of(&repo, &common::python(), &args, "junit.xml");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert_eq!(found, [at("tests/test_calc.py", 5, "unreported", "error")], "{ran:?}: {said}");
+    }
+}
+
+#[test]
 fn a_nextest_report_s_cases_judge_no_python_test() {
     let repo = Repo::calc_package(
         &[

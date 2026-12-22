@@ -935,7 +935,9 @@ the gate gives mutmut mypy as its type check: once mutmut has made its mutants, 
 `mutants/`, by the rules' `[tool.mypy]`, as the gate lints with it. mutmut runs no test on a mutant mypy refuses, which
 is neither a survivor nor among the mutants tried, and counts in `metrics.mutation`'s `untried`. A mutant is refused
 when mypy finds more errors in it than in the function as the change leaves it, so an error the function already has,
-or one outside it, refuses none. mypy's run takes from the budget. Where mypy is missing, fails, or is to check a file
+or one outside it, refuses none. mutmut puts all of a method's mutants into its class, where one can clash with the
+others over an attribute's type, so a method's mutant is refused only when mypy, run once more, also finds more errors
+in the module with that one edit made to it than in the module without. mypy's runs take from the budget. Where mypy is missing, fails, or is to check a file
 that mutmut does not copy into `mutants/` (`also_copy` adds one), no mutant is refused and mutmut tries them all. A
 `type_check_command` of the rules' own runs in place of it, as mutmut runs it, and an empty list, `[]`, turns the type
 check off.

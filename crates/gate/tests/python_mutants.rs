@@ -1736,13 +1736,27 @@ fn what_mypy_says_of_code_no_mutation_made_refuses_no_mutant() {
         let mine = statuses.iter().filter(|(name, _)| name.contains(function));
         mine.map(|(_, status)| status.as_str()).collect()
     };
-    // The mutants that add an error of their own: None as label's text and a `-` for each `+`; None as each attribute.
-    for (function, refused) in [("x_label__", 3), ("__init__", 2)] {
+    // The mutants that add an error of their own: None as label's text and a `-` for each `+`; None as the name,
+    // but not as the size, whose type is whatever it is given.
+    for (function, refused) in [("x_label__", 3), ("__init__", 1)] {
         let statuses = of(function);
         assert_eq!(statuses.iter().filter(|s| **s == REFUSED).count(), refused, "{function}: {statuses:?}");
         assert!(statuses.contains(&"survived"), "{function}: {statuses:?}");
     }
     assert_eq!(places(&findings_in(&report)), at(&[("label.py", 6, "survived"), ("label.py", 13, "survived")]));
+}
+
+#[test]
+fn a_mutant_that_gives_an_unannotated_attribute_another_type_is_weighed_where_mypy_accepts_the_edit() {
+    // mypy infers name's type from the first of mutmut's copies of __init__, but from the one there is in the source,
+    // where None is as good as a string. `"m" - str(n)` it refuses in both.
+    let source = "def label(n: int) -> str:\n    Box(n)\n    return \"label\"\n\n\n\
+                  class Box:\n    def __init__(self, n: int) -> None:\n        self.name = \"n\" + str(n)\n";
+    let (report, statuses) = typed_run(&typed(source, ""));
+    assert_eq!(refused(&statuses).len(), 1, "{statuses:?}");
+    let found = findings_in(&report);
+    assert_eq!(places(&found), at(&[("label.py", 7, "survived")]));
+    assert!(found[0].3.contains("became `self.name = None`"), "{}", found[0].3);
 }
 
 #[test]

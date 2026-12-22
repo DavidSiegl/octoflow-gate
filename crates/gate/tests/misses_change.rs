@@ -415,3 +415,116 @@ fn a_rust_test_is_not_credited_with_what_a_module_of_its_name_runs() {
         assert_eq!(judge(&repo, &[], None).found, [misses("tests/calc.rs", line, "parse", "`src/lib.rs`")]);
     }
 }
+
+/// A workspace of a package calc and a member `other`. calc's code calls a package `dep` outside the repository, and
+/// its working tree has [`CALC_RS`]'s two tests of that code, `sub` fixed. `dep`'s build script adds a line to the file
+/// `dep-builds` outside the repository, whose path is given too, each time a cargo-llvm-cov builds `dep` anew, and none
+/// when another cargo does, as passes-at-base's.
+fn package_with_a_dependency() -> (Repo, std::path::PathBuf) {
+    let repo = Repo::calc_package(&[("src/lib.rs", LIB_RS)], &[]);
+    let (dep, log) = (repo.outside.join("dep"), repo.outside.join("dep-builds"));
+    let build = format!(
+        "use std::io::Write;\nfn main() {{\n    println!(\"cargo:rerun-if-changed=build.rs\");\n    \
+         if std::env::var_os(\"CARGO_LLVM_COV\").is_none() {{\n        return;\n    }}\n    \
+         let mut log = std::fs::File::options().create(true).append(true).open({log:?}).unwrap();\n    \
+         writeln!(log, \"built\").unwrap();\n}}\n"
+    );
+    let manifest = "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    repo.put(dep.join("Cargo.toml"), format!("{manifest}\n[features]\nmore = []\n").as_bytes());
+    repo.put(dep.join("build.rs"), build.as_bytes());
+    repo.put(dep.join("src/lib.rs"), b"pub fn one() -> i32 {\n    1\n}\n");
+    // Another member asks more of `dep`, whose features Cargo unites over the packages a run selects.
+    let other = manifest.replace("\"dep\"", "\"other\"");
+    repo.put(
+        "other/Cargo.toml",
+        format!("{other}\n[dependencies.dep]\npath = {dep:?}\nfeatures = [\"more\"]\n").as_bytes(),
+    );
+    repo.put("other/src/lib.rs", b"");
+    let calc = std::fs::read_to_string(repo.repo.join("Cargo.toml")).unwrap();
+    let calc = format!("{calc}\n[workspace]\nmembers = [\"other\"]\n");
+    repo.put("Cargo.toml", format!("{calc}\n[dependencies]\ndep = {{ path = {dep:?} }}\n").as_bytes());
+    repo.put(".gitignore", b"/target/\n");
+    let lib = |text: &str| text.replacen("    a + b", "    a + b * dep::one()", 1);
+    repo.commit(&[("src/lib.rs", lib(LIB_RS).as_bytes())], "dep");
+    repo.put("src/lib.rs", lib(&fixed_rs()).as_bytes());
+    repo.put("tests/calc.rs", CALC_RS.as_bytes());
+    (repo, log)
+}
+
+/// Runs the tests of `repo`'s working tree under cargo-llvm-cov, as a project's test command does, leaving its
+/// instrumented build in target/llvm-cov-target.
+fn build_instrumented(repo: &Repo) {
+    let mut command = Command::new("cargo");
+    command.current_dir(&repo.repo).args(["llvm-cov", "nextest", "--workspace", "--ignore-run-fail", "--lcov"]);
+    command.arg("--output-path").arg(repo.outside.join("tree.lcov"));
+    // What a cargo-llvm-cov and a nextest that run this test set for it is not the scratch project's.
+    for (name, _) in std::env::vars_os() {
+        let shown = name.to_string_lossy();
+        if shown.contains("LLVM_COV") || shown.starts_with("NEXTEST") || shown == "LLVM_PROFILE_FILE" {
+            command.env_remove(&name);
+        }
+    }
+    if std::env::var_os("__CARGO_LLVM_COV_RUSTC_WRAPPER").is_some() {
+        command.env_remove("RUSTC_WRAPPER");
+    }
+    let done = command.output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+}
+
+/// Every file and directory below `dir`, by path, with its size and the time it was last modified.
+fn listing(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, (u64, std::time::SystemTime)> {
+    let mut out = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = path.symlink_metadata().unwrap();
+        out.insert(path.clone(), (meta.len(), meta.modified().unwrap()));
+        if meta.is_dir() {
+            out.extend(listing(&path));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_rust_runs_take_the_dependencies_from_the_tree_s_instrumented_build_and_leave_it_as_it_was() {
+    let (repo, log) = package_with_a_dependency();
+    let builds = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    let without = judge(&repo, &[], None).found;
+    assert_eq!(without, [misses("tests/calc.rs", 2, "adds", "`src/lib.rs`")]);
+    assert_eq!(builds(), 1);
+    build_instrumented(&repo);
+    assert_eq!(builds(), 2);
+    let before = listing(&repo.repo.join("target"));
+    assert_eq!(judge(&repo, &[], None).found, without);
+    assert_eq!(builds(), 2, "the dependency was compiled again");
+    assert_eq!(listing(&repo.repo.join("target")), before);
+}
+
+#[test]
+fn a_rust_test_is_not_credited_with_what_it_ran_in_the_tree_s_older_build() {
+    let (repo, _) = package_with_a_dependency();
+    // The build's `adds` runs the changed line, and the working tree's no longer does.
+    repo.put("tests/calc.rs", CALC_RS.replace("calc::add(1, 2)", "calc::sub(5, 2)").as_bytes());
+    build_instrumented(&repo);
+    repo.put("tests/calc.rs", CALC_RS.as_bytes());
+    assert_eq!(judge(&repo, &[], None).found, [misses("tests/calc.rs", 2, "adds", "`src/lib.rs`")]);
+}
+
+#[test]
+fn a_rust_test_is_not_credited_with_what_another_package_s_test_of_its_name_runs() {
+    let member = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    let (calc, other) =
+        (member("calc"), format!("{}\n[dependencies]\ncalc = {{ path = \"../calc\" }}\n", member("other")));
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\nclippy = []\n"),
+        ("Cargo.toml", b"[workspace]\nmembers = [\"calc\", \"other\"]\nresolver = \"2\"\n"),
+        ("calc/Cargo.toml", calc.as_bytes()),
+        ("calc/src/lib.rs", LIB_RS.as_bytes()),
+        ("other/Cargo.toml", other.as_bytes()),
+        ("other/src/lib.rs", b""),
+        ("other/tests/calc.rs", CALC_RS.replace("calc::add(1, 2)", "calc::sub(5, 2)").as_bytes()),
+    ]);
+    repo.put("calc/src/lib.rs", fixed_rs().as_bytes());
+    repo.put("calc/tests/calc.rs", CALC_RS.as_bytes());
+    assert_eq!(judge(&repo, &[], None).found, [misses("calc/tests/calc.rs", 2, "adds", "`calc/src/lib.rs`")]);
+}

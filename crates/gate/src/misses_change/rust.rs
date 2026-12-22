@@ -17,6 +17,7 @@ use crate::rust_test::RustTest;
 use crate::sources::RustChange;
 use crate::{text, Unjudged};
 
+use super::rust_dependencies::copy_dependencies;
 use super::{budget_reached, changed_code, judged, not_reached, unjudged, unread_not_run};
 
 /// The profile of the nextest configuration the runs take (cargo_targets::write_nextest_config).
@@ -29,10 +30,11 @@ const NEXTEST_PROFILE: &str = "gate-reach";
 /// each Rust test it touched (changed_tests::changed_tests) alone, one after another, in each Cargo target that builds
 /// it (cargo_targets::CrateLayout::targets), as `cargo llvm-cov nextest` filtered to that test, with an LCOV report of
 /// its whole workspace, `--locked` when the copy holds its workspace's Cargo.lock, with one target directory for all
-/// the runs, outside the copy, so that a run rebuilds nothing an earlier one built. It judges the test by the lines of
-/// that code the reports of its targets cover (coverage::covered_lines), as mod.rs's judged weighs them. A report
-/// lists the files of every workspace member whose binaries the target directory holds, an earlier run's included.
-/// A test that fails still ran its lines, and is judged.
+/// the runs, outside the copy, so that a run rebuilds nothing an earlier one built, nor a dependency that the working
+/// tree's own cargo-llvm-cov build holds as the run needs it (rust_dependencies::copy_dependencies). It judges the test
+/// by the lines of that code the reports of its targets cover (coverage::covered_lines), as mod.rs's judged weighs
+/// them. A report lists the files of every workspace member whose binaries the target directory holds, an earlier
+/// run's included. A test that fails still ran its lines, and is judged.
 ///
 /// The runs go on until `budget`'s deadline; a test whose run the budget stops, or leaves no time to start, is a
 /// `budget-reached` finding at its fn, and each test after it a `not-run` one. A test no run reported, or each run
@@ -46,14 +48,20 @@ pub(super) fn rust_reach<'a>(rust: &'a RustChange, budget: &'a Budget) -> (Vec<F
     }
     let (tests, unread) = changed_tests(rust.change, &rust.files, |_| true);
     let out = unread.into_iter().map(unread_not_run).collect();
-    let run =
-        (!tests.is_empty()).then(|| -> OnCopy { Box::new(move |copy| run_findings(copy, &tests, &code, budget)) });
+    let run = (!tests.is_empty())
+        .then(|| -> OnCopy { Box::new(move |copy| run_findings(copy, &rust.change.root, &tests, &code, budget)) });
     (out, run)
 }
 
-/// The findings on `tests`, run in turn in `copy` within `budget` and judged by `code`, with the runs' target
-/// directory, nextest configuration and reports in the copy's scratch directory.
-fn run_findings(copy: &ScratchCopy, tests: &[ChangedTest], code: &ChangedLines, budget: &Budget) -> Vec<Finding> {
+/// The findings on `tests`, run in turn in `copy`, a copy of the working tree at `root`, within `budget` and judged by
+/// `code`, with the runs' target directory, nextest configuration and reports in the copy's scratch directory.
+fn run_findings(
+    copy: &ScratchCopy,
+    root: &Path,
+    tests: &[ChangedTest],
+    code: &ChangedLines,
+    budget: &Budget,
+) -> Vec<Finding> {
     let (tree, dir) = (&copy.tree, &copy.scratch);
     let whole = |why: String| -> Vec<Finding> {
         let why = format!("{why}; it was not run under coverage");
@@ -67,7 +75,7 @@ fn run_findings(copy: &ScratchCopy, tests: &[ChangedTest], code: &ChangedLines, 
         Ok(layout) => layout,
         Err(e) => return whole(format!("could not read the copy of the working tree's Rust files: {e}")),
     };
-    let run = Run { tree, scratch: dir, config: &config, store: &store, code, budget };
+    let run = Run { root, tree, scratch: dir, config: &config, store: &store, code, budget };
     run_in_turn(
         tests.iter().enumerate(),
         |(n, t)| run.test_findings(&mut layout, n, t),
@@ -77,6 +85,8 @@ fn run_findings(copy: &ScratchCopy, tests: &[ChangedTest], code: &ChangedLines, 
 
 /// Where the runs build and what they read and write.
 struct Run<'a> {
+    /// The top of the working tree itself, whose build is read and never written.
+    root: &'a Path,
     /// The copy of the working tree.
     tree: &'a Path,
     /// The copy's scratch directory: Cargo's target directory and the LCOV reports go there.
@@ -143,38 +153,38 @@ impl Run<'_> {
     /// The reach of `test`, as `target` has it, run there alone, in each of its parameter sets, under cargo-llvm-cov
     /// with its LCOV report written to `report`.
     fn run_target(&self, target: &Target, test: &RustTest, report: &Path) -> Reach {
-        let left = self.budget.left();
-        if left.is_zero() {
-            return Reach::Stopped;
-        }
         let junit = self.store.join(NEXTEST_PROFILE).join("junit.xml");
         // cargo-llvm-cov targets this directory, not `--target-dir`.
         let target_dir = self.scratch.join("cargo-target");
         if let Err(why) = remove_earlier_reports(&junit, &target_dir) {
             return Reach::NotRun(why);
         }
+        copy_dependencies(&self.root.join(&target.build_dir), &target.members, &target_dir, self.budget);
         // --ignore-run-fail: a failing test still ran its lines, and cargo-llvm-cov writes its report all the same.
         // --no-clean: the runs share one build, which cargo-llvm-cov would otherwise remove before each.
-        // --workspace, every other package left out of the test: the report covers the whole workspace, as a test can
-        // run another member's code, where by default it covers only the package it runs in.
+        // --workspace: the report covers every member, as a test can run another's code, where by default it covers
+        // only the package it runs in. And Cargo enables the features of a dependency that all the members ask for
+        // together, as a project's own `--workspace` run has it do: for the one package, it would compile again each
+        // dependency another member asks more of. The filter keeps to the package.
         let mut argv: Vec<&OsStr> =
             ["cargo", "llvm-cov", "nextest", "--ignore-run-fail", "--no-tests=pass", "--no-clean", "--workspace"]
                 .map(OsStr::new)
                 .to_vec();
-        for other in &target.others {
-            argv.extend([OsStr::new("--exclude-from-test"), OsStr::new(other)]);
-        }
         if target.locked {
             argv.push(OsStr::new("--locked"));
         }
         argv.push(OsStr::new("--config-file"));
         argv.extend([self.config.as_os_str(), OsStr::new("--profile"), OsStr::new(NEXTEST_PROFILE)]);
         argv.extend(target.args.iter().map(OsStr::new));
-        let filter = test.filter();
+        let filter = format!("package(={}) & ({})", target.name, test.filter());
         argv.extend([OsStr::new("-E"), OsStr::new(&filter), OsStr::new("--lcov"), OsStr::new("--output-path")]);
         argv.push(report.as_os_str());
         let env = [("CARGO_TERM_COLOR", OsStr::new("never")), ("CARGO_LLVM_COV_TARGET_DIR", target_dir.as_os_str())];
         let extras = Extras { env: &env, ..Extras::default() };
+        let left = self.budget.left();
+        if left.is_zero() {
+            return Reach::Stopped;
+        }
         let done = match run_with(&argv, &self.tree.join(&target.package), left, &extras) {
             Ok(done) => done,
             Err(e) => return Reach::NotRun(format!("could not start cargo llvm-cov in {}: {e}", target.label())),

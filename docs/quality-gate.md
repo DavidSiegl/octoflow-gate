@@ -1122,9 +1122,15 @@ as for untested-edit. A test is judged by that language's changed code alone, an
   found as passes-at-base finds it, filtered to the test, with the parameter sets of one a macro, as rstest, may run in
   several (`-E 'test(=path::name) | (test(/^path::name::/))'`, less each test of a module of its name, but for those a
   macro call's arguments hold, which are not read and whose lines count as the test's: issue #252), `--locked` where the
-  copy holds the workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member
-  given to `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside
-  the copy that every run builds in (`--no-clean`).
+  copy holds the workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, the filter keeping
+  to the test's package), read as `--coverage` reads one, and one target directory and nextest store outside the copy
+  that every run builds in (`--no-clean`). Where the working tree's target directory holds a build of cargo-llvm-cov's
+  own, in `llvm-cov-target`, as a `[[test]]` command that runs it there has just made, its compiled dependencies are
+  first copied into the runs' target directory, and the runs compile only the workspace's members: none of a member's
+  files are copied, since cargo-llvm-cov would count an older test's program among those that ran, and the tree's build
+  is never written. Cargo compiles again a dependency whose copy does not fit, so without such a build, or with one
+  made with other flags, the runs compile them all within the budget. As a whole workspace is built, a changed test of
+  a library or program builds the tests of every member's, and a member that does not compile leaves it `not-run`.
 
 The runs share one copy of the working tree, made only when a language has tests to run, so a coverage file a run
 writes never replaces the build's. They run in turn, Python's, Rust's, then Go's, within one budget,

@@ -646,6 +646,27 @@ fn a_pytest_case_named_as_a_go_test_neither_runs_it_nor_has_its_module_judged() 
 }
 
 #[test]
+fn a_go_module_named_pytest_has_its_tests_judged_by_gotestsum_s_report() {
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\ngolangci-lint = []\n"),
+        (".gitignore", b"junit.xml\n"),
+        ("go.mod", b"module pytest\n\ngo 1.22\n"),
+        ("calc.go", b"package calc\n"),
+    ]);
+    let test = |name: &str| format!("func {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n");
+    let ran = format!("package calc\n\nimport \"testing\"\n\n{}", test("TestAdd"));
+    repo.put("calc_test.go", ran.as_bytes());
+    // gotestsum names the suite of the root package after it, `pytest`.
+    let [flag, report] = report_of(&repo, "gotestsum".as_ref(), &["--junitfile=junit.xml", "./..."], "junit.xml");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+    // Added after the run, so no case is the test.
+    repo.put("calc_test.go", format!("{ran}\n{}", test("TestLost")).as_bytes());
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("calc_test.go", 9, "unreported", "error")], "{said}");
+}
+
+#[test]
 fn a_pytest_case_named_as_a_rust_test_does_not_run_it() {
     let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     let files = [("Cargo.toml", manifest), ("src/lib.rs", "")];

@@ -68,6 +68,28 @@ fn gremlins_stub(repo: &Repo, script: &str) -> OsString {
     format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()).into()
 }
 
+/// Lines of `gremlins unleash --help` that define a flag the gate may pass or name one elsewhere: 0.6.0's, 0.8.0's and
+/// 0.9.2's, whose exit statuses begin with flags too.
+const HELP_0_6_0: &str = "  -d, --dry-run                     find mutations but do not executes tests\n";
+const HELP_0_8_0: &str = "  -d, --dry-run[=true|false]                   find mutations but do not executes tests\n\
+                          \x20     --fail-on string                         a comma-separated list of statuses\n\
+                          \x20     --mutant string                          test only the mutant with this ID\n\
+                          \x20     --timeout-min duration                   the floor under each mutant's timeout\n\
+                          \x20     --timeout-max duration                   the ceiling over each mutant's timeout\n";
+const HELP_0_9_2: &str = "   12  a mutant ended in a status listed in --fail-on\n\
+                          \x20  13  --mutant: a mutant LIVED\n\
+                          \x20 -d, --dry-run[=true|false]                   find mutations but do not executes tests\n\
+                          \x20     --fail-on string                         a comma-separated list of statuses\n\
+                          \x20     --mutant string                          test only the mutant with this ID\n\
+                          \x20     --timeout-min duration                   the floor under each mutant's timeout\n\
+                          \x20     --timeout-max duration                   the ceiling over each mutant's timeout\n\
+                          \x20     --compile-allowance duration             how long its tests may take to build\n";
+
+/// The sh script of a stub gremlins that prints `help` when asked for its flags, and otherwise runs `script`.
+fn answering_help(help: &str, script: &str) -> String {
+    format!("if [ \"$2\" = --help ]; then cat <<'HELP'\n{help}HELP\nexit 0; fi\n{script}")
+}
+
 #[test]
 fn a_function_whose_mutants_survive_is_found_and_one_no_test_runs_is_untested() {
     let repo = repo("");
@@ -101,9 +123,10 @@ fn a_mutant_only_another_package_s_test_catches_is_caught() {
 fn a_gremlins_configuration_in_the_module_changes_neither_what_it_prints_nor_its_exit() {
     let repo = repo("");
     // Silent, Killed lines alone, from gremlins 0.9 sent to stderr by a JSON report on stdout, a threshold that
-    // Unchecked's survivors fail, which would exit 10, and a timeout so short that every mutant would time out.
+    // Unchecked's survivors fail, which would exit 10, a timeout so short that every mutant would time out, and a dry
+    // run, which tries none.
     let settings = "silent: true\nunleash:\n  output-statuses: k\n  output: \"-\"\n  timeout-coefficient: 1\n  \
-                    threshold:\n    efficacy: 90\n";
+                    dry-run: true\n  threshold:\n    efficacy: 90\n";
     repo.commit(&[(".gremlins.yaml", settings.as_bytes())], "gremlins' settings");
     repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
     repo.put("more_test.go", ADDED_TEST.as_bytes());
@@ -228,7 +251,8 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
          trap 'echo interrupted >> \"{0}\"; exit 0' INT\nsleep 30 & wait",
         record.display()
     );
-    let env = [("PATH", gremlins_stub(&repo, &script)), ("JENKINS_TOKEN", "secret".into())];
+    let env =
+        [("PATH", gremlins_stub(&repo, &answering_help(HELP_0_6_0, &script))), ("JENKINS_TOKEN", "secret".into())];
     // 15 of the 18 seconds are the stop's.
     let found = findings(&repo, Some(18), &env);
     let rules: Vec<&str> = found.iter().map(|f| f.2.as_str()).collect();
@@ -265,17 +289,18 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
         "--coverpkg",
         "./...",
         "--integration",
+        "--dry-run=false",
     ];
-    assert_eq!(lines[1..17], argv);
-    assert!(lines[17].starts_with("color=1 token=unset goflags=") && lines[17].ends_with(" -count=1"), "{recorded}");
+    assert_eq!(lines[1..18], argv);
+    assert!(lines[18].starts_with("color=1 token=unset goflags=") && lines[18].ends_with(" -count=1"), "{recorded}");
     // An empty file .git, and none of the change's .jj, for which gremlins 0.9 would ask jj.
-    assert_eq!(lines[18..20], ["git: 0", "jj: none"], "{recorded}");
+    assert_eq!(lines[19..21], ["git: 0", "jj: none"], "{recorded}");
     let diff = "diff --git a/calc.go b/calc.go\n--- a/calc.go\n+++ b/calc.go\n@@ -0,0 +9,3 @@\n+\n+\n+\n\
                 @@ -0,0 +14,3 @@\n+\n+\n+\n@@ -0,0 +19,6 @@\n+\n+\n+\n+\n+\n+\n";
-    assert_eq!(lines[20..38].join("\n") + "\n", diff);
-    assert_eq!(lines[38..56].join("\n") + "\n", diff);
-    assert_eq!(lines[56], "ls-files: 0", "{recorded}");
-    assert!(lines[57].starts_with("git version "), "{recorded}");
+    assert_eq!(lines[21..39].join("\n") + "\n", diff);
+    assert_eq!(lines[39..57].join("\n") + "\n", diff);
+    assert_eq!(lines[57], "ls-files: 0", "{recorded}");
+    assert!(lines[58].starts_with("git version "), "{recorded}");
     assert_eq!(lines.last(), Some(&"interrupted"));
 }
 
@@ -294,7 +319,7 @@ fn gremlins_0_9_2_s_run_timed_out_mutants_are_caught_and_flaky_ones_survive() {
                   \x20       FLAKY CONDITIONALS_NEGATION at calc.go:15:11 [calc.go:Unchecked:CONDITIONALS_NEGATION#1]\n\
                   \x20 NOT COVERED CONDITIONALS_BOUNDARY at calc.go:20:7 [calc.go:Untested:CONDITIONALS_BOUNDARY#1]\n\
                   EOF\n";
-    let found = findings(&repo, None, &[("PATH", gremlins_stub(&repo, script))]);
+    let found = findings(&repo, None, &[("PATH", gremlins_stub(&repo, &answering_help(HELP_0_9_2, script)))]);
     let at = |line, rule: &str, message: &str| (Some("calc.go".into()), Some(line), rule.into(), message.into());
     assert_eq!(
         found,
@@ -316,7 +341,7 @@ fn findings_at_exit(exit_code: i32, mutants: &str, said: &str) -> Vec<Found> {
     let repo = repo("");
     repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
     let script = format!("cat <<'EOF'\n{mutants}EOF\necho 'ERROR: {said}' >&2\nexit {exit_code}\n");
-    findings(&repo, None, &[("PATH", gremlins_stub(&repo, &script))])
+    findings(&repo, None, &[("PATH", gremlins_stub(&repo, &answering_help(HELP_0_9_2, &script)))])
 }
 
 /// A timed-out mutant each of Checked and Unchecked, as gremlins 0.8.0 prints them.
@@ -345,6 +370,73 @@ fn a_module_whose_mutants_all_errored_is_not_run_at_each_function() {
             at(14, "Unchecked", "line 15, column 11: ARITHMETIC_BASE"),
         ]
     );
+}
+
+#[test]
+fn a_run_that_misses_a_threshold_or_ends_in_a_fail_on_status_has_its_mutants_judged() {
+    let lived = "       LIVED CONDITIONALS_BOUNDARY at calc.go:15:11 [calc.go:Unchecked:CONDITIONALS_BOUNDARY#1]\n";
+    let judged = findings_at_exit(0, lived, "");
+    assert_eq!(judged.iter().map(|f| (f.1, f.2.as_str())).collect::<Vec<_>>(), [(Some(14), "survived")]);
+    for (exit_code, said) in [
+        (10, "below efficacy-threshold"),
+        (11, "below mutant coverage-threshold"),
+        (12, "mutants in a --fail-on status"),
+    ] {
+        assert_eq!(findings_at_exit(exit_code, lived, said), judged, "exit status {exit_code}");
+    }
+}
+
+#[test]
+fn gremlins_is_given_a_value_for_each_flag_its_help_defines_and_no_other() {
+    let since_0_8 = ["--fail-on=", "--timeout-min=0s", "--timeout-max=0s", "--mutant="];
+    let since_0_9 = [&since_0_8[..], &["--compile-allowance=0s"]].concat();
+    for (help, wanted) in [(HELP_0_6_0, &[][..]), (HELP_0_8_0, &since_0_8), (HELP_0_9_2, &since_0_9)] {
+        let repo = repo("");
+        repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
+        let record = repo.outside.join("record");
+        let script = answering_help(help, &format!("printf '%s\\n' \"$@\" > '{}'", record.display()));
+        assert_eq!(findings(&repo, None, &[("PATH", gremlins_stub(&repo, &script))]), []);
+        let recorded = std::fs::read_to_string(&record).unwrap();
+        let given: Vec<&str> = recorded.lines().skip_while(|arg| *arg != "--dry-run=false").skip(1).collect();
+        assert_eq!(given, wanted, "{help}");
+    }
+}
+
+#[test]
+fn a_key_gremlins_refuses_the_run_for_is_named_however_long_the_path_of_the_module() {
+    let module = format!("{}/", "a_long_directory_name/".repeat(8).trim_end_matches('/'));
+    let repo = repo(&module);
+    repo.put(format!("{module}calc.go"), format!("{CALC}{ADDED}").as_bytes());
+    // As gremlins 0.8.0 and 0.9.2 refuse a file that sets `mutant`, which only the command line may.
+    let script =
+        "echo \"ERROR: initialization error: $PWD/.gremlins.yaml: unknown keys in config: \\\"unleash.mutant\\\"\" \
+                  >&2\nexit 1";
+    let found = findings(&repo, None, &[("PATH", gremlins_stub(&repo, &answering_help(HELP_0_9_2, script)))]);
+    let message = format!(
+        "gremlins failed in the module at `{}`, exiting with status 1: initialization error: .gremlins.yaml: unknown \
+         keys in config: \"unleash.mutant\"; the change's Go was not mutation-tested.",
+        module.trim_end_matches('/')
+    );
+    assert_eq!(found, [(None, None, "not-run".into(), message)]);
+}
+
+#[test]
+fn a_package_threshold_gremlins_refuses_the_run_for_is_named() {
+    let said = "unleash.threshold.packages: \"example.com/calc/nope\" matches no package in module example.com/calc";
+    let message = format!(
+        "gremlins failed in the module at `.`, exiting with status 1: {said}; the change's Go was not mutation-tested."
+    );
+    assert_eq!(findings_at_exit(1, "", said), [(None, None, "not-run".into(), message)]);
+}
+
+#[test]
+fn a_gremlins_that_cannot_list_its_flags_is_not_run() {
+    let repo = repo("");
+    repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
+    let found = findings(&repo, None, &[("PATH", gremlins_stub(&repo, "echo oh >&2; exit 2"))]);
+    let message = "`gremlins unleash --help`, which lists the flags it has, failed in the module at `.` with exit \
+                   status 2: oh; the change's Go was not mutation-tested.";
+    assert_eq!(found, [(None, None, "not-run".into(), message.into())]);
 }
 
 #[test]

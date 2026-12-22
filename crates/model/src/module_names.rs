@@ -13,6 +13,9 @@ pub struct ModuleNames {
     pub defined: BTreeSet<NameParts>,
     /// Those it binds without defining them, as by an import.
     pub bound: BTreeSet<NameParts>,
+    /// The first parts of the names no take brings into it, as an item of its own has that name whether or not others
+    /// can take it.
+    pub hiding: BTreeSet<String>,
 }
 
 /// A statement by which the module `into` takes names of the module `from`, as a glob import does; `M` is what the
@@ -30,9 +33,9 @@ pub struct Take<'a, M> {
 /// out. It never has more parts than the name given, nor a part from anywhere but that name and the statement.
 pub type TakenAs<'a> = Box<dyn Fn(&[String]) -> Option<NameParts> + 'a>;
 
-/// Adds to each module's [`ModuleNames::bound`] every name `takes` brings into it that it does not define, those the
-/// module read has only by a take of its own included; modules that take from each other get each other's. A take from
-/// or into a module `modules` does not hold brings nothing.
+/// Adds to each module's [`ModuleNames::bound`] every name `takes` brings into it that it does not define or hide,
+/// those the module read has only by a take of its own included; modules that take from each other get each other's. A
+/// take from or into a module `modules` does not hold brings nothing.
 pub fn follow_takes<M: Ord>(modules: &mut BTreeMap<M, ModuleNames>, takes: &[Take<M>]) {
     // Ends, as names only get added and, by TakenAs, only finitely many can be.
     let mut grew = true;
@@ -44,7 +47,8 @@ pub fn follow_takes<M: Ord>(modules: &mut BTreeMap<M, ModuleNames>, takes: &[Tak
                 source.defined.iter().chain(&source.bound).filter_map(|name| taken_as(name)).collect();
             let Some(target) = modules.get_mut(into) else { continue };
             for name in brought {
-                grew |= !target.defined.contains(&name) && target.bound.insert(name);
+                let hidden = name.first().is_some_and(|first| target.hiding.contains(first));
+                grew |= !hidden && !target.defined.contains(&name) && target.bound.insert(name);
             }
         }
     }

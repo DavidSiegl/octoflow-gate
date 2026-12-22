@@ -170,6 +170,15 @@ fn docs_a_star_import_re_exports_the_public_names_of_its_module_or_those_its_all
 }
 
 #[test]
+fn docs_an_all_is_read_where_only_words_or_another_module_s_name_it_and_keeps_every_name_where_imported() {
+    let listed = names(&["Report", "Report.render"]);
+    assert_eq!(starred("__all__ = ['Report']\n\"\"\"See __all__.\"\"\"\n"), listed);
+    assert_eq!(starred("__all__ = ['Report']\nother = json.__all__\ndef f(): return __all__\n"), listed);
+    let imported = starred("from .other import names as __all__\n");
+    assert!(imported.contains("_private") && imported.contains("markdown"), "{imported:?}");
+}
+
+#[test]
 fn docs_star_imports_are_followed_through_modules_and_end_where_they_read_each_other() {
     let files = [
         ("src/pkg/__init__.py", "from pkg.a import *\n"),

@@ -342,3 +342,19 @@ fn modules_whose_globs_read_each_other_are_judged() {
     edit(&repo, "crates/calc/src/ops.rs", "pub fn sum(", "pub fn total(");
     assert_eq!(lost_in_readme(&repo), ["report.markdown", "calc::sum"]);
 }
+
+#[test]
+fn a_function_of_a_module_moved_behind_a_glob_is_found_only_where_the_module_has_no_visibility() {
+    let deeper = "mod deeper {\n    pub fn far() {}\n}\n";
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("README.md", b"# calc\n\nGo `calc::deeper::far`.\n"),
+        ("crates/calc/Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("crates/calc/src/lib.rs", format!("pub {deeper}").as_bytes()),
+    ]);
+    repo.put("crates/calc/src/lib.rs", b"mod ops;\n\npub use ops::*;\n");
+    repo.put("crates/calc/src/ops.rs", format!("pub {deeper}").as_bytes());
+    assert_eq!(findings(&repo), []);
+    repo.put("crates/calc/src/ops.rs", deeper.as_bytes());
+    assert_eq!(lost_in_readme(&repo), ["calc::deeper::far"]);
+}

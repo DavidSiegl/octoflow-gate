@@ -124,21 +124,27 @@ pub(crate) type FileModule = (usize, Vec<String>);
 /// outermost first, and its segments ([`segments`]), and gives each module of the tree the path is. A path is read as
 /// the 2018 edition reads a `use`, from the module it is written in unless it opens with `crate`, `self` or `super`,
 /// but not through what a `use` binds. It names no module when it leaves the crate, or names an item in a module; it
-/// names several when crate roots share the file it is written in.
+/// names several when crate roots share the file it is written in, and when several files are declared by one name, as
+/// one for each platform.
 pub(crate) fn named_modules(
     files: &[(OsString, Vec<u8>)],
 ) -> impl Fn(usize, &[String], &[String]) -> BTreeSet<FileModule> {
     let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
     let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
     let tree = ModuleTree::of(&paths, &parsed);
+    // Each module path's modules: several where a `cfg` picks one of several files declared by one name.
+    let mut at: HashMap<Module, BTreeSet<FileModule>> = HashMap::new();
+    for (file, places) in tree.of_file.iter().enumerate() {
+        let inline = parsed[file].iter().flat_map(|p| p.inline.iter().cloned());
+        for scope in inline.chain([vec![]]) {
+            for ((root, own), _) in places {
+                at.entry((*root, [&own[..], &scope[..]].concat())).or_default().insert((file, scope.clone()));
+            }
+        }
+    }
     move |file, scope, segments| {
-        let named = |(root, own): &Module| {
-            let (path, _) = from_root(own, scope, segments)?;
-            let target = *tree.files.get(&(*root, path.clone()))?;
-            let module = tree.module_holding(*root, target, &path)?;
-            Some((target, path[module.len()..].to_vec()))
-        };
-        tree.of_file[file].iter().filter_map(|(module, _)| named(module)).collect()
+        let named = |(root, own): &Module| at.get(&(*root, from_root(own, scope, segments)?.0));
+        tree.of_file[file].iter().filter_map(|(module, _)| named(module)).flatten().cloned().collect()
     }
 }
 
@@ -455,16 +461,11 @@ impl ModuleTree {
             let named = &path[..n];
             self.files.get(&(root, named.to_vec())).map(|&file| (named, file))
         })?;
-        let target = self.module_holding(root, file, named)?;
+        // The target file's module of the root that the path reaches it by, which an inline module the path names
+        // lies in: a file taken in by two declarations has two.
+        let ((_, target), _) = self.of_file[file].iter().find(|((r, m), _)| *r == root && named.starts_with(m))?;
         let nested = own.starts_with(target) || target.starts_with(own);
         (!nested).then_some(file)
-    }
-
-    /// The module of `file` in crate root `root` that is the module at `path` or holds it as an inline one: a file
-    /// taken in by two declarations has two modules, and `path` reaches it by one of them.
-    fn module_holding(&self, root: usize, file: usize, path: &[String]) -> Option<&[String]> {
-        let mut modules = self.of_file[file].iter().map(|((r, module), _)| (*r, module.as_slice()));
-        modules.find(|(r, module)| *r == root && path.starts_with(module)).map(|(_, module)| module)
     }
 }
 

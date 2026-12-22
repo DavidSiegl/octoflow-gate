@@ -146,9 +146,16 @@ impl Secret {
 }
 pub mod deeper {
     pub fn far() {}
+    pub(crate) mod still {
+        pub struct Deep;
+    }
+    mod unseen {
+        pub fn lost() {}
+    }
 }
 ";
-    let brought = ["sum", "Calc", "Calc::add", "Shape", "Shape::area"].map(|name| format!("calc::{name}"));
+    let brought = ["sum", "Calc", "Calc::add", "Shape", "Shape::area", "deeper::far", "deeper::still::Deep"]
+        .map(|name| format!("calc::{name}"));
     let brought: Vec<&str> = brought.iter().map(String::as_str).collect();
     for glob in ["ops::*", "self::ops::*", "crate::ops::*", "{ops::{self as _, *}}", "crate::{ops::*}"] {
         let root = format!("mod ops;\npub use {glob};\n");
@@ -174,8 +181,81 @@ fn docs_a_glob_reads_inline_modules_its_parent_and_another_crate_of_the_tree() {
         "calc::b::in_b::part",
         "calc::b::in_b::root",
         "calc_core::parts::root",
+        // parts is one of the names its own glob of calc_core brings it.
+        "calc_core::parts::parts::part",
+        "calc_core::parts::parts::root",
+        "calc::b::in_b::parts::part",
+        "calc::b::in_b::parts::root",
     ];
     assert_eq!(re_exported(&files), names(&expected));
+}
+
+#[test]
+fn docs_a_glob_brings_the_names_of_a_module_in_a_file_of_its_own_where_it_has_a_visibility() {
+    let brought = |declaration: &str| {
+        let ops = format!("{declaration} deeper;\n");
+        re_exported(&[
+            ("crates/calc/src/lib.rs", "mod ops;\npub use ops::*;\n"),
+            ("crates/calc/src/ops.rs", ops.as_str()),
+            ("crates/calc/src/ops/deeper.rs", "pub fn far() {}\n"),
+        ])
+    };
+    assert_eq!(brought("pub mod"), names(&["calc::deeper::far"]));
+    assert_eq!(brought("mod"), names(&[]));
+}
+
+#[test]
+fn docs_a_glob_reads_each_file_a_module_has_for_a_platform() {
+    let root = "\
+#[cfg(unix)]
+#[path = \"unix.rs\"]
+mod imp;
+#[cfg(windows)]
+#[path = \"windows.rs\"]
+mod imp;
+pub use imp::*;
+";
+    let files = [
+        ("crates/calc/src/lib.rs", root),
+        ("crates/calc/src/unix.rs", "pub fn sync() {}\n"),
+        ("crates/calc/src/windows.rs", "pub fn other() {}\n"),
+    ];
+    assert_eq!(re_exported(&files), names(&["calc::sync", "calc::other"]));
+}
+
+#[test]
+fn docs_a_glob_of_another_crate_brings_the_pub_names_alone_of_each_crate_so_named() {
+    let core = "\
+pub fn sum() {}
+pub(crate) fn helper() {}
+mod inner {
+    pub fn shown() {}
+    pub fn kept() {}
+}
+pub use inner::shown;
+pub(crate) use inner::*;
+pub(crate) mod parts {
+    pub fn part() {}
+}
+";
+    let files = [
+        ("crates/api/src/lib.rs", "pub use calc::*;\n"),
+        ("crates/calc/src/lib.rs", core),
+        ("tests/fixtures/calc/src/lib.rs", "pub fn other() {}\n"),
+    ];
+    let brought: BTreeSet<String> = re_exported(&files).into_iter().filter(|n| n.starts_with("api::")).collect();
+    assert_eq!(brought, names(&["api::sum", "api::shown", "api::other"]));
+}
+
+#[test]
+fn docs_an_item_of_its_own_hides_what_a_glob_would_bring_but_a_module_hides_no_function() {
+    let files = [
+        ("src/lib.rs", "mod ops;\nmod b;\nmod sum;\npub use b::*;\npub use sum::*;\n"),
+        ("src/ops.rs", "pub fn total() {}\npub fn kept() {}\npub mod deeper {\n    pub fn far() {}\n}\n"),
+        ("src/b.rs", "pub use crate::ops::*;\nfn total() {}\nmod deeper {}\n"),
+        ("src/sum.rs", "pub fn sum() {}\n"),
+    ];
+    assert_eq!(re_exported(&files), names(&["b::kept", "kept", "sum"]));
 }
 
 #[test]

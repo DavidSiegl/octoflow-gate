@@ -88,6 +88,8 @@ pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
         let names = ModuleNames {
             defined: definitions(file, source).into_iter().map(own_parts).collect(),
             bound: names.into_iter().map(|name| vec![name]).collect(),
+            // A star import binds over a def above it, so none hides what one brings.
+            hiding: BTreeSet::new(),
         };
         modules.insert(file.to_path_buf(), names);
         stars.extend(read.into_iter().map(|from| (from, file.to_path_buf())));
@@ -211,10 +213,10 @@ fn alias(statement: Node, text: Text) -> Option<(String, Vec<String>)> {
 }
 
 /// The names the `__all__` of a module of the statements `statements` lists. None where it has none; Some(None) where
-/// it cannot be told what it lists, as it is not one list or tuple of plain strings that no other statement names.
+/// it cannot be told what it lists, as it is imported, or is not one list or tuple of plain strings that no other
+/// statement names.
 fn all_names(statements: &[Node], text: Text) -> Option<Option<HashSet<String>>> {
-    let names_it = |s: &&Node| s.kind() == "expression_statement" && text.of(**s).contains("__all__");
-    let mut naming = statements.iter().filter(names_it);
+    let mut naming = statements.iter().filter(|s| names_all(**s, text));
     let first = naming.next()?;
     let string = |node: Node| match &children(node)[..] {
         [_, content, _] if node.kind() == "string" && content.kind() == "string_content" => {
@@ -226,6 +228,28 @@ fn all_names(statements: &[Node], text: Text) -> Option<Option<HashSet<String>>>
         .filter(|(left, right)| text.of(*left) == "__all__" && matches!(right.kind(), "list" | "tuple"))
         .and_then(|(_, right)| named(right).into_iter().map(string).collect());
     Some(listed.filter(|_| naming.next().is_none()))
+}
+
+/// Whether the module-level statement `statement` binds or uses the name `__all__` as the module is loaded: not one
+/// that writes it in a string or as another module's, `render.__all__`, nor a def or a class.
+fn names_all(statement: Node, text: Text) -> bool {
+    match statement.kind() {
+        "import_statement" | "import_from_statement" => {
+            fields(statement, "name").into_iter().any(|name| bound_by_import(name, text) == "__all__")
+        }
+        "function_definition" | "class_definition" => false,
+        _ => {
+            let mut todo = vec![statement];
+            while let Some(node) = todo.pop() {
+                if node.kind() == "identifier" && text.of(node) == "__all__" {
+                    return true;
+                }
+                let attribute = node.child_by_field_name("attribute").filter(|_| node.kind() == "attribute");
+                todo.extend(named(node).into_iter().filter(|child| Some(*child) != attribute));
+            }
+            false
+        }
+    }
 }
 
 /// The (left, right) sides of the assignment `statement` is; None where it is none, or assigns nothing.

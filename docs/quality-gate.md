@@ -1208,7 +1208,9 @@ The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
 - a finding on a line the change adds, a finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line
   whose fingerprint the base had fewer of ([above](#the-gate)), or a finding of a failing check that it does not weigh;
 - a linter that is missing, fails, or exits "found something" with nothing the gate can read, or a Cargo workspace
-  that clippy cannot compile. A gate that cannot run a check never reports it as passed;
+  that clippy cannot compile. A gate that cannot run a check never reports it as passed. Findings of ruff, mypy,
+  pymarkdown, shellcheck or actionlint only in files the gate does not judge, as mypy's in a file git ignores that a
+  judged one imports, are read, and fail nothing;
 - a file a linter reads, by the globs in the table above or the settings', with a character that linter ends a line at
   and git does not, on any line up to the last one the change adds to it, whichever commit put it there. For every
   linter but clippy that is a carriage return not followed by a newline; actionlint also ends a line at NEL (U+0085),

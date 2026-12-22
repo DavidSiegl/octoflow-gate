@@ -315,6 +315,15 @@ impl Linter {
     }
 }
 
+/// The findings a line-printing linter printed, told apart by the files they are in.
+struct Printed {
+    /// Those in judged files, in the order printed.
+    judged: Vec<Finding>,
+    /// Whether it printed any in a file that is there but not judged, as mypy does in one git ignores that a judged
+    /// file imports.
+    elsewhere: bool,
+}
+
 /// [`Linter::run`]'s findings and failed conditions for the line-printing linter `name`, run as `argv` in `cwd`:
 /// what it printed is read by `detail` as [`findings`] reads it, against `root` and `judged`.
 fn read_run(
@@ -331,9 +340,9 @@ fn read_run(
         Ok(done) => done,
     };
     let found = findings(name, detail, &done.stdout, root, judged);
-    // Exit status 1 means it found something, any other but 0 that it failed.
-    if done.status == 0 || (done.status == 1 && !found.is_empty()) {
-        return (found, vec![]);
+    // Exit status 1 means it found something, in a judged file or not, any other but 0 that it failed.
+    if done.status == 0 || (done.status == 1 && (found.elsewhere || !found.judged.is_empty())) {
+        return (found.judged, vec![]);
     }
     let printed = [done.stderr, done.stdout].concat();
     let printed = text::lossless(&printed);
@@ -347,27 +356,30 @@ fn read_run(
 
 /// The findings in what the linter `name` printed, `output`, a finding a line whose `detail` is as [`Kind::Lines`]
 /// says, its paths made relative to `root`, the tree's top level, and its rules prefixed with its name. A line that is
-/// not a finding on a judged file, such as a summary, is skipped. Only `\n` ends a line, so a name holding a carriage
-/// return or U+2028 stays whole; a name that is not UTF-8 may be printed as it is, or with U+FFFD for what is not, as
-/// [`JudgedFiles`] reads it.
-fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &JudgedFiles) -> Vec<Finding> {
+/// no finding, such as a summary, is skipped, and so is one whose path names no file, as `mypy: error: ...`. Only
+/// `\n` ends a line, so a name holding a carriage return or U+2028 stays whole; a name that is not UTF-8 may be
+/// printed as it is, or with U+FFFD for what is not, as [`JudgedFiles`] reads it.
+fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &JudgedFiles) -> Printed {
     static AT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s-u)^(?P<path>[^:]+):(?:(?P<line>[0-9]+):(?:[0-9]+:)?)? (?P<detail>.+)$").expect("valid")
     });
     let detail = Regex::new(&format!("(?s)^(?:{})$", detail.replace(".+", "(?-u:.)+")))
         .expect("a linter's detail is a valid regex");
     let top = [root.as_os_str().as_bytes(), b"/"].concat();
-    let mut out = vec![];
+    let mut out = Printed { judged: vec![], elsewhere: false };
     for line in output.split(|&b| b == b'\n') {
         // Spaces, tabs and the \r of a \r\n only: other whitespace, such as U+2028, can be part of a name.
         let line = trim_bytes(line, b" \t\r");
         // A linter run apart names its files by absolute paths, under a root whose own path may hold a colon.
         let line = line.strip_prefix(top.as_slice()).unwrap_or(line);
         let Some(at) = AT.captures(line) else { continue };
-        let Some(path) = judged.name_of(&at["path"], root) else { continue };
         let Some(found) = detail.captures(&at["detail"]) else { continue };
+        let Some(path) = judged.name_of(&at["path"], root) else {
+            out.elsewhere |= root.join(OsStr::from_bytes(&at["path"])).is_file();
+            continue;
+        };
         let group = |name: &str| found.name(name).map(|m| text::lossless(m.as_bytes()));
-        out.push(Finding {
+        out.judged.push(Finding {
             path: Some(path),
             line: at.name("line").and_then(|n| std::str::from_utf8(n.as_bytes()).ok()?.parse().ok()),
             severity: group("severity").filter(|s| !s.is_empty()).unwrap_or_else(|| "error".into()),
@@ -398,10 +410,10 @@ mod tests {
         LINTERS.iter().find(|l| l.name == name).unwrap()
     }
 
-    /// The findings in `output`, as the line-reading linter `name` prints them.
+    /// The findings on judged files in `output`, as the line-reading linter `name` prints them.
     fn read(name: &str, output: &[u8], root: &Path, judged: &JudgedFiles) -> Vec<Finding> {
         let Kind::Lines { detail, .. } = linter(name).kind else { panic!("{name} prints no finding a line") };
-        findings(name, detail, output, root, judged)
+        findings(name, detail, output, root, judged).judged
     }
 
     #[test]

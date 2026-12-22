@@ -11,4 +11,8 @@ None.
 
 ## Open issues
 
-None.
+- **golangci-lint findings only in files git ignores fail the gate as output it cannot read.** golangci-lint lints
+  every Go file of a module, an ignored one included, and `lint_module` (`crates/gate/src/golangci.rs`) keeps findings
+  in judged files alone, so it is left with none and says golangci-lint "reported findings, but none the gate could
+  read". It fails closed, on code the change may not have touched. Closes with an issue in a file that is not judged
+  told apart from one of a shape the gate does not know, as `findings` in `crates/gate/src/linters.rs` does.

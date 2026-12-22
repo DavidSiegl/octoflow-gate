@@ -10,9 +10,10 @@ use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::copies::{failed, OnCopy, ScratchCopy};
 use crate::coverage::covered_lines;
 use crate::diff::ChangedLines;
-use crate::junit::{junit_outcomes, nextest_case, Outcome};
+use crate::junit::{junit_outcomes, nextest_path, Outcome};
 use crate::process::{run_with, Extras};
 use crate::report::Finding;
+use crate::rust_test::RustTest;
 use crate::sources::RustChange;
 use crate::{text, Unjudged};
 
@@ -107,7 +108,7 @@ impl Run<'_> {
     fn test_findings(&self, layout: &mut CrateLayout, n: usize, t: &ChangedTest) -> Turn {
         let place = Some((t.path.as_os_str(), t.line));
         let not_run = |why: &str| Turn::Finished(vec![unjudged(&t.path, t.line, &t.name, why)]);
-        let targets = match layout.targets(&t.path) {
+        let targets = match layout.targets(t) {
             Ok(targets) => targets,
             Err(Unplaced::Unbuilt(why)) => return not_run(&format!("no Cargo target is known to build it: {why}")),
             Err(Unplaced::Stopped(at)) => {
@@ -116,10 +117,9 @@ impl Run<'_> {
             }
         };
         let (mut reached, mut ran) = (ChangedLines::new(), false);
-        for (k, (target, module)) in targets.iter().enumerate() {
-            let named = module.iter().chain([&t.name]).cloned().collect::<Vec<_>>().join("::");
+        for (k, (target, test)) in targets.iter().enumerate() {
             let report = self.scratch.join(format!("rust-{n}-{k}.lcov"));
-            match self.run_target(target, &named, &report) {
+            match self.run_target(target, test, &report) {
                 Reach::Covered(lines) => {
                     ran = true;
                     for (path, lines) in lines {
@@ -140,9 +140,9 @@ impl Run<'_> {
         Turn::Finished(judged(&t.path, t.line, &t.name, self.code, &reached).into_iter().collect())
     }
 
-    /// The reach of the test named `named`, its path within `target`, as `calc::tests::adds`, run there alone under
-    /// cargo-llvm-cov with its LCOV report written to `report`.
-    fn run_target(&self, target: &Target, named: &str, report: &Path) -> Reach {
+    /// The reach of `test`, as `target` has it, run there alone, in each of its parameter sets, under cargo-llvm-cov
+    /// with its LCOV report written to `report`.
+    fn run_target(&self, target: &Target, test: &RustTest, report: &Path) -> Reach {
         let left = self.budget.left();
         if left.is_zero() {
             return Reach::Stopped;
@@ -170,7 +170,7 @@ impl Run<'_> {
         argv.push(OsStr::new("--config-file"));
         argv.extend([self.config.as_os_str(), OsStr::new("--profile"), OsStr::new(NEXTEST_PROFILE)]);
         argv.extend(target.args.iter().map(OsStr::new));
-        let filter = format!("test(={named})");
+        let filter = test.filter();
         argv.extend([OsStr::new("-E"), OsStr::new(&filter), OsStr::new("--lcov"), OsStr::new("--output-path")]);
         argv.push(report.as_os_str());
         let env = [("CARGO_TERM_COLOR", OsStr::new("never")), ("CARGO_LLVM_COV_TARGET_DIR", target_dir.as_os_str())];
@@ -199,10 +199,7 @@ impl Run<'_> {
                 ))
             }
         };
-        let ran = cases.iter().any(|case| {
-            let name = nextest_case(&case.name).map_or(case.name.as_str(), |(_, name)| name);
-            name == named && case.outcome != Outcome::Skipped
-        });
+        let ran = test.cases(&cases, nextest_path).iter().any(|case| case.outcome != Outcome::Skipped);
         if !ran {
             return Reach::Unreported;
         }

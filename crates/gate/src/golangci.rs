@@ -81,6 +81,8 @@ fn lint_module(name: &str, root: &Path, manifest: &Path, judged: &JudgedFiles) -
         "0",
         "--issues-exit-code",
         "1",
+        // The module's `issues.fix` would have it rewrite the tree and report nothing it rewrote.
+        "--fix=false",
         "--path-mode",
         "abs",
     ]

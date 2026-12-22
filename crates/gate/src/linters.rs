@@ -82,7 +82,8 @@ pub static LINTERS: [Linter; 11] = [
         line_ends: &['\r'],
         kind: Kind::Lines {
             command: |rules, files| {
-                let words = ["--output-format", "concise", "--no-cache"];
+                // The rules' `fix` or `fix-only` would have ruff rewrite the tree and report nothing it rewrote.
+                let words = ["--output-format", "concise", "--no-cache", "--no-fix", "--no-fix-only"];
                 match rules {
                     Some(rules) => argv(&["ruff", "check", "--config"], Some(rules), &words, files),
                     None => argv(&["ruff", "check", "--isolated"], None, &words, files),
@@ -103,7 +104,15 @@ pub static LINTERS: [Linter; 11] = [
         line_ends: &['\r'],
         kind: Kind::Lines {
             command: |rules, files| {
-                let words = ["--show-column-numbers", "--no-error-summary", "--cache-dir", "/dev/null"];
+                // The rules' `pretty` and `show_error_end` would print an error in a form [`findings`] does not read.
+                let words = [
+                    "--show-column-numbers",
+                    "--hide-error-end",
+                    "--no-pretty",
+                    "--no-error-summary",
+                    "--cache-dir",
+                    "/dev/null",
+                ];
                 let files: Vec<OsString> = files.iter().map(|f| as_mypy_file(f)).collect();
                 match rules {
                     Some(rules) if mypy_targets_named(rules) => {
@@ -131,7 +140,7 @@ pub static LINTERS: [Linter; 11] = [
                 None => argv(&["pymarkdown", "--strict-config", "scan"], None, &[], files),
             },
             apart: true,
-            detail: r"(?P<rule>MD\d+): (?P<message>.+)",
+            detail: r"(?P<rule>(?:MD|PML)\d+): (?P<message>.+)",
             reads_other: OtherFiles::None,
         },
     },
@@ -537,5 +546,45 @@ mod tests {
         let argv = [OsStr::new("gate-no-such-program")];
         let problem = tool_process("gate-no-such-program", &argv, Path::new(".")).unwrap_err();
         assert_eq!(problem, "`gate-no-such-program` is not installed: it is not on PATH.");
+    }
+
+    #[test]
+    fn a_finding_of_pymarkdown_s_own_rules_is_read() {
+        let judged = JudgedFiles::new(vec!["a.md".into()]);
+        let found = read("pymarkdown", b"a.md:3:1: PML100: Disallowed HTML", Path::new("/t"), &judged);
+        assert_eq!(fields(&found), [("a.md", Some(3), "error", "pymarkdown PML100", "Disallowed HTML")]);
+    }
+
+    /// The findings of the real linter `name` over `f.py`, holding `source`, by a pyproject.toml of `rules`; the file
+    /// must be left as it was.
+    fn real_findings(name: &str, rules: &str, source: &str) -> Vec<Finding> {
+        let dir = ScratchDir::new();
+        let (pyproject, file) = (dir.join("pyproject.toml"), dir.join("f.py"));
+        std::fs::write(&pyproject, rules).unwrap();
+        std::fs::write(&file, source).unwrap();
+        let files = [OsString::from("f.py")];
+        let judged = JudgedFiles::new(files.to_vec());
+        let (found, failed) = linter(name).run(&dir, Some(&pyproject), &files, &judged, &ChangedLines::new());
+        assert_eq!(failed, Vec::<String>::new(), "{rules}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source, "{rules}");
+        found
+    }
+
+    #[test]
+    fn rules_that_have_ruff_fix_rewrite_nothing_and_hide_no_finding() {
+        for fix in ["fix = true", "fix-only = true"] {
+            let found = real_findings("ruff", &format!("[tool.ruff]\n{fix}\n"), "import os\n");
+            assert_eq!(fields(&found), [("f.py", Some(1), "error", "ruff F401", "`os` imported but unused")], "{fix}");
+        }
+    }
+
+    #[test]
+    fn rules_that_change_how_mypy_prints_change_no_finding() {
+        let source = "def f() -> dict[str, dict[str, dict[str, int]]]:\n    return [\"a long enough list\", 1, 2.0]\n";
+        let plain = real_findings("mypy", "[tool.mypy]\n", source);
+        assert_eq!((plain.len(), plain[0].rule.as_str()), (1, "mypy return-value"));
+        for printed in ["pretty = true", "show_error_end = true"] {
+            assert_eq!(real_findings("mypy", &format!("[tool.mypy]\n{printed}\n"), source), plain, "{printed}");
+        }
     }
 }

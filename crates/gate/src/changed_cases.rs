@@ -15,6 +15,7 @@ use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
 use crate::junit::{nextest_case, Case, Outcome, Writer};
 use crate::pytest;
+use crate::rust_test::RustTest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
 use crate::Unjudged;
 
@@ -48,7 +49,8 @@ pub struct TestCases<'s, 'c> {
     pub cases: Vec<&'c Case>,
     /// True when some of `cases` may not be the test's own: they are of more than one Python test by their names,
     /// parameter sets aside, as a module's case beside the test's, or a Python case names a module two test files of
-    /// the tree could be, as `test_calc` of `a/test_calc.py` and `b/test_calc.py`; or the test is Rust's, in a file
+    /// the tree could be, as `test_calc` of `a/test_calc.py` and `b/test_calc.py`, or they are those of a class that
+    /// inherits the Python test, whose own code may run in them too; or the test is Rust's, in a file
     /// whose crate roots are all at places Cargo never looks for targets, whose cases are matched by the end of their
     /// path alone ([`changed_cases`]). False for another Rust test, whose cases name its target and its whole path
     /// there, and for Go, whose cases name the test's package by its import path. Unseen: the cases of a Rust test of
@@ -88,7 +90,7 @@ pub struct TestCases<'s, 'c> {
 pub fn changed_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<ChangedCases<'s, 'c>, Unjudged> {
     let mut unread_manifests = vec![];
     Ok(ChangedCases {
-        python: python_cases(sources, cases),
+        python: python_cases(sources, cases)?,
         rust: rust_cases(sources, cases, &mut unread_manifests)?,
         go: go_cases(sources, cases, &mut unread_manifests),
         unread_manifests,
@@ -137,7 +139,10 @@ fn names_two<'n>(mut names: impl Iterator<Item = &'n str>) -> bool {
 }
 
 /// [`changed_cases`]'s Python tests.
-fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Vec<TestCases<'s, 'c>> {
+///
+/// A method no case is named by takes the cases of the classes that inherit it, in any file ([`inheriting`]): pytest
+/// names an inherited test by the class it runs in. Errs when a file of the working tree cannot be read.
+fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<TestCases<'s, 'c>>, Unjudged> {
     let (tests, _) = pytest::changed_tests(&sources.python);
     let collected = |name: &str| {
         let (classes, own) = name.rsplit_once('.').map_or(("", name), |(classes, own)| (classes, own));
@@ -145,13 +150,15 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Vec<TestCase
     };
     let tests: Vec<_> = tests.into_iter().filter(|((_, name), _)| collected(name)).collect();
     if tests.is_empty() {
-        return vec![];
+        return Ok(vec![]);
     }
     let changed_files: HashSet<&OsStr> = tests.iter().map(|((path, _), _)| path.as_os_str()).collect();
     let pytest_cases = pytest_cases(sources, &changed_files, cases);
     if pytest_cases.is_empty() {
-        return vec![];
+        return Ok(vec![]);
     }
+    // The classes of the tree, read once a test needs them.
+    let mut classes_now: Option<Vec<lang_python::Class>> = None;
     let mut out = vec![];
     for ((path, name), line) in tests {
         let module = pytest::junit_case(&path);
@@ -160,12 +167,46 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Vec<TestCase
         let test = pytest::junit_case(&id);
         // A case is the test, or its module's when pytest skipped or could not collect the module whole.
         let ends = |whole: &str, part: &str| whole == part || whole.ends_with(&format!(".{part}"));
-        let of_it: Vec<&PytestCase> =
+        let mut of_it: Vec<&PytestCase> =
             pytest_cases.iter().filter(|c| ends(&test, c.name) || ends(&module, c.name)).collect();
-        let shared = names_two(of_it.iter().map(|c| c.name)) || of_it.iter().any(|c| c.of_two_files);
+        let mut inherited_run = false;
+        if let (true, Some((classes, method))) = (of_it.is_empty(), name.rsplit_once('.')) {
+            let known = match &mut classes_now {
+                Some(known) => known,
+                none => {
+                    let files = sources.tree_now(b".py")?;
+                    none.insert(files.iter().flat_map(|(_, source)| lang_python::classes(source)).collect())
+                }
+            };
+            let class = classes.rsplit('.').next().unwrap_or(classes);
+            let inherited: Vec<String> =
+                inheriting(known, class, method).iter().map(|sub| format!("{sub}.{method}")).collect();
+            of_it = pytest_cases.iter().filter(|c| inherited.iter().any(|test| ends(c.name, test))).collect();
+            inherited_run = !of_it.is_empty();
+        }
+        let shared = inherited_run || names_two(of_it.iter().map(|c| c.name)) || of_it.iter().any(|c| c.of_two_files);
         let model = model_of(&sources.python.files, &path, |t| t.name == name);
         let cases = of_it.into_iter().map(|c| c.case).collect();
-        out.push(TestCases { test: ChangedTest { path, name, line }, cases, shared, model });
+        out.push(TestCases { test: ChangedTest { path, name, line, parametrized: false }, cases, shared, model });
+    }
+    Ok(out)
+}
+
+/// The names of those of `classes`, a tree's Python classes, that may run the `method` of the class named `class`,
+/// inheriting it at any depth: neither a class that replaces the method ([`lang_python::Class::replaces`]) nor one
+/// below only such classes. Classes are told by their own names alone, so one can be given what its namesake in
+/// another module inherits, a run too many, and is not given what a class naming it by another name inherits, as after
+/// `import ... as`, a run too few (issue #250).
+fn inheriting<'k>(classes: &'k [lang_python::Class], class: &'k str, method: &str) -> HashSet<&'k str> {
+    let mut out = HashSet::new();
+    let mut next = vec![class];
+    while let Some(base) = next.pop() {
+        let below = classes.iter().filter(|c| c.bases.iter().any(|b| b == base));
+        for sub in below.filter(|c| !c.replaces.iter().any(|m| m == method)) {
+            if out.insert(sub.name.as_str()) {
+                next.push(&sub.name);
+            }
+        }
     }
     out
 }
@@ -272,6 +313,9 @@ fn rust_cases<'s, 'c>(
     let now = sources.tree_now(b".rs")?;
     let modules = lang_rust::modules(&now);
     let mut packages = Packages { root: &sources.change.root, read_in: HashMap::new() };
+    // The tree's tests, as [`test_case_names`] gives them, which only a parametrized test is told from.
+    let parametrized = tests.iter().any(|t| t.parametrized);
+    let test_names = if parametrized { test_case_names(&now, &sources.change.root) } else { vec![] };
     let mut out = vec![];
     for t in tests {
         let Some((_, package)) = packages.of(&t.path, unread) else { continue };
@@ -283,19 +327,48 @@ fn rust_cases<'s, 'c>(
             continue;
         }
         let places = modules.get(&t.path).map_or(&[][..], |p| &p[..]);
-        let (of_it, shared) = match rust_case_names(&t, places, &mut packages, unread) {
-            Some(names) => (cases.iter().filter(|case| names.contains(&case.name)).collect(), false),
-            None => (cases.iter().filter(|case| of_package(case) && path_ends_with(case, &t.name)).collect(), true),
+        let (names, shared) = match rust_case_names(&t, places, &mut packages, unread) {
+            Some(names) => (names, false),
+            None => (names_ending_as(&t, cases.iter().filter(|case| of_package(case))), true),
         };
+        let runs = |name| RustTest::new(name, t.parametrized, &test_names).cases(cases, |c| &c.name);
+        let of_it = names.into_iter().flat_map(runs).collect();
         let model = model_of(&sources.rust.files, &t.path, |m| m.line == t.line);
         out.push(TestCases { test: t, cases: of_it, shared, model });
     }
     Ok(out)
 }
 
-/// Whether the Rust `case`'s path in its target is `name`, a test's path in its file, or ends with it after `::`.
-fn path_ends_with(case: &Case, name: &str) -> bool {
-    nextest_case(&case.name).is_some_and(|(_, path)| path == name || path.ends_with(&format!("::{name}")))
+/// The names the Rust test `t` may have in the targets of its package, by the reports: what a case of `cases`, the
+/// package's, is named up to where its path in its target ends as `t`'s path in its file, or goes on from it after `::`.
+fn names_ending_as<'c>(t: &ChangedTest, cases: impl Iterator<Item = &'c Case>) -> HashSet<String> {
+    let ending = format!("::{}", t.name);
+    let mut out = HashSet::new();
+    for (binary, path) in cases.filter_map(|case| nextest_case(&case.name)) {
+        let path = format!("::{path}");
+        // Each end of a part is tried, as the ending can overlap itself in a path: `parse::parse` is in
+        // `parse::parse::parse` twice.
+        let part_ends = path.match_indices("::").map(|(at, _)| at).chain([path.len()]);
+        let ends = part_ends.filter(|&end| path[..end].ends_with(&ending));
+        out.extend(ends.map(|end| format!("{binary}.{}", &path[2..end])));
+    }
+    out
+}
+
+/// The name of each test `files`, the `.rs` files of the tree whose top is `root`, hold (lang_rust::test_fns), in each
+/// target built from its crate root, as cargo-nextest names it there: the target's binary id, `.`, and its path. A
+/// project whose Cargo.toml cannot be read gives none.
+fn test_case_names(files: &[(OsString, Vec<u8>)], root: &Path) -> Vec<String> {
+    // Not [`rust_cases`]' own: a manifest that fails here may be of a project with no changed test, and one noted there
+    // as read would not be named when a changed test of its project comes.
+    let mut packages = Packages { root, read_in: HashMap::new() };
+    let mut out = vec![];
+    for (crate_root, test) in lang_rust::test_fns(files) {
+        let Some((dir, owner)) = packages.of(&crate_root, &mut vec![]) else { continue };
+        let within = Path::new(&crate_root).strip_prefix(dir).unwrap_or(Path::new(""));
+        out.extend(owner.binary_id(within).map(|binary| format!("{binary}.{test}")));
+    }
+    out
 }
 
 /// The names cargo-nextest gives the cases of the Rust test `t` in the targets that build its file, `places` being the

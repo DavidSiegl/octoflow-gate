@@ -85,7 +85,7 @@ impl Finished {
 /// crates through the outer cargo-llvm-cov, and a cargo-llvm-cov the gate starts, as misses-change does, calls itself
 /// as rustc's wrapper without end (cargo-llvm-cov 0.9.1): processes pile up until none can start, and every test the
 /// gate's suite runs meanwhile fails to build. Under `--no-rustc-wrapper` RUSTC_WRAPPER is the caller's own and stays,
-/// and so does the instrumentation cargo-llvm-cov adds to the rustc flags there (TODO.md).
+/// and so does the instrumentation cargo-llvm-cov adds to the rustc flags there (issue #263).
 /// An environment exported by `cargo llvm-cov show-env` reads as a cargo-llvm-cov running the gate, so a test command
 /// that relies on it for its coverage loses that; the gate does not support running under one.
 pub fn tool_env() -> Vec<(OsString, OsString)> {

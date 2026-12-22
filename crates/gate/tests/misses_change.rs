@@ -391,3 +391,27 @@ fn a_cargo_llvm_cov_that_fails_leaves_each_rust_test_not_run_with_its_reason() {
     };
     assert_eq!(judge(&repo, &[], Some(&path)).found, [failed(2, "adds"), failed(7, "subtracts")]);
 }
+
+#[test]
+fn a_python_test_pytest_does_not_collect_keeps_no_other_from_being_judged() {
+    let repo = python_repo();
+    change_python(&repo);
+    let helper = "\n\nclass Client:\n    def test_connection(self):\n        return True\n";
+    repo.put("test_calc.py", format!("{TEST_CALC_PY}{helper}").as_bytes());
+    let judged = judge(&repo, &["--python".as_ref(), python().as_os_str()], None);
+    let uncollected = unjudged("test_calc.py", 13, "Client.test_connection", "pytest does not collect it");
+    assert_eq!(judged.found, [misses("test_calc.py", 4, "test_add", "`calc.py`"), uncollected]);
+}
+
+#[test]
+fn a_rust_test_is_not_credited_with_what_a_module_of_its_name_runs() {
+    let tests = "#[test]\nfn parse() {\n    assert_eq!(calc::add(1, 2), 3);\n}\n\nmod parse {\n    #[test]\n    \
+                 fn other() {\n        assert_eq!(calc::sub(3, 1), 2);\n    }\n}\n";
+    // An attribute that may be a macro's, which would make the test's parameter sets, and a module a cfg marks.
+    let marked = format!("#[rustfmt::skip]\n{}", tests.replace("mod parse", "#[cfg(unix)]\nmod parse"));
+    let fixed = fixed_rs();
+    for (tests, line) in [(tests, 2), (&marked, 3)] {
+        let repo = Repo::calc_package(&[("src/lib.rs", LIB_RS)], &[("src/lib.rs", &fixed), ("tests/calc.rs", tests)]);
+        assert_eq!(judge(&repo, &[], None).found, [misses("tests/calc.rs", line, "parse", "`src/lib.rs`")]);
+    }
+}

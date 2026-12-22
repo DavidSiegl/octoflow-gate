@@ -12,6 +12,10 @@ use crate::process::KILL_WAIT;
 use crate::report::Finding;
 use crate::timings::BudgetSpent;
 
+/// The longest a budget lasts, 100 years: a longer one, which gate.toml and the command line allow, would overflow the
+/// clock's time.
+const LONGEST: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 /// The time a check's tool runs may take: the check's whole budget, or a share of it.
 #[derive(Clone)]
 pub struct Budget {
@@ -32,9 +36,10 @@ impl Budget {
         Budget::ending_after(seconds, Duration::from_secs(seconds))
     }
 
-    /// A budget of `seconds`, as findings name it, that runs out `after` from now.
+    /// A budget of `seconds`, as findings name it, that runs out `after` from now, or [`LONGEST`] if that is sooner.
     fn ending_after(seconds: u64, after: Duration) -> Budget {
-        Budget { seconds, length: after, deadline: Instant::now() + after, excused: Rc::default() }
+        let length = after.min(LONGEST);
+        Budget { seconds, length, deadline: Instant::now() + length, excused: Rc::default() }
     }
 
     /// A budget of `seconds`, as findings name it, that runs out `after` from now, which need not be `seconds`: a
@@ -292,5 +297,14 @@ mod tests {
         assert_eq!(ending_in(Duration::ZERO).before_soft_stop(grace), None);
         let left = ending_in(grace + KILL_WAIT + Duration::from_secs(20)).before_soft_stop(grace).unwrap();
         assert!(Duration::from_secs(19) < left && left <= Duration::from_secs(20), "{left:?}");
+    }
+
+    #[test]
+    fn a_budget_past_what_the_clock_can_count_is_one_that_does_not_run_out() {
+        let budget = Budget::starting_now(u64::MAX);
+        assert_eq!(budget.seconds(), u64::MAX);
+        budget.restart_now();
+        assert!(budget.left() > Duration::from_secs(1 << 30));
+        assert!(budget.share(2).left() > Duration::from_secs(1 << 30));
     }
 }

@@ -314,15 +314,36 @@ pub fn node_parts(id: &OsStr) -> (OsString, String, String) {
 
 /// How junit::junit_outcomes names the test of the pytest node id `id`: pytest's JUnit classname, the path dotted
 /// without its `.py` and the classes after it, then a dot and the test's name with its parameters, as pytest's
-/// `mangle_test_address` makes them.
+/// `mangle_test_address` makes them, without the dots that a path under a hidden directory opens with, as
+/// junit::junit_outcomes leaves them out.
 pub fn junit_case(id: &OsStr) -> String {
     let (path, name, params) = node_parts(id);
     let module = text::shown_path(&path);
     let module = module.strip_suffix(".py").unwrap_or(&module).replace('/', ".");
+    let module = module.trim_start_matches('.');
     if name.is_empty() {
         return format!("{module}{params}");
     }
     format!("{module}.{name}{params}")
+}
+
+/// The pytest node ids of `tests`, keyed by their paths from `setup`'s root, one per parameter set and sorted, as
+/// `setup` collects them within `timeout`, given `env` as [`run`] is; a test pytest does not collect, as a method of a
+/// class it takes for no test class, has none. A [`Problem`] when it could not collect them.
+pub fn collect(
+    setup: &Setup,
+    tests: &Tests,
+    timeout: Duration,
+    env: &[(&str, &OsStr)],
+) -> Result<Vec<OsString>, Problem> {
+    let doing = "collecting the changed tests";
+    let files: BTreeSet<&OsString> = tests.keys().map(|(path, _)| path).collect();
+    // Without pytest-randomly, which only shuffles the list, and cannot hash a node id that is not UTF-8.
+    let mut args: Vec<OsString> = ["-p", "no:randomly", "--collect-only"].map(OsString::from).into();
+    args.extend(files.into_iter().map(|file| setup.argument(file)));
+    // Exit status 5: pytest collected no test from the files, as for a file of helpers named test_*.
+    let collected = run(setup, doing, &args, timeout, &[0, 5], env)?;
+    listed_tests(&collected, doing, tests).map_err(|clause| Problem { clause, stopped: None })
 }
 
 /// The node ids, one per parameter set and sorted, of those of `tests` that `collected`, a `pytest --collect-only`
@@ -593,5 +614,10 @@ mod tests {
             listed_tests(&printed(0, "<Module t.py>\n"), "collecting", &tests).unwrap_err(),
             "pytest, collecting, printed no node id the gate could read: <Module t.py>"
         );
+    }
+
+    #[test]
+    fn a_test_under_a_hidden_directory_is_named_as_the_report_reader_names_its_case() {
+        assert_eq!(junit_case(OsStr::new(".github/t/test_a.py::TestX::test_y[1]")), "github.t.test_a.TestX.test_y[1]");
     }
 }

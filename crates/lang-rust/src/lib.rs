@@ -17,14 +17,14 @@ mod syntax;
 
 pub use code_tokens::code_tokens;
 pub use docs::{definitions, doc_comments, re_exports};
-pub use imports::{could_import, imports, modules, test_modules};
+pub use imports::{could_import, imports, modules, test_fns, test_modules};
 
 use syntax::{Fn, Holder, Items, Text};
 
 /// The Rust source `source`, as the model has it. `among_tests` says whether the file is among the project's tests
 /// as a whole, as by gate.toml's `test-files.rust` or as one only test code takes in ([`test_modules`]), which makes
-/// the whole of it test code; otherwise its test code is its items marked `#[cfg(test)]`, an inline module, a `fn` or
-/// an `impl` among them.
+/// the whole of it test code; otherwise its test code is its items marked `#[cfg(test)]`, an inline module, a `fn`, an
+/// `impl`, a `use` or a macro call among them.
 ///
 /// What the model's parts are in Rust:
 /// - a [`Function`] is a `fn` with a body that no other `fn` holds, in an `impl`, a `trait` or an inline module or
@@ -73,6 +73,14 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
     Ok(model(&items, top, among_tests, lines.count(), code_lines))
 }
 
+/// Whether the attribute whose path ends in `name` may be a macro that runs the fn it is on once per parameter set,
+/// each in a test of its own in a module of the fn's name, as rstest and test_case do: any but the compiler's own and
+/// those that make it a test, since a `use` can rename the macro and a `cfg_attr` hold it.
+fn may_parametrize(name: &str) -> bool {
+    const PLAIN: [&str; 9] = ["test", "allow", "cfg", "deny", "doc", "expect", "ignore", "should_panic", "warn"];
+    !PLAIN.contains(&name)
+}
+
 /// The model of a file of `n` lines whose items are `items`, those at its top `top`, and whose code is on `code_lines`.
 fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_lines: BTreeSet<u32>) -> SourceFile {
     let test_lines: Vec<Lines> = if among_tests { vec![Lines { first: 1, last: n }] } else { items.test_code.clone() };
@@ -113,6 +121,7 @@ fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_l
                 body: t.body.clone().unwrap_or_default(),
                 assertions: assertions(t, &items.bindings),
                 is_benchmark: false,
+                parametrized: t.attrs.iter().filter_map(|a| a.path.rsplit("::").next()).any(may_parametrize),
             })
             .collect(),
         test_groups: items
@@ -225,8 +234,9 @@ const ANY_TRAIT: &str = "*";
 /// trait; `self.f(...)` and `Self::f(...)` to the fn f of the caller's impl or trait, failing that of an inherent impl
 /// of its type, failing that of each impl of its type that has one; and `T::f(...)` to the fn f of an inherent impl of
 /// the type T, failing that of each impl of T that has one, failing that of the trait T. Not to a trait's default fn
-/// from an impl of it. A longer path, such as `crate::f(...)` or `super::f(...)`, `m::f(...)` for a module m, a local
-/// closure of a fn's name, a method on anything but self and a call through a trait object resolve to none.
+/// from an impl of it. A longer path, such as `crate::f(...)` or `super::f(...)`, `m::f(...)` for a module m, a method
+/// on anything but self and a call through a trait object resolve to none. Local names are not followed: `f(...)`
+/// where a parameter, a local closure or a nested fn is named f resolves to the module's fn f all the same.
 fn calls(functions: &[&Fn]) -> Vec<Vec<usize>> {
     let scopes: Vec<_> = functions.iter().map(|f| scope(f)).collect();
     let mut by_key: HashMap<FnKey, Vec<usize>> = HashMap::new();

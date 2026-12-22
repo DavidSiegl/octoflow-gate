@@ -36,6 +36,7 @@ pub fn tests(root: Node, spellings: &HashSet<String>, text: Text) -> (Vec<Test>,
             body: definition.child_by_field_name("body").map(|body| digest(body, text)).unwrap_or_default(),
             assertions: assertions(whole, spellings, text),
             is_benchmark: false,
+            parametrized: false,
         }
     };
     let (mut tests, mut groups) = (vec![], vec![]);

@@ -256,3 +256,16 @@ fn a_golangci_lint_that_prints_no_report_fails_naming_what_it_said() {
         "{out}"
     );
 }
+
+#[test]
+fn a_configuration_that_has_it_fix_rewrites_nothing_and_hides_no_finding() {
+    let repo = module_repo();
+    let config = b"version: \"2\"\nlinters:\n  enable: [misspell]\nissues:\n  fix: true\n";
+    repo.commit(&[("calc/.golangci.yml", config)], "fixes");
+    let source = format!("{CALC}\nvar _ = os.Getpid\n\n// Seen recieves nothing.\nfunc Seen() {{}}\n");
+    repo.put("calc/calc.go", source.as_bytes());
+    let (exit_code, out) = gate(&repo, None);
+    assert_eq!(exit_code, 1, "{out}");
+    assert!(out.contains("error golangci-lint misspell: "), "{out}");
+    assert_eq!(std::fs::read_to_string(repo.repo.join("calc/calc.go")).unwrap(), source);
+}

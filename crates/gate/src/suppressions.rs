@@ -29,19 +29,24 @@ struct Syntax {
 const GITLEAKS_ALLOW: &[u8] = b"gitleaks:allow";
 
 /// Matches a Python comment that silences ruff, mypy, coverage.py, mutmut or ruff's formatter (`# fmt: off`, `# fmt:
-/// skip`, and `# yapf: disable`, which ruff reads as `# fmt: off`).
-const PYTHON_SUPPRESSION: &str =
-    r"#.*\b(?:noqa|type:\s*ignore|pragma:\s*no\s*(?:cover|branch|mutate)|fmt:\s*(?:off|skip)|yapf:\s*disable)\b";
+/// skip`, and `# yapf: disable`, which ruff reads as `# fmt: off`), in each spelling the tool takes: ruff `noqa` in any
+/// case, coverage.py its pragmas in capitals too, with or without the colon (coverage 7.14's `DEFAULT_EXCLUDE` and
+/// `DEFAULT_PARTIAL`).
+const PYTHON_SUPPRESSION: &str = concat!(
+    r"#.*\b(?:(?i:noqa)|type:\s*ignore|(?:pragma|PRAGMA)[:\s]?\s*(?:no|NO)\s*(?:cover|COVER|branch|BRANCH)",
+    r"|pragma:\s*no\s*mutate|fmt:\s*(?:off|skip)|yapf:\s*disable)\b"
+);
 
 /// The kinds of file, the first that holds a file deciding; a file of none holds only [`GITLEAKS_ALLOW`].
 static SYNTAXES: [Syntax; 4] = [
-    // A comment for shellcheck.
+    // A comment for shellcheck, whose `disable=` may follow other directives, as in `shell=sh disable=SC2086`. What
+    // stands between is not read: shellcheck takes more there than its manual says, as `shell="sh"disable=SC2086`.
     Syntax {
         holds: |path| {
             path.ends_with(b".sh")
                 || (path.starts_with(b".github/workflows/") && (path.ends_with(b".yml") || path.ends_with(b".yaml")))
         },
-        pattern: r"#.*\bshellcheck\s+disable\b",
+        pattern: r"#.*\bshellcheck\b.*\bdisable\s*=",
     },
     // pymarkdown's pragma, an HTML comment from the line's first column to its end (pymarkdownlnt 0.9.41's
     // PragmaToken.look_for_pragmas).
@@ -408,5 +413,31 @@ x = 1
         assert_eq!(found, [(".github/workflows/w.yml".into(), 2, '\u{2028}')]);
         assert!(stray_line_end_condition(OsStr::new("w"), 2, '\u{2028}').starts_with("`w:2` holds `\\u2028`, "));
         assert!(stray_line_end_condition(OsStr::new("w"), 2, '\r').starts_with("`w:2` holds `\\r`, "));
+    }
+
+    #[test]
+    fn every_spelling_a_tool_takes_is_a_suppression() {
+        let python = [
+            "import os  # NOQA: F401",
+            "x = 1  # PRAGMA: NO COVER",
+            "x = 1  # pragma no cover",
+            "x = 1  # pragma:no branch",
+            "x = 1  # pragma: no mutate",
+        ];
+        let shell = [
+            "# shellcheck disable=SC2086",
+            "# shellcheck shell=sh disable=SC2086",
+            "# shellcheck source=\"a b\" disable=SC2086",
+            "# shellcheck source='a b' shell=sh disable=SC2086",
+            "# shellcheck shell=\"sh\"disable=SC2086",
+            "# shellcheck source=a\"b c\" disable=SC2086",
+        ];
+        let root = tree(&[
+            ("a.py", (python.join("\n") + "\n# pragmatic: no covering\n").as_bytes()),
+            ("a.sh", (shell.join("\n") + "\n# shellcheck shell=sh\n# shellcheck cannot disable it\n").as_bytes()),
+        ]);
+        let added = lines(&[("a.py", &[1, 2, 3, 4, 5, 6]), ("a.sh", &[1, 2, 3, 4, 5, 6, 7, 8])]);
+        let found: Vec<String> = added_suppressions(&root, &added).unwrap().into_iter().map(|(_, _, t)| t).collect();
+        assert_eq!(found, [&python[..], &shell].concat());
     }
 }

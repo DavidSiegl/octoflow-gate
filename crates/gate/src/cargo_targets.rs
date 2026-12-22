@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::budget::Budget;
+use crate::changed_tests::ChangedTest;
 use crate::copies::failed;
 use crate::process::{run_with, Extras};
+use crate::rust_test::RustTest;
 use crate::sources::project_dir;
 use crate::text;
 
@@ -100,6 +102,9 @@ pub struct CrateLayout {
     tree: PathBuf,
     /// The places of each `.rs` file of the copy, by its path from the copy's top, as lang_rust::modules gives them.
     modules: HashMap<OsString, Vec<(OsString, Vec<String>)>>,
+    /// The paths of the copy's tests in each crate root's target, by the root's path from the copy's top, as
+    /// lang_rust::test_fns gives them.
+    tests: HashMap<OsString, Vec<String>>,
     /// What `cargo metadata` read, run in each directory of the copy it has been run in, by the directory's path from
     /// the copy's top; or why that failed.
     packages: HashMap<PathBuf, Result<Workspace, Unplaced>>,
@@ -156,19 +161,34 @@ impl CrateLayout {
         let mut files = vec![];
         rust_files(&tree, Path::new(""), &mut files)?;
         let modules = lang_rust::modules(&files);
-        Ok(CrateLayout { tree, modules, packages: HashMap::new(), budget: budget.clone(), copy_of })
+        let mut tests: HashMap<OsString, Vec<String>> = HashMap::new();
+        for (root, test) in lang_rust::test_fns(&files) {
+            tests.entry(root).or_default().push(test);
+        }
+        Ok(CrateLayout { tree, modules, tests, packages: HashMap::new(), budget: budget.clone(), copy_of })
     }
 
-    /// The targets that build the Rust file at `path`, a path from the copy's top: for each crate root whose module
-    /// tree reaches it, the target of the package nearest above that root's file, by `cargo metadata` run there, whose
-    /// crate root it is, with the file's module path from that root, as `["calc", "tests"]`. A library of any kind is
+    /// The targets that build the Rust test `t`, whose file's path is taken from the copy's top, each with the test as
+    /// it is named there. Errs when a target that builds it cannot be told, as [`CrateLayout::roots`] says.
+    pub fn targets(&mut self, t: &ChangedTest) -> Result<Vec<(Target, RustTest)>, Unplaced> {
+        let mut out = vec![];
+        for (root, target, module) in self.roots(&t.path)? {
+            let name = module.iter().chain([&t.name]).map(String::as_str).collect::<Vec<_>>().join("::");
+            out.push((target, RustTest::new(name, t.parametrized, self.tests.get(&root).into_iter().flatten())));
+        }
+        Ok(out)
+    }
+
+    /// Each crate root whose module tree reaches the Rust file at `path`, a path from the copy's top, by its file's
+    /// path, with the target of the package nearest above that file, by `cargo metadata` run there, whose crate root it
+    /// is, and `path`'s module path from that root, as `["calc", "tests"]`. A library of any kind is
     /// selected by `--lib`, a target of another kind by its kind and name, as `--test cli`. A build script's crate
     /// root runs no tests and adds none.
     ///
     /// Errs when a crate root that reaches the file is no build script and has no target that can be told, so that
     /// a test is never judged by only some of the targets that build it: [`Unplaced::Stopped`] when `cargo
     /// metadata` was stopped, else [`Unplaced::Unbuilt`], as for a file only build scripts or no crate root reach.
-    pub fn targets(&mut self, path: &OsStr) -> Result<Vec<(Target, Vec<String>)>, Unplaced> {
+    fn roots(&mut self, path: &OsStr) -> Result<Vec<(OsString, Target, Vec<String>)>, Unplaced> {
         let places = self.modules.get(path).cloned().unwrap_or_default();
         if places.is_empty() {
             return Err(Unplaced::Unbuilt(format!("it is not in {}", self.copy_of.copy())));
@@ -176,7 +196,7 @@ impl CrateLayout {
         let (mut out, mut whys, mut build_scripts) = (vec![], vec![], vec![]);
         for (root, module) in places {
             match self.target_of_root(&root) {
-                Ok(Some(target)) => out.push((target, module)),
+                Ok(Some(target)) => out.push((root, target, module)),
                 Ok(None) => build_scripts.push(root),
                 Err(Unplaced::Unbuilt(why)) => whys.push(why),
                 Err(stopped) => return Err(stopped),
@@ -198,7 +218,7 @@ impl CrateLayout {
     }
 
     /// The target whose crate root is the file at `root`, a path from the copy's top; None when `cargo metadata` lists
-    /// it as a build script's; or why it has no target that can be told, as [`CrateLayout::targets`] says.
+    /// it as a build script's; or why it has no target that can be told, as [`CrateLayout::roots`] says.
     fn target_of_root(&mut self, root: &OsStr) -> Result<Option<Target>, Unplaced> {
         let (shown, at) = (text::shown_path(root), self.copy_of.at());
         let dir = project_dir(root, "Cargo.toml", |manifest| self.tree.join(manifest).is_file())
@@ -303,6 +323,12 @@ mod tests {
     use super::*;
     use crate::scratch::ScratchDir;
 
+    /// [`CrateLayout::roots`]' targets and module paths, without the roots.
+    fn targets(layout: &mut CrateLayout, path: &OsStr) -> Result<Vec<(Target, Vec<String>)>, Unplaced> {
+        let roots = layout.roots(path)?;
+        Ok(roots.into_iter().map(|(_, target, module)| (target, module)).collect())
+    }
+
     fn put(tree: &Path, path: &str) {
         let path = tree.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -370,7 +396,7 @@ mod tests {
             ("examples/demo.rs", vec![target("", &["--example", "demo"], &[])]),
             ("engine/src/lib.rs", vec![target("engine", &["--lib"], &[])]),
         ] {
-            let mut found = layout.targets(OsStr::new(path)).unwrap();
+            let mut found = targets(&mut layout, OsStr::new(path)).unwrap();
             found.sort_by(|a, b| a.0.args.cmp(&b.0.args));
             assert_eq!(found, expected, "{path}");
         }
@@ -383,7 +409,7 @@ mod tests {
             ("build.rs", "no Cargo target at the base is built from its crate root `build.rs`"),
             ("src/gone.rs", "it is not in the copy of the base"),
         ] {
-            assert_eq!(layout.targets(OsStr::new(path)), Err(Unplaced::Unbuilt(why.into())), "{path}");
+            assert_eq!(targets(&mut layout, OsStr::new(path)), Err(Unplaced::Unbuilt(why.into())), "{path}");
         }
     }
 
@@ -397,9 +423,11 @@ mod tests {
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap();
         let why = "no Cargo.toml lies above its crate root `loose/a.rs` at the base";
-        assert_eq!(layout.targets(OsStr::new("loose/a.rs")), Err(Unplaced::Unbuilt(why.into())));
+        assert_eq!(targets(&mut layout, OsStr::new("loose/a.rs")), Err(Unplaced::Unbuilt(why.into())));
         let broken = "`cargo metadata` at `broken` exited with status 101 at the base: ";
-        let Err(Unplaced::Unbuilt(why)) = layout.targets(OsStr::new("broken/src/lib.rs")) else { panic!("placed") };
+        let Err(Unplaced::Unbuilt(why)) = targets(&mut layout, OsStr::new("broken/src/lib.rs")) else {
+            panic!("placed")
+        };
         assert!(why.starts_with(broken), "{why}");
     }
 
@@ -419,7 +447,7 @@ mod tests {
         }
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap();
-        let Err(Unplaced::Unbuilt(why)) = layout.targets(OsStr::new("shared.rs")) else { panic!("placed") };
+        let Err(Unplaced::Unbuilt(why)) = targets(&mut layout, OsStr::new("shared.rs")) else { panic!("placed") };
         assert!(why.starts_with("`cargo metadata` at `broken` exited with status 101 at the base: "), "{why}");
     }
 
@@ -438,7 +466,7 @@ mod tests {
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap();
         let lib = Target { package: "".into(), args: vec!["--lib".into()], locked: false, others: vec![] };
-        assert_eq!(layout.targets(OsStr::new("src/shared.rs")), Ok(vec![(lib, vec!["shared".to_string()])]));
+        assert_eq!(targets(&mut layout, OsStr::new("src/shared.rs")), Ok(vec![(lib, vec!["shared".to_string()])]));
     }
 
     #[test]
@@ -459,7 +487,7 @@ mod tests {
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap();
         let why = "no Cargo target at the base is built from its crate root `src/gen.rs`";
-        assert_eq!(layout.targets(OsStr::new("src/shared.rs")), Err(Unplaced::Unbuilt(why.into())));
+        assert_eq!(targets(&mut layout, OsStr::new("src/shared.rs")), Err(Unplaced::Unbuilt(why.into())));
     }
 
     #[test]
@@ -488,9 +516,9 @@ mod tests {
         // Each layout's map of runs is hashed afresh, so the runs are looked through in a new order each time.
         for _ in 0..8 {
             let mut layout = CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap();
-            assert!(matches!(layout.targets(member), Err(Unplaced::Unbuilt(_))));
-            assert_eq!(layout.targets(OsStr::new("src/lib.rs")), Ok(vec![(lib("", "m"), vec![])]));
-            assert_eq!(layout.targets(member), Ok(vec![(lib("m", "calc"), vec![])]));
+            assert!(matches!(targets(&mut layout, member), Err(Unplaced::Unbuilt(_))));
+            assert_eq!(targets(&mut layout, OsStr::new("src/lib.rs")), Ok(vec![(lib("", "m"), vec![])]));
+            assert_eq!(targets(&mut layout, member), Ok(vec![(lib("m", "calc"), vec![])]));
         }
     }
 
@@ -501,8 +529,8 @@ mod tests {
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget, CopyOf::WorkingTree).unwrap();
         let why = "no Cargo.toml lies above its crate root `loose/a.rs` in the working tree";
-        assert_eq!(layout.targets(OsStr::new("loose/a.rs")), Err(Unplaced::Unbuilt(why.into())));
+        assert_eq!(targets(&mut layout, OsStr::new("loose/a.rs")), Err(Unplaced::Unbuilt(why.into())));
         let gone = "it is not in the copy of the working tree";
-        assert_eq!(layout.targets(OsStr::new("src/gone.rs")), Err(Unplaced::Unbuilt(gone.into())));
+        assert_eq!(targets(&mut layout, OsStr::new("src/gone.rs")), Err(Unplaced::Unbuilt(gone.into())));
     }
 }

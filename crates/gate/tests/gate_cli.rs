@@ -583,3 +583,46 @@ fn sigterm_while_standard_output_blocks_writes_nothing_and_exits_130() {
     assert!(!json.exists());
     assert_eq!(std::fs::read_dir(&repo.outside).unwrap().count(), 0, "nothing is left written aside");
 }
+
+#[test]
+fn sigterm_ends_a_gate_whose_json_pipe_has_no_reader() {
+    let repo = repo();
+    let (out, pipe) = (repo.outside.join("quality.md"), repo.outside.join("pipe"));
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let mut gate = Command::new(env!("CARGO_BIN_EXE_gate"))
+        .current_dir(&repo.repo)
+        .args(["--base", "HEAD", "--json"])
+        .arg(&pipe)
+        .arg("--out")
+        .arg(&out)
+        .spawn()
+        .unwrap();
+    // The quality file is written aside just before the pipe is written.
+    let start = std::time::Instant::now();
+    let written_aside = || {
+        std::fs::read_dir(&repo.outside)
+            .unwrap()
+            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("quality.md.tmp."))
+    };
+    while !written_aside() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30), "the gate wrote nothing aside");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(gate.try_wait().unwrap().is_none(), "the gate did not wait for a reader");
+    assert!(Command::new("kill").args(["-TERM", &gate.id().to_string()]).status().unwrap().success());
+    let sent = std::time::Instant::now();
+    let done = loop {
+        match gate.try_wait().unwrap() {
+            Some(done) => break Some(done),
+            None if sent.elapsed() > std::time::Duration::from_secs(10) => break None,
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    };
+    if done.is_none() {
+        gate.kill().unwrap();
+        gate.wait().unwrap();
+    }
+    assert_eq!(done.and_then(|done| done.code()), Some(130));
+    assert!(!out.exists() && !written_aside(), "the quality file was left");
+}

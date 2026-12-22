@@ -19,6 +19,8 @@ pub struct ChangedTest {
     pub name: String,
     /// Its `fn`, `func` or `def` line, where a finding on it goes.
     pub line: u32,
+    /// As model::Test's.
+    pub parametrized: bool,
 }
 
 /// The tests of `files`, files of `change`, that `runs` accepts and the change touches: adds lines to, or removes
@@ -52,7 +54,12 @@ pub fn changed_tests<'a>(
             }
         };
         let touched = source.tests.iter().filter(|t| runs(t) && touches(t.lines, &file.added, &removed));
-        tests.extend(touched.map(|t| ChangedTest { path: after.path.clone(), name: t.name.clone(), line: t.line }));
+        tests.extend(touched.map(|t| ChangedTest {
+            path: after.path.clone(),
+            name: t.name.clone(),
+            line: t.line,
+            parametrized: t.parametrized,
+        }));
     }
     (tests, unread)
 }

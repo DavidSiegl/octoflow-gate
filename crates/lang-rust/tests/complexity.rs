@@ -684,3 +684,23 @@ fn a_fn_whose_body_is_new_is_new_though_another_s_body_is_gone() {
     let why = "`other`: cognitive complexity 20, a new function; the limit is 15.";
     assert_eq!(found(&[edited(CALC, &base(), &calc), added(path, &other)]), vec![finding(path, 1, why)]);
 }
+
+#[test]
+fn a_comment_before_an_else_s_block_or_in_a_parenthesis_hides_nothing_after_it() {
+    assert_eq!(
+        score(
+            r#"
+fn f(a: bool, b: bool) {
+    if a {                      // +1
+    } else /* why */ if b {     // +1
+    } else // so
+    {                           // +1
+        if a {}                 // +2
+    }
+}
+"#
+        ),
+        5
+    );
+    assert_eq!(score("fn f(a: bool, b: bool, c: bool) -> bool {\n    c || ( // why\n        a && b)\n}\n"), 2);
+}

@@ -82,7 +82,7 @@ impl Lines {
 }
 
 /// An item that holds a `fn`, as the fn's qualified name and the resolution of its calls read it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Holder {
     Mod(String),
     /// An `impl`: its type and its trait, each as written, without the spaces Rust allows around punctuation.
@@ -341,7 +341,14 @@ impl Walk<'_> {
     /// Records `node`'s lines in [`Items::test_code`] when it is an item compiled only under `cfg(test)`.
     fn test_item(&mut self, node: Node, text: Text) {
         let kind = node.kind();
-        if !kind.ends_with("_item") || matches!(kind, "attribute_item" | "inner_attribute_item") {
+        let item = match kind {
+            "attribute_item" | "inner_attribute_item" => false,
+            "use_declaration" | "extern_crate_declaration" | "macro_definition" | "macro_invocation" => true,
+            // A macro call with a `;` after it.
+            "expression_statement" => first_held(node).is_some_and(|held| held.kind() == "macro_invocation"),
+            _ => kind.ends_with("_item"),
+        };
+        if !item {
             return;
         }
         let body = node.child_by_field_name("body").filter(|_| kind == "mod_item");
@@ -512,10 +519,10 @@ impl Walk<'_> {
     }
 
     fn module(&mut self, node: Node, text: Text) {
+        let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string()).unwrap_or_default();
         let Some(body) = node.child_by_field_name("body") else { return };
         let line = self.line(text, node);
         let (attrs_line, attrs) = outer_attributes(node, text, self.lines);
-        let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string()).unwrap_or_default();
         self.items.mods.push(Mod {
             name: name.clone(),
             line,
@@ -768,7 +775,7 @@ impl FlowWalk<'_> {
             let nested = node.child_by_field_name("consequence").map(|c| self.part(c, text)).unwrap_or_default();
             out.push(Flow::Increment { nesting, level, nested });
             nesting = false;
-            let Some(otherwise) = node.child_by_field_name("alternative").and_then(|e| e.named_child(0)) else {
+            let Some(otherwise) = node.child_by_field_name("alternative").and_then(first_held) else {
                 return;
             };
             if otherwise.kind() == "if_expression" {
@@ -835,7 +842,7 @@ fn logical_run<'t>(node: Node<'t>, text: Text, ands: &mut Vec<bool>, operands: &
 
 fn logical_operand<'t>(node: Node<'t>, text: Text, ands: &mut Vec<bool>, operands: &mut Vec<Node<'t>>) {
     if node.kind() == "parenthesized_expression" {
-        if let Some(inner) = named(node).into_iter().next() {
+        if let Some(inner) = first_held(node) {
             return logical_operand(inner, text, ands, operands);
         }
     }
@@ -1013,6 +1020,11 @@ fn sub_patterns(node: Node) -> Vec<Node> {
     }
 }
 
+/// The first of `node`'s named children that is no comment, as what an `else` or a pair of parentheses holds.
+pub fn first_held(node: Node) -> Option<Node> {
+    named(node).into_iter().find(|child| !child.is_extra())
+}
+
 /// The attribute items right before the item `node`, in order: tree-sitter makes them its siblings.
 pub fn preceding_attributes(node: Node) -> Vec<Node> {
     let mut out = vec![];
@@ -1074,6 +1086,13 @@ fn outer_attributes(node: Node, text: Text, lines: &Lines) -> (Option<u32>, Vec<
     }
     let attrs = preceding_attributes(node).into_iter().filter_map(|item| attribute(item, text, lines)).collect();
     (first.map(|f| lines.line(text.start(f))), attrs)
+}
+
+/// The last segment of the attribute item `item`'s path, as `test` of `#[tokio::test]`; None for one the parser gives
+/// no path.
+pub fn attribute_name(item: Node, text: Text) -> Option<String> {
+    let attribute = named(item).into_iter().find(|c| c.kind() == "attribute")?;
+    path_segments(attribute.named_child(0)?, text).pop()
 }
 
 /// The attribute item `item`, an `attribute_item` or an `inner_attribute_item`, as an [`Attr`]; None for a `doc`

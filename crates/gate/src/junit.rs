@@ -86,6 +86,12 @@ pub fn nextest_case(case: &str) -> Option<(&str, &str)> {
     case.rsplit_once('.')
 }
 
+/// The path in its target of `case`, a case of cargo-nextest's report, as [`nextest_case`] splits its name; the whole
+/// name of one with no binary id.
+pub fn nextest_path(case: &Case) -> &str {
+    nextest_case(&case.name).map_or(case.name.as_str(), |(_, path)| path)
+}
+
 /// What failed, of a failing test case whose failure or error has `message` and `text`, "" for one it lacks, as
 /// [`junit_outcomes`] gives it.
 fn what_failed(message: &str, text: &str) -> String {

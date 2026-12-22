@@ -10,16 +10,20 @@ use std::path::{Component, Path, PathBuf};
 use model::{Import, ImportGraph};
 use tree_sitter::Node;
 
-use crate::syntax::{holds_only_under_test, named, opens_test_only, parse_whole, preceding_attributes, unraw, Text};
+use crate::may_parametrize;
+use crate::syntax::{
+    attribute_name, first_held, holds_only_under_test, named, opens_test_only, parse_whole, preceding_attributes,
+    unraw, Text,
+};
 
 /// The imports between `files`, each Rust file of one tree as (path from the tree's top level, its bytes): every file
 /// of `files` keyed, with the imports it makes of the others.
 ///
 /// The files make modules as rustc reads them: a crate root is a file no `mod` declaration of the tree reaches (a
 /// `lib.rs`, a `main.rs`, a binary, a test or an example), and `mod x;` in a file is `x.rs` or `x/mod.rs` beside it
-/// when the file is a crate root or a `mod.rs`, below the directory of the file's own name otherwise, below the inline
-/// modules it sits in, or the file a `#[path = "..."]` on a declaration outside inline modules names. A file reached
-/// from several crate roots, as `tests/common/mod.rs`, is a module of each.
+/// when the file is a crate root, a `mod.rs` or one a `#[path]` names, below the directory of the file's own name
+/// otherwise, below the inline modules it sits in, or the file a `#[path = "..."]` on a declaration outside inline
+/// modules names. A file reached from several crate roots, as `tests/common/mod.rs`, is a module of each.
 ///
 /// An import is a path, in a `use` (each of a `use` tree's leaves) or in code, that starts at `crate`, `self` or
 /// `super`, of the file of the longest of its prefixes that is a module, an inline module being its file's; it lies at
@@ -92,6 +96,25 @@ pub fn modules(files: &[(OsString, Vec<u8>)]) -> HashMap<OsString, Vec<(OsString
     (0..files.len()).map(|i| (files[i].0.clone(), places(i).collect())).collect()
 }
 
+/// The path of each fn of `files`, each Rust file of one tree as [`imports`] takes them, that a test runner may run,
+/// from each crate root its file is reached from, as [`modules`] gives a file's: the root's file, by its path in
+/// `files`, and the fn's path from it, `::` between its parts, as `calc::tests::adds`. A fn may be run when it has a
+/// `#[test]` or an attribute that may be a macro which makes tests of it, as rstest's, whatever `cfg` may leave it out.
+/// Those a macro call's arguments hold are not read.
+pub fn test_fns(files: &[(OsString, Vec<u8>)]) -> Vec<(OsString, String)> {
+    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
+    let places = modules(files);
+    let mut out = vec![];
+    for ((path, _), parsed) in files.iter().zip(&parsed) {
+        for own in parsed.iter().flat_map(|p| &p.tests) {
+            let from =
+                |(root, module): &(OsString, Vec<String>)| (root.clone(), [&module[..], &own[..]].concat().join("::"));
+            out.extend(places[path].iter().map(from));
+        }
+    }
+    out
+}
+
 /// What [`imports`] reads of one file.
 #[derive(Default)]
 struct Parsed {
@@ -99,6 +122,8 @@ struct Parsed {
     declarations: Vec<Declaration>,
     /// The path within the file, outermost first, of each of its inline modules.
     inline: Vec<Vec<String>>,
+    /// The path within the file, outermost first, of each fn that [`test_fns`] gives.
+    tests: Vec<Vec<String>>,
     /// Its paths outside test code that start at `crate`, `self` or `super`.
     paths: Vec<UsedPath>,
     /// Whether it opens with `#![cfg(test)]`, so that the whole of it is test code.
@@ -149,7 +174,7 @@ fn parse(source: &[u8]) -> Option<Parsed> {
     Some(out)
 }
 
-/// Adds to `out` what `node` and below declare and import, `scope` being the inline modules it sits in and `test`
+/// Adds to `out` what `node` and below declare, test and import, `scope` being the inline modules it sits in and `test`
 /// whether it is test code.
 fn walk(node: Node, text: Text, scope: &mut Vec<String>, test: bool, out: &mut Parsed) {
     match node.kind() {
@@ -165,6 +190,16 @@ fn walk(node: Node, text: Text, scope: &mut Vec<String>, test: bool, out: &mut P
             out.inline.push(scope.clone());
             walk(body, text, scope, test, out);
             scope.pop();
+        }
+        "function_item" => {
+            let held_by = node.parent().and_then(|list| list.parent().map_or(Some(list), Some));
+            let in_module = held_by.is_none_or(|n| matches!(n.kind(), "mod_item" | "source_file"));
+            let names = || preceding_attributes(node).into_iter().filter_map(|a| attribute_name(a, text));
+            if in_module && names().any(|name| name == "test" || may_parametrize(&name)) {
+                let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string());
+                out.tests.push(scope.iter().cloned().chain(name).collect());
+            }
+            walk_children(node, text, scope, test, out);
         }
         "use_declaration" if !test => {
             if let Some(argument) = node.child_by_field_name("argument") {
@@ -222,7 +257,7 @@ fn use_tree(node: Node, text: Text, prefix: &[String], leaf: &mut dyn FnMut(Vec<
                 use_tree(path, text, prefix, leaf);
             }
         }
-        "use_wildcard" => match named(node).into_iter().find(|c| !c.is_extra()) {
+        "use_wildcard" => match first_held(node) {
             Some(path) => use_tree(path, text, prefix, leaf),
             None if !prefix.is_empty() => leaf(prefix.to_vec(), end_line(node)),
             None => {}
@@ -303,13 +338,13 @@ impl ModuleTree {
     /// The modules of `paths`, the files' paths normalized, which `parsed` holds the declarations of, by index.
     fn of(paths: &[PathBuf], parsed: &[Option<Parsed>]) -> ModuleTree {
         let index: HashMap<&Path, usize> = paths.iter().enumerate().map(|(i, p)| (p.as_path(), i)).collect();
-        let declared = |i: usize, root: bool| -> Vec<(usize, &Declaration)> {
+        let declared = |i: usize, beside: bool| -> Vec<(usize, &Declaration)> {
             let Some(parsed) = &parsed[i] else { return vec![] };
-            parsed.declarations.iter().filter_map(|d| Some((declared_file(&paths[i], root, d, &index)?, d))).collect()
+            parsed.declarations.iter().filter_map(|d| Some((declared_file(&paths[i], beside, d, &index)?, d))).collect()
         };
-        // A crate root is a file no declaration reaches, whether its file is read as a crate root or not.
+        // A crate root is a file no declaration reaches, wherever the declaring file has its modules.
         let reached: HashSet<usize> = (0..paths.len())
-            .flat_map(|i| [true, false].map(|root| declared(i, root)))
+            .flat_map(|i| [true, false].map(|beside| declared(i, beside)))
             .flatten()
             .map(|(f, _)| f)
             .collect();
@@ -328,7 +363,7 @@ impl ModuleTree {
     }
 
     /// Adds the modules of crate root `root`, whose file is `file`: each file its `mod` declarations reach, as
-    /// `declared` gives a file's (the declared file and the declaration, read as in a crate root's file when asked),
+    /// `declared` gives a file's (the declared file and the declaration, looked for beside the file when asked),
     /// and each inline module of those, by `parsed`, the files' parses. A file reached twice is a module of the first
     /// path only, unless only test code declares it there and a later path is code: it is then a module of both.
     fn add_crate<'p>(
@@ -338,20 +373,22 @@ impl ModuleTree {
         parsed: &'p [Option<Parsed>],
         declared: &dyn Fn(usize, bool) -> Vec<(usize, &'p Declaration)>,
     ) {
-        let mut queue = VecDeque::from([(file, vec![], false)]);
+        // Each file to take in: its module path, whether only test code declares it, and whether its modules lie
+        // beside it, which rustc decides by how a file is reached: a crate root, or by a `#[path]`.
+        let mut queue = VecDeque::from([(file, vec![], false, true)]);
         // Each file reached, with whether only test code declares it by every path it was taken in at. A file is taken
         // in again only to make it code, so each is taken in twice at most, though `#[path]` declarations loop.
         let mut seen: HashMap<usize, bool> = HashMap::new();
-        while let Some((file, path, test)) = queue.pop_front() {
+        while let Some((file, path, test, beside)) = queue.pop_front() {
             if seen.get(&file).is_some_and(|&only_test| test || !only_test) {
                 continue;
             }
             seen.insert(file, test);
-            for (child, d) in declared(file, path.is_empty()) {
+            for (child, d) in declared(file, beside) {
                 let mut child_path = path.clone();
                 child_path.extend(d.scope.iter().cloned());
                 child_path.push(d.name.clone());
-                queue.push_back((child, child_path, test || d.test));
+                queue.push_back((child, child_path, test || d.test, d.path.is_some()));
             }
             for inline in parsed[file].iter().flat_map(|p| &p.inline) {
                 let mut inline_path = path.clone();
@@ -413,15 +450,16 @@ impl ModuleTree {
     }
 }
 
-/// The index of the file the declaration `d` in the file `path` names, read as in a crate root's file when `root`;
+/// The index of the file the declaration `d` in the file `path` names, its modules lying beside it when `beside`, as
+/// a `mod.rs`'s do whatever it says, and otherwise below the directory of its own name;
 /// None when `index`, the tree's files by normalized path, has none.
-fn declared_file(path: &Path, root: bool, d: &Declaration, index: &HashMap<&Path, usize>) -> Option<usize> {
+fn declared_file(path: &Path, beside: bool, d: &Declaration, index: &HashMap<&Path, usize>) -> Option<usize> {
     let parent = path.parent().unwrap_or(Path::new(""));
     if let Some(attribute) = &d.path {
         return index.get(normal(&parent.join(attribute)).as_path()).copied();
     }
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    let mut dir = if root || stem == "mod" { parent.to_path_buf() } else { parent.join(stem) };
+    let mut dir = if beside || stem == "mod" { parent.to_path_buf() } else { parent.join(stem) };
     dir.extend(&d.scope);
     [dir.join(format!("{}.rs", d.name)), dir.join(&d.name).join("mod.rs")]
         .iter()

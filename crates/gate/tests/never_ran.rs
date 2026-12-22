@@ -250,6 +250,16 @@ fn a_rust_test_in_a_file_a_macro_declares_counts_as_run_by_its_path() {
 }
 
 #[test]
+fn a_rust_test_in_a_file_a_macro_declares_ran_though_its_path_repeats_itself() {
+    let lib = "on_unix! {\n    mod parse;\n}\n";
+    let before = "#[cfg(test)]\nmod parse {\n    #[test]\n    fn parse() {\n        assert_eq!(1 + 1, 2);\n    }\n}\n";
+    let after = before.replace("1 + 1", "2");
+    let files = [("src/lib.rs", lib), ("src/parse.rs", before)];
+    let (found, said) = rust_findings(&files, &[("src/parse.rs", &after)], &["calc.parse::parse::parse"]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
 fn a_rust_test_in_a_test_file_cargo_does_not_build_is_unreported() {
     let adds = "#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
     let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\nautotests = false\n\n\
@@ -629,4 +639,198 @@ fn a_rust_platform_cfg_the_gate_s_platform_meets_turns_off_no_test_its_own_comma
     std::fs::write(&given, report).unwrap();
     let (found, said) = findings_given(&repo, &["--tests", given.to_str().unwrap()]);
     assert_eq!(found, [at(path, here, "skipped", "warning"), at(path, there, "skipped", "warning")], "{said}");
+}
+
+#[test]
+fn a_rust_test_reported_once_per_parameter_set_ran() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
+    let tests = "#[cfg(test)]\nmod tests {\n    #[rstest::rstest]\n    #[case(1)]\n    #[tokio::test]\n    \
+                 async fn adds(#[case] n: i32) {\n        assert_eq!(n + 1, 2);\n    }\n\n    #[test]\n    \
+                 fn lost() {\n        assert_eq!(1 + 1, 2);\n    }\n}\n";
+    repo.put("src/lib.rs", tests.as_bytes());
+    let report = repo.outside.join("junit.xml");
+    let cases =
+        "<testsuites><testsuite><testcase classname=\"calc\" name=\"tests::adds::case_1\"/></testsuite></testsuites>";
+    std::fs::write(&report, cases).unwrap();
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    assert_eq!(found, [at("src/lib.rs", line_of(&repo, "src/lib.rs", "fn lost"), "unreported", "error")], "{said}");
+}
+
+#[test]
+fn a_python_test_that_runs_only_in_the_classes_that_inherit_it_ran() {
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+    let contract = "class TestContract:\n    def test_put(self):\n        assert self.put(1)\n\n    \
+                    def test_get(self):\n        assert self.get()\n";
+    repo.put("tests/contract.py", contract.as_bytes());
+    let memory = b"from tests import contract\n\n\nclass TestBase(contract.TestContract):\n    pass\n\n\n\
+                   class TestMemory(TestBase):\n    pass\n";
+    repo.put("tests/test_memory.py", memory);
+    let report = repo.outside.join("junit.xml");
+    let cases = "<testsuites><testsuite><testcase classname=\"tests.test_memory.TestMemory\" name=\"test_put\"/>\
+                 </testsuite></testsuites>";
+    std::fs::write(&report, cases).unwrap();
+    let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+    assert_eq!(found, [at("tests/contract.py", 5, "unreported", "error")], "{said}");
+}
+
+/// A report of one passed case of `classname` and `name`, outside `repo`, and the `--tests` that names it.
+fn one_case_report(repo: &Repo, classname: &str, name: &str) -> [String; 2] {
+    let report = repo.outside.join("junit.xml");
+    let case = format!("<testcase classname=\"{classname}\" name=\"{name}\"/>");
+    std::fs::write(&report, format!("<testsuites><testsuite>{case}</testsuite></testsuites>")).unwrap();
+    ["--tests".into(), report.to_str().unwrap().into()]
+}
+
+#[test]
+fn a_python_test_a_subclass_overrides_did_not_run_there_or_below() {
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+    repo.put("tests/contract.py", b"class TestContract:\n    def test_get(self):\n        assert self.get()\n");
+    let memory = b"from tests.contract import TestContract\n\n\nclass TestMemory(TestContract):\n    \
+                   def test_get(self):\n        assert 1 < 2\n\n\nclass TestCache(TestMemory):\n    pass\n";
+    repo.put("tests/test_memory.py", memory);
+    for class in ["TestMemory", "TestCache"] {
+        let [flag, report] = one_case_report(&repo, &format!("tests.test_memory.{class}"), "test_get");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert!(found.contains(&at("tests/contract.py", 2, "unreported", "error")), "{class}: {found:?} {said}");
+    }
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_that_may_inherit_it() {
+    let inherits = "class TestMemory(TestContract):\n    pass\n";
+    let hands_on = "class TestMemory(TestContract):\n    def test_get(self):\n        super().test_get()\n";
+    let names_base = "class TestMemory(TestContract):\n    def test_get(self):\n        TestContract.test_get(self)\n";
+    let undecodable = format!("# -*- coding: cp1252 -*-\nEURO = '\u{80}'\n\n\n{inherits}");
+    // Another class of the subclass's name, with a test of its own, says nothing of the subclass.
+    let namesake = "class TestMemory:\n    def test_get(self):\n        assert 1 < 2\n";
+    for (subclass, other) in [(inherits, namesake), (hands_on, ""), (names_base, ""), (&undecodable, "")] {
+        let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+        repo.put("tests/a/test_x.py", other.as_bytes());
+        // One byte a character, as cp1252 has it.
+        repo.put("tests/b/test_y.py", &subclass.chars().map(|c| c as u8).collect::<Vec<u8>>());
+        repo.put("tests/contract.py", b"class TestContract:\n    def test_get(self):\n        assert self.get()\n");
+        let [flag, report] = one_case_report(&repo, "tests.b.test_y.TestMemory", "test_get");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert!(!found.contains(&at("tests/contract.py", 2, "unreported", "error")), "{subclass}: {found:?} {said}");
+    }
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_of_its_own_class_s_name_that_inherits_it() {
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+    repo.put("tests/contract.py", b"class TestGet:\n    def test_get(self):\n        assert self.get()\n");
+    repo.put("tests/test_memory.py", b"from tests import contract\n\n\nclass TestGet(contract.TestGet):\n    pass\n");
+    let [flag, report] = one_case_report(&repo, "tests.test_memory.TestGet", "test_get");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_rust_test_ran_by_the_parameter_sets_of_a_macro_the_gate_does_not_know() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    for attributes in ["#[table]\n#[case(1)]\n#[test]", "#[cfg_attr(all(), test_case::test_case(1))]\n#[test]"] {
+        let repo =
+            Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
+        repo.put("tests/it.rs", format!("{attributes}\nfn adds(n: u32) {{\n    assert_eq!(n, 1);\n}}\n").as_bytes());
+        let [flag, report] = one_case_report(&repo, "calc::it", "adds::case_1");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert_eq!(found, [], "{attributes}: {said}");
+    }
+}
+
+#[test]
+fn a_rust_test_ran_by_its_parameter_sets_beside_a_module_left_out() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
+    let windows = "#[test]\nfn other() {\n    assert_eq!(1 + 1, 2);\n}\n";
+    repo.put("tests/adds/mod.rs", format!("#![cfg(windows)]\n\n{windows}").as_bytes());
+    let test = "#[test_case(1)]\n#[test]\nfn adds(n: u32) {\n    assert_eq!(n, 1);\n}\n";
+    for module in [&format!("#[cfg(windows)]\nmod adds {{\n{windows}}}\n"), "mod adds;\n"] {
+        repo.put("tests/it.rs", format!("{test}\n{module}").as_bytes());
+        let [flag, report] = one_case_report(&repo, "calc::it", "adds::test_case_1_1_expects");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        // The module's own test, which no case is.
+        assert!(
+            !found.iter().any(|(path, line, ..)| path == "tests/it.rs" && *line == 3),
+            "{module}: {found:?} {said}"
+        );
+    }
+}
+
+#[test]
+fn a_rust_test_of_a_file_no_mod_declares_did_not_run_by_the_cases_of_a_module_elsewhere() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let lib = b"#[cfg(test)]\nmod tests {\n    mod parse {\n        #[test]\n        fn other() {\n            \
+                assert_eq!(1 + 1, 2);\n        }\n    }\n}\n";
+    let orphan = b"#[cfg(test)]\nmod tests {\n    #[test]\n    #[serial]\n    fn parse() {\n        \
+                   assert_eq!(1 + 1, 2);\n    }\n}\n";
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", lib)]);
+    repo.put("src/orphan.rs", orphan);
+    let unreported = at("src/orphan.rs", 5, "unreported", "error");
+    // The module's own case is not the test's; a case below no module of the tree may be, if a macro declares the file.
+    for (case, expected) in [("tests::parse::other", vec![unreported]), ("orphan::tests::parse::case_1", vec![])] {
+        let [flag, report] = one_case_report(&repo, "calc", case);
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert_eq!(found, expected, "{case}: {said}");
+    }
+}
+
+#[test]
+fn a_rust_test_of_a_file_a_macro_declares_ran_by_its_parameter_sets_though_a_module_left_out_has_its_path() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let lib = b"#[cfg(windows)]\n#[path = \"w.rs\"]\nmod sys;\n\non_unix! {\n    #[path = \"u.rs\"]\n    mod sys;\n}\n";
+    let windows = b"#[cfg(test)]\nmod tests {\n    mod parse {}\n}\n";
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\nclippy = []\n"),
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", lib),
+        ("src/w.rs", windows),
+    ]);
+    let unix =
+        b"#[cfg(test)]\nmod tests {\n    #[test_case::test_case(1)]\n    #[test]\n    fn parse(n: u32) {\n        \
+                 assert_eq!(n, 1);\n    }\n}\n";
+    repo.put("src/u.rs", unix);
+    let [flag, report] = one_case_report(&repo, "calc", "sys::tests::parse::_1_expects");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_manifest_that_does_not_parse_is_named_only_for_a_project_with_a_changed_test() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\nclippy = []\n"),
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", b""),
+        ("tools/b/Cargo.toml", b"[package\n"),
+        ("tools/b/src/lib.rs", b""),
+    ]);
+    // A test of a file no `mod` declares has the gate look at every module of the tree.
+    let test = b"#[cfg(test)]\nmod tests {\n    #[test]\n    fn parse() {\n        assert_eq!(1 + 1, 2);\n    }\n}\n";
+    repo.put("src/orphan.rs", test);
+    let [flag, report] = one_case_report(&repo, "calc", "orphan::tests::parse");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+    repo.put("tools/b/src/orphan.rs", test);
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("tools/b/Cargo.toml", 0, "not-run", "warning")], "{said}");
+}
+
+#[test]
+fn a_rust_test_beside_a_module_of_its_name_did_not_run_by_the_module_s_cases() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    // An attribute the gate does not know could bring parameter sets, but not beside a module of the test's name.
+    for (attributes, line) in [("#[test]", 4), ("#[test]\n    #[serial]", 5), ("#[rstest]\n    #[test]", 5)] {
+        let repo =
+            Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
+        let tests =
+            "#[cfg(test)]\nmod tests {\n    ATTRIBUTES\n    fn parse() {\n        assert_eq!(1 + 1, 2);\n    }\n\n    \
+                 mod parse {\n        #[test]\n        fn other() {\n            assert_eq!(1 + 1, 2);\n        }\n    \
+                 }\n}\n";
+        repo.put("src/lib.rs", tests.replace("ATTRIBUTES", attributes).as_bytes());
+        let [flag, report] = one_case_report(&repo, "calc", "tests::parse::other");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert_eq!(found, [at("src/lib.rs", line, "unreported", "error")], "{said}");
+    }
 }

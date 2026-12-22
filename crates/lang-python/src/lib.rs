@@ -10,6 +10,7 @@ use model::{zero, Binding, Function, Item, Lines, Sleep, SourceFile, Unreadable}
 use tree_sitter::{Node, Parser, Tree};
 
 mod binds;
+mod classes;
 mod code_tokens;
 mod decode;
 mod docs;
@@ -20,6 +21,7 @@ mod testing;
 mod units;
 
 use binds::{binds, type_parameters, How};
+pub use classes::{classes, Class};
 pub use code_tokens::code_tokens;
 pub use docs::{definitions, doc_comments, re_exports};
 pub use imports::imports;
@@ -183,9 +185,20 @@ pub fn comments(source: &[u8]) -> Option<Vec<(u32, String)>> {
     Some(out)
 }
 
-/// The tree of the Python source `text`, each node at the bytes of `text` it was read from. Errs when it does not
-/// parse, as [`read`] says.
+/// The tree of the Python source `text`, as [`tree_of`] gives it. Errs when it does not parse, as [`read`] says.
 fn parse(text: &str) -> Result<Tree, Unreadable> {
+    let tree = tree_of(text)?;
+    match parse_tree::first_error(tree.root_node()) {
+        Some(error) => {
+            Err(Unreadable { line: Some(line_of(error.start_position().row)), why: "does not parse as Python".into() })
+        }
+        None => Ok(tree),
+    }
+}
+
+/// The tree tree-sitter makes of the Python source `text`, each node at the bytes of `text` it was read from, with
+/// error nodes where it does not parse. Errs only when tree-sitter gives no tree.
+fn tree_of(text: &str) -> Result<Tree, Unreadable> {
     let no_tree = || Unreadable { line: None, why: "could not be parsed: tree-sitter gave no tree".into() };
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_python::LANGUAGE.into()).map_err(|_| no_tree())?;
@@ -194,18 +207,12 @@ fn parse(text: &str) -> Result<Tree, Unreadable> {
     // those specs read as Python reads them, and what a spec says is read from `text`. Each round takes one `:=`
     // out, so the loop ends; a file is parsed once more for each such spec it holds.
     let mut parsed = Cow::Borrowed(text.as_bytes());
-    let tree = loop {
+    loop {
         let tree = parser.parse(&*parsed, None).ok_or_else(no_tree)?;
         match syntax::first_misread_spec_start(tree.root_node()) {
             Some(at) => parsed.to_mut()[at] = b' ',
-            None => break tree,
+            None => return Ok(tree),
         }
-    };
-    match parse_tree::first_error(tree.root_node()) {
-        Some(error) => {
-            Err(Unreadable { line: Some(line_of(error.start_position().row)), why: "does not parse as Python".into() })
-        }
-        None => Ok(tree),
     }
 }
 

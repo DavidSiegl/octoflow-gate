@@ -956,3 +956,22 @@ fn an_attribute_in_a_string_literal_skips_nothing() {
     let after = edit(&base, "#[cfg(test)]\n", "#[doc = r\"C:\\\"]\n#[cfg(test)]\n");
     assert_eq!(check(&[edited(LIB_PATH, &base, &after)]), vec![]);
 }
+
+#[test]
+fn every_kind_of_item_marked_cfg_test_is_test_code() {
+    let marked = [
+        "use std::fmt;",
+        "extern crate alloc;",
+        "macro_rules! m {\n    () => {};\n}",
+        "thread_local! {\n    static N: u32 = 1;\n}",
+        "thread_local!(static N: u32 = 1);",
+        "fn g() {}",
+    ];
+    for item in marked {
+        let source = format!("fn f() {{}}\n#[cfg(test)]\n{item}\nfn h() {{}}\n");
+        let read = lang_rust::read(source.as_bytes(), false).unwrap();
+        let last = 2 + u32::try_from(item.lines().count()).unwrap();
+        let lines: Vec<(u32, u32)> = read.test_lines.iter().map(|l| (l.first, l.last)).collect();
+        assert_eq!(lines, [(2, last)], "{item}");
+    }
+}

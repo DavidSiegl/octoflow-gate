@@ -324,6 +324,8 @@ fn json_path_for(out: &Path) -> PathBuf {
 
 /// Makes each text the whole contents of the file at its path, for each (path, text) of `contents`, so that each
 /// file is written whole or keeps what it held; and writes `stdout`, if given, the quality file, to standard output.
+/// A path that names something other than a regular file, such as a pipe or `/dev/null`, holds nothing to keep: its
+/// text is written into it, after standard output and before the renames below, and it stays what it is.
 ///
 /// Each file is written aside, then `stdout` is written, and only then are the files renamed into place, so a file
 /// or standard output that cannot be written, or Ctrl-C, SIGTERM or SIGHUP before the renames, leaves every file as
@@ -335,7 +337,9 @@ fn write_files(contents: &[(&Path, String)], stdout: Option<&str>) -> Result<(),
     let cannot_write = |path: &Path, e| Unjudged(format!("cannot write {}: {e}", shown_path(path.as_os_str())));
     // (path as given, its real path, the file written aside)
     let mut aside: Vec<(&Path, PathBuf, PathBuf)> = vec![];
-    let written = write_aside(contents, &mut aside).map_err(|(path, e)| cannot_write(path, e)).and_then(|()| {
+    let (in_place, files): (Vec<_>, Vec<_>) =
+        contents.iter().partition(|(path, _)| std::fs::metadata(path).is_ok_and(|m| !m.is_file()));
+    let written = write_aside(&files, &mut aside).map_err(|(path, e)| cannot_write(path, e)).and_then(|()| {
         let stop_if_interrupted = || {
             if interrupted() {
                 remove_aside(&aside);
@@ -349,8 +353,13 @@ fn write_files(contents: &[(&Path, String)], stdout: Option<&str>) -> Result<(),
                 .and_then(|()| out.flush())
                 .map_err(|e| Unjudged(format!("cannot write the quality file to standard output: {e}")))
         });
-        // The signal handler only sets a flag, and write_all retries on EINTR, so a signal that came while standard
-        // output blocked (a pipe nobody reads) is seen here or not at all (cross-review 121 R2-1).
+        // Before the pipes below, which another program reads.
+        stop_if_interrupted();
+        let printed = printed.and_then(|()| {
+            in_place.iter().try_for_each(|(path, text)| write_in_place(path, text).map_err(|e| cannot_write(path, e)))
+        });
+        // The signal handler only sets a flag, and write_all retries on EINTR, so a signal that came while a write
+        // above blocked (a pipe nobody reads) is seen here or not at all (cross-review 121 R2-1).
         stop_if_interrupted();
         printed?;
         aside.iter().try_for_each(|(given, real, tmp)| std::fs::rename(tmp, real).map_err(|e| cannot_write(given, e)))
@@ -359,10 +368,48 @@ fn write_files(contents: &[(&Path, String)], stdout: Option<&str>) -> Result<(),
     written
 }
 
+/// Writes `text` into the pipe or device at `path`, waiting for a pipe's reader to open it and to make room, as a
+/// plain write does; but Ctrl-C, SIGTERM or SIGHUP ends the wait, as an error of kind `Interrupted`, where std's
+/// writes retry.
+fn write_in_place(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    let is_pipe = std::fs::metadata(path)?.file_type().is_fifo();
+    // A pipe no one has open to read refuses a non-blocking open to write with ENXIO.
+    let unread = |e: &std::io::Error| is_pipe && e.raw_os_error() == Some(libc::ENXIO);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).custom_flags(libc::O_NONBLOCK);
+    let mut file = retried_while(unread, || options.open(path))?;
+    let mut left = text.as_bytes();
+    while !left.is_empty() {
+        match retried_while(|e| e.kind() == std::io::ErrorKind::WouldBlock, || file.write(left))? {
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            n => left = &left[n..],
+        }
+    }
+    Ok(())
+}
+
+/// What `attempt` gives, made again every 20 ms while it errs as `waits` says; an error of kind `Interrupted` once
+/// Ctrl-C, SIGTERM or SIGHUP came.
+fn retried_while<T>(
+    waits: impl Fn(&std::io::Error) -> bool,
+    mut attempt: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    loop {
+        if interrupted() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        match attempt() {
+            Err(e) if waits(&e) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            done => return done,
+        }
+    }
+}
+
 /// Writes each of `contents` beside its real path, as [`write_files`] does, noting each file written in `aside`;
 /// errs with the path, as given, that could not be.
 fn write_aside<'a>(
-    contents: &[(&'a Path, String)],
+    contents: &[&(&'a Path, String)],
     aside: &mut Vec<(&'a Path, PathBuf, PathBuf)>,
 ) -> Result<(), (&'a Path, std::io::Error)> {
     for (given, text) in contents {
@@ -509,5 +556,28 @@ mod tests {
         let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         left.sort();
         assert_eq!(left, ["link.md", "q.json", "target.md"]);
+    }
+
+    #[test]
+    fn a_pipe_is_written_in_place_and_a_directory_refused_leaving_the_other_files() {
+        let dir = scratch::ScratchDir::new();
+        let pipe = dir.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        let reader = std::thread::spawn({
+            let pipe = pipe.clone();
+            move || std::fs::read_to_string(pipe).unwrap()
+        });
+        let other = dir.join("q.md");
+        write_files(&[(&other, "GATE: OK\n".into()), (&pipe, "{}".into())], None).unwrap();
+        // Before the reader is waited for: it would wait for ever on a pipe that was replaced.
+        let left = std::fs::symlink_metadata(&pipe).unwrap().file_type();
+        assert!(std::os::unix::fs::FileTypeExt::is_fifo(&left), "the pipe was replaced");
+        assert_eq!(reader.join().unwrap(), "{}");
+        let held = dir.join("held");
+        std::fs::create_dir(&held).unwrap();
+        let err = write_files(&[(&other, "changed".into()), (&held, "x".into())], None).unwrap_err();
+        assert!(err.0.starts_with(&format!("cannot write {}: ", held.display())), "{}", err.0);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "GATE: OK\n");
     }
 }

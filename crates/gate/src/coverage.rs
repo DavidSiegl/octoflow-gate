@@ -5,6 +5,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
+use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -409,9 +410,8 @@ const GO_PROFILE_MODE: &[u8] = b"mode: ";
 /// `mode:` line, as profiles joined end to end have, is a block of statements: `<file>:<start>,<end> <statements>
 /// <count>`, each place a `<line>.<column>`, the end exclusive. `<file>` is the file's package import path and its
 /// name, as [`go_profile_names`] reads it, else a path, absolute or from the current directory, as an LCOV `SF:` line
-/// gives one. A block covers each line from its start up to its end, its end's line only when the block holds some of
-/// it (an end column past 1), and a block of no statements, as an empty function's, none; a line is covered when a
-/// block that covers it ran (a count above 0). Go counts no branches.
+/// gives one. A line is covered when a block that covers it ([`GoBlock::lines`]) ran (a count above 0). Go counts no
+/// branches.
 ///
 /// Errs, with why, when a line after the first is not a block, as in a truncated profile.
 fn go_profile_lines(
@@ -436,9 +436,8 @@ fn go_profile_lines(
             Some(path) => changed.get_key_value(path).map(|(path, added)| (path.clone(), added)),
             None => changed_file(OsStr::from_bytes(block.file), &here, real_root, changed),
         });
-        let Some((path, added)) = file.as_ref().filter(|_| block.statements > 0) else { continue };
-        let last = if block.end.1 > 1 { block.end.0 } else { block.end.0.saturating_sub(1) };
-        for n in added.range(block.start.0..=last) {
+        let Some((path, added)) = file else { continue };
+        for n in added.range(block.lines()) {
             *hits.entry((path.clone(), *n)).or_default() |= block.count > 0;
         }
     }
@@ -452,14 +451,24 @@ struct GoBlock<'a> {
     /// (line, column) where the block starts, and where it ends, exclusive.
     start: (u32, u32),
     end: (u32, u32),
-    /// How many statements the block holds, as the profile counts them: none, as in an empty function's, and it
-    /// covers no line.
+    /// How many statements the block holds, as the profile counts them; none in an empty function's.
     statements: u64,
     /// How many times the block ran; 1 for any number of times in a profile of mode `set`.
     count: u64,
 }
 
 impl GoBlock<'_> {
+    /// The lines it covers: from its start up to its end, its end's line only when it holds some of it (an end column
+    /// past 1). Empty, never backwards, for a block of no statements and for one that ends before it starts, which Go
+    /// before 1.27 writes for source with `//line` directives, as goyacc's output.
+    fn lines(&self) -> Range<u32> {
+        let (first, (last, end_column)) = (self.start.0, self.end);
+        if self.statements == 0 || self.end < self.start {
+            return first..first;
+        }
+        first..if end_column > 1 { last.saturating_add(1) } else { last }
+    }
+
     /// The block `line` writes, None when it writes none.
     fn parse(line: &[u8]) -> Option<GoBlock<'_>> {
         let number = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u64>().ok();
@@ -700,6 +709,18 @@ mod tests {
         let profile = format!("mode: set\n{}:1.1,2.5 1 1\n", root.join("a b.go").display());
         let report = write_report(&reports, "go-path.out", profile);
         let got = new_coverage(&[report], &root, &changed(&[("a b.go", &[2])])).unwrap();
+        assert_eq!((got.lines, got.covered_lines), (1, 1));
+    }
+
+    #[test]
+    fn a_go_block_that_ends_before_it_starts_covers_no_line() {
+        let reports = ScratchDir::new();
+        let root = ScratchDir::new();
+        std::fs::write(root.join("go.mod"), "module example.com/a\n").unwrap();
+        let profile = "mode: set\nexample.com/a/a.go:9.1,7.2 1 1\nexample.com/a/a.go:9.29,9.4 1 0\n\
+                       example.com/a/a.go:8.1,8.5 1 1\n";
+        let report = write_report(&reports, "go-back.out", profile);
+        let got = new_coverage(&[report], &root, &changed(&[("a.go", &[7, 8, 9])])).unwrap();
         assert_eq!((got.lines, got.covered_lines), (1, 1));
     }
 

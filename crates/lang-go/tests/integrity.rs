@@ -791,3 +791,29 @@ func check(t *testing.T, got, want int) {
 fn a_new_test_file_s_tests_are_no_finding() {
     assert_eq!(check(&[added(TEST_PATH, CALC_TEST)]), vec![]);
 }
+
+#[test]
+fn testify_s_new_is_no_assertion_where_its_value_takes_the_package_s_name() {
+    let source = r#"package calc
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestAdd(t *testing.T) {
+	require := require.New(t)
+	require.Equal(3, Add(1, 2))
+}
+
+func TestNothing(t *testing.T) {
+	require := require.New(t)
+	Add(1, 2)
+}
+"#;
+    let file = lang_go::read(source.as_bytes(), true).unwrap();
+    let texts: Vec<&str> = file.tests.iter().flat_map(|t| &t.assertions).map(|a| a.text.as_str()).collect();
+    assert_eq!(texts, ["require.Equal(3, Add(1, 2))"]);
+    assert_eq!(wheres(&check(&[added(TEST_PATH, source)])), [at(14, "no-assertions")]);
+}

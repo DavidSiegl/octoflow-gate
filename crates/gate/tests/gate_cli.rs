@@ -135,18 +135,18 @@ fn the_file_of_a_failing_change_is_golden() {
 
     let skipped = "`tests/test_f.py:5` warning flaky-tests not-rerun: `test_one` ";
     let unjudged = "`tests/test_f.py:5` warning misses-change not-run: ";
-    let (before, rest) = file.split_once(&format!("4. {skipped}")).unwrap_or_else(|| panic!("{file}"));
+    let (before, rest) = file.split_once(&format!("5. {skipped}")).unwrap_or_else(|| panic!("{file}"));
     let rest = rest.split_once('\n').unwrap().1;
-    let rest = rest.strip_prefix(&format!("5. {unjudged}")).unwrap_or_else(|| panic!("{file}"));
+    let rest = rest.strip_prefix(&format!("6. {unjudged}")).unwrap_or_else(|| panic!("{file}"));
     let file = format!("{before}{}", rest.split_once('\n').unwrap().1);
-    let (findings, rest) = json.split_once("\n  ],\n  \"findings_total\": 5,").unwrap_or_else(|| panic!("{json}"));
+    let (findings, rest) = json.split_once("\n  ],\n  \"findings_total\": 6,").unwrap_or_else(|| panic!("{json}"));
     let blocks: Vec<&str> = findings.split(",\n    {\n").collect();
     let taken_out = |block: &str| {
         block.contains("\"rule\": \"flaky-tests not-rerun\"") || block.contains("\"rule\": \"misses-change not-run\"")
     };
     assert_eq!(blocks.iter().filter(|block| taken_out(block)).count(), 2, "{findings}");
     let kept: Vec<&str> = blocks.into_iter().filter(|block| !taken_out(block)).collect();
-    let json = format!("{}\n  ],\n  \"findings_total\": 3,{rest}", kept.join(",\n    {\n"));
+    let json = format!("{}\n  ],\n  \"findings_total\": 4,{rest}", kept.join(",\n    {\n"));
     assert_golden("gate_error", [file, json], &[(base, "<base>"), (head, "<head>")]);
 }
 

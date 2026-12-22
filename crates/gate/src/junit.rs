@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::xml;
+use crate::xml::{self, Element};
 use crate::Unjudged;
 
 /// What became of one test case.
@@ -36,14 +36,20 @@ pub struct Case {
 /// What the gate knows of what wrote a JUnit report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Writer {
-    /// Nothing: a report `--tests` names, or one of the gate's own runs.
+    /// Nothing: no command of gate.toml's wrote it, and its suites name no runner the gate knows, as pytest's under a
+    /// `junit_suite_name` of the project's own.
     Unknown,
-    /// The gate.toml `[[test]]` command that names it; `runs_pytest` is that command's
+    /// pytest, by its suite's name; of a report `--tests` names, or one of the gate's own runs.
+    Pytest,
+    /// cargo-nextest, by its suites' name; of the same reports as `Pytest`.
+    Nextest,
+    /// The gate.toml `[[test]]` command that names it, whatever its suites are named; `runs_pytest` is that command's
     /// settings::TestCommand::runs_pytest.
     Command { runs_pytest: bool },
 }
 
-/// Each test case of the JUnit report at `report`, in the report's order, its writer [`Writer::Unknown`].
+/// Each test case of the JUnit report at `report`, in the report's order, its writer the one the report's
+/// suites name: never a [`Writer::Command`], which only the caller that ran the command knows.
 ///
 /// What failed is a failure's or an error's message, else, when the message is blank, its text. A message that the
 /// text opens with gives way to the text, which says more: cargo-nextest's message is only a panic's first line,
@@ -59,7 +65,7 @@ pub fn junit_outcomes(report: &Path) -> Result<Vec<Case>, Unjudged> {
     let shown = || crate::text::shown_path(report.as_os_str());
     let doc = xml::parse_file(report).map_err(|e| Unjudged(format!("cannot read the test report {}: {e}", shown())))?;
     let mut out = vec![];
-    for case in doc.descendants("testcase") {
+    for (case, writer) in cases_with_writers(&doc) {
         let name = format!("{}.{}", case.get("classname").unwrap_or(""), case.get("name").unwrap_or(""));
         let name = name.trim_matches('.').to_string();
         let seconds: Option<f64> = case.get("time").and_then(|t| t.trim().parse().ok());
@@ -73,9 +79,36 @@ pub fn junit_outcomes(report: &Path) -> Result<Vec<Case>, Unjudged> {
         } else {
             (Outcome::Passed, String::new())
         };
-        out.push(Case { name, outcome, detail, time, writer: Writer::Unknown });
+        out.push(Case { name, outcome, detail, time, writer });
     }
     Ok(out)
+}
+
+/// Every `testcase` of the JUnit report `doc`, in document order, each with the runner that the outermost of the
+/// elements around it to name one names: a report holds pytest's suite beside another runner's when a CI merged theirs,
+/// and nextest names a suite after its binary, so a crate `pytest` has one of pytest's name inside nextest's own.
+fn cases_with_writers(doc: &Element) -> Vec<(&Element, Writer)> {
+    let mut out = vec![];
+    let mut stack = vec![(doc, Writer::Unknown)];
+    while let Some((element, around)) = stack.pop() {
+        let writer = if around == Writer::Unknown { writer_named_by(element) } else { around };
+        if element.name == "testcase" {
+            out.push((element, writer));
+        }
+        stack.extend(element.children.iter().rev().map(|child| (child, writer)));
+    }
+    out
+}
+
+/// The runner whose default name `element`, one of a JUnit report, bears: pytest names its one suite, by its
+/// `junit_suite_name`, and cargo-nextest the element around its suites, by its `report-name`. gotestsum's reports name
+/// packages alone.
+fn writer_named_by(element: &Element) -> Writer {
+    match (element.name.as_str(), element.get("name")) {
+        ("testsuite", Some("pytest")) => Writer::Pytest,
+        ("testsuites", Some("nextest-run")) => Writer::Nextest,
+        _ => Writer::Unknown,
+    }
 }
 
 /// (binary id, the test's path in its target) of `case`, a test case of cargo-nextest's JUnit report as
@@ -184,6 +217,40 @@ mod tests {
         assert_eq!(failing_tests(&path).unwrap().len(), 2);
         std::fs::write(&path, "<testsuite>").unwrap();
         assert!(failing_tests(&path).unwrap_err().0.starts_with("cannot read the test report "));
+    }
+
+    #[test]
+    fn a_case_s_writer_is_the_runner_the_outermost_suite_names() {
+        let dir = ScratchDir::new();
+        let path = dir.join("junit.xml");
+        let writers = |report: &str| -> Vec<(String, Writer)> {
+            std::fs::write(&path, report).unwrap();
+            junit_outcomes(&path).unwrap().into_iter().map(|c| (c.name, c.writer)).collect()
+        };
+        // Merged by a CI: pytest's suite, one of pytest's under a name of the project's own, and nextest's whole report.
+        let merged = r#"<testsuites name="ci">
+            <testsuite name="pytest"><testcase name="a"/></testsuite>
+            <testsuite name="unit"><testcase name="b"/></testsuite>
+            <testsuites name="nextest-run"><testsuite name="calc"><testcase name="c"/></testsuite></testsuites>
+            <testsuite><testcase name="d"/></testsuite></testsuites>"#;
+        assert_eq!(
+            writers(merged),
+            [
+                ("a".into(), Writer::Pytest),
+                ("b".into(), Writer::Unknown),
+                ("c".into(), Writer::Nextest),
+                ("d".into(), Writer::Unknown),
+            ]
+        );
+        // The suite of a crate named pytest.
+        let crate_named_pytest = r#"<testsuites name="nextest-run"><testsuite name="pytest"><testcase name="a"/>
+            </testsuite></testsuites>"#;
+        assert_eq!(writers(crate_named_pytest), [("a".into(), Writer::Nextest)]);
+        // A report may have a suite as its root, as older pytests wrote it.
+        assert_eq!(
+            writers(r#"<testsuite name="pytest"><testcase name="a"/></testsuite>"#),
+            [("a".into(), Writer::Pytest)]
+        );
     }
 
     #[test]

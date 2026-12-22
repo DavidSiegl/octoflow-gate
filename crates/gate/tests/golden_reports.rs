@@ -219,16 +219,15 @@ fn the_report_of_a_failing_change_is_gate_error_s() {
                    it to fail.",
             ),
         ],
-        to_weigh: vec![Finding {
-            severity: "warning".into(),
-            ..error(
-                "tests/test_f.py",
-                5,
-                "test-integrity removed-test",
-                "`test_two` is gone; this was line 5 at the \
-                     base.",
-            )
-        }],
+        to_weigh: [
+            ("test-integrity removed-test", "`test_two` is gone; this was line 5 at the base."),
+            (
+                "never-ran skipped",
+                "No JUnit report lists `test_one`, which the skip on line 4 turns off, so it judged nothing.",
+            ),
+        ]
+        .map(|(rule, message)| Finding { severity: "warning".into(), ..error("tests/test_f.py", 5, rule, message) })
+        .into(),
         elsewhere: 1,
         failing_tests: Some(vec![("tests.T.test_limit".into(), "AssertionError: 3 != 2".into())]),
         coverage: Some(NewCoverage { lines: 20, covered_lines: 10, ..Default::default() }),

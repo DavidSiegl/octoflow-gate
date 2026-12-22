@@ -195,7 +195,8 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
 /// The names of those of `classes`, a tree's Python classes, that may run the `method` of the class named `class`,
 /// inheriting it at any depth: neither a class that replaces the method ([`lang_python::Class::replaces`]) nor one
 /// below only such classes. Classes are told by their own names alone, so one can be given what its namesake in
-/// another module inherits: a run too many, never one too few, since an unreported test fails the gate.
+/// another module inherits, a run too many, and is not given what a class naming it by another name inherits, as after
+/// `import ... as`, a run too few (TODO.md).
 fn inheriting<'k>(classes: &'k [lang_python::Class], class: &'k str, method: &str) -> HashSet<&'k str> {
     let mut out = HashSet::new();
     let mut next = vec![class];
@@ -345,9 +346,11 @@ fn names_ending_as<'c>(t: &ChangedTest, cases: impl Iterator<Item = &'c Case>) -
     let mut out = HashSet::new();
     for (binary, path) in cases.filter_map(|case| nextest_case(&case.name)) {
         let path = format!("::{path}");
-        let ends = path.match_indices(&ending).map(|(at, _)| at + ending.len());
-        let whole = ends.filter(|&end| path[end..].is_empty() || path[end..].starts_with("::"));
-        out.extend(whole.map(|end| format!("{binary}.{}", &path[2..end])));
+        // Each end of a part is tried, as the ending can overlap itself in a path: `parse::parse` is in
+        // `parse::parse::parse` twice.
+        let part_ends = path.match_indices("::").map(|(at, _)| at).chain([path.len()]);
+        let ends = part_ends.filter(|&end| path[..end].ends_with(&ending));
+        out.extend(ends.map(|end| format!("{binary}.{}", &path[2..end])));
     }
     out
 }

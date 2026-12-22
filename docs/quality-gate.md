@@ -732,13 +732,23 @@ case of one of the package's tests ran in another report, as of a command with o
 package an import of which could not be found gets no case, so never-ran cannot tell that it did not load (TODO.md). Two
 Python test files that share a name, two Rust tests of one path and target in two Cargo projects whose packages share a
 name, or a Rust test in such a file and one whose path ends as its own, can be taken for each other, which can let a
-test pass unreported but never fails one that ran. A Rust case named below a test, as `adds::case_1` is below `adds`, is
-its parameter set when the test has an attribute that may be a macro's, as rstest's, unless the tree's Rust files hold a
-test of that name, or one above it, in a module named as the test, whatever `#[cfg]` the module is under: it is then
-that module's. The tests a macro call's arguments hold, as proptest's, are not read, so such a module's are taken for
-the test's parameter sets, which can let it pass unreported too. A Cargo.toml or go.mod of a changed test's project that
-cannot be read, or a Cargo.toml parsed, leaves that project's tests unjudged, and is a `not-run` finding to weigh at the
-manifest.
+test pass unreported. A Rust case named below a test, as `adds::case_1` is below `adds`, is its parameter set when the
+test has an attribute that may be a macro's, as rstest's, unless the tree's Rust files hold a test of that name, or one
+above it, in a module named as the test, whatever `#[cfg]` the module is under: it is then that module's.
+
+Names cannot always tell the two apart, so never-ran can be wrong about such a test in either direction (TODO.md):
+
+- It reports a test that ran when a test in a module of its name is named as one of its cases, as a `case_1` in a `mod
+  adds`, and that module is left out by a `#[cfg]` or lies in another Cargo project whose package has the same name.
+- It lets a test that never ran pass when a module of its name ran tests the gate cannot say are the module's: those a
+  macro call's arguments hold, as proptest's, which are not read; those in a file whose crate roots are all where Cargo
+  never looks for a target, as above; or those in a `tests/<stem>.rs` that another test file declares as a module too.
+
+It also reports a Python test that ran only in a class that inherits it, when that class names its base by another name,
+as after `from tests.other import TestOther as Base` (TODO.md).
+
+A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that project's
+tests unjudged, and is a `not-run` finding to weigh at the manifest.
 
 **Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran does
 not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5 seconds
@@ -1110,10 +1120,11 @@ as for untested-edit. A test is judged by that language's changed code alone, an
   its package's directory in the copy, so that the profile counts every package of the test's module;
 - Rust: one `cargo llvm-cov nextest --ignore-run-fail` per changed test and Cargo target that builds it, the target
   found as passes-at-base finds it, filtered to the test, with the parameter sets of one a macro, as rstest, may run in
-  several (`-E 'test(=path::name) | (test(/^path::name::/))'`, less each test of a module of its name), `--locked` where the copy holds the workspace's
-  `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member given to
-  `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside the copy
-  that every run builds in (`--no-clean`).
+  several (`-E 'test(=path::name) | (test(/^path::name::/))'`, less each test of a module of its name, but for those a
+  macro call's arguments hold, which are not read and whose lines count as the test's: TODO.md), `--locked` where the
+  copy holds the workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member
+  given to `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside
+  the copy that every run builds in (`--no-clean`).
 
 The runs share one copy of the working tree, made only when a language has tests to run, so a coverage file a run
 writes never replaces the build's. They run in turn, Python's, Rust's, then Go's, within one budget,

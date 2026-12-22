@@ -250,6 +250,16 @@ fn a_rust_test_in_a_file_a_macro_declares_counts_as_run_by_its_path() {
 }
 
 #[test]
+fn a_rust_test_in_a_file_a_macro_declares_ran_though_its_path_repeats_itself() {
+    let lib = "on_unix! {\n    mod parse;\n}\n";
+    let before = "#[cfg(test)]\nmod parse {\n    #[test]\n    fn parse() {\n        assert_eq!(1 + 1, 2);\n    }\n}\n";
+    let after = before.replace("1 + 1", "2");
+    let files = [("src/lib.rs", lib), ("src/parse.rs", before)];
+    let (found, said) = rust_findings(&files, &[("src/parse.rs", &after)], &["calc.parse::parse::parse"]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
 fn a_rust_test_in_a_test_file_cargo_does_not_build_is_unreported() {
     let adds = "#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
     let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\nautotests = false\n\n\

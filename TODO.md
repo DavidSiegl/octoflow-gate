@@ -237,6 +237,30 @@ Chosen by the user from the project review of 2026-12-18 (`.scratch/project-revi
   deferred by the user on 2026-12-22). Judging it where no class of the line defines the method blamed it for the time
   of a method the gate did not see, from a base imported under another name or bound by an assignment (R5-3). Closes
   with the bases resolved through the imports and every binding of the name read.
+- **A Rust test's parameter sets and the tests of a module of its name are told apart by names alone, and wrongly in five
+  shapes.** rstest names a case of `adds` `adds::case_1`, as a `case_1` in a `mod adds` is named; `RustTest`
+  (`crates/gate/src/rust_test.rs`) takes a case for the module's when the source holds a test of its name. Each
+  shape needs a test with an attribute that may be a macro's and a module of its name (cross-review 126 round 6,
+  deferred by the user on 2026-12-22). never-ran fails the gate on a test that ran when:
+  - R6-1: "a module left out has a test named as one of its cases", as `#[cfg(windows)] mod adds` with a `case_1`;
+  - R6-6: "a test of another project whose package has the same name" is named so, as `v1/` and `v2/` both of a package
+    `calc`: `test_case_names` (`crates/gate/src/changed_cases.rs`) tells targets by binary id, which they share.
+
+  A test that never ran passes "by a module's tests", or is credited with their lines, when:
+  - R6-3: they are "macro-made tests of a module of its name", which `lang_rust::test_fns` does not read: misses-change
+    then gives no warning for a test that runs none of the change, and never-ran none for one that never ran;
+  - R6-4: "the module tree cannot place its file", as one a macro declares, whose tests `test_case_names` cannot name;
+  - R6-5: "its `tests/<stem>.rs` is also another test's module": `rust_case_names` adds the file as its own crate root,
+    `test_case_names` does not.
+
+  Three review rounds each found new shapes in what the round before had fixed, so patch no single one. Closes with the
+  parameter sets known from something other than names, as the test list of the built binary beside each test's
+  source, or the limits accepted.
+- **never-ran reports a Python test run only by a subclass that names its base by another name.** With `from tests.other
+  import TestOther as Base` and `class TestMemory(Base)`, `inheriting` (`crates/gate/src/changed_cases.rs`), which goes
+  by the bases' written names, does not see that `TestMemory` inherits `TestOther`'s tests, so one that ran only there
+  fails the gate as `unreported` (raised in cross-review 126 round 6; 0.30.0 fails on every test that runs only in a
+  subclass). Closes with the bases resolved through the imports, as the slow-tests entry above needs too.
 - **actionlint's comparison with the base is turned off where it need not be.** For actionlint,
   `linters_at_base::base_runs` counts a tracked file the base's copy lacks as a doubt, whatever the file
   (`Linter::reads_any_file`), and that turns the comparison off with a `linters-at-base not-run` warning, so a finding

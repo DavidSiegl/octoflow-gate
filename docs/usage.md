@@ -50,7 +50,7 @@ These fail the gate:
 | `import-layers` | imports the change adds between the project's Python or Rust modules that `gate.toml`'s `[layers]` rules forbid; off without rules | yes |
 | `doc-references` | links and backticked paths in the tree's Markdown that named a file the change renamed or deleted | yes |
 | `doc-names` | backticked names of functions, methods and types in doc comments, docstrings and Markdown that the change removed or renamed | no |
-| `never-ran` | tests the change adds or edits that no JUnit report lists; also ones that ran skipped, and projects whose tests the gate could not judge because it could not read their manifest | yes, but those after "also" only to weigh |
+| `never-ran` | tests the change adds or edits that no JUnit report lists; also ones that ran skipped, and projects whose tests the gate could not judge because it could not read their manifest, or, for Python, because no `[[test]]` command is marked `pytest = true` | yes, but those after "also" only to weigh |
 | `duplicated-blocks` | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside | no |
 | `slow-tests` | tests the change adds or edits that ran longer than `gate.toml` allows, 5 seconds by default | no |
 | `flaky-tests` | tests the change adds or edits that pass in one order and fail in another | no |

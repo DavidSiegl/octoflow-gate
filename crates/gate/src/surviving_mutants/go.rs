@@ -32,9 +32,9 @@ const LANGUAGE: &str = "Go";
 /// only under `--confirm-kills`, which the gate never passes but a module's .gremlins.yaml can set) was KILLED, then
 /// passed every test on a rerun: it counts as surviving, since the module asked for kills to be confirmed and its tests
 /// failed to confirm this one. One NOT COVERED is on a line no test runs, so gremlins did not try it, and could not
-/// have found it caught. NOT VIABLE, which does not build, and SKIPPED, outside the lines the gate gave it, were not
-/// tried, nor was 0.8's ERRORED, one whose tests could not be run or ended without a verdict (a crash, a signal,
-/// `--test-memory-limit`, and from 0.9.1 a build tool killed by a signal).
+/// have found it caught. NOT VIABLE, which does not build, and SKIPPED, outside the lines the gate gave it or, from
+/// 0.8, under a `//nomutant:` directive, were not tried, nor was 0.8's ERRORED, one whose tests could not be run or
+/// ended without a verdict (a crash, a signal, `--test-memory-limit`, and from 0.9.1 a build tool killed by a signal).
 const SURVIVED: [&str; 2] = ["LIVED", "FLAKY"];
 const TRIED: [&str; 5] = ["LIVED", "FLAKY", "KILLED", "TIMED OUT", "RUN TIMED OUT"];
 const NOT_COVERED: &str = "NOT COVERED";
@@ -46,12 +46,20 @@ const ERRORED: &str = "ERRORED";
 /// LIVED, but with one at least TIMED OUT, RUN TIMED OUT, ERRORED, NOT VIABLE or FLAKY.
 const FINISHED: [i32; 5] = [0, 10, 11, 12, 19];
 
-/// The flags that pin what a module's .gremlins.yaml, or for `mutant` gremlins' environment, could set and gremlins 0.6
-/// has no flag for, each with the value that leaves it off, or at gremlins' default: `--compile-allowance` from 0.9,
-/// the others from 0.8. gremlins refuses a flag it does not know, so a run is given those its help defines
-/// ([`pins_in`]).
-const LATER_PINS: [&str; 5] =
-    ["--fail-on=", "--timeout-min=0s", "--timeout-max=0s", "--mutant=", "--compile-allowance=0s"];
+/// Flags gremlins 0.6 does not have, `--compile-allowance` from 0.9 and the others from 0.8, that pin a key a module's
+/// .gremlins.yaml, or for `mutant` gremlins' environment, could set, each with the value that leaves it off, or at
+/// gremlins' default. A coverage profile the module names would stand in for the first run of its tests, so that tests
+/// that fail without any mutant would count every one as caught. gremlins refuses a flag it does not know, so a run is
+/// given those its help defines ([`pins_in`]). The module can still set any key neither here nor among the flags
+/// [`run_module`] always gives.
+const LATER_PINS: [&str; 6] = [
+    "--fail-on=",
+    "--timeout-min=0s",
+    "--timeout-max=0s",
+    "--mutant=",
+    "--coverage-profile=",
+    "--compile-allowance=0s",
+];
 
 /// How many times as long as the module's tests took in gremlins' first run of them, with their coverage, a mutant's
 /// tests may run before gremlins counts them timed out (its `--timeout-coefficient`; 3 by default up to 0.8, 5 from
@@ -292,9 +300,10 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
     // printing every one for a letter they do not know (`e` up to 0.7, `f` up to 0.8), and LATER_PINS those gremlins
     // 0.6 has no flag for. No flag reaches 0.9's `unleash.threshold.packages` and `unleash.threshold.min-mutants`: a
     // package below its threshold only changes the exit status (FINISHED), and a key gremlins refuses the run for is
-    // named in its error, which the finding quotes. --coverpkg and --integration measure coverage and try each mutant
-    // with the whole module's tests, not those of the mutant's package alone, so that a mutant only another package's
-    // tests catch counts as caught.
+    // named in its error, which the finding quotes. `exclude-files` has a flag but is not pinned: a changed function in
+    // a file it matches is not mutated, and no finding says so (TODO.md). --coverpkg and --integration measure coverage
+    // and try each mutant with the whole module's tests, not those of the mutant's package alone, so that a mutant only
+    // another package's tests catch counts as caught.
     let timeout = TIMEOUT_COEFFICIENT.to_string();
     let mut argv = vec![
         "gremlins",

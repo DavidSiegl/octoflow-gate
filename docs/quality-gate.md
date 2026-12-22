@@ -975,37 +975,40 @@ function of its name with the same declaration, its receiver, parameters, result
 layout, as an edit to its comments or layout alone changes nothing to mutate; a signature edited alone is an edit.
 gremlins runs as `gremlins unleash --silent=false --output-statuses lctkvsref --output= --threshold-efficacy 0
 --threshold-mcover 0 --timeout-coefficient 10 --diff <base> --coverpkg ./... --integration --dry-run=false`, and with
-those of `--fail-on= --timeout-min=0s --timeout-max=0s --mutant= --compile-allowance=0s` that `gremlins unleash --help`
-defines (none in 0.6, all but the last in 0.8, all in 0.9), with `-count=1` added to `GOFLAGS`, in the directory of the
-go.mod nearest above the functions' files, once per module, in the gate's copy of the working tree. It first runs the
-module's tests for their coverage of the whole module, then each mutant against all of the module's tests, so a mutant
-only another package's tests catch is caught, at the cost of the budget; and mutates only what it reads as changed from
-`git diff --merge-base <base>` (from gremlins 0.7.0, `git -C <module> diff --relative --merge-base <base>`): the gate
-puts a `git` first on its `PATH` that answers either with the edited functions' lines, answers the question gremlins
-asks from 0.8.0 for the files git does not track, `git -C <module> ls-files --others`, with none, and passes any other
-to git, so gremlins mutates the edited functions whole, though the copy has no repository. gremlins 0.9 asks only inside
-a repository, the nearest directory up from the module with a `.git` or a `.jj`, and asks jj where that has a `.jj`: so
-the gate puts an empty `.git` file in the module's directory in the copy, where it has none, and removes any `.jj`
-there. The flags pin what a module's `.gremlins.yaml` could otherwise change under the gate: every mutant's line
-printed, on standard output, where gremlins 0.9 would print them on standard error for a JSON report there; no dry run,
-which tries no mutant; no bounds on a mutant's timeout but gremlins' own; and a timeout for each mutant's tests of ten
-times what gremlins' first run of the module's tests took, a run the test cache cannot shorten to milliseconds, which
-would time out every mutant and count it caught. Up to gremlins 0.8 that timeout also covers building the mutant; from
-0.9 the build has two minutes of its own on top, and the 60-second floor 0.9 puts under a package's own timeout does not
-apply, since `--integration` times every mutant by the whole run. Which mutators run stays the module's choice. gremlins
-writes its report only when it finishes, so the gate reads the line it prints for each mutant, which a run the budget
-stopped has printed for those it tried. A mutant that LIVED survived; a KILLED one, and one TIMED OUT or, from gremlins
-0.9, RUN TIMED OUT, did not; a FLAKY one (0.9), killed and then passing every test when rerun, which only a
-`.gremlins.yaml` setting `confirm-kills` brings about, survived, since the module asked for kills to be confirmed and
-this one was not; one NOT COVERED is on a line no test runs; a NOT VIABLE one, which does not build, was not tried, nor
-was an ERRORED one (gremlins 0.8.0), whose tests could not run or ended without a verdict. gremlins 0.6.0 and 0.7.0,
-which have no ERRORED, print every mutant for the unknown `e`, and 0.8, which has no FLAKY, for the unknown `f`. A run
-with no mutant KILLED or LIVED but one at least TIMED OUT, RUN TIMED OUT, ERRORED, NOT VIABLE or FLAKY, which gremlins
-ends with exit status 19 from 0.8, is a finished one, its mutants counted the same way, and so is one that ends with 10
-or 11, a threshold missed, or 12, a mutant in a `fail-on` status: no flag reaches gremlins 0.9's
-`unleash.threshold.packages` and `unleash.threshold.min-mutants`. Any other status but 0, of a run the budget did not
-stop, is a failure, as where gremlins refuses a key of the `.gremlins.yaml`: a package it cannot find in the module, or
-`mutant`, which only its command line may set. The findings are mutmut's kinds:
+those of `--fail-on= --timeout-min=0s --timeout-max=0s --mutant= --coverage-profile= --compile-allowance=0s` that
+`gremlins unleash --help` defines (none in 0.6, all but the last in 0.8, all in 0.9), with `-count=1` added to
+`GOFLAGS`, in the directory of the go.mod nearest above the functions' files, once per module, in the gate's copy of the
+working tree. It first runs the module's tests for their coverage of the whole module, then each mutant against all of
+the module's tests, so a mutant only another package's tests catch is caught, at the cost of the budget; and mutates
+only what it reads as changed from `git diff --merge-base <base>` (from gremlins 0.7.0, `git -C <module> diff --relative
+--merge-base <base>`): the gate puts a `git` first on its `PATH` that answers either with the edited functions' lines,
+answers the question gremlins asks from 0.8.0 for the files git does not track, `git -C <module> ls-files --others`,
+with none, and passes any other to git, so gremlins mutates the edited functions whole, though the copy has no
+repository. gremlins 0.9 asks only inside a repository, the nearest directory up from the module with a `.git` or a
+`.jj`, and asks jj where that has a `.jj`: so the gate puts an empty `.git` file in the module's directory in the copy,
+where it has none, and removes any `.jj` there. The flags pin what a module's `.gremlins.yaml` could otherwise change
+under the gate: every mutant's line printed, on standard output, where gremlins 0.9 would print them on standard error
+for a JSON report there; no dry run, which tries no mutant; no coverage profile in place of gremlins' first run of the
+module's tests, without which tests that fail anyway would count every mutant caught; no bounds on a mutant's timeout
+but gremlins' own; and a timeout for each mutant's tests of ten times what gremlins' first run of the module's tests
+took, a run the test cache cannot shorten to milliseconds, which would time out every mutant and count it caught. Up to
+gremlins 0.8 that timeout also covers building the mutant; from 0.9 the build has two minutes of its own on top, and the
+60-second floor 0.9 puts under a package's own timeout does not apply, since `--integration` times every mutant by the
+whole run. Which mutators run stays the module's choice. Its `exclude-files` is not pinned either: gremlins makes no
+mutant of a changed function in a file it matches, and no finding says so. gremlins writes its report only when it
+finishes, so the gate reads the line it prints for each mutant, which a run the budget stopped has printed for those it
+tried. A mutant that LIVED survived; a KILLED one, and one TIMED OUT or, from gremlins 0.9, RUN TIMED OUT, did not; a
+FLAKY one (0.9), killed and then passing every test when rerun, which only a `.gremlins.yaml` setting `confirm-kills`
+brings about, survived, since the module asked for kills to be confirmed and this one was not; one NOT COVERED is on a
+line no test runs; a NOT VIABLE one, which does not build, was not tried, nor was an ERRORED one (gremlins 0.8.0), whose
+tests could not run or ended without a verdict. gremlins 0.6.0 and 0.7.0, which have no ERRORED, print every mutant for
+the unknown `e`, and 0.8, which has no FLAKY, for the unknown `f`. A run with no mutant KILLED or LIVED but one at least
+TIMED OUT, RUN TIMED OUT, ERRORED, NOT VIABLE or FLAKY, which gremlins ends with exit status 19 from 0.8, is a finished
+one, its mutants counted the same way, and so is one that ends with 10 or 11, a threshold missed, or 12, a mutant in a
+`fail-on` status: no flag reaches gremlins 0.9's `unleash.threshold.packages` and `unleash.threshold.min-mutants`. Any
+other status but 0, of a run the budget did not stop, is a failure, as where gremlins refuses a key of the
+`.gremlins.yaml`: a package it cannot find in the module, or `mutant`, which only its command line may set. The findings
+are mutmut's kinds:
 
 - `survived`: a function with mutants that lived or were FLAKY, at its `func` line, with how many of its tried mutants
   survived and the first three, each by its line, column and gremlins' kind, such as `line 13, column 11:

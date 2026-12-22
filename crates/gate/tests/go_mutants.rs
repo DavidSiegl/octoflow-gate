@@ -72,6 +72,7 @@ fn gremlins_stub(repo: &Repo, script: &str) -> OsString {
 /// 0.9.2's, whose exit statuses begin with flags too.
 const HELP_0_6_0: &str = "  -d, --dry-run                     find mutations but do not executes tests\n";
 const HELP_0_8_0: &str = "  -d, --dry-run[=true|false]                   find mutations but do not executes tests\n\
+                          \x20     --coverage-profile string                reuse a pre-computed coverage profile\n\
                           \x20     --fail-on string                         a comma-separated list of statuses\n\
                           \x20     --mutant string                          test only the mutant with this ID\n\
                           \x20     --timeout-min duration                   the floor under each mutant's timeout\n\
@@ -79,6 +80,7 @@ const HELP_0_8_0: &str = "  -d, --dry-run[=true|false]                   find mu
 const HELP_0_9_2: &str = "   12  a mutant ended in a status listed in --fail-on\n\
                           \x20  13  --mutant: a mutant LIVED\n\
                           \x20 -d, --dry-run[=true|false]                   find mutations but do not executes tests\n\
+                          \x20     --coverage-profile string                reuse a pre-computed coverage profile\n\
                           \x20     --fail-on string                         a comma-separated list of statuses\n\
                           \x20     --mutant string                          test only the mutant with this ID\n\
                           \x20     --timeout-min duration                   the floor under each mutant's timeout\n\
@@ -229,6 +231,22 @@ fn a_module_whose_tests_fail_is_not_run() {
         "{message}"
     );
     assert!(message.ends_with("; the change's Go was not mutation-tested."), "{message}");
+}
+
+#[test]
+fn a_coverage_profile_the_module_s_configuration_names_does_not_stand_in_for_a_run_of_its_tests() {
+    let repo = repo("");
+    // From 0.8 gremlins would take the profile for a green run, and count every mutant caught by the failing test.
+    let settings = b"unleash:\n  coverage-profile: cover.out\n  coverage-elapsed: 1s\n";
+    let profile = b"mode: set\nexample.com/calc/calc.go:9.29,11.2 1 1\n";
+    repo.commit(&[(".gremlins.yaml", settings), ("cover.out", profile)], "gremlins' settings");
+    repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
+    let failing = b"package calc\n\nimport \"testing\"\n\nfunc TestNo(t *testing.T) {\n\tt.Fatal(\"no\")\n}\n";
+    repo.put("more_test.go", failing);
+    let found = findings(&repo, None, &[]);
+    let rules: Vec<&str> = found.iter().map(|f| f.2.as_str()).collect();
+    assert_eq!(rules, ["not-run"], "{found:?}");
+    assert!(found[0].3.contains("failed to gather coverage"), "{found:?}");
 }
 
 #[test]
@@ -388,7 +406,7 @@ fn a_run_that_misses_a_threshold_or_ends_in_a_fail_on_status_has_its_mutants_jud
 
 #[test]
 fn gremlins_is_given_a_value_for_each_flag_its_help_defines_and_no_other() {
-    let since_0_8 = ["--fail-on=", "--timeout-min=0s", "--timeout-max=0s", "--mutant="];
+    let since_0_8 = ["--fail-on=", "--timeout-min=0s", "--timeout-max=0s", "--mutant=", "--coverage-profile="];
     let since_0_9 = [&since_0_8[..], &["--compile-allowance=0s"]].concat();
     for (help, wanted) in [(HELP_0_6_0, &[][..]), (HELP_0_8_0, &since_0_8), (HELP_0_9_2, &since_0_9)] {
         let repo = repo("");

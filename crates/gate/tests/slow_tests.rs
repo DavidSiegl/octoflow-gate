@@ -160,3 +160,14 @@ fn a_test_whose_case_another_file_could_give_is_not_judged() {
     let (found, said) = namesake_findings(check_files, "a/check_calc.py", "b/check_other.py");
     assert_eq!(found, [("a/check_calc.py".into(), 1, "warning".into())], "{said}");
 }
+
+#[test]
+fn a_test_a_subclass_runs_is_not_judged_by_the_time_of_the_subclass_s_override() {
+    let repo = Repo::with(&[("gate.toml", &b"[linters]\nruff = []\nmypy = []\n"[..]), ("calc.py", b"")]);
+    repo.put("tests/contract.py", b"class TestContract:\n    def test_get(self):\n        assert self.get()\n");
+    let memory =
+        b"class TestMemory(TestContract):\n    def test_get(self):\n        wait()\n        super().test_get()\n";
+    repo.put("tests/test_memory.py", memory);
+    let (found, said) = findings(&repo, &[("tests.test_memory.TestMemory.test_get", Some("10"))]);
+    assert_eq!(found, [("tests/test_memory.py".into(), 2, "warning".into())], "{said}");
+}

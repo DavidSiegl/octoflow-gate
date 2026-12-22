@@ -720,6 +720,35 @@ fn a_rust_test_ran_by_the_parameter_sets_of_a_macro_the_gate_does_not_know() {
 }
 
 #[test]
+fn a_rust_test_of_a_known_macro_ran_by_its_parameter_sets_beside_a_module_left_out() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
+    let it = b"#[cfg(windows)]\nmod adds {}\n\n#[test_case(1)]\n#[test]\nfn adds(n: u32) {\n    assert_eq!(n, 1);\n}\n";
+    repo.put("tests/it.rs", it);
+    let [flag, report] = one_case_report(&repo, "calc::it", "adds::test_case_1_1_expects");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_rust_test_of_a_file_no_mod_declares_did_not_run_by_the_cases_of_a_module_elsewhere() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let lib = b"#[cfg(test)]\nmod tests {\n    mod parse {\n        #[test]\n        fn other() {\n            \
+                assert_eq!(1 + 1, 2);\n        }\n    }\n}\n";
+    let orphan = b"#[cfg(test)]\nmod tests {\n    #[test]\n    #[serial]\n    fn parse() {\n        \
+                   assert_eq!(1 + 1, 2);\n    }\n}\n";
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", lib)]);
+    repo.put("src/orphan.rs", orphan);
+    let unreported = at("src/orphan.rs", 5, "unreported", "error");
+    // The module's own case is not the test's; a case below no module of the tree may be, if a macro declares the file.
+    for (case, expected) in [("tests::parse::other", vec![unreported]), ("orphan::tests::parse::case_1", vec![])] {
+        let [flag, report] = one_case_report(&repo, "calc", case);
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert_eq!(found, expected, "{case}: {said}");
+    }
+}
+
+#[test]
 fn a_rust_test_beside_a_module_of_its_name_did_not_run_by_the_module_s_cases() {
     let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     // An attribute the gate does not know could bring parameter sets, but not beside a module of the test's name.

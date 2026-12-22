@@ -160,8 +160,8 @@ pub struct Test {
     /// design, as Go's `BenchmarkX`.
     pub is_benchmark: bool,
     /// Whether its runner may report it as tests named below its own name, one per parameter set, as cargo-nextest
-    /// does `adds::case_1` for an rstest `adds`: the tests so named are then its own. Always false in a language whose runner names them otherwise, as
-    /// pytest's `test_add[1]`.
+    /// does `adds::case_1` for an rstest `adds`: the tests so named are then its own. Always false in a
+    /// language whose runner names them otherwise, as pytest's `test_add[1]`.
     pub parametrized: bool,
 }
 

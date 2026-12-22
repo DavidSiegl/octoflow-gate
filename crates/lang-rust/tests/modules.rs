@@ -167,3 +167,16 @@ fn a_file_a_path_attribute_names_declares_its_modules_beside_it() {
     // A module `mod bar;` declares is again looked for below its own name.
     assert_eq!(place("src/bar/deep.rs"), below(&["foo", "bar", "deep"]));
 }
+
+#[test]
+fn module_paths_are_those_of_files_and_of_inline_modules() {
+    let tree: Vec<(OsString, Vec<u8>)> =
+        [("src/lib.rs", "mod a;\nmod b {\n    mod c {}\n}\n"), ("src/a.rs", "mod d {}\n")]
+            .map(|(path, source)| (path.into(), source.as_bytes().to_vec()))
+            .to_vec();
+    let got: BTreeSet<String> = lang_rust::module_paths(&tree)
+        .into_iter()
+        .map(|(root, path)| format!("{} {}", root.to_string_lossy(), path.join("::")))
+        .collect();
+    assert_eq!(got, paths(&["src/lib.rs ", "src/lib.rs a", "src/lib.rs a::d", "src/lib.rs b", "src/lib.rs b::c"]));
+}

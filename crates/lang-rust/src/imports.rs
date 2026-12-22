@@ -94,6 +94,16 @@ pub fn modules(files: &[(OsString, Vec<u8>)]) -> HashMap<OsString, Vec<(OsString
     (0..files.len()).map(|i| (files[i].0.clone(), places(i).collect())).collect()
 }
 
+/// Every module of `files`, each Rust file of one tree as [`imports`] takes them, an inline one too: its crate root's
+/// file, by its path in `files`, and its path from that root, outermost first, as [`modules`] gives a file's.
+pub fn module_paths(files: &[(OsString, Vec<u8>)]) -> HashSet<(OsString, Vec<String>)> {
+    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
+    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
+    let tree = ModuleTree::of(&paths, &parsed);
+    let root_file = |root: usize| files[tree.files[&(root, vec![])]].0.clone();
+    tree.files.keys().map(|(root, path)| (root_file(*root), path.clone())).collect()
+}
+
 /// What [`imports`] reads of one file.
 #[derive(Default)]
 struct Parsed {

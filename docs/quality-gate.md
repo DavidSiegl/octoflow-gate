@@ -743,11 +743,12 @@ base, and mutation testing runs it against each mutant. A test is judged by its 
 test's case already holds the time of its subtests, and each parameter set of a pytest test is a test of its own. A case
 whose report gives no time counts for nothing. A test whose cases may be another's is not judged, as the time could be
 the other's: a Python test whose case names a module that two test files could be, as pytest names `a/test_calc.py` and
-`b/test_calc.py` both `test_calc` when it roots each in its own directory, or a Rust test in a file whose crate roots
-are all where Cargo never looks for a target, matched by the end of its path. A Rust test of a package whose name
-another Cargo project of the tree gives its own, which the gate takes for one package, can take the time of the other's
-test of the same path and target. A test the change leaves alone is not judged however slow; with no report of the
-base's run, the gate cannot tell a test the change made slower.
+`b/test_calc.py` both `test_calc` when it roots each in its own directory; one that ran only in a class that inherits
+it, whose override may call it and take the time itself; or a Rust test in a file whose crate roots are all where Cargo
+never looks for a target, matched by the end of its path. A Rust test of a package whose name another Cargo project of
+the tree gives its own, which the gate takes for one package, can take the time of the other's test of the same path and
+target. A test the change leaves alone is not judged however slow; with no report of the base's run, the gate cannot
+tell a test the change made slower.
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of
 the order is caught. A test counts when the change adds or removes a line of it in a test file outside `mutants/`, as

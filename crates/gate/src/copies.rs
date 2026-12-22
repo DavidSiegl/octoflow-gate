@@ -165,7 +165,7 @@ pub(crate) fn copy_working_tree(change: &Change, dest: &Path) -> Result<(), Stri
 
 /// Copies `src` to `dst`, which must not exist: a symbolic link as a link, a directory with all it holds, a file with
 /// its permissions. Errs on anything else, as a named pipe, whose reading could block the gate for good.
-fn copy(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn copy(src: &Path, dst: &Path) -> Result<(), String> {
     let meta = src.symlink_metadata().map_err(|e| failed("read", src, &e))?;
     if meta.file_type().is_symlink() {
         let target = std::fs::read_link(src).map_err(|e| failed("read", src, &e))?;

@@ -1142,7 +1142,13 @@ as for untested-edit. A test is judged by that language's changed code alone, an
   macro call's arguments hold, which are not read and whose lines count as the test's: issue #252), `--locked` where the
   copy holds the workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member
   given to `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside
-  the copy that every run builds in (`--no-clean`).
+  the copy that every run builds in (`--no-clean`). Where the working tree's target directory holds a build of
+  cargo-llvm-cov's own, in `llvm-cov-target`, as a `[[test]]` command that runs it there has just made, the compiled
+  dependencies that build last used for the test's package are first copied into the runs' target directory; the tree's
+  build is never written. The workspace's own packages are not copied, since Cargo would compile them again for their
+  newer sources in the copy. Cargo also compiles again, within the budget, each dependency whose copy does not fit the
+  run: one built with other flags, or with features only another member asks for, as in a `--workspace` build; and all
+  of them where there is no such build.
 
 The runs share one copy of the working tree, made only when a language has tests to run, so a coverage file a run
 writes never replaces the build's. They run in turn, Python's, Rust's, then Go's, within one budget,

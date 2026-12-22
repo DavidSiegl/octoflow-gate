@@ -68,8 +68,14 @@ pub struct Target {
     pub args: Vec<String>,
     /// Whether cargo builds it `--locked`: its workspace's Cargo.lock is in the copy.
     pub locked: bool,
-    /// The names of the other packages of its workspace, as `cargo metadata` lists them.
-    pub others: Vec<String>,
+    /// The name of its package, as `cargo metadata` gives it.
+    pub name: String,
+    /// The names of all the packages of its workspace, its own included.
+    pub members: Vec<String>,
+    /// The directory Cargo keeps its workspace's compiled files in, from the copy's top; absolute when it lies outside
+    /// the copy, as one the user's Cargo configuration sets. Joined to the top of the tree the copy is of, it is where
+    /// that tree's own builds are.
+    pub build_dir: PathBuf,
 }
 
 /// Why [`CrateLayout::targets`] cannot name the targets that build a file.
@@ -123,6 +129,8 @@ struct Workspace {
     /// Whether the copy holds its Cargo.lock, a link included: the copy holds the files git tracks, so this is
     /// crate::clippy's rule of building `--locked` when git tracks the lock file.
     locked: bool,
+    /// As [`Target::build_dir`].
+    build_dir: PathBuf,
 }
 
 /// A target of a package, as `cargo metadata` describes it
@@ -142,6 +150,11 @@ struct CargoMetadata {
     packages: Vec<CargoPackage>,
     /// The directory of the workspace's root manifest, an absolute path.
     workspace_root: PathBuf,
+    /// The workspace's target directory, an absolute path.
+    target_directory: PathBuf,
+    /// Where it keeps what it compiles, an absolute path, the target directory unless `build.build-dir` is set; None
+    /// from a Cargo older than that setting.
+    build_directory: Option<PathBuf>,
 }
 
 /// A package of [`CargoMetadata`].
@@ -252,8 +265,14 @@ impl CrateLayout {
             Some(kind) => vec![format!("--{kind}"), target.name.clone()],
             None => vec!["--lib".to_string()],
         };
-        let others = workspace.packages.iter().filter(|other| *other != name).cloned().collect();
-        Ok(Some(Target { package: package.clone(), args, locked: workspace.locked, others }))
+        Ok(Some(Target {
+            package: package.clone(),
+            args,
+            locked: workspace.locked,
+            name: name.clone(),
+            members: workspace.packages.clone(),
+            build_dir: workspace.build_dir.clone(),
+        }))
     }
 
     /// The workspace `cargo metadata --no-deps`, run in `dir`, a directory from the copy's top, reads. Errs with
@@ -293,7 +312,9 @@ impl CrateLayout {
         }
         let lock = read.workspace_root.join("Cargo.lock");
         let locked = lock.starts_with(&self.tree) && lock.symlink_metadata().is_ok();
-        Ok(Workspace { targets: out, packages, locked })
+        let build_dir = read.build_directory.unwrap_or(read.target_directory);
+        let build_dir = build_dir.strip_prefix(&self.tree).map(Path::to_path_buf).unwrap_or(build_dir);
+        Ok(Workspace { targets: out, packages, locked, build_dir })
     }
 }
 
@@ -329,6 +350,19 @@ mod tests {
         Ok(roots.into_iter().map(|(_, target, module)| (target, module)).collect())
     }
 
+    /// The target `args` select of the package `name` in the directory `package`, a workspace of its own whose target
+    /// directory is Cargo's default.
+    fn target(package: &str, name: &str, args: &[&str]) -> Target {
+        Target {
+            package: package.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            locked: false,
+            name: name.into(),
+            members: vec![name.into()],
+            build_dir: Path::new(package).join("target"),
+        }
+    }
+
     fn put(tree: &Path, path: &str) {
         let path = tree.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -337,14 +371,8 @@ mod tests {
 
     #[test]
     fn a_target_names_its_selection_and_package_in_prose() {
-        let target = |package: &str, args: &[&str]| Target {
-            package: package.into(),
-            args: args.iter().map(|a| a.to_string()).collect(),
-            locked: false,
-            others: vec![],
-        };
-        assert_eq!(target("", &["--test", "cli"]).label(), "`--test cli` of the package at the top level");
-        assert_eq!(target("engine", &["--lib"]).label(), "`--lib` of the package at `engine`");
+        assert_eq!(target("", "calc", &["--test", "cli"]).label(), "`--test cli` of the package at the top level");
+        assert_eq!(target("engine", "engine", &["--lib"]).label(), "`--lib` of the package at `engine`");
     }
 
     #[test]
@@ -377,24 +405,25 @@ mod tests {
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap();
         let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let target = |package: &str, args: &[&str], module: &[&str]| {
-            (Target { package: package.into(), args: words(args), locked: false, others: vec![] }, words(module))
+        let placed = |package: &str, args: &[&str], module: &[&str]| {
+            let name = if package.is_empty() { "calc" } else { package };
+            (target(package, name, args), words(module))
         };
         for (path, expected) in [
-            ("src/lib.rs", vec![target("", &["--lib"], &[])]),
-            ("src/calc/tests.rs", vec![target("", &["--lib"], &["calc", "tests"])]),
+            ("src/lib.rs", vec![placed("", &["--lib"], &[])]),
+            ("src/calc/tests.rs", vec![placed("", &["--lib"], &["calc", "tests"])]),
             // A module of src/main.rs, though the package has src/lib.rs, and one a #[path] places.
-            ("src/cli.rs", vec![target("", &["--bin", "calc"], &["cli"])]),
-            ("support/args.rs", vec![target("", &["--bin", "calc"], &["args"])]),
+            ("src/cli.rs", vec![placed("", &["--bin", "calc"], &["cli"])]),
+            ("support/args.rs", vec![placed("", &["--bin", "calc"], &["args"])]),
             // A [[test]] with a path of its own.
-            ("checks/cli.rs", vec![target("", &["--test", "cli"], &[])]),
+            ("checks/cli.rs", vec![placed("", &["--test", "cli"], &[])]),
             (
                 "tests/common/mod.rs",
-                vec![target("", &["--test", "a"], &["common"]), target("", &["--test", "b"], &["common"])],
+                vec![placed("", &["--test", "a"], &["common"]), placed("", &["--test", "b"], &["common"])],
             ),
-            ("benches/speed.rs", vec![target("", &["--bench", "speed"], &[])]),
-            ("examples/demo.rs", vec![target("", &["--example", "demo"], &[])]),
-            ("engine/src/lib.rs", vec![target("engine", &["--lib"], &[])]),
+            ("benches/speed.rs", vec![placed("", &["--bench", "speed"], &[])]),
+            ("examples/demo.rs", vec![placed("", &["--example", "demo"], &[])]),
+            ("engine/src/lib.rs", vec![placed("engine", &["--lib"], &[])]),
         ] {
             let mut found = targets(&mut layout, OsStr::new(path)).unwrap();
             found.sort_by(|a, b| a.0.args.cmp(&b.0.args));
@@ -465,7 +494,7 @@ mod tests {
         }
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let mut layout = CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap();
-        let lib = Target { package: "".into(), args: vec!["--lib".into()], locked: false, others: vec![] };
+        let lib = target("", "calc", &["--lib"]);
         assert_eq!(targets(&mut layout, OsStr::new("src/shared.rs")), Ok(vec![(lib, vec!["shared".to_string()])]));
     }
 
@@ -507,18 +536,17 @@ mod tests {
         }
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let member = OsStr::new("m/src/lib.rs");
-        let lib = |package: &str, other: &str| Target {
-            package: package.into(),
-            args: vec!["--lib".into()],
-            locked: false,
-            others: vec![other.to_string()],
+        let lib = |package: &str, name: &str| Target {
+            members: vec!["m".into(), "calc".into()],
+            build_dir: "target".into(),
+            ..target(package, name, &["--lib"])
         };
         // Each layout's map of runs is hashed afresh, so the runs are looked through in a new order each time.
         for _ in 0..8 {
             let mut layout = CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap();
             assert!(matches!(targets(&mut layout, member), Err(Unplaced::Unbuilt(_))));
-            assert_eq!(targets(&mut layout, OsStr::new("src/lib.rs")), Ok(vec![(lib("", "m"), vec![])]));
-            assert_eq!(targets(&mut layout, member), Ok(vec![(lib("m", "calc"), vec![])]));
+            assert_eq!(targets(&mut layout, OsStr::new("src/lib.rs")), Ok(vec![(lib("", "calc"), vec![])]));
+            assert_eq!(targets(&mut layout, member), Ok(vec![(lib("m", "m"), vec![])]));
         }
     }
 

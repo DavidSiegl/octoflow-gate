@@ -1282,8 +1282,9 @@ as one list, issues first, at most 50 in all, then a count:
   it silences reads: in a Python file (a `.py` file or a `#!` python script), only within a comment, so the same words
   in a string or a docstring are not one, and in each spelling the tool takes, as `# NOQA`, `# PRAGMA: NO COVER` and
   `# pragma no cover`, but in a file that does not parse, where the two cannot be told apart, on any
-  line; `# shellcheck disable`, also after other directives, as `# shellcheck shell=sh disable=SC2086`, in a `.sh` file
-  or a workflow under `.github/workflows/`; in Markdown, a `<!-- pyml disable` pragma that is a line of its own, from
+  line; `# shellcheck disable`, also after other directives, as `# shellcheck shell=sh disable=SC2086`, on one line of a
+  `.sh` file or of a workflow under `.github/workflows/`, as the file writes it, so not one that only YAML's escapes or
+  folded lines make; in Markdown, a `<!-- pyml disable` pragma that is a line of its own, from
   its first column, as pymarkdown reads one; the attributes in Rust; in Go, golangci-lint's `//nolint`, with or without
   a space after the `//`, staticcheck's `//lint:ignore` and `//lint:file-ignore`, and the generated-code header `// Code
   generated ... DO NOT EDIT.`, which takes the whole file out of the checks that read Go ([reading the

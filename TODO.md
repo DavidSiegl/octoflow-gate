@@ -225,6 +225,12 @@ Chosen by the user from the project review of 2026-12-18 (`.scratch/project-revi
   follow local names, so a call of a closure, parameter or nested fn named as the fn around it scores as recursion.
   Leaving out every name bound locally would lose real recursion, as in `let parse = parse(n - 1)` (bug hunt of
   2026-12-21). Closes with the calls resolved by where the binding starts.
+- **A shellcheck `disable` that a workflow's YAML escapes or folds is not listed as a suppression.** `SYNTAXES`
+  (`crates/gate/src/suppressions.rs`) reads a workflow's raw lines, but actionlint gives shellcheck the script YAML
+  makes of them: `- run: "x=$1\n# shellcheck dis\x61ble=SC2086\necho $x\n"`, or a folded `run: >` with `# shellcheck` on
+  one line and `disable=SC2086` on the next, silences the finding, and the gate says `GATE: OK` with `suppressions`
+  empty (cross-review 126 S4, deferred by the user on 2026-12-22; older than that branch). Closes with the pattern read
+  over each `run:` script as YAML decodes it, a suppression listed at the line of its `run:`.
 - **actionlint's comparison with the base is turned off where it need not be.** For actionlint,
   `linters_at_base::base_runs` counts a tracked file the base's copy lacks as a doubt, whatever the file
   (`Linter::reads_any_file`), and that turns the comparison off with a `linters-at-base not-run` warning, so a finding

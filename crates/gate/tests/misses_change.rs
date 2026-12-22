@@ -416,8 +416,7 @@ fn a_rust_test_is_not_credited_with_what_a_module_of_its_name_runs() {
     }
 }
 
-/// A workspace of a package calc and a member `other`. calc's code calls a package `dep` outside the repository, and
-/// its working tree has [`CALC_RS`]'s two tests of that code, `sub` fixed. `dep`'s build script adds a line to the file
+/// A repository of a package calc whose code calls a package `dep` outside the repository, and whose working tree has [`CALC_RS`]'s two tests of that code, `sub` fixed. `dep`'s build script adds a line to the file
 /// `dep-builds` outside the repository, whose path is given too, each time a cargo-llvm-cov builds `dep` anew, and none
 /// when another cargo does, as passes-at-base's.
 fn package_with_a_dependency() -> (Repo, std::path::PathBuf) {
@@ -430,18 +429,10 @@ fn package_with_a_dependency() -> (Repo, std::path::PathBuf) {
          writeln!(log, \"built\").unwrap();\n}}\n"
     );
     let manifest = "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
-    repo.put(dep.join("Cargo.toml"), format!("{manifest}\n[features]\nmore = []\n").as_bytes());
+    repo.put(dep.join("Cargo.toml"), manifest.as_bytes());
     repo.put(dep.join("build.rs"), build.as_bytes());
     repo.put(dep.join("src/lib.rs"), b"pub fn one() -> i32 {\n    1\n}\n");
-    // Another member asks more of `dep`, whose features Cargo unites over the packages a run selects.
-    let other = manifest.replace("\"dep\"", "\"other\"");
-    repo.put(
-        "other/Cargo.toml",
-        format!("{other}\n[dependencies.dep]\npath = {dep:?}\nfeatures = [\"more\"]\n").as_bytes(),
-    );
-    repo.put("other/src/lib.rs", b"");
     let calc = std::fs::read_to_string(repo.repo.join("Cargo.toml")).unwrap();
-    let calc = format!("{calc}\n[workspace]\nmembers = [\"other\"]\n");
     repo.put("Cargo.toml", format!("{calc}\n[dependencies]\ndep = {{ path = {dep:?} }}\n").as_bytes());
     repo.put(".gitignore", b"/target/\n");
     let lib = |text: &str| text.replacen("    a + b", "    a + b * dep::one()", 1);
@@ -527,4 +518,47 @@ fn a_rust_test_is_not_credited_with_what_another_package_s_test_of_its_name_runs
     repo.put("calc/src/lib.rs", fixed_rs().as_bytes());
     repo.put("calc/tests/calc.rs", CALC_RS.as_bytes());
     assert_eq!(judge(&repo, &[], None).found, [misses("calc/tests/calc.rs", 2, "adds", "`calc/src/lib.rs`")]);
+}
+
+/// Asserts that a changed unit test and a changed integration test of the package `a`, each calling the function `f`
+/// the change edits, which `a` has only without its feature `x`, off by default, are both judged and found to run the
+/// change, in a workspace whose other member is `b`, with `b_manifest` after the head of its Cargo.toml, `b_lib` as its
+/// library and a tests/t.rs, as `a` has.
+fn assert_b_changes_nothing_for_a(b_manifest: &str, b_lib: &str) {
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    let lib = |by: u32| {
+        format!(
+            "#[cfg(not(feature = \"x\"))]\npub fn f() -> u32 {{\n    {by}\n}}\n#[cfg(feature = \"x\")]\npub fn f() -> u32 \
+             {{\n    2\n}}\n"
+        )
+    };
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\nclippy = []\n"),
+        ("Cargo.toml", b"[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
+        ("a/Cargo.toml", format!("{}\n[features]\nx = []\n", head("a")).as_bytes()),
+        ("a/src/lib.rs", lib(1).as_bytes()),
+        ("b/Cargo.toml", format!("{}{b_manifest}", head("b")).as_bytes()),
+        ("b/src/lib.rs", b_lib.as_bytes()),
+        ("b/tests/t.rs", b""),
+    ]);
+    let unit =
+        "\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn unit() {\n        assert_eq!(super::f(), 2);\n    }\n}\n";
+    repo.put("a/src/lib.rs", format!("{}{unit}", lib(2)).as_bytes());
+    repo.put("a/tests/t.rs", b"#[test]\nfn whole() {\n    assert_eq!(a::f(), 2);\n}\n");
+    assert_eq!(judge(&repo, &[], None).found, []);
+}
+
+#[test]
+fn a_rust_test_runs_without_the_features_another_member_asks_of_its_package() {
+    assert_b_changes_nothing_for_a("\n[dependencies]\na = { path = \"../a\", features = [\"x\"] }\n", "");
+}
+
+#[test]
+fn a_rust_test_is_judged_beside_a_member_whose_target_of_its_name_cargo_would_not_build() {
+    assert_b_changes_nothing_for_a("\n[features]\nx = []\n\n[[test]]\nname = \"t\"\nrequired-features = [\"x\"]\n", "");
+}
+
+#[test]
+fn a_rust_test_is_judged_beside_a_member_that_does_not_compile() {
+    assert_b_changes_nothing_for_a("", "compile_error!(\"not on this host\");\n");
 }

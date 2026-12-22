@@ -159,24 +159,28 @@ impl Run<'_> {
         if let Err(why) = remove_earlier_reports(&junit, &target_dir) {
             return Reach::NotRun(why);
         }
-        copy_dependencies(&self.root.join(&target.build_dir), &target.members, &target_dir, self.budget);
+        let tree_build_dir = self.root.join(&target.build_dir);
+        copy_dependencies(&tree_build_dir, &target.name, &target.members, &target_dir, self.budget);
         // --ignore-run-fail: a failing test still ran its lines, and cargo-llvm-cov writes its report all the same.
         // --no-clean: the runs share one build, which cargo-llvm-cov would otherwise remove before each.
-        // --workspace: the report covers every member, as a test can run another's code, where by default it covers
-        // only the package it runs in. And Cargo enables the features of a dependency that all the members ask for
-        // together, as a project's own `--workspace` run has it do: for the one package, it would compile again each
-        // dependency another member asks more of. The filter keeps to the package.
+        // --workspace, every other package left out of the test: the report covers the whole workspace, as a test can
+        // run another member's code, where by default it covers only the package it runs in. Building the others too
+        // would have Cargo turn on the features they ask of this package and of its dependencies, so that a test could
+        // run other code than it does alone, and would need every one of them to compile.
         let mut argv: Vec<&OsStr> =
             ["cargo", "llvm-cov", "nextest", "--ignore-run-fail", "--no-tests=pass", "--no-clean", "--workspace"]
                 .map(OsStr::new)
                 .to_vec();
+        for other in target.members.iter().filter(|member| **member != target.name) {
+            argv.extend([OsStr::new("--exclude-from-test"), OsStr::new(other)]);
+        }
         if target.locked {
             argv.push(OsStr::new("--locked"));
         }
         argv.push(OsStr::new("--config-file"));
         argv.extend([self.config.as_os_str(), OsStr::new("--profile"), OsStr::new(NEXTEST_PROFILE)]);
         argv.extend(target.args.iter().map(OsStr::new));
-        let filter = format!("package(={}) & ({})", target.name, test.filter());
+        let filter = test.filter();
         argv.extend([OsStr::new("-E"), OsStr::new(&filter), OsStr::new("--lcov"), OsStr::new("--output-path")]);
         argv.push(report.as_os_str());
         let env = [("CARGO_TERM_COLOR", OsStr::new("never")), ("CARGO_LLVM_COV_TARGET_DIR", target_dir.as_os_str())];

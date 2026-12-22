@@ -722,13 +722,10 @@ The key marks every report of the command, so a script that runs pytest and anot
 runner's report: within one command only a `::` or `/` in a case's name sets it apart from pytest's, so nextest's
 `calc.test_add`, a library's root test, would be taken for a `tests/calc.py`'s `test_add`. A report `--tests` names is
 known by its suites' names: a case in a `<testsuite name="pytest">` is Python's, as a marked command's is, and one in
-nextest's `<testsuites name="nextest-run">` never is. A pytest case with more before the test's whole path, as
-`--junit-prefix` or a rootdir above the tree puts there, is the test's too, unless that leads to another file in the
-working tree, as a submodule's `vendor/lib/tests/test_calc.py` for `tests/test_calc.py`; one the working tree lacks, as
-of a submodule not checked out, is taken for the test's. Where they name neither, as after pytest's `junit_suite_name`
-or nextest's `report-name`, or in gotestsum's reports, which name only packages, a case is Python's when it opens with
-the module path of a `test_*.py` or `*_test.py` file or of a changed test's file, which can leave out a `check_*.py` or
-take in a `calc.adds`. A case is of a Go module when its package lies in the module's directory and in no module nested
+nextest's `<testsuites name="nextest-run">` never is. Where they name neither, as after pytest's `junit_suite_name` or
+nextest's `report-name`, or in gotestsum's reports, which name only packages, a case is Python's when it opens with the
+module path of a `test_*.py` or `*_test.py` file or of a changed test's file, which can leave out a `check_*.py` or take
+in a `calc.adds`. A case is of a Go module when its package lies in the module's directory and in no module nested
 there; a case's package ends at the first dot a `Test`, `Fuzz` or `Example` follows. `TestMain` is a package's entry
 point, not a test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests
 did not build has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one
@@ -752,6 +749,10 @@ Names cannot always tell the two apart, so never-ran can be wrong about such a t
 
 It also reports a Python test that ran only in a class that inherits it, when that class names its base by another name,
 as after `from tests.other import TestOther as Base` (issue #250).
+
+And it reports a Python test that ran as `unreported` when the cases of a report known to be pytest's, by its command's
+`pytest` key or its suite's name, open with more than the test's path in the tree: a `--junit-prefix`, or, under a
+rootdir above the tree, the directories from there down to it (issue #276).
 
 A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that project's
 tests unjudged, and is a `not-run` finding to weigh at the manifest.

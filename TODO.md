@@ -15,4 +15,9 @@ None.
   every Go file of a module, an ignored one included, and `lint_module` (`crates/gate/src/golangci.rs`) keeps findings
   in judged files alone, so it is left with none and says golangci-lint "reported findings, but none the gate could
   read". It fails closed, on code the change may not have touched. Closes with an issue in a file that is not judged
-  told apart from one of a shape the gate does not know, as `findings` in `crates/gate/src/linters.rs` does.
+  told apart (`JudgedFiles::leaves_out`, `crates/gate/src/tool.rs`) from one the gate cannot read.
+- **A line of a linter's output the gate cannot read is dropped when another finding was read.** `read_run`
+  (`crates/gate/src/linters.rs`) fails on what it cannot read only where no finding in a judged file accounts for exit
+  status 1. So beside one, a finding in a file whose name holds a `:`, or in one mypy names through a link, is listed
+  nowhere, and the gate passes when the finding it did read is an older one the base had. Closes with such a finding
+  placed on its file, or failing the gate whatever else was read (review 131).

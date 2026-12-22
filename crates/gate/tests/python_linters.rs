@@ -317,3 +317,53 @@ fn a_mypy_that_exits_1_with_no_finding_in_a_file_fails_the_gate() {
         assert!(file.contains(&format!("`mypy` reported findings, but none the gate could read: {said}")), "{file}");
     }
 }
+
+#[test]
+fn a_type_error_in_a_judged_file_that_mypy_names_through_a_link_fails_the_gate() {
+    // review 131, F1
+    let repo = real_mypy_repo(b"[tool.mypy]\nfiles = [\"link\"]\n", b"");
+    std::os::unix::fs::symlink("src", repo.repo.join("link")).unwrap();
+    repo.commit(&[("src/g.py", b"one = 1\n")], "a directory and a link to it");
+    repo.put("src/g.py", b"one = 1\ntwo: int = \"2\"\n");
+    let (status, file) = gate_with_real_mypy(&repo);
+    assert_eq!(status, Some(1), "{file}");
+    assert!(file.contains("none the gate could read: link/g.py:2"), "{file}");
+}
+
+/// The exit status and the quality file of [`gate`] where mypy prints `printed`, in a repository that tracks the
+/// empty file `tracked` and has the files ignored.py and gen, which git ignores.
+fn gate_beside_ignored_files(tracked: &str, printed: &str) -> (Option<i32>, String) {
+    let repo = repo();
+    repo.commit(&[(".gitignore", b"/ignored.py\n/gen\n"), (tracked, b"")], "ignored files");
+    repo.put("ignored.py", b"");
+    repo.put("gen", b"");
+    repo.put("f.py", &appended(b"new4 = 4\n"));
+    repo.says("mypy", printed.as_bytes());
+    gate(&repo, &[])
+}
+
+#[test]
+fn an_error_in_an_ignored_file_hides_nothing_else_mypy_prints() {
+    let ignored = "ignored.py:1:1: error: Bad  [misc]\n";
+    let cases = [
+        // review 131, F2: a location the gate cannot read, and output that is no finding.
+        ("a:b.py", format!("{ignored}a:b.py:1:1: error: Bad  [misc]\n")),
+        ("g.py", format!("{ignored}Something went wrong\n")),
+        // review 131, S1: the start of a judged file's name read as an ignored file's, in an error and in a note.
+        ("gen: error: b.py", "gen: error: b.py:1:1: error: Bad  [misc]\n".to_string()),
+        ("gen: note: b.py", format!("{ignored}gen: note: b.py:1:1: error: Bad  [misc]\n")),
+    ];
+    for (tracked, printed) in cases {
+        let (status, file) = gate_beside_ignored_files(tracked, &printed);
+        assert_eq!(status, Some(1), "{printed}{file}");
+        assert!(file.contains("`mypy` reported findings, but none the gate could read"), "{printed}{file}");
+    }
+}
+
+#[test]
+fn a_note_beside_an_error_in_an_ignored_file_fails_nothing() {
+    let printed = "ignored.py:1:1: error: Bad  [misc]\nignored.py:1:1: note: See https://x\n\
+                   f.py:1:1: note: By default the bodies of untyped functions are not checked\n";
+    let (status, file) = gate_beside_ignored_files("g.py", printed);
+    assert_eq!(status, Some(0), "{file}");
+}

@@ -44,6 +44,22 @@ impl JudgedFiles {
         let relative = std::str::from_utf8(relative.as_bytes()).ok()?;
         self.lossy.get(relative).cloned().flatten()
     }
+
+    /// Whether `shown`, a path a linter printed before a `:`, absolute or relative to `root`, certainly names a file
+    /// that is there and is not judged. False whenever it may stand for a judged one: a path through a link to one, a
+    /// path that is not UTF-8 or holds U+FFFD, which a tool may have put for bytes that are not, and any path while a
+    /// judged file's name holds a `:`, since `shown` may then be only the start of that name (review 131, F1 and S1).
+    pub fn leaves_out(&self, shown: &[u8], root: &Path) -> bool {
+        if String::from_utf8_lossy(shown).contains('\u{fffd}')
+            || self.listed.iter().any(|f| f.as_bytes().contains(&b':'))
+        {
+            return false;
+        }
+        let (Ok(top), Ok(file)) = (root.canonicalize(), root.join(OsStr::from_bytes(shown)).canonicalize()) else {
+            return false;
+        };
+        file.is_file() && !file.strip_prefix(&top).is_ok_and(|f| self.names.contains(f.as_os_str()))
+    }
 }
 
 /// `argv` run in `cwd` for the linter `name`, as [`process::run`] runs it, within [`process::TOOL_TIMEOUT`] seconds:
@@ -59,5 +75,31 @@ pub fn tool_process(name: &str, argv: &[&OsStr], cwd: &Path) -> Result<process::
         Err(e) => Err(format!("`{name}` could not be started: {e}.")),
         Ok(done) if done.stopped => Err(format!("`{name}` did not finish within {} seconds.", process::TOOL_TIMEOUT)),
         Ok(done) => Ok(done),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::ScratchDir;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn a_path_leaves_out_only_a_file_that_cannot_be_a_judged_one() {
+        let dir = ScratchDir::new();
+        for name in ["judged.py", "ignored.py", "a\u{fffd}.py"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        std::os::unix::fs::symlink("judged.py", dir.join("link.py")).unwrap();
+        // Two names a tool may both print as a\u{fffd}.py, which then names neither.
+        let unclear = [&b"a\xe8.py"[..], b"a\xe9.py"].map(|n| OsString::from_vec(n.to_vec()));
+        let judged = JudgedFiles::new([&["judged.py".into()], &unclear[..]].concat());
+        let absolute = dir.join("ignored.py");
+        assert!(judged.leaves_out(b"ignored.py", &dir));
+        assert!(judged.leaves_out(absolute.as_os_str().as_bytes(), &dir));
+        for shown in ["judged.py", "link.py", "missing.py", ".", "a\u{fffd}.py"] {
+            assert!(!judged.leaves_out(shown.as_bytes(), &dir), "{shown}");
+        }
+        assert!(!JudgedFiles::new(vec!["ignored.py: b.py".into()]).leaves_out(b"ignored.py", &dir));
     }
 }

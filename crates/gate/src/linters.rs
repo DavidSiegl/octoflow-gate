@@ -46,7 +46,8 @@ enum Kind {
         /// for the tree's top level and paths from there.
         apart: bool,
         /// What follows the location of a finding, fully matched: groups `rule` and `message`, and `severity` where
-        /// the linter grades its findings, else the finding is an error.
+        /// the linter grades its findings, else the finding is an error. A match without a `message` is a remark on
+        /// a finding, not one itself.
         detail: &'static str,
         /// What it reads beside the files it is given, on which what it finds in them can depend
         /// (linters_at_base::new_since_base).
@@ -123,7 +124,7 @@ pub static LINTERS: [Linter; 11] = [
                 }
             },
             apart: false,
-            detail: r"(?P<severity>error): (?P<message>.+?)(?:  \[(?P<rule>[\w-]+)\])?",
+            detail: r"(?P<severity>error): (?P<message>.+?)(?:  \[(?P<rule>[\w-]+)\])?|note: .+",
             reads_other: OtherFiles::PythonModules,
         },
     },
@@ -315,13 +316,16 @@ impl Linter {
     }
 }
 
-/// The findings a line-printing linter printed, told apart by the files they are in.
+/// What a line-printing linter printed.
 struct Printed {
-    /// Those in judged files, in the order printed.
+    /// The findings in judged files, in the order printed.
     judged: Vec<Finding>,
-    /// Whether it printed any in a file that is there but not judged, as mypy does in one git ignores that a judged
-    /// file imports.
+    /// Whether it printed a finding in a file that is not judged ([`JudgedFiles::leaves_out`]), as mypy does in one
+    /// git ignores that a judged file imports.
     elsewhere: bool,
+    /// Whether it printed a line that is neither blank, nor a finding in either kind of file, nor a remark on one: a
+    /// summary, a message of its own, or a finding whose file the gate cannot tell.
+    unread: bool,
 }
 
 /// [`Linter::run`]'s findings and failed conditions for the line-printing linter `name`, run as `argv` in `cwd`:
@@ -340,8 +344,10 @@ fn read_run(
         Ok(done) => done,
     };
     let found = findings(name, detail, &done.stdout, root, judged);
-    // Exit status 1 means it found something, in a judged file or not, any other but 0 that it failed.
-    if done.status == 0 || (done.status == 1 && (found.elsewhere || !found.judged.is_empty())) {
+    // Exit status 1 means it found something, any other but 0 that it failed. Findings in files that are not judged
+    // account for it only when nothing else was printed, which could be a judged file's finding.
+    let accounted_for = !found.judged.is_empty() || (found.elsewhere && !found.unread);
+    if done.status == 0 || (done.status == 1 && accounted_for) {
         return (found.judged, vec![]);
     }
     let printed = [done.stderr, done.stdout].concat();
@@ -354,11 +360,10 @@ fn read_run(
     (vec![], vec![format!("`{name}` failed with exit status {}: {said}", done.status)])
 }
 
-/// The findings in what the linter `name` printed, `output`, a finding a line whose `detail` is as [`Kind::Lines`]
-/// says, its paths made relative to `root`, the tree's top level, and its rules prefixed with its name. A line that is
-/// no finding, such as a summary, is skipped, and so is one whose path names no file, as `mypy: error: ...`. Only
-/// `\n` ends a line, so a name holding a carriage return or U+2028 stays whole; a name that is not UTF-8 may be
-/// printed as it is, or with U+FFFD for what is not, as [`JudgedFiles`] reads it.
+/// What the linter `name` printed, `output`, a finding a line whose `detail` is as [`Kind::Lines`] says. A finding's
+/// path is made relative to `root`, the tree's top level, and its rule prefixed with the linter's name. Only `\n` ends
+/// a line, so a name holding a carriage return or U+2028 stays whole; a name that is not UTF-8 may be printed as it is,
+/// or with U+FFFD for what is not, as [`JudgedFiles`] reads it.
 fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &JudgedFiles) -> Printed {
     static AT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s-u)^(?P<path>[^:]+):(?:(?P<line>[0-9]+):(?:[0-9]+:)?)? (?P<detail>.+)$").expect("valid")
@@ -366,18 +371,30 @@ fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &Judge
     let detail = Regex::new(&format!("(?s)^(?:{})$", detail.replace(".+", "(?-u:.)+")))
         .expect("a linter's detail is a valid regex");
     let top = [root.as_os_str().as_bytes(), b"/"].concat();
-    let mut out = Printed { judged: vec![], elsewhere: false };
+    let mut out = Printed { judged: vec![], elsewhere: false, unread: false };
     for line in output.split(|&b| b == b'\n') {
-        // Spaces, tabs and the \r of a \r\n only: other whitespace, such as U+2028, can be part of a name.
-        let line = trim_bytes(line, b" \t\r");
+        // The spaces, tabs and \r of a \r\n at its end only: a name can start with a space, or hold other whitespace,
+        // such as U+2028.
+        let end = line.iter().rposition(|b| !b" \t\r".contains(b)).map_or(0, |k| k + 1);
+        if end == 0 {
+            continue;
+        }
+        let line = &line[..end];
         // A linter run apart names its files by absolute paths, under a root whose own path may hold a colon.
         let line = line.strip_prefix(top.as_slice()).unwrap_or(line);
-        let Some(at) = AT.captures(line) else { continue };
-        let Some(found) = detail.captures(&at["detail"]) else { continue };
-        let Some(path) = judged.name_of(&at["path"], root) else {
-            out.elsewhere |= root.join(OsStr::from_bytes(&at["path"])).is_file();
+        let read = AT.captures(line).and_then(|at| detail.captures(at.name("detail")?.as_bytes()).map(|f| (at, f)));
+        let Some((at, found)) = read else {
+            out.unread = true;
             continue;
         };
+        let path = judged.name_of(&at["path"], root);
+        let elsewhere = path.is_none() && judged.leaves_out(&at["path"], root);
+        out.unread |= path.is_none() && !elsewhere;
+        if found.name("message").is_none() {
+            continue;
+        }
+        out.elsewhere |= elsewhere;
+        let Some(path) = path else { continue };
         let group = |name: &str| found.name(name).map(|m| text::lossless(m.as_bytes()));
         out.judged.push(Finding {
             path: Some(path),
@@ -391,13 +408,6 @@ fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &Judge
         });
     }
     out
-}
-
-/// `bytes` without any of `strip` at either end.
-fn trim_bytes<'a>(bytes: &'a [u8], strip: &[u8]) -> &'a [u8] {
-    let start = bytes.iter().position(|b| !strip.contains(b)).unwrap_or(bytes.len());
-    let end = bytes.iter().rposition(|b| !strip.contains(b)).map_or(start, |k| k + 1);
-    &bytes[start..end]
 }
 
 #[cfg(test)]
@@ -445,6 +455,13 @@ mod tests {
         let judged = JudgedFiles::new(vec!["README.md".into()]);
         let found = read("pymarkdown", b"/w/a:b/repo/README.md:3:1: MD047: End", Path::new("/w/a:b/repo"), &judged);
         assert_eq!(fields(&found), [("README.md", Some(3), "error", "pymarkdown MD047", "End")]);
+    }
+
+    #[test]
+    fn a_name_that_starts_with_a_space_is_read_whole() {
+        let judged = JudgedFiles::new(vec![" a.py".into(), "a.py".into()]);
+        let found = read("mypy", b" a.py:1:1: error: Bad  [misc]\r\n", Path::new("/t"), &judged);
+        assert_eq!(fields(&found), [(" a.py", Some(1), "error", "mypy misc", "Bad")]);
     }
 
     #[test]

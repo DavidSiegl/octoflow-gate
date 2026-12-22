@@ -12,7 +12,7 @@
 # depends on a path crate of the fixture that its code uses, which cargo-machete judges offline, and quality.json must
 # hold no declared-dependencies finding but the `not-run` on pyproject.toml: a cargo-machete that fails, or whose
 # report the gate cannot read, is only a `not-run` warning, which GATE: OK does not catch. The one on pyproject.toml
-# is deptry's, which the fixture's Python lacks, so smoke never runs the image's deptry (TODO.md). Then it
+# is deptry's, which the fixture's Python lacks, so smoke never runs the image's deptry (issue #265). Then it
 # writes PASSED, an empty file; otherwise it exits non-zero, saying what does not hold on standard error, with the
 # quality file when the gate wrote one.
 set -euo pipefail

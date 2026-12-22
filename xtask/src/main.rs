@@ -265,7 +265,8 @@ fn relative_destinations(text: &str) -> Vec<String> {
 /// and without its quotes; a tag inside an HTML comment, which `-->` or `--!>` ends, has none. `in_comment` says
 /// whether `html` starts inside a comment that earlier HTML opened, and is left saying whether it ends inside one.
 /// A `<!--` is taken for a comment's start wherever it stands, also inside a `textarea`, `script`, `style` or `title`
-/// element, whose contents a browser takes for text, so that the rest of the page goes unchecked (TODO.md).
+/// element, whose contents a browser takes for text, so that the rest of the page goes unchecked; no
+/// shipped doc has one.
 fn html_destinations(html: &str, in_comment: &mut bool) -> Vec<String> {
     let mut out = vec![];
     let mut rest = html;

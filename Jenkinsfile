@@ -46,7 +46,7 @@ Map stageMinutes() {
 // where a bare lookup would hand timeout a null. Jenkins evaluates every stage's options when a build starts, before
 // any stage runs and whatever its when says, so a lookup there fails every build, a pull request's included (main #74,
 // a replay with 'Kept state' left out). Judged at PR reads its own in its steps, which only a build of main runs
-// (TODO.md).
+// (issue #267).
 int minutesOf(String name) {
     Map bounds = stageMinutes()
     if (!bounds.containsKey(name)) {

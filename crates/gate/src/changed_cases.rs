@@ -196,7 +196,7 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
 /// inheriting it at any depth: neither a class that replaces the method ([`lang_python::Class::replaces`]) nor one
 /// below only such classes. Classes are told by their own names alone, so one can be given what its namesake in
 /// another module inherits, a run too many, and is not given what a class naming it by another name inherits, as after
-/// `import ... as`, a run too few (TODO.md).
+/// `import ... as`, a run too few (issue #250).
 fn inheriting<'k>(classes: &'k [lang_python::Class], class: &'k str, method: &str) -> HashSet<&'k str> {
     let mut out = HashSet::new();
     let mut next = vec![class];

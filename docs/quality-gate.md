@@ -722,21 +722,21 @@ The key marks every report of the command, so a script that runs pytest and anot
 runner's report: within one command only a `::` or `/` in a case's name sets it apart from pytest's, so nextest's
 `calc.test_add`, a library's root test, would be taken for a `tests/calc.py`'s `test_add`. A report `--tests` names says
 nothing of what wrote it, so its case is Python's when it opens with the module path of a `test_*.py` or `*_test.py`
-file or of a changed test's file, which can take either of those wrongly (TODO.md). A case is of a Go module when its
+file or of a changed test's file, which can take either of those wrongly (issue #269). A case is of a Go module when its
 package lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
 `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test runs
 one only with an output comment. A Go package whose tests did not build has no case but gotestsum's one failing
 `TestMain`, its detail `FAIL <package> [build failed]`; so has one an import of which could not be found, with `[setup
 failed]`, under go 1.24 and later. That failure is the finding, and the package's changed tests are not judged, unless a
 case of one of the package's tests ran in another report, as of a command with other build tags. Under an older go, a
-package an import of which could not be found gets no case, so never-ran cannot tell that it did not load (TODO.md). Two
+package an import of which could not be found gets no case, so never-ran cannot tell that it did not load. Two
 Python test files that share a name, two Rust tests of one path and target in two Cargo projects whose packages share a
 name, or a Rust test in such a file and one whose path ends as its own, can be taken for each other, which can let a
 test pass unreported. A Rust case named below a test, as `adds::case_1` is below `adds`, is its parameter set when the
 test has an attribute that may be a macro's, as rstest's, unless the tree's Rust files hold a test of that name, or one
 above it, in a module named as the test, whatever `#[cfg]` the module is under: it is then that module's.
 
-Names cannot always tell the two apart, so never-ran can be wrong about such a test in either direction (TODO.md):
+Names cannot always tell the two apart, so never-ran can be wrong about such a test in either direction (issue #252):
 
 - It reports a test that ran when a test in a module of its name is named as one of its cases, as a `case_1` in a `mod
   adds`, and that module is left out by a `#[cfg]` or lies in another Cargo project whose package has the same name.
@@ -745,7 +745,7 @@ Names cannot always tell the two apart, so never-ran can be wrong about such a t
   never looks for a target, as above; or those in a `tests/<stem>.rs` that another test file declares as a module too.
 
 It also reports a Python test that ran only in a class that inherits it, when that class names its base by another name,
-as after `from tests.other import TestOther as Base` (TODO.md).
+as after `from tests.other import TestOther as Base` (issue #250).
 
 A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that project's
 tests unjudged, and is a `not-run` finding to weigh at the manifest.
@@ -1121,7 +1121,7 @@ as for untested-edit. A test is judged by that language's changed code alone, an
 - Rust: one `cargo llvm-cov nextest --ignore-run-fail` per changed test and Cargo target that builds it, the target
   found as passes-at-base finds it, filtered to the test, with the parameter sets of one a macro, as rstest, may run in
   several (`-E 'test(=path::name) | (test(/^path::name::/))'`, less each test of a module of its name, but for those a
-  macro call's arguments hold, which are not read and whose lines count as the test's: TODO.md), `--locked` where the
+  macro call's arguments hold, which are not read and whose lines count as the test's: issue #252), `--locked` where the
   copy holds the workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member
   given to `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside
   the copy that every run builds in (`--no-clean`).

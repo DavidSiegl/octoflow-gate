@@ -298,32 +298,61 @@ fn two_same_named_modules_outside_a_package_fail_the_gate_with_both_and_the_sett
     }
 }
 
-/// Asserts that where the tree holds modules `kept` and `left_out`, which mypy gives one name even with
-/// explicit_package_bases, the failed condition names the globs of gate.toml, and that these, leaving `left_out` out,
-/// cure it (review 134, R1-1).
-fn assert_globs_cure_the_clash(kept: &str, left_out: &str) {
-    let repo = real_mypy_repo(b"[tool.mypy]\nexplicit_package_bases = true\n", b"");
-    repo.commit(&[(kept, b""), (left_out, b"")], "two modules of one name");
+/// Asserts that where the tree holds the empty files `modules`, two of which mypy, by `rules`, gives one name though
+/// explicit_package_bases is set, the failed condition names each place that says what mypy checks, and that `cure`,
+/// the path and text of a pyproject.toml or gate.toml that has only one of the two checked, cures it (review 134, R1-1
+/// and R2-1).
+fn assert_checking_one_cures_the_clash(modules: &[&str], rules: &str, cure: (&str, &str)) {
+    let repo = real_mypy_repo(format!("[tool.mypy]\nexplicit_package_bases = true\n{rules}").as_bytes(), b"");
+    let modules: Vec<(&str, &[u8])> = modules.iter().map(|&path| (path, &b""[..])).collect();
+    repo.commit(&modules, "two modules of one name");
     repo.put("f.py", b"one = 1\ntwo = 2\n");
     let (status, file) = gate_with_real_mypy(&repo);
     assert_eq!(status, Some(1), "{file}");
     assert!(file.contains("Duplicate module named"), "{file}");
-    assert!(file.contains("; for others, `[linters] mypy` in `gate.toml` can leave one out"), "{file}");
-    let settings = format!("[linters]\nruff = []\nruff-format = []\nmypy = [\"f.py\", \"{kept}\"]\n");
-    repo.commit(&[("gate.toml", settings.as_bytes())], "one left out");
+    let advice =
+        "where it does not, have only one of the two checked, by `files`, `packages`, `modules` or `exclude` in \
+                  `[tool.mypy]` where that names what mypy checks, else by `[linters] mypy` in `gate.toml`";
+    assert!(file.contains(advice), "{file}");
+    repo.commit(&[(cure.0, cure.1.as_bytes())], "only one checked");
     repo.put("f.py", b"one = 1\ntwo = 2\nthree = 3\n");
     let (status, file) = gate_with_real_mypy(&repo);
     assert_eq!(status, Some(0), "{file}");
 }
 
+/// Directories whose names are no Python identifiers, which explicit_package_bases does not name modules by.
+const NOT_IDENTIFIERS: [&str; 2] = ["a-b/conftest.py", "c-d/conftest.py"];
+
 #[test]
-fn a_clash_in_directories_not_named_like_identifiers_names_the_globs_that_cure_it() {
-    assert_globs_cure_the_clash("a-b/conftest.py", "c-d/conftest.py");
+fn a_clash_in_directories_not_named_like_identifiers_is_cured_by_the_globs() {
+    let globs = "[linters]\nruff = []\nruff-format = []\nmypy = [\"f.py\", \"a-b/*.py\"]\n";
+    assert_checking_one_cures_the_clash(&NOT_IDENTIFIERS, "", ("gate.toml", globs));
 }
 
 #[test]
-fn a_clash_of_a_module_with_a_package_names_the_globs_that_cure_it() {
-    assert_globs_cure_the_clash("pkg/__init__.py", "pkg.py");
+fn a_clash_of_a_module_with_a_package_is_cured_by_the_globs() {
+    let globs = "[linters]\nruff = []\nruff-format = []\nmypy = [\"f.py\", \"pkg/*.py\"]\n";
+    assert_checking_one_cures_the_clash(&["pkg/__init__.py", "pkg.py"], "", ("gate.toml", globs));
+}
+
+#[test]
+fn a_clash_among_the_rules_files_is_cured_by_naming_fewer() {
+    let cured = "[tool.mypy]\nexplicit_package_bases = true\nfiles = [\"f.py\", \"a-b\"]\n";
+    let rules = "files = [\"f.py\", \"a-b\", \"c-d\"]\n";
+    assert_checking_one_cures_the_clash(&NOT_IDENTIFIERS, rules, ("pyproject.toml", cured));
+}
+
+#[test]
+fn a_clash_beneath_a_directory_the_rules_name_is_cured_by_exclude() {
+    let cured = "[tool.mypy]\nexplicit_package_bases = true\nfiles = [\".\"]\nexclude = [\"^c-d/\"]\n";
+    assert_checking_one_cures_the_clash(&NOT_IDENTIFIERS, "files = [\".\"]\n", ("pyproject.toml", cured));
+}
+
+#[test]
+fn a_module_the_rules_packages_name_twice_is_cured_by_naming_it_once() {
+    let cured = "[tool.mypy]\nexplicit_package_bases = true\npackages = [\"p\"]\n";
+    let rules = "packages = [\"p\", \"p.m\"]\n";
+    assert_checking_one_cures_the_clash(&["p/__init__.py", "p/m/__init__.py"], rules, ("pyproject.toml", cured));
 }
 
 /// A repository to run [`gate_with_real_mypy`] in with a src layout, `rules` as its pyproject.toml and an empty file

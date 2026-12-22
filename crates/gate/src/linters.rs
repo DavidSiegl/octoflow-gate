@@ -141,10 +141,10 @@ pub static LINTERS: [Linter; 11] = [
             reads_other: OtherFiles::PythonModules,
             cures: &[(
                 ": error: Duplicate module named ",
-                "`explicit_package_bases = true` in `[tool.mypy]` of the `pyproject.toml` beside `gate.toml` tells \
-                 apart modules outside a package in directories whose names are Python identifiers, with `mypy_path` \
-                 set to the directories imports start from, as `\"src\"` in a src layout; for others, \
-                 `[linters] mypy` in `gate.toml` can leave one out",
+                "`explicit_package_bases = true` in `[tool.mypy]`, with `mypy_path` naming the directories imports \
+                 start from, can tell apart modules in directories whose names are Python identifiers; where it does \
+                 not, have only one of the two checked, by `files`, `packages`, `modules` or `exclude` in \
+                 `[tool.mypy]` where that names what mypy checks, else by `[linters] mypy` in `gate.toml`",
             )],
         },
     },

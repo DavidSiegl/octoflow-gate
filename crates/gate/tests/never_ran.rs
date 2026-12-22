@@ -834,3 +834,78 @@ fn a_rust_test_beside_a_module_of_its_name_did_not_run_by_the_module_s_cases() {
         assert_eq!(found, [at("src/lib.rs", line, "unreported", "error")], "{said}");
     }
 }
+
+/// Runs `program` with `args` in `repo`, whatever it exits with, and returns the `--tests` arguments that hand the
+/// gate the JUnit report the run left at `report`, a path from the repository's top.
+fn report_of(repo: &Repo, program: &std::path::Path, args: &[&str], report: &str) -> [String; 2] {
+    let mut command = std::process::Command::new(program);
+    // The profile of the nextest run that runs this test, which the repository's own nextest lacks.
+    command.current_dir(&repo.repo).args(args).env_remove("NEXTEST_PROFILE");
+    let done = command.output().unwrap();
+    let report = repo.repo.join(report);
+    assert!(report.is_file(), "{}", String::from_utf8_lossy(&done.stderr));
+    ["--tests".into(), report.to_str().unwrap().into()]
+}
+
+#[test]
+fn a_report_whose_suite_is_pytest_s_judges_python_tests_whatever_its_files_are_named() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        (".gitignore", b"junit.xml\n__pycache__/\n"),
+        ("pytest.ini", b"[pytest]\npython_files = check_*.py\n"),
+        ("tests/check_old.py", b"def test_old():\n    assert True\n"),
+    ]);
+    repo.put("tests/check_new.py", b"def test_new():\n    assert True\n");
+    // pytest runs only the unchanged file, so the changed one, which its python_files collects, never ran.
+    let args =
+        ["-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider", "--junitxml=junit.xml", "tests/check_old.py"];
+    let [flag, report] = report_of(&repo, &common::python(), &args, "junit.xml");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("tests/check_new.py", 1, "unreported", "error")], "{said}");
+}
+
+#[test]
+fn a_nextest_report_s_cases_judge_no_python_test() {
+    let repo = Repo::calc_package(
+        &[
+            ("gate.toml", "[linters]\nclippy = []\nruff = []\nmypy = []\nruff-format = []\n"),
+            (".config/nextest.toml", "[profile.default.junit]\npath = \"junit.xml\"\n"),
+            (".gitignore", "target/\n"),
+            ("src/lib.rs", "#[test]\nfn adds() {\n    assert_eq!(1 + 2, 3);\n}\n"),
+            ("tests/calc.py", "def helper():\n    return 1\n"),
+        ],
+        &[("tests/calc.py", "def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper() == 1\n")],
+    );
+    let args = ["nextest", "run", "--offline"];
+    // Its one case, `calc.adds`, opens with the module path of the changed tests/calc.py.
+    let [flag, report] = report_of(&repo, "cargo".as_ref(), &args, "target/nextest/default/junit.xml");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_report_whose_suite_names_no_known_runner_is_pytest_s_by_its_cases_file_names() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        ("tests/test_calc.py", b"def test_add():\n    assert True\n"),
+        ("tests/check_old.py", b"def test_old():\n    assert True\n"),
+    ]);
+    repo.put("tests/check_new.py", b"def test_new():\n    assert True\n");
+    let unreported = at("tests/check_new.py", 1, "unreported", "error");
+    // pytest's root element under a junit_suite_name, and nextest's under a report-name of the project's own.
+    for (root, suite) in [("pytest tests", "unit"), ("ci", "calc")] {
+        let judged_by = |class: &str| {
+            let report = repo.outside.join("junit.xml");
+            let case = format!("<testcase classname=\"{class}\" name=\"test_it\"/>");
+            let suites =
+                format!("<testsuites name=\"{root}\"><testsuite name=\"{suite}\">{case}</testsuite></testsuites>");
+            std::fs::write(&report, suites).unwrap();
+            findings_given(&repo, &["--tests", report.to_str().unwrap()])
+        };
+        let (found, said) = judged_by("tests.test_calc");
+        assert_eq!(found, std::slice::from_ref(&unreported), "{root}: {said}");
+        // Neither pytest's default names nor the change holds the file, so the guess does not take the case.
+        let (found, said) = judged_by("tests.check_old");
+        assert_eq!(found, [], "{root}: {said}");
+    }
+}

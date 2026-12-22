@@ -224,12 +224,12 @@ struct PytestCase<'c> {
 }
 
 /// The cases of `cases` that are pytest's, by what wrote their report ([`Writer`]), none of them holding a Rust or Go
-/// path (`::`, `/`), which no pytest case does: every other case of a `[[test]]` command gate.toml marks as pytest's,
-/// none of another command's, and of a report whose writer is unknown, as one `--tests` names, those that open with
-/// the last parts of the module path of a test file of `sources`' tree that pytest collects by its default names
-/// ([`module_ends`]). That guess takes no Python file, nor any file `test-files.python` names, as a helper under
-/// `tests/`: cargo-nextest's `calc.adds` would pass for a case of a `calc.py`. `changed_files` are the paths of the
-/// changed tests' files.
+/// path (`::`, `/`), which no pytest case does: every other case of a `[[test]]` command gate.toml marks as pytest's or
+/// of a suite of pytest's name, none of another command's or of nextest's, and of a report whose writer is unknown,
+/// those that open with the last parts of the module path of a test file of `sources`' tree that pytest collects by its
+/// default names ([`module_ends`]). That guess takes no Python file, nor any file `test-files.python` names, as a
+/// helper under `tests/`: cargo-nextest's `calc.adds` would pass for a case of a `calc.py`. `changed_files` are the
+/// paths of the changed tests' files.
 fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &'c [Case]) -> Vec<PytestCase<'c>> {
     let module_ends = module_ends(sources, changed_files);
     let mut out = vec![];
@@ -240,8 +240,8 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
             continue;
         }
         let guessed = match case.writer {
-            Writer::Command { runs_pytest } if !runs_pytest => continue,
-            Writer::Command { .. } => false,
+            Writer::Command { runs_pytest: false } | Writer::Nextest => continue,
+            Writer::Command { runs_pytest: true } | Writer::Pytest => false,
             Writer::Unknown => true,
         };
         // The longest module path of a test file the name opens with, the whole name for a module's own case; for a

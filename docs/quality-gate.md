@@ -722,22 +722,23 @@ The key marks every report of the command, so a script that runs pytest and anot
 runner's report: within one command only a `::` or `/` in a case's name sets it apart from pytest's, so nextest's
 `calc.test_add`, a library's root test, would be taken for a `tests/calc.py`'s `test_add`. A report `--tests` names is
 known by its suites' names: a case in a `<testsuite name="pytest">` is Python's, as a marked command's is, and one in
-nextest's `<testsuites name="nextest-run">` never is. Where they name neither, as after pytest's `junit_suite_name` or
-nextest's `report-name`, or in gotestsum's reports, which name only packages, a case is Python's when it opens with the
-module path of a `test_*.py` or `*_test.py` file or of a changed test's file, which can leave out a `check_*.py` or take
-in a `calc.adds`. A case is of a Go module when its package lies in the module's directory and in no module nested
-there; a case's package ends at the first dot a `Test`, `Fuzz` or `Example` follows. `TestMain` is a package's entry
-point, not a test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests
-did not build has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one
-an import of which could not be found, with `[setup failed]`, under go 1.24 and later. That failure is the finding, and
-the package's changed tests are not judged, unless a case of one of the package's tests ran in another report, as of a
-command with other build tags. Under an older go, a package an import of which could not be found gets no case, so
-never-ran cannot tell that it did not load. Two Python test files that share a name, two Rust tests of one path and
-target in two Cargo projects whose packages share a name, or a Rust test in such a file and one whose path ends as its
-own, can be taken for each other, which can let a test pass unreported. A Rust case named below a test, as
-`adds::case_1` is below `adds`, is its parameter set when the test has an attribute that may be a macro's, as rstest's,
-unless the tree's Rust files hold a test of that name, or one above it, in a module named as the test, whatever `#[cfg]`
-the module is under: it is then that module's.
+nextest's `<testsuites name="nextest-run">` never is. What either of pytest's reports, by its suite or its command, puts
+before a file's path in the tree, as `--junit-prefix` does, or a rootdir above the tree, is left out of the name. Where
+they name neither, as after pytest's `junit_suite_name` or nextest's `report-name`, or in gotestsum's reports, which
+name only packages, a case is Python's when it opens with the module path of a `test_*.py` or `*_test.py` file or of a
+changed test's file, which can leave out a `check_*.py` or take in a `calc.adds`. A case is of a Go module when its
+package lies in the module's directory and in no module nested there; a case's package ends at the first dot a `Test`,
+`Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test runs
+one only with an output comment. A Go package whose tests did not build has no case but gotestsum's one failing
+`TestMain`, its detail `FAIL <package> [build failed]`; so has one an import of which could not be found, with `[setup
+failed]`, under go 1.24 and later. That failure is the finding, and the package's changed tests are not judged, unless a
+case of one of the package's tests ran in another report, as of a command with other build tags. Under an older go, a
+package an import of which could not be found gets no case, so never-ran cannot tell that it did not load. Two Python
+test files that share a name, two Rust tests of one path and target in two Cargo projects whose packages share a name,
+or a Rust test in such a file and one whose path ends as its own, can be taken for each other, which can let a test pass
+unreported. A Rust case named below a test, as `adds::case_1` is below `adds`, is its parameter set when the test has an
+attribute that may be a macro's, as rstest's, unless the tree's Rust files hold a test of that name, or one above it, in
+a module named as the test, whatever `#[cfg]` the module is under: it is then that module's.
 
 Names cannot always tell the two apart, so never-ran can be wrong about such a test in either direction (issue #252):
 

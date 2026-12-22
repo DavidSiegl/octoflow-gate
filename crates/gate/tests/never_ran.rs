@@ -865,6 +865,36 @@ fn a_report_whose_suite_is_pytest_s_judges_python_tests_whatever_its_files_are_n
 }
 
 #[test]
+fn a_python_test_ran_by_a_case_whose_name_has_more_before_the_file_s_path() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        (".gitignore", b"junit.xml\n__pycache__/\n"),
+        ("pytest.ini", b"[pytest]\npython_files = check_*.py\n"),
+        // Named as the prefix and as the directory above the tests, which it must not be taken for.
+        ("unit.py", b"UNIT = 1\n"),
+        ("repo.py", b"REPO = 1\n"),
+        ("slow/check_new.py", b"def test_new():\n    assert True\n"),
+    ]);
+    repo.put("tests/check_new.py", b"def test_new():\n    assert True\n\n\ndef test_check_new():\n    assert True\n");
+    let above = format!("--rootdir={}", repo.repo.parent().unwrap().display());
+    let run = |more: &[&str]| {
+        let args = ["-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider", "--junitxml=junit.xml"];
+        let [flag, report] = report_of(&repo, &common::python(), &[&args[..], more].concat(), "junit.xml");
+        findings_given(&repo, &[&flag, &report])
+    };
+    for more in
+        [&["--junit-prefix=unit"][..], &[&above, "-c", "pytest.ini"], &["--junit-prefix=unit", "--rootdir=tests"]]
+    {
+        let (found, said) = run(&[more, &["tests"]].concat());
+        assert_eq!(found, [], "{more:?}: {said}");
+    }
+    // The same name in another file of the tree is that file's.
+    let (found, said) = run(&["--junit-prefix=unit", "slow"]);
+    let unreported = [1, 5].map(|line| at("tests/check_new.py", line, "unreported", "error"));
+    assert_eq!(found, unreported, "{said}");
+}
+
+#[test]
 fn a_nextest_report_s_cases_judge_no_python_test() {
     let repo = Repo::calc_package(
         &[

@@ -213,7 +213,8 @@ fn inheriting<'k>(classes: &'k [lang_python::Class], class: &'k str, method: &st
 
 /// A case of pytest's, as [`pytest_cases`] gives it.
 struct PytestCase<'c> {
-    /// Its test's dotted name, without parameters.
+    /// Its test's dotted name, without parameters, nor the parts the report puts before the tree's path of its file
+    /// ([`from_module`]).
     name: &'c str,
     /// The report's case: never-ran counts it as a run of its test, slow-tests weighs its time.
     case: &'c Case,
@@ -244,6 +245,7 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
             Writer::Command { runs_pytest: true } | Writer::Pytest => false,
             Writer::Unknown => true,
         };
+        let name = if guessed { name } else { from_module(name, &module_ends) };
         // The longest module path of a test file the name opens with, the whole name for a module's own case; for a
         // guess, of a file pytest collects, without which the case is not pytest's.
         let starts = name.match_indices('.').map(|(k, _)| &name[..k]).chain([name]);
@@ -258,7 +260,20 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
     out
 }
 
-/// What the test files of a tree hold of one run of the last parts of their module paths, dotted, as `test_calc` or
+/// `name`, a pytest case's without parameters, from the module path of its file on: pytest puts more before it under a
+/// `--junit-prefix`, or, when its rootdir lies above the tree, the directories between. The module path is the run of
+/// parts that is one of `module_ends` and ends latest, the longest of those, so neither a prefix nor a directory named
+/// as a module, as `calc` of `calc.tests.test_calc.test_add` beside a `calc.py`, is taken for it; the last part, the
+/// test's own name, is in it only when no other run is one, as in a module's own case. `name` whole when none is.
+fn from_module<'n>(name: &'n str, module_ends: &HashMap<String, ModuleEnd>) -> &'n str {
+    let starts: Vec<usize> = std::iter::once(0).chain(name.match_indices('.').map(|(k, _)| k + 1)).collect();
+    let ends = name.match_indices('.').map(|(k, _)| k).rev().chain([name.len()]);
+    ends.flat_map(|end| starts.iter().filter(move |&&start| start < end).map(move |&start| (start, end)))
+        .find(|&(start, end)| module_ends.contains_key(&name[start..end]))
+        .map_or(name, |(start, _)| &name[start..])
+}
+
+/// What the Python files of a tree hold of one run of the last parts of their module paths, dotted, as `test_calc` or
 /// `tests.test_calc` of `tests/test_calc.py`.
 #[derive(Default)]
 struct ModuleEnd {
@@ -266,11 +281,11 @@ struct ModuleEnd {
     /// `*_test.py`, or a changed test's. A case of an unknown writer's report that opens with it is pytest's.
     of_collected: bool,
     /// How many test files' module paths end with it, those `test-files.python` names that pytest may not collect
-    /// among them.
+    /// among them; 0 when only other Python files' do.
     files: u32,
 }
 
-/// Each run of the last parts of the module path of a judged test file of `sources`' tree, as [`ModuleEnd`] says,
+/// Each run of the last parts of the module path of a judged Python file of `sources`' tree, as [`ModuleEnd`] says,
 /// `changed_files` being the paths of the changed tests' files.
 fn module_ends(sources: &Sources, changed_files: &HashSet<&OsStr>) -> HashMap<String, ModuleEnd> {
     let pytest_collects = |p: &OsStr| {
@@ -281,7 +296,8 @@ fn module_ends(sources: &Sources, changed_files: &HashSet<&OsStr>) -> HashMap<St
     let mut ends: HashMap<String, ModuleEnd> = HashMap::new();
     for path in sources.change.judged.iter().map(|p| p.as_os_str()) {
         let of_collected = pytest_collects(path);
-        if !of_collected && !python_test(&sources.change.settings, path) {
+        let of_tests = of_collected || python_test(&sources.change.settings, path);
+        if !of_tests && !path.as_bytes().ends_with(b".py") {
             continue;
         }
         let module = pytest::junit_case(path);
@@ -289,7 +305,7 @@ fn module_ends(sources: &Sources, changed_files: &HashSet<&OsStr>) -> HashMap<St
         loop {
             let counted = ends.entry(end.to_string()).or_default();
             counted.of_collected |= of_collected;
-            counted.files += 1;
+            counted.files += u32::from(of_tests);
             match end.split_once('.') {
                 Some((_, rest)) => end = rest,
                 None => break,

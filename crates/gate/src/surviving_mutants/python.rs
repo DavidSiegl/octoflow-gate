@@ -47,6 +47,10 @@ const SKIP: &[u8] = b"  # pragma: no mutate block";
 /// what it takes and prints.
 const TYPE_CHECK_PROGRAM: &str = include_str!("_mutant_types.py");
 
+/// The part of the time mutmut has, one in this many, that its type check may take, so that a slow one leaves the rest
+/// for trying mutants.
+const TYPE_CHECK_SHARE: u32 = 4;
+
 /// The `[tool.mutmut]` setting of the command line that tells mutmut which mutants a type checker refuses.
 const TYPE_CHECK_COMMAND: &str = "type_check_command";
 
@@ -515,7 +519,7 @@ fn on_copy(
         out.push(finding(None, None, BUDGET_REACHED, message));
         return Ran { findings: out, counts: Some(MutantCounts::cut_short()) };
     }
-    let ran = type_checked(copy, change, functions, &rules.path, &table)
+    let ran = type_checked(copy, change, functions, &rules.path, &table, left / TYPE_CHECK_SHARE)
         .and_then(|given| give_mutmut(copy, &given, &config))
         .and_then(|()| {
             copy.mutmut(&["run"], left)
@@ -582,7 +586,8 @@ fn prepare_copy(
 /// a type_check_command, an empty one too, or the gate's mypy reads the file of none of `functions`, or a path its
 /// command line holds is not UTF-8. mypy runs as the gate lints with it (linters::mypy_command), in mutmut's state,
 /// where what the rules name is the mutated code. Files they name for mypy to check that mutmut does not copy there
-/// make mypy fail, which refuses no mutant. Errs with the problem, a clause, when the rules cannot be put into the
+/// make mypy fail, which refuses no mutant. mypy may run for `limit` in all; a mutant it has not decided by then is not
+/// refused. Errs with the problem, a clause, when the rules cannot be put into the
 /// state (copies::rules_in_copy).
 fn type_checked(
     copy: &TreeCopy,
@@ -590,6 +595,7 @@ fn type_checked(
     functions: &[&Function],
     rules: &Path,
     table: &Table,
+    limit: Duration,
 ) -> Result<Table, String> {
     let mut given = table.clone();
     if table.contains_key(TYPE_CHECK_COMMAND) {
@@ -604,7 +610,8 @@ fn type_checked(
     };
     // -I: the program runs in mutmut's state, whose modules must not stand in for the ones it imports.
     let program = [copy.python.as_os_str(), "-I".as_ref(), "-c".as_ref(), TYPE_CHECK_PROGRAM.as_ref()];
-    let words = program.into_iter().chain(mypy.iter().map(OsString::as_os_str));
+    let limit = OsString::from(limit.as_secs_f64().to_string());
+    let words = program.into_iter().chain([limit.as_os_str()]).chain(mypy.iter().map(OsString::as_os_str));
     if let Some(words) = words.map(|word| word.to_str().map(String::from)).collect() {
         set_strings(&mut given, TYPE_CHECK_COMMAND, words);
     }

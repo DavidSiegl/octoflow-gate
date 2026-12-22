@@ -1,18 +1,18 @@
 """Which of mutmut's mutants mypy refuses, as the `type_check_command` the Rust gate gives mutmut.
 
 The gate has mutmut run this with `python -I -c` (python.rs) in mutants/, where the code with the mutants is, below the
-top of the tree's copy, where the code they are made from is. The arguments are mypy's command line, starting with
-`mypy`, which mutmut looks for to tell how to read what this prints, and ending with `--` and the files to check, if
-any. It prints a JSON line for each error, as `mypy --output json` has it, with its `file`, absolute, `line`, `message`
-and `severity`.
+top of the tree's copy, where the code they are made from is. The first argument is how many seconds mypy may run in
+all. The others are mypy's command line, starting with `mypy`, which mutmut looks for to tell how to read what this
+prints, its options ended by `--`. It prints a JSON line for each error, as `mypy --output json` has it, with its
+`file`, absolute, `line`, `message` and `severity`.
 
 mypy's own output is not given to mutmut as it is. mutmut fails on an error outside every mutant, and refuses each
 mutant that has one, though the error may not be the mutation's: the function had it before, or mypy finds it only
 because mutmut puts all the mutants of a method in one class, where an attribute annotated in `__init__` is defined
 again in each, and one without an annotation has the type the first of them gives it. So this prints the errors of
 those mutants alone that have more of them than `<function>__mutmut_orig`, mutmut's copy of the function as it was, and,
-for a method, whose edit made to the module it comes from gives that module more errors too. A mypy that is missing,
-fails, or stops before it has checked everything refuses no mutant: this prints nothing.
+for a method, whose edit, made to the code as it was, has mypy find more errors. A mypy that is missing, fails, stops
+before it has checked everything, or has no time left refuses none of the mutants it was to check.
 """
 
 import ast
@@ -21,22 +21,32 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from collections import defaultdict
 
 ERROR = re.compile(r"(?P<path>.+?):(?P<line>\d+):(?:\d+:)? error: (?P<message>.*)")
 COPY = re.compile(r".+__mutmut_(?:orig|\d+)")
 
 
-def type_errors(command):
-    """The errors mypy, run as `command`, finds: for each file, by its absolute path, each one's line and message."""
+def type_errors(command, deadline):
+    """The errors mypy, run as `command` until `deadline`, a time.monotonic(), finds; None when it did not finish.
+
+    They are, for each file, by its absolute path, each one's line and message.
+    """
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return None
     try:
         # S603: the command is the gate's own, and no shell reads it.
-        done = subprocess.run(command, check=False, capture_output=True, encoding="utf-8", errors="surrogateescape")  # noqa: S603
-    except OSError:
-        return {}
+        done = subprocess.run(  # noqa: S603
+            command, check=False, capture_output=True, encoding="utf-8", errors="surrogateescape", timeout=left
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     # 0: no error; 1: errors; anything else: mypy could not check the files.
     if done.returncode not in (0, 1):
-        return {}
+        return None
     found = defaultdict(list)
     for printed in done.stdout.split("\n"):
         if error := ERROR.fullmatch(printed):
@@ -108,36 +118,63 @@ class Module:
         return None
 
 
-def refused_in_place(command, suspects):
-    """Those of `suspects`, each a Module and a method's mutant, whose edit gives the module it is made to more errors.
+def mutated_files():
+    """The Python files in mutants/ that differ from those mutmut made them from, by their paths from there."""
+    paths = (os.path.join(directory, name) for directory, _, names in os.walk(".") for name in names)
+    made_from = ((path, os.path.join(os.pardir, path)) for path in paths if path.endswith(".py"))
+    return [path for path, source in made_from if os.path.isfile(source) and read(path) != read(source)]
 
-    mypy, run as `command`, checks the module with each edit, and without one, as files of their own beside the mutated
-    module, so that their imports find what its do. The files are removed again.
+
+def refused_in_place(command, suspects, deadline):
+    """Those of `suspects`, each a Module and a method's mutant, whose edit alone has mypy find more errors.
+
+    mypy, run as `command`, checks the code as mutmut found it, then with each edit made to it, one at a time, until
+    `deadline`; a suspect it has not checked by then is not among them. It reads the code in place of the mutated files
+    by --shadow-file, so that each module keeps its name, its place and the modules that import it.
     """
-    written: list[str] = []
+    out: set[tuple[Module, str]] = set()
+    if not suspects:
+        return out
+    with tempfile.TemporaryDirectory() as scratch:
+        shadows = {os.path.abspath(path): os.path.abspath(os.path.join(os.pardir, path)) for path in mutated_files()}
 
-    def put(module, source):
-        path = os.path.join(os.path.dirname(module.path), f"_octoflow_gate_edited_{len(written)}.py")
-        written.append(path)
-        with open(path, "wb") as file:
-            file.write(source)
-        return path
+        def count(shadows):
+            """How many errors mypy finds, each file of `shadows` read from the one it names; None as type_errors."""
+            options = [word for path, shadow in shadows.items() for word in ("--shadow-file", path, shadow)]
+            # The last --cache-dir counts. What no edit reaches is then checked once.
+            options += ["--cache-dir", os.path.join(scratch, "cache")]
+            at = command.index("--")
+            found = type_errors([*command[:at], *options, *command[at:]], deadline)
+            return None if found is None else sum(map(len, found.values()))
 
-    try:
-        unedited = {m: put(m, m.unmutated()) for m in dict.fromkeys(module for module, _ in suspects)}
-        edited = {(m, mutant): put(m, source) for m, mutant in suspects if (source := m.edited(mutant)) is not None}
-        found = type_errors([*command, *written]) if edited else {}
-        count = {path: len(found.get(path, [])) for path in written}
-        return {suspect for suspect, path in edited.items() if count[path] > count[unedited[suspect[0]]]}
-    finally:
-        for path in written:
-            os.remove(path)
+        before = count(shadows)
+        if before is None:
+            return out
+        # mypy 2.4.0 takes its cache of a file for current by the hash of the file, not of its shadow, unless their
+        # sizes differ, so a comment gives each edit a size no earlier run read.
+        sizes = {len(module.unmutated()) for module, _ in suspects}
+        for module, mutant in suspects:
+            if (source := module.edited(mutant)) is None:
+                continue
+            source += b"\n#"
+            while len(source) in sizes:
+                source += b"#"
+            sizes.add(len(source))
+            edited = os.path.join(scratch, "edited.py")
+            with open(edited, "wb") as file:
+                file.write(source)
+            after = count({**shadows, module.path: edited})
+            if after is not None and after > before:
+                out.add((module, mutant))
+    return out
 
 
-command = sys.argv[1:]
-modules = [Module(path, errors) for path, errors in type_errors(command).items()]
+deadline = time.monotonic() + float(sys.argv[1])
+command = sys.argv[2:]
+modules = [Module(path, errors) for path, errors in (type_errors(command, deadline) or {}).items()]
 suspects = [(module, mutant) for module in modules for mutant in module.suspects()]
-in_place = refused_in_place(command, [(module, mutant) for module, mutant in suspects if is_method(mutant)])
+methods = [(module, mutant) for module, mutant in suspects if is_method(mutant)]
+in_place = refused_in_place(command, methods, deadline)
 lines = [
     json.dumps({"file": module.path, "line": line, "message": message, "severity": "error"})
     for module, mutant in suspects

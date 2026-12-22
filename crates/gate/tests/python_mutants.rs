@@ -1759,6 +1759,88 @@ fn a_mutant_that_gives_an_unannotated_attribute_another_type_is_weighed_where_my
     assert!(found[0].3.contains("became `self.name = None`"), "{}", found[0].3);
 }
 
+/// The statuses of the mutants of `function`, as mutmut names it before `__mutmut_<n>`, in the order mutmut made them.
+fn statuses_of<'a>(statuses: &'a BTreeMap<String, String>, function: &str) -> Vec<&'a str> {
+    let of = |name: &str| name.rsplit_once("__mutmut_").is_some_and(|(owner, _)| owner == function);
+    statuses.iter().filter(|(name, _)| of(name)).map(|(_, status)| status.as_str()).collect()
+}
+
+/// How many of the mutants of pkg.box's methods tag, go, clone and named mypy refuses, the rules' `[tool.mypy]`
+/// opening with `rules`, in a pkg that holds `more` too, (path, contents). Three things hold for pkg.box alone: an
+/// override that has mypy check a body without annotations, as tag's; one that turns codes off, by which go may return
+/// None; and its Box, which clone gives to another module of an import cycle, is the one that module takes.
+fn refused_of_box(rules: &str, more: &[(&str, &[u8])]) -> [usize; 4] {
+    let rules = format!(
+        "[tool.mypy]\n{rules}[[tool.mypy.overrides]]\nmodule = \"pkg.box\"\ncheck_untyped_defs = true\n\
+         disable_error_code = [\"return-value\"]\n"
+    );
+    let source = "from __future__ import annotations\n\nfrom . import factory\nfrom .util import suffix\n\n\n\
+                  class Box:\n    def tag(self, n):\n        text: str = \"n\"\n        return text\n\n\
+                  \x20   def go(self) -> int:\n        self.size = 3\n        return self.size\n\n\
+                  \x20   def clone(self) -> Box:\n        return factory.build(self)\n\n\
+                  \x20   def named(self, n: int) -> str:\n        return \"a\" + suffix(n)\n";
+    let factory = "from __future__ import annotations\n\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n\
+                   \x20   from pkg.box import Box\n\n\ndef build(box: Box) -> Box:\n    return box\n";
+    let test = "from pkg.box import Box\n\n\ndef test_box():\n    box = Box()\n    box.tag(1)\n    box.go()\n\
+                \x20   box.clone()\n    box.named(1)\n";
+    let table =
+        format!("[tool.mutmut]\nsource_paths = [\"pkg\"]\npytest_add_cli_args_test_selection = [\"tests/\"]\n{rules}");
+    let mut files = vec![
+        ("gate.toml", &b"[linters]\nruff = []\nruff-format = []\n"[..]),
+        ("pyproject.toml", table.as_bytes()),
+        ("pkg/box.py", b"\"\"\"To come.\"\"\"\n"),
+        ("pkg/factory.py", factory.as_bytes()),
+        ("pkg/util.py", b"def suffix(n: int) -> str:\n    return str(n)\n"),
+        ("tests/test_box.py", test.as_bytes()),
+    ];
+    files.extend(more);
+    let repo = Repo::with(&files);
+    repo.put("pkg/box.py", source.as_bytes());
+    let (_, statuses) = typed_run(&repo);
+    let refused = |method: &str| {
+        let mine = statuses_of(&statuses, &format!("pkg.box.xǁBoxǁ{method}"));
+        assert!(!mine.is_empty(), "{method}: {statuses:?}");
+        mine.iter().filter(|status| **status == REFUSED).count()
+    };
+    ["tag", "go", "clone", "named"].map(refused)
+}
+
+/// What [`refused_of_box`] gives where mypy judges each edit as one made to pkg.box: None as tag's text; none of go's;
+/// None for clone's box; and a `-` for the `+` in named, and None for its n.
+const REFUSED_OF_BOX: [usize; 4] = [1, 0, 1, 2];
+
+#[test]
+fn a_method_s_mutant_is_judged_under_its_module_s_own_name_and_by_the_modules_that_import_it() {
+    assert_eq!(refused_of_box("", &[("pkg/__init__.py", b"")]), REFUSED_OF_BOX);
+}
+
+#[test]
+fn a_method_s_mutant_is_judged_in_a_package_without_an_init_that_the_rules_name() {
+    assert_eq!(refused_of_box("packages = [\"pkg\"]\n", &[]), REFUSED_OF_BOX);
+}
+
+#[test]
+fn a_method_s_mutants_the_type_check_has_no_time_left_for_are_tried() {
+    // A mypy that finds an error in the first mutant of each function, and does not finish on an edit of its own.
+    let mypy = "case \"$*\" in *--shadow-file*) exec sleep 600;; esac\n\
+                [ -f label.py ] || exit 0\n\
+                grep -n '__mutmut_1(' label.py | sed 's/:.*/:1: error: wrong  [misc]/; s/^/label.py:/' |\n\
+                grep . || exit 0\n\
+                exit 1";
+    let source = "def label(n: int) -> str:\n    Box()\n    return \"n\"\n\n\n\
+                  class Box:\n    def __init__(self) -> None:\n        self.name = \"n\"\n";
+    let repo = typed(source, "");
+    let path = format!("{}:{}", repo.stub("mypy", mypy).display(), std::env::var("PATH").unwrap());
+    let (python, listed) = listing_python(&repo);
+    // A quarter of the budget is the type check's.
+    let how = Gate { budget: Some(100), env: vec![("PATH", path.into())], ..Gate::with_python(python) };
+    let report = quality_json(&repo, how);
+    let listed = std::fs::read_to_string(listed).unwrap();
+    assert!(listed.contains("label.x_label__mutmut_1: caught by type check"), "{listed}");
+    assert!(listed.contains("label.xǁBoxǁ__init____mutmut_1: survived"), "{listed}");
+    assert_eq!(places(&findings_in(&report)), at(&[("label.py", 1, "survived"), ("label.py", 7, "survived")]));
+}
+
 #[test]
 fn mypy_checks_the_mutants_by_the_files_and_paths_its_rules_name() {
     let rules = "[tool.mypy]\nfiles = [\"src\"]\nmypy_path = \"$MYPY_CONFIG_FILE_DIR/src\"\n\

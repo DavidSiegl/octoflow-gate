@@ -5,7 +5,7 @@ use common::Repo;
 
 mod common;
 
-/// A finding of the check: its path, line (0 for none), own rule without the check's name, and severity.
+/// A finding of the check: its path ("" for none), line (0 for none), own rule without the check's name, and severity.
 type Found = (String, u32, String, String);
 
 /// The check's findings on the change from HEAD to the working tree of `repo`, every file in it tracked, in the
@@ -16,18 +16,28 @@ fn findings(repo: &Repo) -> (Vec<Found>, String) {
 
 /// [`findings`], the gate given `args` too.
 fn findings_given(repo: &Repo, args: &[&str]) -> (Vec<Found>, String) {
+    findings_in(&report_given(repo, args))
+}
+
+/// The gate's quality.json on the change from HEAD to the working tree of `repo`, every file in it tracked, the gate
+/// given `args` too.
+fn report_given(repo: &Repo, args: &[&str]) -> serde_json::Value {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
     command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]).args(args);
     let done = command.env("CARGO_NET_OFFLINE", "true").output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
-    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap()
+}
+
+/// The check's findings in `report`, a quality.json, as [`findings`] gives them.
+fn findings_in(report: &serde_json::Value) -> (Vec<Found>, String) {
     let (mut out, mut said) = (vec![], String::new());
     for f in report["findings"].as_array().unwrap() {
         let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("never-ran ") else { continue };
         let line = u32::try_from(f["line"].as_u64().unwrap_or(0)).unwrap();
-        out.push((f["path"].as_str().unwrap().into(), line, rule.into(), f["severity"].as_str().unwrap().into()));
+        out.push((f["path"].as_str().unwrap_or("").into(), line, rule.into(), f["severity"].as_str().unwrap().into()));
         said.push_str(&format!("{}\n", f["message"].as_str().unwrap()));
     }
     (out, said)
@@ -491,22 +501,68 @@ fn a_pytest_command_s_cases_judge_python_tests_whatever_its_files_are_named() {
     assert_eq!(found, [at("tests/check_new.py", 1, "unreported", "error")], "{said}");
 }
 
-#[test]
-fn cases_of_a_command_not_marked_pytest_s_judge_no_python_test() {
-    // A nextest-shaped report of the library calc's test `adds`, beside a changed helper whose module is calc too.
-    let report = r#"<testsuites><testsuite><testcase classname=\"calc\" name=\"adds\"/></testsuite></testsuites>"#;
+/// A repository whose gate.toml runs no linter and has one `[[test]]` command, `keys` its last lines, that writes a
+/// JUnit report `junit.xml` of `cases`, `<testcase>` elements; and a `tests/calc.py` of one helper.
+fn one_command_repo(cases: &str, keys: &str) -> Repo {
+    let report = format!("<testsuites><testsuite>{cases}</testsuite></testsuites>").replace('"', "\\\"");
     let gate_toml = format!(
-        "[linters]\nruff = []\nmypy = []\n\n[[test]]\nname = \"nextest\"\n\
-         command = [\"sh\", \"-c\", \"printf '{report}' > junit.xml\"]\njunit = [\"junit.xml\"]\n"
+        "[linters]\nruff = []\nmypy = []\nruff-format = []\ngitleaks = []\n\n[[test]]\nname = \"tests\"\n\
+         command = [\"sh\", \"-c\", \"printf '{report}' > junit.xml\"]\njunit = [\"junit.xml\"]\n{keys}"
     );
-    let repo = Repo::with(&[
+    Repo::with(&[
         ("gate.toml", gate_toml.as_bytes()),
         (".gitignore", b"junit.xml\n"),
         ("tests/calc.py", b"def helper():\n    return 1\n"),
-    ]);
-    repo.put("tests/calc.py", b"def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper() == 1\n");
+    ])
+}
+
+/// `tests/calc.py` of [`one_command_repo`] with a test added.
+const TESTED_HELPER: &[u8] = b"def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper() == 1\n";
+
+/// A report's case of the library calc's test `adds`, as nextest names it, which could be of a `calc.py` too.
+const NEXTEST_CASE: &str = r#"<testcase classname="calc" name="adds"/>"#;
+
+#[test]
+fn python_tests_changed_where_no_command_is_marked_pytest_s_are_a_warning_that_names_the_key() {
+    // The command's cases judge no Python test, whatever they are named; nor does a report without a case.
+    for cases in [NEXTEST_CASE, ""] {
+        let repo = one_command_repo(cases, "");
+        repo.put("tests/calc.py", TESTED_HELPER);
+        let report = report_given(&repo, &[]);
+        let (found, said) = findings_in(&report);
+        assert_eq!(found, [at("", 0, "not-run", "warning")], "{said}");
+        assert!(said.contains("Add the key") && said.contains("`tests/calc.py`"), "{said}");
+        // It is to weigh: the gate passes.
+        assert_eq!(report["gate"], "OK", "{report}");
+    }
+}
+
+#[test]
+fn a_command_marked_pytest_s_that_names_no_junit_report_is_a_warning_that_asks_for_one() {
+    // The first command's report has never-ran judge the change; the marked one writes none that could.
+    let marked = "\n[[test]]\nname = \"unit\"\ncommand = [\"true\"]\npytest = true\n";
+    let repo = one_command_repo(NEXTEST_CASE, marked);
+    repo.put("tests/calc.py", TESTED_HELPER);
     let (found, said) = findings(&repo);
-    assert_eq!(found, [], "{said}");
+    assert_eq!(found, [at("", 0, "not-run", "warning")], "{said}");
+    assert!(said.contains("`unit`") && said.contains("`junit`") && !said.contains("Add the key"), "{said}");
+}
+
+#[test]
+fn no_warning_names_the_pytest_key_where_it_would_change_nothing() {
+    // One command is marked, though its report holds no case.
+    let marked = one_command_repo("", "pytest = true\n");
+    marked.put("tests/calc.py", TESTED_HELPER);
+    assert_eq!(findings(&marked).0, []);
+    // The change touches a test file, but no test in it.
+    let untested = one_command_repo(NEXTEST_CASE, "");
+    untested.put("tests/calc.py", b"def helper():\n    return 2\n");
+    assert_eq!(findings(&untested).0, []);
+    // The reports `--tests` names replace the commands, and the key says nothing of them.
+    let given = one_command_repo(NEXTEST_CASE, "");
+    given.put("tests/calc.py", TESTED_HELPER);
+    let args = one_case_report(&given, "other.thing", "adds");
+    assert_eq!(findings_given(&given, &[&args[0], &args[1]]).0, []);
 }
 
 #[test]

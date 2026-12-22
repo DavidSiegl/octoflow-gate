@@ -16,6 +16,9 @@ use crate::Unjudged;
 pub struct TestResults {
     /// Each test case of the JUnit reports read, report by report, each with its [`Writer`]; None when none was read.
     pub cases: Option<Vec<Case>>,
+    /// Whether gate.toml's `[[test]]` commands gave these results, so that the tests ran on the platform the gate runs
+    /// on; false for the reports `--tests` and `--coverage` name, which another platform's run may have written.
+    pub ran_here: bool,
     /// The Cobertura or LCOV reports to read, absolute paths.
     pub coverage: Vec<PathBuf>,
     /// A failed condition for each command whose tests could not be judged.
@@ -73,7 +76,7 @@ pub fn test_results(
 /// A coverage report is read later, by coverage::new_coverage. The commands take as long as they take. Errs when a
 /// report cannot be removed.
 pub fn run_test_commands(root: &Path, commands: &[TestCommand]) -> Result<TestResults, Unjudged> {
-    let mut results = TestResults::default();
+    let mut results = TestResults { ran_here: true, ..Default::default() };
     for command in commands {
         for report in command.junit.iter().chain(&command.coverage) {
             match std::fs::remove_file(root.join(report)) {

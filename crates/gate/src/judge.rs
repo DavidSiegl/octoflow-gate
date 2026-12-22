@@ -18,7 +18,6 @@ use crate::doc_names::doc_names;
 use crate::doc_references::doc_references;
 use crate::flaky_tests::flaky_tests;
 use crate::generated_edit::generated_edits;
-use crate::junit::Case;
 use crate::licenses::licenses;
 use crate::linters::{Linter, LINTERS};
 use crate::linters_at_base::new_since_base;
@@ -41,7 +40,7 @@ use crate::sources::Sources;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
 use crate::surviving_mutants::surviving_mutants;
 use crate::surviving_mutants::Mutmut;
-use crate::test_commands::test_results;
+use crate::test_commands::{test_results, TestResults};
 use crate::text::{self, series};
 use crate::timings::{Laps, Step, Timings};
 use crate::tool::JudgedFiles;
@@ -168,10 +167,8 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
     let budgets = Budgets::chosen(given, &change.settings);
     let test_contexts = given.test_contexts.as_deref().map(crate::paths::abs_path);
     let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
-    // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
-    let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
     let (mut to_weigh, metrics) =
-        judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
+        judge_checks(&sources, &tests, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
     to_weigh.splice(0..0, since_base.warnings);
     let edits = lock_edits(&locks);
     to_weigh.extend(judge_lock_files(&change, &locks, &edits, &mut conditions, &mut steps));
@@ -233,19 +230,19 @@ impl Budgets {
 
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, test-sleeps, cognitive-complexity,
 /// dependency-cycles, import-layers, run only when the settings hold `[layers]` rules, duplicated-blocks,
-/// doc-references, doc-names, never-ran and slow-tests, both judging by `cases`, the cases of the JUnit reports read,
-/// and run only when they are given, flaky-tests, surviving-mutants, passes-at-base and misses-change, the last three's
-/// runs within the seconds `budgets` gives, mutmut set up as `mutmut` says, whose `test_contexts` misses-change reads
-/// too, vague-names, untested-edit, generated-edit and declared-dependencies. Appends to `conditions` import-layers'
-/// failed conditions on rules that can forbid nothing, then a failed condition for each check with findings of severity
-/// "error", in that order, to `issues` those findings, and to `steps` the time of each check that ran; returns the
-/// others, to weigh, and the change's metrics, from what surviving-mutants and duplicated-blocks found and from
-/// `sources` (metrics::Metrics). Errs as
-/// [`dependency_cycles`], [`import_layers`], [`duplicated_blocks`], [`doc_references`], [`doc_names`],
-/// [`changed_cases`] and [`declared_dependencies`] do, having appended nothing to `conditions` and `issues`.
+/// doc-references, doc-names, never-ran and slow-tests, both judging by the cases of `tests`, and run only when it
+/// holds some JUnit report's and no command's tests could not be judged, flaky-tests, surviving-mutants, passes-at-base
+/// and misses-change, the last three's runs within the seconds `budgets` gives, mutmut set up as `mutmut` says, whose
+/// `test_contexts` misses-change reads too, vague-names, untested-edit, generated-edit and declared-dependencies.
+/// Appends to `conditions` import-layers' failed conditions on rules that can forbid nothing, then a failed condition
+/// for each check with findings of severity "error", in that order, to `issues` those findings, and to `steps` the time
+/// of each check that ran; returns the others, to weigh, and the change's metrics, from what surviving-mutants and
+/// duplicated-blocks found and from `sources` (metrics::Metrics). Errs as [`dependency_cycles`], [`import_layers`],
+/// [`duplicated_blocks`], [`doc_references`], [`doc_names`], [`changed_cases`] and [`declared_dependencies`] do, having
+/// appended nothing to `conditions` and `issues`.
 fn judge_checks(
     sources: &Sources,
-    cases: Option<&[Case]>,
+    tests: &TestResults,
     mutmut: &Mutmut,
     budgets: Budgets,
     conditions: &mut Vec<String>,
@@ -275,9 +272,10 @@ fn judge_checks(
     ran("duplicated-blocks", copied.findings, None);
     ran("doc-references", doc_references(sources.change)?, None);
     ran("doc-names", doc_names(sources)?, None);
-    if let Some(cases) = cases {
+    // A command whose tests could not be judged left its cases out: its tests would be found unreported.
+    if let Some(cases) = tests.cases.as_deref().filter(|_| tests.problems.is_empty()) {
         // Matching the cases to the changed tests, which slow-tests shares, counts in never-ran's step.
-        let changed = changed_cases(sources, cases)?;
+        let changed = changed_cases(sources, cases, tests.ran_here)?;
         ran("never-ran", never_ran(sources, &changed), None);
         ran("slow-tests", slow_tests(&changed, sources.change.settings.changed_test_budget), None);
     }

@@ -352,6 +352,8 @@ fn an_error_in_an_ignored_file_hides_nothing_else_mypy_prints() {
         // review 131, S1: the start of a judged file's name read as an ignored file's, in an error and in a note.
         ("gen: error: b.py", "gen: error: b.py:1:1: error: Bad  [misc]\n".to_string()),
         ("gen: note: b.py", format!("{ignored}gen: note: b.py:1:1: error: Bad  [misc]\n")),
+        // review 131, S2: the end of a judged file's name read as an ignored file's.
+        ("\ngen", "\ngen:1:1: error: Bad  [misc]\n".to_string()),
     ];
     for (tracked, printed) in cases {
         let (status, file) = gate_beside_ignored_files(tracked, &printed);

@@ -45,14 +45,14 @@ impl JudgedFiles {
         self.lossy.get(relative).cloned().flatten()
     }
 
-    /// Whether `shown`, a path a linter printed before a `:`, absolute or relative to `root`, certainly names a file
-    /// that is there and is not judged. False whenever it may stand for a judged one: a path through a link to one, a
-    /// path that is not UTF-8 or holds U+FFFD, which a tool may have put for bytes that are not, and any path while a
-    /// judged file's name holds a `:`, since `shown` may then be only the start of that name (review 131, F1 and S1).
+    /// Whether `shown`, a path a linter printed at the start of a line and before a `:`, absolute or relative to
+    /// `root`, certainly names a file that is there and is not judged. False whenever it may stand for a judged one: a
+    /// path through a link to one, a path that is not UTF-8 or holds U+FFFD, which a tool may have put for bytes that
+    /// are not, and any path while a judged file's name holds a `:` or a newline, since `shown` may then be only a part
+    /// of that name (review 131, F1, S1 and S2).
     pub fn leaves_out(&self, shown: &[u8], root: &Path) -> bool {
-        if String::from_utf8_lossy(shown).contains('\u{fffd}')
-            || self.listed.iter().any(|f| f.as_bytes().contains(&b':'))
-        {
+        let splits_name = |f: &OsString| f.as_bytes().iter().any(|b| b":\n".contains(b));
+        if String::from_utf8_lossy(shown).contains('\u{fffd}') || self.listed.iter().any(splits_name) {
             return false;
         }
         let (Ok(top), Ok(file)) = (root.canonicalize(), root.join(OsStr::from_bytes(shown)).canonicalize()) else {
@@ -100,6 +100,8 @@ mod tests {
         for shown in ["judged.py", "link.py", "missing.py", ".", "a\u{fffd}.py"] {
             assert!(!judged.leaves_out(shown.as_bytes(), &dir), "{shown}");
         }
-        assert!(!JudgedFiles::new(vec!["ignored.py: b.py".into()]).leaves_out(b"ignored.py", &dir));
+        for name in ["ignored.py: b.py", "\nignored.py"] {
+            assert!(!JudgedFiles::new(vec![name.into()]).leaves_out(b"ignored.py", &dir), "{name:?}");
+        }
     }
 }

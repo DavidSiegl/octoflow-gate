@@ -1210,8 +1210,9 @@ The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
 - a linter that is missing, fails, or exits "found something" with nothing the gate can read, or a Cargo workspace
   that clippy cannot compile. A gate that cannot run a check never reports it as passed. mypy's errors only in files
   the gate does not judge, as one git ignores that a judged file imports, fail nothing, unless mypy also prints a line
-  the gate cannot read, names a judged file through a link, or a judged file has a `:` in its name, since the errors may
-  then be a judged file's;
+  the gate cannot read, names a judged file through a link, or a judged file has a `:` or a newline in its name, since
+  the errors may then be a judged file's. The later lines of a message that spans several, as a `@deprecated` text can,
+  are such lines;
 - a file a linter reads, by the globs in the table above or the settings', with a character that linter ends a line at
   and git does not, on any line up to the last one the change adds to it, whichever commit put it there. For every
   linter but clippy that is a carriage return not followed by a newline; actionlint also ends a line at NEL (U+0085),

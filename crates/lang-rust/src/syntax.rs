@@ -173,15 +173,25 @@ pub struct Mod {
     pub attrs: Vec<Attr>,
 }
 
+/// Where a module lies in its file.
+#[derive(Debug)]
+pub struct ModPlace {
+    /// The items holding it, outermost first.
+    pub holders: Vec<Holder>,
+    pub name: String,
+    /// The lines of the innermost module a `cfg` may leave out of a test build ([`may_leave_out`]), of it and those
+    /// around it: what lies on them too is there whenever the module is. None when no `cfg` in the file leaves it out.
+    pub optional_in: Option<model::Lines>,
+}
+
 /// What [`collect`] gathers of a file.
 #[derive(Debug, Default)]
 pub struct Items {
     /// Every `fn`, in the order they start.
     pub fns: Vec<Fn>,
     pub mods: Vec<Mod>,
-    /// Every module, one whose body is another file, `mod name;`, included: the items holding it, outermost first, and
-    /// its name.
-    pub mod_places: Vec<(Vec<Holder>, String)>,
+    /// Every module, one whose body is another file, `mod name;`, included.
+    pub mod_places: Vec<ModPlace>,
     pub bindings: Vec<Binding>,
     /// Every inner attribute, `#![...]`, written outside the bodies of fns. A fn holds those in its body: the ones
     /// opening it among [`Fn::attrs`], the rest among [`Fn::body_attrs`].
@@ -206,7 +216,16 @@ pub struct Items {
 /// arguments.
 pub fn collect(tree: &Tree, text: Text, lines: &Lines, parser: &mut Parser) -> Items {
     let items = Items::default();
-    let mut walk = Walk { lines, parser, items, holders: vec![], current_fn: None, try_owner: None, consts: vec![] };
+    let mut walk = Walk {
+        lines,
+        parser,
+        items,
+        holders: vec![],
+        optional_in: None,
+        current_fn: None,
+        try_owner: None,
+        consts: vec![],
+    };
     walk.node(tree.root_node(), text, false);
     let once = |name: &str| walk.consts.iter().filter(|(n, _)| n == name).count() == 1;
     let constants = walk.consts.iter().filter(|(name, _)| once(name)).filter_map(|(_, c)| c.clone()).collect();
@@ -220,6 +239,8 @@ struct Walk<'a> {
     items: Items,
     /// The items the walk is inside, outermost first.
     holders: Vec<Holder>,
+    /// The lines of the innermost module the walk is inside that a `cfg` may leave out ([`ModPlace::optional_in`]).
+    optional_in: Option<model::Lines>,
     /// The index in `items.fns` of the innermost `fn` the walk is inside, which owns the assertions and discards met.
     current_fn: Option<usize>,
     /// The index in `items.fns` of the fn a `?` met returns from ([`Fn::tries`]): `current_fn`, but None inside a
@@ -523,10 +544,19 @@ impl Walk<'_> {
 
     fn module(&mut self, node: Node, text: Text) {
         let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string()).unwrap_or_default();
-        self.items.mod_places.push((self.holders.clone(), name.clone()));
-        let Some(body) = node.child_by_field_name("body") else { return };
+        let body = node.child_by_field_name("body");
         let line = self.line(text, node);
         let (attrs_line, attrs) = outer_attributes(node, text, self.lines);
+        let marked = preceding_attributes(node).into_iter().any(|a| may_leave_out(a, text));
+        let optional_in = if marked || body.is_some_and(|b| opens_optional(b, text)) {
+            let last = self.lines.line(text.end(node).saturating_sub(1));
+            Some(model::Lines { first: attrs_line.unwrap_or(line), last })
+        } else {
+            self.optional_in
+        };
+        let holders = self.holders.clone();
+        self.items.mod_places.push(ModPlace { holders, name: name.clone(), optional_in });
+        let Some(body) = body else { return };
         self.items.mods.push(Mod {
             name: name.clone(),
             line,
@@ -534,7 +564,9 @@ impl Walk<'_> {
             end: self.lines.line(text.end(body).saturating_sub(1)),
             attrs,
         });
+        let outer = std::mem::replace(&mut self.optional_in, optional_in);
         self.inside(Holder::Mod(name), |w| w.node(body, text, false));
+        self.optional_in = outer;
     }
 
     /// A `let`: binds its pattern, and records the value a `let _ = value;` throws away.
@@ -1187,6 +1219,24 @@ pub fn holds_only_under_test(item: Node, text: Text) -> bool {
                 _ => false,
             }
         }
+        _ => false,
+    }
+}
+
+/// Whether `body`, a file's or an inline module's, opens with an inner attribute that may leave the whole of it out, as
+/// [`may_leave_out`] says.
+pub fn opens_optional(body: Node, text: Text) -> bool {
+    named(body).into_iter().any(|n| n.kind() == "inner_attribute_item" && may_leave_out(n, text))
+}
+
+/// Whether the attribute item `item` may leave what it marks out of a test build: a `cfg` other than `cfg(test)`,
+/// whatever its predicate, or a `cfg_attr` that can add a `cfg`.
+pub fn may_leave_out(item: Node, text: Text) -> bool {
+    let Some(attribute) = named(item).into_iter().find(|c| c.kind() == "attribute") else { return false };
+    let arguments = attribute.child_by_field_name("arguments").map(|a| tokens(a, text)).unwrap_or_default();
+    match attribute.named_child(0).map(|p| text.of(p)) {
+        Some("cfg") => arguments != ["(", "test", ")"],
+        Some("cfg_attr") => arguments.contains(&"cfg"),
         _ => false,
     }
 }

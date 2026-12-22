@@ -171,3 +171,21 @@ fn a_test_a_subclass_runs_is_not_judged_by_the_time_of_the_subclass_s_override()
     let (found, said) = findings(&repo, &[("tests.test_memory.TestMemory.test_get", Some("10"))]);
     assert_eq!(found, [("tests/test_memory.py".into(), 2, "warning".into())], "{said}");
 }
+
+#[test]
+fn a_test_that_runs_only_in_the_classes_that_inherit_it_is_judged_by_its_time_there() {
+    let inherits = "class TestMemory(TestContract):\n    pass\n\n\nclass TestCache(TestContract):\n    pass\n";
+    // A case of `TestMemory` can be this one's, whose test is another.
+    let namesake =
+        "class Other:\n    def test_get(self):\n        assert 1 < 2\n\n\nclass TestMemory(Other):\n    pass\n";
+    let slow = vec![("tests/contract.py".into(), 2, "warning".into())];
+    for (elsewhere, expected) in [("", slow), (namesake, vec![])] {
+        let files = [("gate.toml", "[linters]\nruff = []\nmypy = []\n"), ("tests/test_other.py", elsewhere)];
+        let repo = Repo::with(&files.map(|(path, text)| (path, text.as_bytes())));
+        repo.put("tests/contract.py", b"class TestContract:\n    def test_get(self):\n        assert self.get()\n");
+        repo.put("tests/test_memory.py", inherits.as_bytes());
+        let cases = ["TestMemory", "TestCache"].map(|class| format!("tests.test_memory.{class}.test_get"));
+        let (found, said) = findings(&repo, &[(&cases[0], Some("10")), (&cases[1], Some("1"))]);
+        assert_eq!(found, expected, "{elsewhere}: {said}");
+    }
+}

@@ -49,12 +49,12 @@ pub struct TestCases<'s, 'c> {
     /// True when some of `cases` may not be the test's own: they are of more than one Python test by their names,
     /// parameter sets aside, as a module's case beside the test's, or a Python case names a module two test files of
     /// the tree could be, as `test_calc` of `a/test_calc.py` and `b/test_calc.py`, or they are those of a class that
-    /// inherits the Python test, whose own code may run in them too; or the test is Rust's, in a file
-    /// whose crate roots are all at places Cargo never looks for targets, whose cases are matched by the end of their
-    /// path alone ([`changed_cases`]). False for another Rust test, whose cases name its target and its whole path
-    /// there, and for Go, whose cases name the test's package by its import path. Unseen: the cases of a Rust test of
-    /// the same path and target in another Cargo project of the tree whose package has the same name, too rare to tell
-    /// apart.
+    /// inherits the Python test and may run another def of its name too ([`Inheritor::runs_another`]); or the test is
+    /// Rust's, in a file whose crate roots are all at places Cargo never looks for targets, whose cases are matched by
+    /// the end of their path alone ([`changed_cases`]). False for another Rust test, whose cases name its target and
+    /// its whole path there, and for Go, whose cases name the test's package by its import path. Unseen: the cases of
+    /// a Rust test of the same path and target in another Cargo project of the tree whose package has the same name,
+    /// too rare to tell apart.
     pub shared: bool,
     /// The working tree's model of the test's file and of the test in it, when its front end could read the file.
     pub model: Option<(&'s SourceFile, &'s Test)>,
@@ -168,7 +168,7 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
         let ends = |whole: &str, part: &str| whole == part || whole.ends_with(&format!(".{part}"));
         let mut of_it: Vec<&PytestCase> =
             pytest_cases.iter().filter(|c| ends(&test, c.name) || ends(&module, c.name)).collect();
-        let mut inherited_run = false;
+        let mut shared = names_two(of_it.iter().map(|c| c.name));
         if let (true, Some((classes, method))) = (of_it.is_empty(), name.rsplit_once('.')) {
             let known = match &mut classes_now {
                 Some(known) => known,
@@ -178,12 +178,15 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
                 }
             };
             let class = classes.rsplit('.').next().unwrap_or(classes);
-            let inherited: Vec<String> =
-                inheriting(known, class, method).iter().map(|sub| format!("{sub}.{method}")).collect();
-            of_it = pytest_cases.iter().filter(|c| inherited.iter().any(|test| ends(c.name, test))).collect();
-            inherited_run = !of_it.is_empty();
+            for sub in inheriting(known, class, method) {
+                let test = format!("{}.{method}", sub.name);
+                let runs = pytest_cases.iter().filter(|c| ends(c.name, &test));
+                let before = of_it.len();
+                of_it.extend(runs);
+                shared |= sub.runs_another && of_it.len() > before;
+            }
         }
-        let shared = inherited_run || names_two(of_it.iter().map(|c| c.name)) || of_it.iter().any(|c| c.of_two_files);
+        shared |= of_it.iter().any(|c| c.of_two_files);
         let model = model_of(&sources.python.files, &path, |t| t.name == name);
         let cases = of_it.into_iter().map(|c| c.case).collect();
         out.push(TestCases { test: ChangedTest { path, name, line, parametrized: false }, cases, shared, model });
@@ -191,19 +194,45 @@ fn python_cases<'s, 'c>(sources: &'s Sources, cases: &'c [Case]) -> Result<Vec<T
     Ok(out)
 }
 
-/// The names of those of `classes`, a tree's Python classes, that may run the `method` of the class named `class`,
-/// inheriting it at any depth: neither a class that replaces the method ([`lang_python::Class::replaces`]) nor one
-/// below only such classes. Classes are told by their own names alone, so one can be given what its namesake in
-/// another module inherits: a run too many, never one too few, since an unreported test fails the gate.
-fn inheriting<'k>(classes: &'k [lang_python::Class], class: &'k str, method: &str) -> HashSet<&'k str> {
-    let mut out = HashSet::new();
-    let mut next = vec![class];
-    while let Some(base) = next.pop() {
-        let below = classes.iter().filter(|c| c.bases.iter().any(|b| b == base));
-        for sub in below.filter(|c| !c.replaces.iter().any(|m| m == method)) {
-            if out.insert(sub.name.as_str()) {
-                next.push(&sub.name);
-            }
+/// A class that inherits a test method, as [`inheriting`] gives it.
+struct Inheritor<'k> {
+    name: &'k str,
+    /// True when a run of the method in it may run another def of that name too, or instead, whose time is not the
+    /// test's: the classes of its name and their bases, at any depth, define the method more than once.
+    runs_another: bool,
+}
+
+/// Those of `classes`, a tree's Python classes, that may run the `method` of the class named `class`, inheriting it at
+/// any depth: neither a class that replaces the method ([`lang_python::Class::replaces`]) nor one below only such
+/// classes. Classes are told by their own names alone, so one can be given what its namesake in another module
+/// inherits: a run too many, never one too few, since an unreported test fails the gate. Each name is given once.
+fn inheriting<'k>(classes: &'k [lang_python::Class], class: &'k str, method: &str) -> Vec<Inheritor<'k>> {
+    let below = |base: &str| {
+        let subs = classes.iter().filter(move |c| c.bases.iter().any(|b| b == base));
+        subs.filter(|c| !c.replaces.iter().any(|m| m == method)).map(|c| c.name.as_str()).collect()
+    };
+    let defs = |name: &str| {
+        let named = classes.iter().filter(|c| c.name == name);
+        named.flat_map(|c| &c.defines).filter(|m| *m == method).count()
+    };
+    let bases = |name: &str| {
+        let named = classes.iter().filter(|c| c.name == name);
+        named.flat_map(|c| c.bases.iter().map(String::as_str)).collect()
+    };
+    let runs_another = |name| reached(vec![name], bases).into_iter().map(defs).sum::<usize>() > 1;
+    // From those right below, not the class itself: one of them may have its name.
+    let inheritors = reached(below(class), below).into_iter();
+    inheritors.map(|name| Inheritor { name, runs_another: runs_another(name) }).collect()
+}
+
+/// `starts` and each name reached from them by `next`, which gives the names one leads to, at any depth, once each.
+fn reached<'k>(starts: Vec<&'k str>, next: impl Fn(&str) -> Vec<&'k str>) -> Vec<&'k str> {
+    let mut out = vec![];
+    let mut pending = starts;
+    while let Some(name) = pending.pop() {
+        if !out.contains(&name) {
+            out.push(name);
+            pending.extend(next(name));
         }
     }
     out
@@ -311,7 +340,7 @@ fn rust_cases<'s, 'c>(
     let now = sources.tree_now(b".rs")?;
     let modules = lang_rust::modules(&now);
     let mut packages = Packages { root: &sources.change.root, read_in: HashMap::new() };
-    // The names of the tree's modules, as [`module_case_names`] gives them, read once a test needs them.
+    // The names of the modules always built, as [`module_case_names`] gives them, read once a test needs them.
     let mut module_names: Option<HashSet<String>> = None;
     let mut out = vec![];
     for t in tests {
@@ -329,7 +358,7 @@ fn rust_cases<'s, 'c>(
                 (names.iter().flat_map(|name| cases_of_test(cases, name, t.parametrized, |c| &c.name)).collect(), false)
             }
             None => {
-                let modules = module_names.get_or_insert_with(|| module_case_names(&now, &mut packages, unread));
+                let modules = module_names.get_or_insert_with(|| module_case_names(&now, &sources.change.root));
                 (cases.iter().filter(|case| of_package(case) && path_is_of(case, &t, modules)).collect(), true)
             }
         };
@@ -352,17 +381,16 @@ fn path_is_of(case: &Case, t: &ChangedTest, modules: &HashSet<String>) -> bool {
     path.ends_with(&name) || (t.parametrized && path.match_indices(&name).any(below_test))
 }
 
-/// The name of each module of `files`, the tree's `.rs` files, in each target built from its crate root, as
-/// cargo-nextest names a test there: the target's binary id, `.`, and the module's path. A Cargo.toml that cannot be
-/// read is pushed to `unread`, once.
-fn module_case_names(
-    files: &[(OsString, Vec<u8>)],
-    packages: &mut Packages,
-    unread: &mut Vec<(PathBuf, String)>,
-) -> HashSet<String> {
+/// The name of each module of `files`, the `.rs` files of the tree whose top is `root`, that no `cfg` may leave out
+/// (lang_rust::always_built_modules), in each target built from its crate root, as cargo-nextest names a test there:
+/// the target's binary id, `.`, and the module's path. A project whose Cargo.toml cannot be read gives none.
+fn module_case_names(files: &[(OsString, Vec<u8>)], root: &Path) -> HashSet<String> {
+    // Not [`rust_cases`]' own: a manifest that fails here is no changed test's, and one noted there as read would
+    // not be named when a changed test of its project comes.
+    let mut packages = Packages { root, read_in: HashMap::new() };
     let mut out = HashSet::new();
-    for (crate_root, module) in lang_rust::module_paths(files) {
-        let Some((dir, owner)) = packages.of(&crate_root, unread) else { continue };
+    for (crate_root, module) in lang_rust::always_built_modules(files) {
+        let Some((dir, owner)) = packages.of(&crate_root, &mut vec![]) else { continue };
         let within = Path::new(&crate_root).strip_prefix(dir).unwrap_or(Path::new(""));
         out.extend(owner.binary_id(within).map(|binary| format!("{binary}.{}", module.join("::"))));
     }

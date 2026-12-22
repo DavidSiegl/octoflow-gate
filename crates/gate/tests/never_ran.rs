@@ -707,6 +707,16 @@ fn a_python_test_ran_in_a_class_that_may_inherit_it() {
 }
 
 #[test]
+fn a_python_test_ran_in_a_class_of_its_own_class_s_name_that_inherits_it() {
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+    repo.put("tests/contract.py", b"class TestGet:\n    def test_get(self):\n        assert self.get()\n");
+    repo.put("tests/test_memory.py", b"from tests import contract\n\n\nclass TestGet(contract.TestGet):\n    pass\n");
+    let [flag, report] = one_case_report(&repo, "tests.test_memory.TestGet", "test_get");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
 fn a_rust_test_ran_by_the_parameter_sets_of_a_macro_the_gate_does_not_know() {
     let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     for attributes in ["#[table]\n#[case(1)]\n#[test]", "#[cfg_attr(all(), test_case::test_case(1))]\n#[test]"] {
@@ -749,10 +759,51 @@ fn a_rust_test_of_a_file_no_mod_declares_did_not_run_by_the_cases_of_a_module_el
 }
 
 #[test]
+fn a_rust_test_of_a_file_a_macro_declares_ran_by_its_parameter_sets_though_a_module_left_out_has_its_path() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let lib = b"#[cfg(windows)]\n#[path = \"w.rs\"]\nmod sys;\n\non_unix! {\n    #[path = \"u.rs\"]\n    mod sys;\n}\n";
+    let windows = b"#[cfg(test)]\nmod tests {\n    mod parse {}\n}\n";
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\nclippy = []\n"),
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", lib),
+        ("src/w.rs", windows),
+    ]);
+    let unix =
+        b"#[cfg(test)]\nmod tests {\n    #[test_case::test_case(1)]\n    #[test]\n    fn parse(n: u32) {\n        \
+                 assert_eq!(n, 1);\n    }\n}\n";
+    repo.put("src/u.rs", unix);
+    let [flag, report] = one_case_report(&repo, "calc", "sys::tests::parse::_1_expects");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_manifest_that_does_not_parse_is_named_only_for_a_project_with_a_changed_test() {
+    let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\nclippy = []\n"),
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", b""),
+        ("tools/b/Cargo.toml", b"[package\n"),
+        ("tools/b/src/lib.rs", b""),
+    ]);
+    // A test of a file no `mod` declares has the gate look at every module of the tree.
+    let test = b"#[cfg(test)]\nmod tests {\n    #[test]\n    fn parse() {\n        assert_eq!(1 + 1, 2);\n    }\n}\n";
+    repo.put("src/orphan.rs", test);
+    let [flag, report] = one_case_report(&repo, "calc", "orphan::tests::parse");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+    repo.put("tools/b/src/orphan.rs", test);
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("tools/b/Cargo.toml", 0, "not-run", "warning")], "{said}");
+}
+
+#[test]
 fn a_rust_test_beside_a_module_of_its_name_did_not_run_by_the_module_s_cases() {
     let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     // An attribute the gate does not know could bring parameter sets, but not beside a module of the test's name.
-    for (attributes, line) in [("#[test]", 4), ("#[test]\n    #[serial]", 5)] {
+    for (attributes, line) in [("#[test]", 4), ("#[test]\n    #[serial]", 5), ("#[rstest]\n    #[test]", 5)] {
         let repo =
             Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
         let tests =

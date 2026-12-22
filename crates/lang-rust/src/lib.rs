@@ -17,9 +17,9 @@ mod syntax;
 
 pub use code_tokens::code_tokens;
 pub use docs::{definitions, doc_comments, re_exports};
-pub use imports::{could_import, imports, module_paths, modules, test_modules};
+pub use imports::{always_built_modules, could_import, imports, modules, test_modules};
 
-use syntax::{Fn, Holder, Items, Text};
+use syntax::{Fn, Holder, Items, ModPlace, Text};
 
 /// The Rust source `source`, as the model has it. `among_tests` says whether the file is among the project's tests
 /// as a whole, as by gate.toml's `test-files.rust` or as one only test code takes in ([`test_modules`]), which makes
@@ -74,16 +74,18 @@ pub fn read(source: &[u8], among_tests: bool) -> Result<SourceFile, Unreadable> 
 }
 
 /// Whether a macro may run `test`, a test of the file whose items are `items`, once per parameter set, each in a test
-/// of its own in a module of the fn's name. One of rstest's, rstest_reuse's or test_case's by its own name does. So may
-/// any other attribute but the compiler's own and those that make it a test, since a `use` can rename the macro and a
-/// `cfg_attr` hold it; but not beside a module of the test's name, whose tests those named below it are taken for.
+/// of its own in a module of the fn's name, as rstest and test_case do. Any attribute but the compiler's own and those
+/// that make it a test may be such a macro, since a `use` can rename it and a `cfg_attr` hold it. But none is beside a
+/// module of the test's name that is there whenever the test is: the macro's own module would clash with it, so the
+/// tests named below the test are that module's. A `#![cfg]` in the file of a `mod name;` is not seen.
 fn may_be_parametrized(test: &Fn, items: &Items) -> bool {
-    const MACROS: [&str; 4] = ["rstest", "apply", "test_case", "test_matrix"];
     const PLAIN: [&str; 8] = ["test", "allow", "cfg", "deny", "expect", "ignore", "should_panic", "warn"];
-    let names = || test.attrs.iter().filter_map(|a| a.path.rsplit("::").next());
-    let beside = |(holders, name): &(Vec<Holder>, String)| *holders == test.holders && *name == test.name;
-    names().any(|name| MACROS.contains(&name))
-        || (names().any(|name| !PLAIN.contains(&name)) && !items.mod_places.iter().any(beside))
+    let beside = |m: &ModPlace| {
+        let there_with_test = m.optional_in.as_ref().is_none_or(|lines| lines.holds(test.line));
+        m.holders == test.holders && m.name == test.name && there_with_test
+    };
+    test.attrs.iter().filter_map(|a| a.path.rsplit("::").next()).any(|name| !PLAIN.contains(&name))
+        && !items.mod_places.iter().any(beside)
 }
 
 /// The model of a file of `n` lines whose items are `items`, those at its top `top`, and whose code is on `code_lines`.

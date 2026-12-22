@@ -11,7 +11,8 @@ use model::{Import, ImportGraph};
 use tree_sitter::Node;
 
 use crate::syntax::{
-    first_held, holds_only_under_test, named, opens_test_only, parse_whole, preceding_attributes, unraw, Text,
+    first_held, holds_only_under_test, may_leave_out, named, opens_optional, opens_test_only, parse_whole,
+    preceding_attributes, unraw, Text,
 };
 
 /// The imports between `files`, each Rust file of one tree as (path from the tree's top level, its bytes): every file
@@ -94,14 +95,16 @@ pub fn modules(files: &[(OsString, Vec<u8>)]) -> HashMap<OsString, Vec<(OsString
     (0..files.len()).map(|i| (files[i].0.clone(), places(i).collect())).collect()
 }
 
-/// Every module of `files`, each Rust file of one tree as [`imports`] takes them, an inline one too: its crate root's
-/// file, by its path in `files`, and its path from that root, outermost first, as [`modules`] gives a file's.
-pub fn module_paths(files: &[(OsString, Vec<u8>)]) -> HashSet<(OsString, Vec<String>)> {
+/// The modules of `files`, each Rust file of one tree as [`imports`] takes them, that every test build of their crate
+/// holds, inline ones too: each one's crate root's file, by its path in `files`, and its path from that root, outermost
+/// first, as [`modules`] gives a file's. A module is left out when it, a module around it or the crate root's file is
+/// marked by a `cfg` other than `cfg(test)`, whatever its predicate, or by a `cfg_attr` that can add one.
+pub fn always_built_modules(files: &[(OsString, Vec<u8>)]) -> HashSet<(OsString, Vec<String>)> {
     let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
     let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
     let tree = ModuleTree::of(&paths, &parsed);
     let root_file = |root: usize| files[tree.files[&(root, vec![])]].0.clone();
-    tree.files.keys().map(|(root, path)| (root_file(*root), path.clone())).collect()
+    tree.always_built.iter().map(|(root, path)| (root_file(*root), path.clone())).collect()
 }
 
 /// What [`imports`] reads of one file.
@@ -109,12 +112,24 @@ pub fn module_paths(files: &[(OsString, Vec<u8>)]) -> HashSet<(OsString, Vec<Str
 struct Parsed {
     /// Its `mod x;` declarations, those of inline modules too.
     declarations: Vec<Declaration>,
-    /// The path within the file, outermost first, of each of its inline modules.
-    inline: Vec<Vec<String>>,
+    /// The path within the file, outermost first, of each of its inline modules, with whether a `cfg` in the file may
+    /// leave it out ([`Marks::optional`]).
+    inline: Vec<(Vec<String>, bool)>,
     /// Its paths outside test code that start at `crate`, `self` or `super`.
     paths: Vec<UsedPath>,
     /// Whether it opens with `#![cfg(test)]`, so that the whole of it is test code.
     test_only: bool,
+    /// Whether it opens with another `cfg`, which may leave the whole of it out ([`Marks::optional`]).
+    optional: bool,
+}
+
+/// What the `cfg`s on an item, and on those around it in its file, say of when it is built.
+#[derive(Clone, Copy)]
+struct Marks {
+    /// Only under `cfg(test)`, so that it is test code.
+    test: bool,
+    /// Perhaps not in every test build ([`may_leave_out`]).
+    optional: bool,
 }
 
 impl Parsed {
@@ -135,8 +150,8 @@ struct Declaration {
     /// Its `#[path = "..."]`'s file, relative to the declaring file's directory; None without one, or inside an inline
     /// module, where rustc reads it from elsewhere.
     path: Option<String>,
-    /// Whether it, or an inline module it sits in, is marked `#[cfg(test)]`.
-    test: bool,
+    /// Its own `cfg`s and those of what it sits in.
+    marks: Marks,
 }
 
 /// A path as an import names it.
@@ -155,37 +170,40 @@ fn parse(source: &[u8]) -> Option<Parsed> {
     let tree = parse_whole(source)?;
     let root = tree.root_node();
     let text = Text::of_file(source);
-    let test = opens_test_only(root, text);
-    let mut out = Parsed { test_only: test, ..Parsed::default() };
-    walk(root, text, &mut vec![], test, &mut out);
+    let marks = Marks { test: opens_test_only(root, text), optional: opens_optional(root, text) };
+    let mut out = Parsed { test_only: marks.test, optional: marks.optional, ..Parsed::default() };
+    walk(root, text, &mut vec![], marks, &mut out);
     Some(out)
 }
 
-/// Adds to `out` what `node` and below declare and import, `scope` being the inline modules it sits in and `test`
-/// whether it is test code.
-fn walk(node: Node, text: Text, scope: &mut Vec<String>, test: bool, out: &mut Parsed) {
+/// Adds to `out` what `node` and below declare and import, `scope` being the inline modules it sits in and `marks` its
+/// `cfg`s.
+fn walk(node: Node, text: Text, scope: &mut Vec<String>, marks: Marks, out: &mut Parsed) {
     match node.kind() {
         "mod_item" => {
             let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string()).unwrap_or_default();
             let Some(body) = node.child_by_field_name("body") else {
                 let path = scope.is_empty().then(|| path_attribute(node, text)).flatten();
-                out.declarations.push(Declaration { scope: scope.clone(), name, path, test });
+                out.declarations.push(Declaration { scope: scope.clone(), name, path, marks });
                 return;
             };
-            let test = test || opens_test_only(body, text);
+            let marks = Marks {
+                test: marks.test || opens_test_only(body, text),
+                optional: marks.optional || opens_optional(body, text),
+            };
             scope.push(name);
-            out.inline.push(scope.clone());
-            walk(body, text, scope, test, out);
+            out.inline.push((scope.clone(), marks.optional));
+            walk(body, text, scope, marks, out);
             scope.pop();
         }
-        "use_declaration" if !test => {
+        "use_declaration" if !marks.test => {
             if let Some(argument) = node.child_by_field_name("argument") {
                 use_tree(argument, text, &[], &mut |segments, line| out.add_path(scope, segments, line, lines(node)));
             }
         }
-        "scoped_identifier" | "scoped_type_identifier" if !test => match segments(node, text) {
+        "scoped_identifier" | "scoped_type_identifier" if !marks.test => match segments(node, text) {
             Some(segments) => out.add_path(scope, segments, end_line(node), lines(node)),
-            None => walk_children(node, text, scope, test, out),
+            None => walk_children(node, text, scope, marks, out),
         },
         "use_declaration"
         | "scoped_identifier"
@@ -193,21 +211,24 @@ fn walk(node: Node, text: Text, scope: &mut Vec<String>, test: bool, out: &mut P
         | "attribute_item"
         | "inner_attribute_item"
         | "visibility_modifier" => {}
-        _ => walk_children(node, text, scope, test, out),
+        _ => walk_children(node, text, scope, marks, out),
     }
 }
 
-/// [`walk`]s each of `node`'s named children in order, as test code where `test` or where an attribute right before
-/// it holds only under `cfg(test)`: tree-sitter makes an item's outer attributes its siblings.
-fn walk_children(node: Node, text: Text, scope: &mut Vec<String>, test: bool, out: &mut Parsed) {
-    let mut marked = false;
+/// [`walk`]s each of `node`'s named children in order, `marks` being `node`'s `cfg`s, to which each child adds those
+/// right before it: tree-sitter makes an item's outer attributes its siblings.
+fn walk_children(node: Node, text: Text, scope: &mut Vec<String>, marks: Marks, out: &mut Parsed) {
+    let mut own = marks;
     for child in named(node) {
         match child.kind() {
-            "attribute_item" => marked |= holds_only_under_test(child, text),
+            "attribute_item" => {
+                own.test |= holds_only_under_test(child, text);
+                own.optional |= may_leave_out(child, text);
+            }
             "line_comment" | "block_comment" => {}
             _ => {
-                walk(child, text, scope, test || marked, out);
-                marked = false;
+                walk(child, text, scope, own, out);
+                own = marks;
             }
         }
     }
@@ -309,6 +330,8 @@ struct ModuleTree {
     of_file: Vec<Vec<(Module, bool)>>,
     /// The file of each module, inline ones too.
     files: HashMap<Module, usize>,
+    /// Those of `files` no `cfg` may leave out of a test build, as [`always_built_modules`] says.
+    always_built: HashSet<Module>,
 }
 
 impl ModuleTree {
@@ -326,7 +349,8 @@ impl ModuleTree {
             .map(|(f, _)| f)
             .collect();
         let mut roots: VecDeque<usize> = (0..paths.len()).filter(|i| !reached.contains(i)).collect();
-        let mut tree = ModuleTree { of_file: vec![vec![]; paths.len()], files: HashMap::new() };
+        let mut tree =
+            ModuleTree { of_file: vec![vec![]; paths.len()], files: HashMap::new(), always_built: HashSet::new() };
         let mut root = 0;
         while let Some(file) = roots.pop_front() {
             tree.add_crate(root, file, parsed, &declared);
@@ -350,27 +374,35 @@ impl ModuleTree {
         parsed: &'p [Option<Parsed>],
         declared: &dyn Fn(usize, bool) -> Vec<(usize, &'p Declaration)>,
     ) {
-        // Each file to take in: its module path, whether only test code declares it, and whether its modules lie
-        // beside it, which rustc decides by how a file is reached: a crate root, or by a `#[path]`.
-        let mut queue = VecDeque::from([(file, vec![], false, true)]);
+        // Each file to take in: its module path, the `cfg`s of the declarations that reach it, and whether its modules
+        // lie beside it, which rustc decides by how a file is reached: a crate root, or by a `#[path]`.
+        let mut queue = VecDeque::from([(file, vec![], Marks { test: false, optional: false }, true)]);
         // Each file reached, with whether only test code declares it by every path it was taken in at. A file is taken
         // in again only to make it code, so each is taken in twice at most, though `#[path]` declarations loop.
         let mut seen: HashMap<usize, bool> = HashMap::new();
-        while let Some((file, path, test, beside)) = queue.pop_front() {
+        while let Some((file, path, Marks { test, optional }, beside)) = queue.pop_front() {
             if seen.get(&file).is_some_and(|&only_test| test || !only_test) {
                 continue;
             }
             seen.insert(file, test);
+            let optional = optional || parsed[file].as_ref().is_some_and(|p| p.optional);
             for (child, d) in declared(file, beside) {
                 let mut child_path = path.clone();
                 child_path.extend(d.scope.iter().cloned());
                 child_path.push(d.name.clone());
-                queue.push_back((child, child_path, test || d.test, d.path.is_some()));
+                let marks = Marks { test: test || d.marks.test, optional: optional || d.marks.optional };
+                queue.push_back((child, child_path, marks, d.path.is_some()));
             }
-            for inline in parsed[file].iter().flat_map(|p| &p.inline) {
+            for (inline, inline_optional) in parsed[file].iter().flat_map(|p| &p.inline) {
                 let mut inline_path = path.clone();
                 inline_path.extend(inline.iter().cloned());
+                if !inline_optional && !optional {
+                    self.always_built.insert((root, inline_path.clone()));
+                }
                 self.files.insert((root, inline_path), file);
+            }
+            if !optional {
+                self.always_built.insert((root, path.clone()));
             }
             self.files.insert((root, path.clone()), file);
             self.of_file[file].push(((root, path), test));

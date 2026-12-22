@@ -169,14 +169,63 @@ fn a_file_a_path_attribute_names_declares_its_modules_beside_it() {
 }
 
 #[test]
-fn module_paths_are_those_of_files_and_of_inline_modules() {
+fn the_modules_always_built_are_those_of_files_and_inline_ones_that_no_cfg_but_test_marks() {
+    const LIB: &str = "\
+mod a;
+#[cfg(test)]
+mod b {
+    mod c {}
+    #[cfg(unix)]
+    mod e {}
+}
+#[cfg(windows)]
+mod w;
+mod i;
+#[cfg_attr(all(), cfg(unix))]
+mod g {}
+#[cfg_attr(unix, allow(unused))]
+mod h {}
+mod j {
+    #![cfg(unix)]
+    mod k {}
+}
+";
     let tree: Vec<(OsString, Vec<u8>)> =
-        [("src/lib.rs", "mod a;\nmod b {\n    mod c {}\n}\n"), ("src/a.rs", "mod d {}\n")]
+        [("src/lib.rs", LIB), ("src/a.rs", "mod d {}\n"), ("src/w.rs", "mod x {}\n"), ("src/i.rs", "#![cfg(unix)]\n")]
             .map(|(path, source)| (path.into(), source.as_bytes().to_vec()))
             .to_vec();
-    let got: BTreeSet<String> = lang_rust::module_paths(&tree)
+    let got: BTreeSet<String> = lang_rust::always_built_modules(&tree)
         .into_iter()
         .map(|(root, path)| format!("{} {}", root.to_string_lossy(), path.join("::")))
         .collect();
-    assert_eq!(got, paths(&["src/lib.rs ", "src/lib.rs a", "src/lib.rs a::d", "src/lib.rs b", "src/lib.rs b::c"]));
+    assert_eq!(
+        got,
+        paths(&["src/lib.rs ", "src/lib.rs a", "src/lib.rs a::d", "src/lib.rs b", "src/lib.rs b::c", "src/lib.rs h"])
+    );
+}
+
+#[test]
+fn a_test_beside_a_module_of_its_name_has_no_parameter_sets_unless_a_cfg_may_leave_out_the_module_alone() {
+    let test = "#[rstest]\n#[test]\nfn parse() {}\n";
+    let cases = [
+        ("", true),
+        ("mod parse {}\n", false),
+        ("mod parse;\n", false),
+        ("#[cfg(test)]\nmod parse {}\n", false),
+        ("#[cfg(windows)]\nmod parse {}\n", true),
+        ("#[cfg_attr(all(), cfg(windows))]\nmod parse;\n", true),
+        ("mod parse {\n    #![cfg(windows)]\n}\n", true),
+    ];
+    let parametrized = |source: &str| {
+        let tests = lang_rust::read(source.as_bytes(), true).unwrap().tests;
+        tests.iter().map(|t| t.parametrized).collect::<Vec<bool>>()
+    };
+    for (module, expected) in cases {
+        assert_eq!(parametrized(&format!("{module}{test}")), [expected], "{module}");
+        // Whatever leaves out the module around both leaves out the test too.
+        let within = format!("#[cfg(all(test, feature = \"std\"))]\nmod tests {{\n{module}{test}}}\n");
+        assert_eq!(parametrized(&within), [expected], "{within}");
+    }
+    let apart = format!("#[cfg(windows)]\nmod tests {{\nmod parse {{}}\n}}\n#[cfg(unix)]\nmod tests {{\n{test}}}\n");
+    assert_eq!(parametrized(&apart), [true]);
 }

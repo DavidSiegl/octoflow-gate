@@ -663,14 +663,18 @@ definition when its parts are the last parts of the definition's name, so `repor
 A name is a finding to weigh, `doc-names`, at its line, when it names a definition one of the change's files held at the
 base and no source file of the working tree defines or re-exports by that name, wherever the doc is and whether the
 change touched it or not. A re-export is a name a module binds by Python's `import` or `from … import` at module level,
-outside the body of an `if TYPE_CHECKING:`, or by Rust's `pub use` (or `pub(crate) use`), as `from .render import
-markdown` in `report.py` keeps `report.markdown` alive; a glob (`*`) re-exports nothing the check sees. When the
-change's files define, under a name the base held in none of them, exactly one definition of the same code but its name,
-its doc comments or docstrings and its comments, and the change removed no other definition of that code, the finding
-names it as what may be the new name: `` `Calc::add` names code the change removed; `Calc::plus`, which it added with
-the same code, may be its new name ``. Two small definitions, as two empty classes or two whose body is only a
-docstring, can share their code, so that is no proof of a rename. A name the gate cannot resolve, as one of another
-crate's, names nothing and is no finding.
+outside the body of an `if TYPE_CHECKING:`, or by Rust's `pub use` or `pub extern crate` (or `pub(crate)`), as `from
+.render import markdown` in `report.py` keeps `report.markdown` alive. A glob re-exports the names of the module it
+reads, those that module has only by a re-export included, when the tree holds that module: for Python's `from .render
+import *` the names `__all__` lists or, without one, those that open with no `_`; for Rust's `pub use ops::*` the ones
+with a visibility, of a module of the same crate or of a crate named as its directory. A Python assignment re-exports
+when its right side is a name the tree has, as `markdown = render.markdown` beside `from . import render`, and not when
+it is anything else, as a call. When the change's files define, under a name the base held in none of them, exactly one
+definition of the same code but its name, its doc comments or docstrings and its comments, and the change removed no
+other definition of that code, the finding names it as what may be the new name: `` `Calc::add` names code the change
+removed; `Calc::plus`, which it added with the same code, may be its new name ``. Two small definitions, as two empty
+classes or two whose body is only a docstring, can share their code, so that is no proof of a rename. A name the gate
+cannot resolve, as one of another crate's, names nothing and is no finding.
 
 **Never ran** reads every case of the JUnit reports the gate read, those of gate.toml's `[[test]]` commands or of
 `--tests`, and judges the tests the change adds or edits by them, picked as flaky-tests and passes-at-base pick them

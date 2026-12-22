@@ -50,3 +50,14 @@ None.
   findings, but none the gate could read". It fails closed, and such a line cannot be told from output that is no
   finding. Closes with mypy read from its `--output json`, a finding a line whatever its message or file name holds
   (review 131, F3).
+- **doc-names reports a method by its re-exported type's full path.** `pub use ops::Calc;` or `from .ops import Calc`
+  binds `calc::Calc` alone (`re_exports`, `crates/lang-rust/src/docs.rs` and `crates/lang-python/src/docs.rs`), so after
+  `Calc` moves to ops.rs a doc's `calc::Calc::add` is reported, though `Calc::add` is not and a glob of ops would keep
+  both. Closes with an import of one name of a tree's module taking what that name holds, as a glob and a Python
+  assignment do.
+- **doc-names does not find the module some globs and assignments read, and reports the names they keep.** In Rust, a
+  `pub use m::*` where only another `use` names `m`, as after `use crate::ops as m;`, or where `m` is a crate whose name
+  is not its directory's (`modules_read`, `crates/lang-rust/src/docs.rs`); in Python, `markdown = pkg.render.markdown`
+  after `import pkg` alone, or after `from . import sub` for `sub.render.markdown` (`imported`,
+  `crates/lang-python/src/docs.rs`). Closes with a path followed through what a `use` binds and the package names of
+  Cargo.toml, and with a package's submodules reached through its name.

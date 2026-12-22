@@ -6,6 +6,10 @@
 //!
 //! Lines are numbered from 1, as git and the quality file number them.
 
+pub use module_names::{follow_takes, ModuleNames, NameParts, Take, TakenAs};
+
+mod module_names;
+
 /// One source file, on one side of a change, as its language's front end reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceFile {

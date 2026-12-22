@@ -1,13 +1,13 @@
 //! The doc-names check: the names of code in docs that the change left naming nothing, as a doc comment naming a
 //! method the change removed. doc-references (doc_references.rs) does the same for the names of files.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use checks::ChangedFile;
-use model::{Definition, Doc};
+use model::{Definition, Doc, NameParts};
 use pulldown_cmark::{Event, Options, Parser};
 
 use crate::report::Finding;
@@ -28,7 +28,7 @@ use crate::Unjudged;
 /// A name names a definition (model::Definition) when its parts are the last parts of the definition's name. It is
 /// reported when it names a definition one of the change's source files held at the base and none of the working
 /// tree's source files, whatever it says now. A name a tree file binds by a re-export, as `pub use render::markdown`
-/// or Python's `from .render import markdown` (lang_rust::re_exports, lang_python::re_exports), keeps it alive as a
+/// or Python's `from .render import *` (lang_rust::re_exports, lang_python::re_exports), keeps it alive as a
 /// definition does, so that a function moved and re-exported at its old path is not reported. Its new name may be
 /// that of the one definition of the change's files in the working tree whose name the base held in none of them and
 /// whose body is the same, when the change removed no other definition with that body: two small definitions, as two
@@ -82,12 +82,15 @@ struct Front<'s> {
     files: &'s [ChangedFile],
     /// The definitions of the file at a path, from the tree's top, given its bytes.
     definitions: fn(&Path, &[u8]) -> Vec<Definition>,
-    /// The qualified names the file at a path, given its bytes, binds by a re-export, which keep a name alive as a
-    /// definition does.
-    re_exports: fn(&Path, &[u8]) -> Vec<Vec<String>>,
+    /// The qualified names the modules of a tree, given every file of the language as (path from the tree's top, its
+    /// bytes), bind by re-exports, which keep a name alive as a definition does.
+    re_exports: ReadReExports,
     /// The doc comments of a file, given its bytes.
     doc_comments: fn(&[u8]) -> Vec<Doc>,
 }
+
+/// A front end's reader of the re-exports of a tree's files.
+type ReadReExports = fn(&[(OsString, Vec<u8>)]) -> BTreeSet<NameParts>;
 
 /// Each language of `sources`' change as the check reads it. Go has no re-exports.
 fn fronts<'s>(sources: &'s Sources) -> [Front<'s>; 3] {
@@ -110,7 +113,7 @@ fn fronts<'s>(sources: &'s Sources) -> [Front<'s>; 3] {
             language: &GO,
             files: &sources.go.files,
             definitions: |_, source| lang_go::definitions(source),
-            re_exports: |_, _| vec![],
+            re_exports: |_| BTreeSet::new(),
             doc_comments: lang_go::doc_comments,
         },
     ]
@@ -140,10 +143,13 @@ fn tree_names_and_docs(sources: &Sources) -> Result<(HashSet<Vec<String>>, Docs)
     let mut defined = HashSet::new();
     let mut docs = vec![];
     for Front { language, definitions, re_exports, doc_comments, .. } in fronts(sources) {
-        for (path, bytes) in sources.tree_sources(language, |_| true)? {
-            let names = definitions(Path::new(&path), &bytes).into_iter().map(|d| d.name);
-            for name in names.chain(re_exports(Path::new(&path), &bytes)) {
-                defined.extend(answers_to(&name).map(<[String]>::to_vec));
+        let files = sources.tree_sources(language, |_| true)?;
+        for name in re_exports(&files) {
+            defined.extend(answers_to(&name).map(<[String]>::to_vec));
+        }
+        for (path, bytes) in files {
+            for definition in definitions(Path::new(&path), &bytes) {
+                defined.extend(answers_to(&definition.name).map(<[String]>::to_vec));
             }
             if !exempt(&path) && !(language.generated)(&bytes) {
                 docs.extend(doc_comments(&bytes).into_iter().map(|doc| (path.clone(), doc)));

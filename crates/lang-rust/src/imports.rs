@@ -115,6 +115,33 @@ pub fn test_fns(files: &[(OsString, Vec<u8>)]) -> Vec<(OsString, String)> {
     out
 }
 
+/// A module as the file that holds it, by its index among a tree's files, and the inline modules of that file it is,
+/// outermost first: none for the file's own module.
+pub(crate) type FileModule = (usize, Vec<String>);
+
+/// The modules a path names, for the paths of `files`, each Rust file of one tree as [`imports`] takes them: the
+/// returned function takes the index in `files` of the file a path is written in, the inline modules it sits in,
+/// outermost first, and its segments ([`segments`]), and gives each module of the tree the path is. A path is read as
+/// the 2018 edition reads a `use`, from the module it is written in unless it opens with `crate`, `self` or `super`,
+/// but not through what a `use` binds. It names no module when it leaves the crate, or names an item in a module; it
+/// names several when crate roots share the file it is written in.
+pub(crate) fn named_modules(
+    files: &[(OsString, Vec<u8>)],
+) -> impl Fn(usize, &[String], &[String]) -> BTreeSet<FileModule> {
+    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
+    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
+    let tree = ModuleTree::of(&paths, &parsed);
+    move |file, scope, segments| {
+        let named = |(root, own): &Module| {
+            let (path, _) = from_root(own, scope, segments)?;
+            let target = *tree.files.get(&(*root, path.clone()))?;
+            let module = tree.module_holding(*root, target, &path)?;
+            Some((target, path[module.len()..].to_vec()))
+        };
+        tree.of_file[file].iter().filter_map(|(module, _)| named(module)).collect()
+    }
+}
+
 /// What [`imports`] reads of one file.
 #[derive(Default)]
 struct Parsed {
@@ -272,12 +299,15 @@ fn use_tree(node: Node, text: Text, prefix: &[String], leaf: &mut dyn FnMut(Vec<
     }
 }
 
-/// The segments of the plain path `node`, unraw, outermost first; None for one with a generic or a bracketed type in
-/// it, or a macro's metavariable.
-fn segments(node: Node, text: Text) -> Option<Vec<String>> {
+/// The segments of the plain path `node`, unraw, outermost first, an empty one first for a path that opens with `::`;
+/// None for one with a generic or a bracketed type in it, or a macro's metavariable.
+pub(crate) fn segments(node: Node, text: Text) -> Option<Vec<String>> {
     match node.kind() {
         "scoped_identifier" | "scoped_type_identifier" => {
-            let mut out = segments(node.child_by_field_name("path")?, text)?;
+            let mut out = match node.child_by_field_name("path") {
+                Some(path) => segments(path, text)?,
+                None => vec![String::new()],
+            };
             out.push(unraw(text.of(node.child_by_field_name("name")?)).to_string());
             Some(out)
         }
@@ -420,34 +450,47 @@ impl ModuleTree {
     /// The file `used`, a path of the file of module `own` of crate root `root`, imports; None for its own, one it
     /// holds or that holds it, and for a path that names no module of the root.
     fn resolve(&self, root: usize, own: &[String], used: &UsedPath) -> Option<usize> {
-        let mut path: Vec<String> = own.iter().chain(&used.scope).cloned().collect();
-        let mut rest = used.segments.as_slice();
-        if rest.first().is_some_and(|s| s == "crate") {
-            path.clear();
-            rest = &rest[1..];
-        }
-        while let Some((first, after)) = rest.split_first() {
-            match first.as_str() {
-                "self" => {}
-                "super" => {
-                    path.pop()?;
-                }
-                _ => break,
-            }
-            rest = after;
-        }
-        let at = path.len();
-        path.extend(rest.iter().cloned());
+        let (path, at) = from_root(own, &used.scope, &used.segments)?;
         let (named, file) = (at..=path.len()).rev().find_map(|n| {
             let named = &path[..n];
             self.files.get(&(root, named.to_vec())).map(|&file| (named, file))
         })?;
-        // The target file's module of the root that the path reaches it by, which an inline module the path names
-        // lies in: a file taken in by two declarations has two.
-        let ((_, target), _) = self.of_file[file].iter().find(|((r, m), _)| *r == root && named.starts_with(m))?;
+        let target = self.module_holding(root, file, named)?;
         let nested = own.starts_with(target) || target.starts_with(own);
         (!nested).then_some(file)
     }
+
+    /// The module of `file` in crate root `root` that is the module at `path` or holds it as an inline one: a file
+    /// taken in by two declarations has two modules, and `path` reaches it by one of them.
+    fn module_holding(&self, root: usize, file: usize, path: &[String]) -> Option<&[String]> {
+        let mut modules = self.of_file[file].iter().map(|((r, module), _)| (*r, module.as_slice()));
+        modules.find(|(r, module)| *r == root && path.starts_with(module)).map(|(_, module)| module)
+    }
+}
+
+/// The path from the crate root of what `segments` names, written in the inline modules `scope` of the module `own`,
+/// with how many of its first segments are the module it is read from, `own` and `scope` but for a leading `crate`,
+/// `self` or `super`. None where a `super` rises above the crate root.
+fn from_root(own: &[String], scope: &[String], segments: &[String]) -> Option<(Vec<String>, usize)> {
+    let mut path: Vec<String> = own.iter().chain(scope).cloned().collect();
+    let mut rest = segments;
+    if rest.first().is_some_and(|s| s == "crate") {
+        path.clear();
+        rest = &rest[1..];
+    }
+    while let Some((first, after)) = rest.split_first() {
+        match first.as_str() {
+            "self" => {}
+            "super" => {
+                path.pop()?;
+            }
+            _ => break,
+        }
+        rest = after;
+    }
+    let at = path.len();
+    path.extend(rest.iter().cloned());
+    Some((path, at))
 }
 
 /// The index of the file the declaration `d` in the file `path` names, its modules lying beside it when `beside`, as

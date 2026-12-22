@@ -2,6 +2,7 @@
 //! doc comments.
 //! What the check decides with them is crates/gate/tests/doc_names.rs's.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use lang_rust::{definitions, doc_comments, re_exports};
@@ -72,7 +73,7 @@ fn doc_comments_are_runs_of_line_docs_and_block_docs_with_their_markers_removed(
 }
 
 #[test]
-fn pub_uses_are_listed_by_the_name_they_bind_in_the_module_a_glob_a_private_or_an_underscore_one_by_none() {
+fn docs_pub_uses_and_extern_crates_are_listed_by_the_name_they_bind_a_private_or_an_underscore_one_by_none() {
     let source = "\
 pub use render::markdown;
 pub use render::{html as page, self, text::{plain, self as texts}};
@@ -80,6 +81,10 @@ pub(crate) use crate::other::Thing;
 pub use r#async::r#type;
 pub use serde;
 pub use glob::*;
+pub extern crate alloc;
+pub extern crate r#gen as made;
+pub extern crate core as _;
+extern crate std;
 pub use std::fmt::Write as _;
 use private::Hidden;
 pub(self) use private::Own;
@@ -93,11 +98,9 @@ fn f() {
     pub use x::Nested;
 }
 ";
-    let names: Vec<String> =
-        re_exports(Path::new("crates/geo-lib/src/shapes.rs"), source.as_bytes()).iter().map(|n| n.join("::")).collect();
     assert_eq!(
-        names,
-        [
+        re_exported(&[("crates/geo-lib/src/shapes.rs", source)]),
+        names(&[
             "geo_lib::shapes::markdown",
             "geo_lib::shapes::page",
             "geo_lib::shapes::render",
@@ -107,7 +110,80 @@ fn f() {
             "geo_lib::shapes::type",
             "geo_lib::shapes::serde",
             "geo_lib::shapes::inner::md",
-        ]
+            "geo_lib::shapes::alloc",
+            "geo_lib::shapes::made",
+        ])
     );
-    assert!(re_exports(Path::new("src/lib.rs"), b"pub use \xff::x;\n").is_empty());
+    assert!(re_exports(&[("src/lib.rs".into(), b"pub use \xff::x;\n".to_vec())]).is_empty());
+}
+
+/// The names the modules of `files`, each (path, source), re-export, their parts joined by `::`.
+fn re_exported(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let files: Vec<_> = files.iter().map(|(path, source)| ((*path).into(), source.as_bytes().to_vec())).collect();
+    re_exports(&files).iter().map(|name| name.join("::")).collect()
+}
+
+/// `written` as [`re_exported`] gives names.
+fn names(written: &[&str]) -> BTreeSet<String> {
+    written.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn docs_a_glob_re_exports_what_its_module_shows_others_by_any_path_to_it() {
+    let ops = "\
+pub fn sum() {}
+pub(crate) struct Calc;
+impl Calc {
+    fn add() {}
+}
+pub trait Shape {
+    fn area();
+}
+fn hidden() {}
+struct Secret;
+impl Secret {
+    pub fn open() {}
+}
+pub mod deeper {
+    pub fn far() {}
+}
+";
+    let brought = ["sum", "Calc", "Calc::add", "Shape", "Shape::area"].map(|name| format!("calc::{name}"));
+    let brought: Vec<&str> = brought.iter().map(String::as_str).collect();
+    for glob in ["ops::*", "self::ops::*", "crate::ops::*", "{ops::{self as _, *}}", "crate::{ops::*}"] {
+        let root = format!("mod ops;\npub use {glob};\n");
+        let files = [("crates/calc/src/lib.rs", root.as_str()), ("crates/calc/src/ops.rs", ops)];
+        assert_eq!(re_exported(&files), names(&brought), "{glob}");
+    }
+    let private = [("crates/calc/src/lib.rs", "mod ops;\nuse ops::*;\n"), ("crates/calc/src/ops.rs", ops)];
+    assert_eq!(re_exported(&private), names(&[]));
+}
+
+#[test]
+fn docs_a_glob_reads_inline_modules_its_parent_and_another_crate_of_the_tree() {
+    let files = [
+        ("crates/calc/src/lib.rs", "pub fn top() {}\nmod a {\n    pub fn one() {}\n}\npub use a::*;\nmod b;\n"),
+        ("crates/calc/src/b.rs", "pub use super::*;\npub mod in_b {\n    pub use calc_core::parts::*;\n}\n"),
+        ("crates/calc-core/src/lib.rs", "pub fn root() {}\npub mod parts;\n"),
+        ("crates/calc-core/src/parts.rs", "pub fn part() {}\npub use ::calc_core::*;\n"),
+    ];
+    let expected = [
+        "calc::one",
+        "calc::b::top",
+        "calc::b::one",
+        "calc::b::in_b::part",
+        "calc::b::in_b::root",
+        "calc_core::parts::root",
+    ];
+    assert_eq!(re_exported(&files), names(&expected));
+}
+
+#[test]
+fn docs_globs_that_read_each_other_or_nothing_of_the_tree_end() {
+    let files = [
+        ("src/lib.rs", "mod a;\nmod b;\n"),
+        ("src/a.rs", "pub fn one() {}\npub use super::b::*;\npub use self::*;\n"),
+        ("src/b.rs", "pub fn two() {}\npub use crate::a::*;\npub use serde::*;\npub use super::super::*;\n"),
+    ];
+    assert_eq!(re_exported(&files), names(&["a::two", "b::one"]));
 }

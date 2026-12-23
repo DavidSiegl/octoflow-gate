@@ -667,6 +667,33 @@ fn a_go_module_named_pytest_has_its_tests_judged_by_gotestsum_s_report() {
 }
 
 #[test]
+fn a_go_module_named_pytest_has_its_tests_judged_by_go_junit_report_s_report() {
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\ngolangci-lint = []\n"),
+        ("go.mod", b"module pytest\n\ngo 1.22\n"),
+        ("calc.go", b"package calc\n"),
+    ]);
+    let test = |name: &str| format!("func {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n");
+    let tests = format!("package calc\n\nimport \"testing\"\n\n{}\n{}", test("TestAdd"), test("TestLost"));
+    repo.put("calc_test.go", tests.as_bytes());
+    // go-junit-report names the host on its suites, as pytest does, and gives them no `go.version`.
+    let suite = |package: &str, cases: &str| {
+        format!("<testsuite name=\"{package}\" id=\"0\" hostname=\"ci\">{cases}</testsuite>")
+    };
+    let skipped = "<testcase name=\"TestOff\" classname=\"pytest\"><skipped message=\"off\"/></testcase>";
+    let sub = suite("pytest/sub", "<testcase name=\"TestSub\" classname=\"pytest/sub\"/>");
+    let report = repo.outside.join("junit.xml");
+    // A test that failed ran too.
+    for outcome in ["", "<failure message=\"Failed\"/>"] {
+        let ran = format!("<testcase name=\"TestAdd\" classname=\"pytest\">{outcome}</testcase>");
+        let root = suite("pytest", &format!("{skipped}{ran}"));
+        std::fs::write(&report, format!("<testsuites>{root}{sub}</testsuites>")).unwrap();
+        let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+        assert_eq!(found, [at("calc_test.go", 9, "unreported", "error")], "{outcome}: {said}");
+    }
+}
+
+#[test]
 fn a_pytest_case_named_as_a_rust_test_does_not_run_it() {
     let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     let files = [("Cargo.toml", manifest), ("src/lib.rs", "")];

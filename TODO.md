@@ -50,3 +50,11 @@ None.
   findings, but none the gate could read". It fails closed, and such a line cannot be told from output that is no
   finding. Closes with mypy read from its `--output json`, a finding a line whatever its message or file name holds
   (review 131, F3).
+- **A Go package named exactly `pytest` whose every test was skipped is taken for pytest's in go-junit-report's
+  report.** `is_a_package_s` (`crates/gate/src/junit.rs`) tells such a package's suite from pytest's, both of which name
+  their host, by a case that has the suite's name as its classname and was neither skipped nor an error, and this one
+  has none. So where a `--tests` report also holds other packages of the module, a changed test of it that was skipped
+  fails the gate as `unreported`, where it is one to weigh, `skipped`; a `[[test]]` command is not affected. Judging by
+  the case, one of the classname `pytest` alone being of an unknown writer, would close it, but was decided against: a
+  pytest report under `--junit-prefix=pytest` that holds only modules skipped whole would then judge no Python test,
+  without a word. Closes with a mark that tells go-junit-report's suites from pytest's (review 136, F4).

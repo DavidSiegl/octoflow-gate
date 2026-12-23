@@ -124,15 +124,20 @@ fn writer_named_by(element: &Element) -> Writer {
     }
 }
 
-/// Whether `suite`, a `testsuite`, is named after a package, as gotestsum's and cargo-nextest's are: by gotestsum's
-/// `go.version` property, which the suite of a package that did not build has too, or by a case whose classname is the
-/// suite's name, as both give each case of a Go package or a Rust library. pytest gives a module it skipped whole such a
-/// case under a `--junit-prefix` of the suite's name, but names the host on its suite, which the other two do not.
+/// Whether `suite`, a `testsuite`, is named after a package, as gotestsum's, go-junit-report's and cargo-nextest's are:
+/// by gotestsum's `go.version` property, which the suite of a package that did not build has too, or by a case whose
+/// classname is the suite's name, as all three give each case of a Go package or a Rust library. pytest gives such a
+/// case, under a `--junit-prefix` of the suite's name, to a module it skipped whole or could not collect. So on a suite
+/// that names its host, as pytest's and go-junit-report's do, a case that was skipped or is an error tells nothing.
 fn is_a_package_s(suite: &Element) -> bool {
     let properties = suite.child("properties").map_or(&[][..], |p| &p.children[..]);
+    let can_be_pytests = suite.get("hostname").is_some();
+    let tells_a_package = |case: &Element| {
+        let module_s = can_be_pytests && (case.child("skipped").is_some() || case.child("error").is_some());
+        case.name == "testcase" && case.get("classname") == suite.get("name") && !module_s
+    };
     properties.iter().any(|property| property.get("name") == Some("go.version"))
-        || suite.get("hostname").is_none()
-            && suite.children.iter().any(|case| case.name == "testcase" && case.get("classname") == suite.get("name"))
+        || suite.children.iter().any(tells_a_package)
 }
 
 /// (binary id, the test's path in its target) of `case`, a test case of cargo-nextest's JUnit report as

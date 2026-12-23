@@ -10,8 +10,8 @@ use model::{dedented, follow_takes, Definition, Doc, ModuleNames, NameParts, Tak
 use tree_sitter::Node;
 
 use crate::binds::{binds, deleted, stored};
-use crate::imports::{type_checking, Resolver};
-use crate::syntax::{children, declaration, digest_leaving_out, fields, line, named, Text};
+use crate::imports::{module_statements, type_checking, Imported, Resolver};
+use crate::syntax::{assigned, children, declaration, digest_leaving_out, dotted_name, fields, line, named, Text};
 use crate::{decode, docstring, parse, STATEMENT_HOLDERS};
 
 /// The functions, methods and classes the Python source `source`, the file at `path` from the tree's top level,
@@ -87,7 +87,7 @@ pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
         let (file, text) = (Path::new(path), Text(&decoded));
         let statements = module_statements(tree.root_node(), text);
         let own_parts = |d: Definition| d.name[module_path(file).len()..].to_vec();
-        let Imported { names, modules: imported, stars: read } =
+        let Imported { names, modules: imported, stars: read, .. } =
             Imported::by(&statements, text, &Resolver { present: &present, file });
         let names = ModuleNames {
             defined: definitions(file, source).into_iter().map(own_parts).collect(),
@@ -131,97 +131,11 @@ pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
     modules.into_iter().flat_map(qualified).collect()
 }
 
-/// Each statement that runs as the module `root` is loaded, in no set order: those at its top and in the statements
-/// there that hold others, but for the body of an `if TYPE_CHECKING:`. A def and a class are one each.
-fn module_statements<'t>(root: Node<'t>, text: Text) -> Vec<Node<'t>> {
-    let mut out = vec![];
-    let mut todo = vec![root];
-    while let Some(node) = todo.pop() {
-        for child in named(node) {
-            match child.kind() {
-                "if_statement" if type_checking(child, text) => todo.extend(fields(child, "alternative")),
-                kind if STATEMENT_HOLDERS.contains(&kind) => todo.push(child),
-                _ => out.push(child),
-            }
-        }
-    }
-    out
-}
-
-/// What the import statements of a module bring into it.
-#[derive(Default)]
-struct Imported {
-    /// The names those bind that are of a module of the tree, or relative.
-    names: Vec<String>,
-    /// Each dotted name by which the module's code then reaches a module of the tree, by its parts, with that
-    /// module's file: `render` after `from . import render`, `pkg` and `pkg.render` after `import pkg.render`.
-    modules: Vec<(Vec<String>, PathBuf)>,
-    /// The file of each module of the tree a `*` reads.
-    stars: Vec<PathBuf>,
-}
-
-impl Imported {
-    /// What the import statements among `statements`, a module's, bring into it, `resolver` being for its file.
-    fn by(statements: &[Node], text: Text, resolver: &Resolver) -> Imported {
-        let mut out = Imported::default();
-        for statement in statements {
-            match statement.kind() {
-                "import_statement" => out.add_import(*statement, text, resolver),
-                "import_from_statement" => out.add_from_import(*statement, text, resolver),
-                _ => {}
-            }
-        }
-        out
-    }
-
-    /// Adds what the `import …` statement `statement` brings in.
-    fn add_import(&mut self, statement: Node, text: Text, resolver: &Resolver) {
-        for name in fields(statement, "name") {
-            let (dotted, bound) = (imported_name(name, text), bound_by_import(name, text));
-            self.names.extend(resolver.absolute(dotted).map(|_| bound.clone()));
-            if name.child_by_field_name("alias").is_some() {
-                self.modules.extend(resolver.whole(dotted).map(|m| (vec![bound], m)));
-                continue;
-            }
-            let ends = dotted.match_indices('.').map(|(end, _)| end).chain([dotted.len()]);
-            for prefix in ends.map(|end| &dotted[..end]) {
-                let parts = prefix.split('.').map(String::from).collect();
-                self.modules.extend(resolver.whole(prefix).map(|m| (parts, m)));
-            }
-        }
-    }
-
-    /// Adds what the `from … import …` statement `statement` brings in.
-    fn add_from_import(&mut self, statement: Node, text: Text, resolver: &Resolver) {
-        let module = resolver.imported_from(statement, None, text);
-        let relative = statement.child_by_field_name("module_name").is_some_and(|m| m.kind() == "relative_import");
-        let names = fields(statement, "name");
-        for name in &names {
-            let from = resolver.imported_from(statement, Some(imported_name(*name, text)), text);
-            let bound = bound_by_import(*name, text);
-            self.names.extend((relative || from.is_some()).then(|| bound.clone()));
-            // Any other file than the module's own is its submodule of that name.
-            self.modules.extend(from.filter(|from| Some(from) != module.as_ref()).map(|from| (vec![bound], from)));
-        }
-        self.stars.extend(module.filter(|_| names.is_empty()));
-    }
-}
-
 /// The one name the statement `statement` assigns to and the parts of the name, dotted or not, it assigns, as
 /// (`markdown`, [`render`, `markdown`]) for `markdown = render.markdown`; None for any other statement.
 fn alias(statement: Node, text: Text) -> Option<(String, Vec<String>)> {
     let (left, right) = assigned(statement.named_child(0)?)?;
-    let mut parts = vec![];
-    let mut node = right;
-    while node.kind() == "attribute" {
-        parts.push(text.of(node.child_by_field_name("attribute")?).to_string());
-        node = node.child_by_field_name("object")?;
-    }
-    if left.kind() != "identifier" || node.kind() != "identifier" {
-        return None;
-    }
-    parts.push(text.of(node).to_string());
-    parts.reverse();
+    let parts = dotted_name(right, text).filter(|_| left.kind() == "identifier")?;
     Some((text.of(left).to_string(), parts))
 }
 
@@ -272,27 +186,6 @@ fn changes_all(node: Node, text: Text) -> bool {
         || stored(node).into_iter().any(|target| target.kind() == "subscript" && of_all(target, "value"))
         || binds(node, text).iter().any(|b| b.name == "__all__")
         || deleted(node, text).contains(&"__all__")
-}
-
-/// The (left, right) sides of the assignment `node`; None where it is none, or assigns nothing.
-fn assigned(node: Node) -> Option<(Node, Node)> {
-    let assignment = Some(node).filter(|a| a.kind() == "assignment")?;
-    Some((assignment.child_by_field_name("left")?, assignment.child_by_field_name("right")?))
-}
-
-/// What an import statement's imported name `name` (its field `name`) is called where it comes from, dotted or not.
-fn imported_name<'t>(name: Node, text: Text<'t>) -> &'t str {
-    text.of(name.child_by_field_name("name").unwrap_or(name))
-}
-
-/// The name an import statement's imported name `name` (an `import` or `from … import` statement's field `name`)
-/// binds: its `as` name, else the first part of its dotted name.
-fn bound_by_import(name: Node, text: Text) -> String {
-    let written = match name.child_by_field_name("alias") {
-        Some(alias) => text.of(alias),
-        None => imported_name(name, text),
-    };
-    written.split('.').next().unwrap_or(written).to_string()
 }
 
 /// The parts of the module path of the Python file at `path`: its directories and its stem, an `__init__` left out.

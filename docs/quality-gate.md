@@ -721,14 +721,14 @@ found unreported. It is a check of its own rather than part of `test-integrity`,
 before and after the change, and runs nothing: whether a test ran is known only from the reports of a run. Each of
 these is a finding:
 
-- `unreported`: no case is the test, or one of its parameter sets, as rstest's `adds::case_1`, or, for a Python
-  method, the same method run in a class that inherits it, by the classes' names, in any file, and does not override it
-  with one that never calls the base's; though the reports hold cases of its language's tests in its project: a case of
-  one of the tree's Python files, of its Rust package, or of its Go module. Its file is not collected, as pytest's
-  `test_*.py` and `*_test.py` leave out a `tests/check_calc.py`; its module is never declared, or its Cargo target never
-  built, as a `tests/*.rs` under `autotests = false` that no `[[test]]` names; or no test command runs it. It fails the
-  gate. So does a Go function of a `_test.go` file named as a test, `TestX` or `FuzzX`, whose signature go test does not
-  take, as `func TestX(t testing.T)`, whatever the reports hold.
+- `unreported`: no case is the test, or one of its parameter sets, as rstest's `adds::case_1`, or, for a Python method,
+  the same method run in a class that inherits it, in any file, and does not override it with one that never calls the
+  base's; though the reports hold cases of its language's tests in its project: a case of one of the tree's Python
+  files, of its Rust package, or of its Go module. Its file is not collected, as pytest's `test_*.py` and `*_test.py`
+  leave out a `tests/check_calc.py`; its module is never declared, or its Cargo target never built, as a `tests/*.rs`
+  under `autotests = false` that no `[[test]]` names; or no test command runs it. It fails the gate. So does a Go
+  function of a `_test.go` file named as a test, `TestX` or `FuzzX`, whose signature go test does not take, as
+  `func TestX(t testing.T)`, whatever the reports hold.
 - `skipped`: every case of the test was skipped, the skip's reason quoted; or no case is the test, but something in
   its file turns it off: a skip, `#[ignore]`, a platform-only `#[cfg]` or Go build constraint (the code
   `test-integrity` reads as such: in the test; outside every test and function, on or in the class or module that
@@ -803,8 +803,11 @@ Names cannot always tell the two apart, so never-ran can be wrong about such a t
   macro call's arguments hold, as proptest's, which are not read; those in a file whose crate roots are all where Cargo
   never looks for a target, as above; or those in a `tests/<stem>.rs` that another test file declares as a module too.
 
-It also reports a Python test that ran only in a class that inherits it, when that class names its base by another name,
-as after `from tests.other import TestOther as Base` (issue #250).
+A Python class inherits what the names in its base list lead to through its file's imports and assignments, so
+`TestOther` after `from tests.other import TestOther as Base` and `class TestMemory(Base)`. A base the tree does not
+tell, as one imported from a module found neither from the tree's top nor from `src`, is taken to be every class of the
+name it has where it comes from. The case is matched by the inheriting class's own name, so that a test that never ran
+passes when a class of that name in another file ran a method of the test's name.
 
 And it reports a Python test that ran as `unreported` when the cases of a report known to be pytest's, by its command's
 `pytest` key or its suite's name, open with more than the test's path in the tree: a `--junit-prefix`, or, under a

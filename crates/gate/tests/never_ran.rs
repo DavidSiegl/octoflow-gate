@@ -1030,6 +1030,50 @@ fn a_python_test_ran_in_a_class_that_may_inherit_it() {
     }
 }
 
+/// The findings on a change that adds tests/other.py, whose `TestOther` has a `test_get` at line 2, and `files`, when
+/// the one case reported is `test_get` of the `TestMemory` in tests/test_memory.py.
+fn found_when_only_test_memory_ran(files: &[(&str, &str)]) -> (Vec<Found>, String) {
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+    repo.put("tests/other.py", b"class TestOther:\n    def test_get(self):\n        assert self.get()\n");
+    for (path, source) in files {
+        repo.put(path, source.as_bytes());
+    }
+    let [flag, report] = one_case_report(&repo, "tests.test_memory.TestMemory", "test_get");
+    findings_given(&repo, &[&flag, &report])
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_that_names_its_base_by_another_name() {
+    for (binding, base) in [
+        ("from tests.other import TestOther as Base", "Base"),
+        ("from .other import TestOther as Base", "Base"),
+        ("import tests.other as o", "o.TestOther"),
+        ("from tests import other as o\n\nBase = o.TestOther", "Base"),
+        // pytest puts the directory of a test file with no package around it on sys.path.
+        ("from other import TestOther as Base", "Base"),
+    ] {
+        let memory = format!("{binding}\n\n\nclass TestMemory({base}):\n    pass\n");
+        let (found, said) = found_when_only_test_memory_ran(&[("tests/test_memory.py", &memory)]);
+        assert_eq!(found, [], "{binding}: {said}");
+    }
+}
+
+#[test]
+fn a_python_test_did_not_run_in_a_class_whose_base_is_another_module_s() {
+    for (base, plain) in [("TestPlain", "TestPlain"), ("TestOther", "TestOther")] {
+        let plain = format!("class {plain}:\n    pass\n");
+        for (binding, written) in [
+            (format!("from tests.plain import {base} as Base"), "Base".to_string()),
+            ("import tests.plain as p".to_string(), format!("p.{base}")),
+        ] {
+            let memory = format!("{binding}\n\n\nclass TestMemory({written}):\n    pass\n");
+            let files = [("tests/plain.py", &plain[..]), ("tests/test_memory.py", &memory)];
+            let (found, said) = found_when_only_test_memory_ran(&files);
+            assert_eq!(found, [at("tests/other.py", 2, "unreported", "error")], "{binding}: {said}");
+        }
+    }
+}
+
 #[test]
 fn a_python_test_ran_in_a_class_of_its_own_class_s_name_that_inherits_it() {
     let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);

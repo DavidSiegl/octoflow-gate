@@ -56,6 +56,29 @@ pub fn decorated(definition: Node) -> Node {
     definition.parent().filter(|p| p.kind() == "decorated_definition").unwrap_or(definition)
 }
 
+/// The (left, right) sides of the assignment `node`; None where it is none, or assigns nothing.
+pub fn assigned(node: Node) -> Option<(Node, Node)> {
+    let assignment = Some(node).filter(|a| a.kind() == "assignment")?;
+    Some((assignment.child_by_field_name("left")?, assignment.child_by_field_name("right")?))
+}
+
+/// The parts of the name `node` is, dotted or not: [`render`, `markdown`] for `render.markdown`. None for any other
+/// expression, as `render().markdown`.
+pub fn dotted_name(node: Node, text: Text) -> Option<Vec<String>> {
+    let mut parts = vec![];
+    let mut node = node;
+    while node.kind() == "attribute" {
+        parts.push(text.of(node.child_by_field_name("attribute")?).to_string());
+        node = node.child_by_field_name("object")?;
+    }
+    if node.kind() != "identifier" {
+        return None;
+    }
+    parts.push(text.of(node).to_string());
+    parts.reverse();
+    Some(parts)
+}
+
 /// A digest, as [`digest_of`]'s, of the function `definition` but its name ([`declaration`]).
 pub fn declaration_digest(definition: Node, text: Text) -> String {
     digest_of(&declaration(definition), text)

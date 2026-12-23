@@ -1986,12 +1986,22 @@ and the surviving-mutants check does not run mutmut (below): no project needs a 
 but is no file leaves the change unjudged (exit 2). Given one, mypy checks what its `[tool.mypy]` names in `files`,
 `packages` or `modules`, and where it names none, as in one with only a `[project]` table, the files it reads, as
 without one: on its own, mypy would print its usage and fail. Its `exclude` then leaves none of those files out,
-since mypy applies it only to files it finds itself; `[linters] mypy` narrows them. Given the files it reads, mypy
-stops on two of one module name outside a package, such as `a/conftest.py` and `b/conftest.py` with no
-`__init__.py`, with `Duplicate module named`, a failed condition; `explicit_package_bases = true` in `[tool.mypy]`
-names each by its path instead. A
-quality build passes `main`'s `gate.toml`, with `main`'s `pyproject.toml` beside it, and runs the release of the gate
-that `main` pins, so a change cannot loosen the rules it is judged by.
+since mypy applies it only to files it finds itself; `[linters] mypy` narrows them. mypy stops on two files of one
+module name, such as `a/conftest.py` and `b/conftest.py` with no `__init__.py`, with `Duplicate module named`, a
+failed condition that names both and what can cure it. `explicit_package_bases = true` in `[tool.mypy]` names a module
+outside a package by its path instead, from the top level or from a directory in `mypy_path`. A project whose imports
+start below the top level needs both, as `mypy_path = "src"` in a src layout, or mypy no longer finds what they
+import; the gate cannot tell where they start, so it does not pass mypy the option itself. Some still clash: two in
+directories whose names are no Python identifiers, as `a-b/conftest.py` and `c-d/conftest.py`, two whose directories
+are both in `mypy_path`, and a module beside a package of its name, as `pkg.py` and `pkg/__init__.py`. A rename, an
+`__init__.py` or another `mypy_path` can keep both checked, depending on the directories' names and on where imports
+start. An `__init__.py` can itself move where they start, so that mypy no longer finds what a neighbouring file
+imports and type errors go unseen. Otherwise only one of the two is checked, and type errors in the one left out can
+go unseen: where `[tool.mypy]` names what mypy checks, its `files`, `packages` or `modules` name fewer, or its
+`exclude` leaves one out of a directory they name; where it names nothing, `[linters] mypy` in `gate.toml` leaves one
+out. A module that `packages` and `modules` name twice, as `packages = ["p", "p.m"]` does `p.m`, clashes with itself
+until they name it once. A quality build passes `main`'s `gate.toml`, with `main`'s `pyproject.toml` beside it, and
+runs the release of the gate that `main` pins, so a change cannot loosen the rules it is judged by.
 pymarkdown runs in an empty directory of the gate's own, on absolute paths: given a configuration with `--config`,
 it still adds what a `pyproject.toml` or `.pymarkdown` in its current directory says, so at the tree's top level the
 tree's own `[tool.pymarkdown]` could turn a rule off.

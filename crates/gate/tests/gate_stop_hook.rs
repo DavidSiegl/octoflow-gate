@@ -43,13 +43,13 @@ fn stop(session: &str, continued: bool) -> String {
     .to_string()
 }
 
-/// What the hook, run in `repo` as `gate-stop-hook.sh --base base` with `input` and the environment's PATH `path`,
+/// What the hook, run in `repo` as `gate-stop-hook.sh base` with `input` and the environment's PATH `path`,
 /// answers: the JSON it prints, null when it prints nothing. Panics when it exits other than 0, whose output Claude
 /// Code would not read as an answer.
 fn answer_on(path: &str, repo: &Repo, base: &str, input: &str) -> Value {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/gate-stop-hook.sh");
     let mut hook = Command::new("/bin/sh");
-    hook.arg(script).args(["--base", base]).current_dir(&repo.repo).env("PATH", path).env_remove("NEXTEST_PROFILE");
+    hook.arg(script).arg(base).current_dir(&repo.repo).env("PATH", path).env_remove("NEXTEST_PROFILE");
     hold_under_load(&mut hook);
     let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     hook.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
@@ -145,9 +145,40 @@ fn a_change_the_gate_cannot_judge_lets_the_agent_stop_and_says_why() {
     repo.put("f.py", TANGLED);
     // Leaves a failing report behind, which must not pass for the next run's.
     assert_blocks(&answer(&bin, &repo, "HEAD", &stop("s", false)));
-    let unjudged = answer(&bin, &repo, "no-such-base", &stop("s", true));
+    assert_lets_stop(&answer(&bin, &repo, "no-such-base", &stop("s", true)), "no-such-base");
+    repo.put("gate.toml", b"no-such-key = 1\n");
+    let unjudged = answer(&bin, &repo, "HEAD", &stop("s", true));
     assert_lets_stop(&unjudged, "could not judge the change (exit status 2)");
-    assert_lets_stop(&unjudged, "no-such-base");
+    assert_lets_stop(&unjudged, "no-such-key");
+}
+
+#[test]
+fn what_the_base_branch_changed_since_the_work_left_it_is_not_the_agent_s() {
+    let repo = Repo::with(&[NO_PYTHON_LINTERS, ("f.py", TANGLED), ("g.py", b"x = 1\n")]);
+    repo.git(&["switch", "--quiet", "-c", "work"]);
+    repo.commit(&[("g.py", b"x = 2\n")], "the agent's");
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.commit(&[("f.py", b"y = 1\n")], "main simplifies f.py");
+    repo.git(&["switch", "--quiet", "work"]);
+    assert_eq!(answer(&this_gate(&repo), &repo, "main", &stop("s", false)), Value::Null);
+}
+
+#[test]
+fn a_stop_that_waits_for_a_subagent_is_neither_judged_nor_counted() {
+    let repo = project();
+    let bin = failing_gate(&repo);
+    let running = |kind: &str| {
+        let mut input: Value = serde_json::from_str(&stop("s", true)).unwrap();
+        input["background_tasks"] = json!([{"id": "1", "type": kind, "status": "running", "description": "d"}]);
+        input.to_string()
+    };
+    for kind in ["subagent", "workflow", "subagent"] {
+        assert_lets_stop(&answer(&bin, &repo, "HEAD", &running(kind)), "still at work");
+    }
+    // A shell, such as a development server, may run as long as the session, and must not turn the hook off.
+    for _ in 0..3 {
+        assert_blocks(&answer(&bin, &repo, "HEAD", &running("shell")));
+    }
 }
 
 #[test]

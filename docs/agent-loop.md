@@ -25,7 +25,7 @@ project's `.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "gate-stop-hook.sh --base origin/main --mutation-budget 120",
+            "command": "gate-stop-hook.sh origin/main --mutation-budget 120",
             "timeout": 1200
           }
         ]
@@ -35,9 +35,26 @@ project's `.claude/settings.json`:
 }
 ```
 
-The script passes its arguments to `gate`, so `--base` names the commit the change is measured from, and any of the
-gate's options but `--out` and `--json` may follow. In a uv project, run it as `uv run gate-stop-hook.sh …`, so that the
-gate finds the project's Python tools.
+The first argument is the branch the work is to be merged into. The hook judges what the working tree changed since it
+left that branch, so commits the branch got since are not taken for the agent's work. Any of the gate's options but
+`--base`, `--out` and `--json` may follow.
+
+In a uv project, use this command, so that the gate finds the project's Python tools:
+
+```text
+uv run gate-stop-hook.sh origin/main --mutation-budget 120 || exit 1
+```
+
+Keep the `|| exit 1`. When uv cannot start the script, as with a `pyproject.toml` it cannot read, it exits 2, which
+Claude Code takes for a block, and the script's limit on blocks would not apply. Exit status 1 lets the agent stop.
+
+### Which repository it judges
+
+Claude Code runs the hook in the agent's current directory, and the hook judges the repository around it. An agent that
+changed into a submodule, or into another repository inside the project, is judged there: the hook does not see the
+project's own change, and says nothing of it. Where a project holds such repositories, put `cd "$CLAUDE_PROJECT_DIR" &&`
+before the command, with its quotes escaped in the JSON. That variable names the directory the session started in, so
+with it the hook does not follow an agent that enters a worktree during the session.
 
 ## What the agent and you see
 
@@ -47,6 +64,10 @@ gate finds the project's Python tools.
 | `GATE: ERROR` | blocks the stop, with the quality file as the reason |
 | `GATE: ERROR` again after 3 blocks | lets the agent stop, and tells you that the change still fails and where the report is |
 | could not judge the change, or `gate` is not on `PATH` | lets the agent stop, and tells you why |
+| not run, since a subagent or workflow still works in the background | lets the agent wait, tells you so, and counts no block |
+
+The agent's background work may be midway through an edit, so the hook leaves the judgement to the stop after it ends.
+Other background tasks, such as a development server, do not put it off.
 
 The hook blocks at most 3 times for each prompt you give, so an agent that cannot fix a finding still stops. Your next
 prompt starts the count anew. Claude Code's own cap, 8 continued stops in a row, does not do this, since its count
@@ -73,19 +94,21 @@ finding to weigh, which does not fail the gate, so lower budgets in the loop cos
 full budgets still gives. Pass them as options in the hook's command, as above, and leave `gate.toml` to CI.
 
 The budgets do not bound the tests, the linters or the flaky-tests check. To see where a run's time went, run
-`gate --base origin/main --out /tmp/quality.md` once and read `timings` in `/tmp/quality.json`.
+`gate --base $(git merge-base HEAD origin/main) --out /tmp/quality.md` once and read `timings` in `/tmp/quality.json`.
 
 Set the hook's `timeout`, in seconds, above the tests' time, the linters' time and the budgets together. Claude Code
 cancels a hook that outlasts its timeout, 600 seconds by default, and the agent then stops without a verdict.
 
 ## From another agent's hook
 
-The script reads a JSON object on standard input and answers with one on standard output. From the input it reads two
-fields, both optional:
+The script reads a JSON object on standard input and answers with one on standard output. From the input it reads three
+fields, all optional:
 
 - `session_id` says whose blocks are counted. Callers that give none share one count.
 - `stop_hook_active` is `false` when the agent stops for the first time since its user's last prompt, which starts the
   count anew. Without it, the count starts anew only when a run passes.
+- `background_tasks` lists what still runs for the agent. The hook does not judge while an entry's `type` is `subagent`
+  or `workflow`.
 
 It exits 0 whatever the verdict. The answer is empty when the change passes. It is `{"decision": "block", "reason": …}`
 when the agent must go on, and `{"systemMessage": …}` when the agent may stop without a passing verdict. An agent whose
@@ -97,7 +120,7 @@ a block and standard error as the reason. The wrapper needs `jq`; the script doe
 # Run in the repository to judge; $AGENT_SESSION and $FIRST_STOP (true or false) stand for what the agent gives a hook.
 [ "$FIRST_STOP" = true ] && continued=false || continued=true
 answer=$(printf '{"session_id": "%s", "stop_hook_active": %s}' "$AGENT_SESSION" "$continued" |
-    gate-stop-hook.sh --base origin/main)
+    gate-stop-hook.sh origin/main)
 printf '%s' "$answer" | jq -r '.reason // .systemMessage // empty' >&2
 [ "$(printf '%s' "$answer" | jq -r '.decision // empty')" != block ] || exit 2
 ```

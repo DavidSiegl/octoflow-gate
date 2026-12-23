@@ -109,3 +109,11 @@ None.
   listed", but a finding on an older line is listed when the base did not have it, so one report can list such a finding
   and say this of the rest (todo/112). Closes with the sentence saying that the base had them too, or could not be
   compared, and the golden files regenerated.
+- **A file that is not Python, Rust or Go and that git diffs as binary has no added lines, so a suppression added to it
+  or an edit to a golden file is not listed.** The gate diffs source files as text whatever `.gitattributes` says
+  (`change_diff`, `crates/gate/src/diff.rs`), but not a Markdown, shell, workflow or golden file marked `-diff` or
+  `binary`. So `added_suppressions` (`crates/gate/src/suppressions.rs`) misses a `# shellcheck disable` or
+  `gitleaks:allow` added there, a linter's finding on such a line counts as one off the added lines, and a golden file
+  edited with the code gives no `expected-value-changed` (`changed_golden_files`, `crates/gate/src/parser_checks.rs`;
+  review 145, S3). Closes with the files the linters and suppressions read by line, and golden files, diffed with
+  `--text` too (`names_source`, `crates/gate/src/sources.rs`).

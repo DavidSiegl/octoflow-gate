@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::diff::{change_diff, changed_files, changed_lines, removal_points, ChangedFile, ChangedLines};
 use crate::git::{judged_files, UntrackedAdded};
 use crate::settings::Settings;
+use crate::sources::names_source;
 use crate::Unjudged;
 
 /// The directory in the tree mutmut runs in where it keeps its state: its copy of the code with the mutants, and each
@@ -24,7 +25,8 @@ pub struct Change {
     /// The commit the change is judged against, a full sha.
     pub base: String,
     /// `git diff -U0` from base to the working tree (diff::change_diff), of the files the gate sees: those of
-    /// git::judged_files, but for a directory holding a repository of its own that git does not track.
+    /// git::judged_files, but for a directory holding a repository of its own that git does not track. A source file
+    /// (sources::names_source) has its lines there even where git diffs it as binary.
     pub diff: Vec<u8>,
     /// `changed_lines(diff)`.
     pub changed: ChangedLines,
@@ -60,7 +62,7 @@ impl Change {
     pub fn from_tree(root: &Path, base: &str, settings: Settings, python: Option<&Path>) -> Result<Change, Unjudged> {
         let judged = judged_files(root)?;
         let tree = UntrackedAdded::new(root)?;
-        let diff = change_diff(&tree, base, &[OUTSIDE_MUTMUT_STATE])?;
+        let diff = change_diff(&tree, base, &[OUTSIDE_MUTMUT_STATE], |path| names_source(root, path))?;
         let mut mutmut_state: Vec<OsString> =
             changed_files(&tree, base, &[INSIDE_MUTMUT_STATE])?.into_iter().filter_map(|f| f.after).collect();
         mutmut_state.sort();

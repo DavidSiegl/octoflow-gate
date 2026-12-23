@@ -710,21 +710,29 @@ struct LanguageRead {
 
 /// Whether the working tree's file at `path`, from the tree's top, holds `language`'s source by its name or its first
 /// line ([`Language::holds`]), in one of the language's projects where it has them ([`in_its_project`], `gone` as
-/// there). A file that is not a regular one, or cannot be read, has no first line: opening a FIFO, or a symlink to
-/// one, would block ([`Sources`]).
+/// there). A file that is not a regular one, or cannot be read, has no first line ([`head`]).
 fn holds_source(change: &Change, gone: &HashSet<PathBuf>, path: &OsStr, language: &Language) -> bool {
-    let head = || {
-        let full = change.root.join(path);
-        let mut head = vec![];
-        let first = |file: std::fs::File| file.take(FIRST_LINE_BYTES as u64).read_to_end(&mut head);
-        let read = regular_file(&full).then(|| std::fs::File::open(&full).and_then(first));
-        if matches!(read, Some(Ok(_))) {
-            head
-        } else {
-            vec![]
-        }
-    };
-    (language.holds)(path.as_bytes(), &head) && in_its_project(change, gone, path, language)
+    (language.holds)(path.as_bytes(), &|| head(&change.root.join(path))) && in_its_project(change, gone, path, language)
+}
+
+/// Whether the file at `path`, from `root`, a tree's top, holds the source of a language the gate reads, by its name
+/// or, where the working tree has a regular file there, its first line ([`Language::holds`]), in one of the language's
+/// projects or not.
+pub(crate) fn names_source(root: &Path, path: &OsStr) -> bool {
+    LANGUAGES.iter().any(|language| (language.holds)(path.as_bytes(), &|| head(&root.join(path))))
+}
+
+/// The first [`FIRST_LINE_BYTES`] bytes of the file at `full`, none for one that is not a regular file or cannot be
+/// read: opening a FIFO, or a symlink to one, would block ([`Sources`]).
+fn head(full: &Path) -> Vec<u8> {
+    let mut head = vec![];
+    let first = |file: std::fs::File| file.take(FIRST_LINE_BYTES as u64).read_to_end(&mut head);
+    let read = regular_file(full).then(|| std::fs::File::open(full).and_then(first));
+    if matches!(read, Some(Ok(_))) {
+        head
+    } else {
+        vec![]
+    }
 }
 
 /// Whether `path`, the path of a side that holds `language`'s source, lies in one of the language's projects

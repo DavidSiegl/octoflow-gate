@@ -182,7 +182,7 @@
           "type": "object",
           "required": ["lines_added", "lines_removed", "files", "test_files", "tests_added", "tests_edited"],
           "properties": {
-            "lines_added": {"description": "The lines the change adds, as git diff --numstat from the base counts them over the files the gate sees, a file git neither tracks nor ignores counted as added, a binary file as none.", "type": "integer", "minimum": 0},
+            "lines_added": {"description": "The lines the change adds, as git diff --numstat from the base counts them over the files the gate sees, a file git neither tracks nor ignores counted as added, a binary file as none, but a Python, Rust or Go file by its lines even where git diffs it as binary.", "type": "integer", "minimum": 0},
             "lines_removed": {"description": "The lines the change removes, counted as lines_added.", "type": "integer", "minimum": 0},
             "files": {"description": "The files the change adds, edits, renames or deletes.", "type": "integer", "minimum": 0},
             "test_files": {"description": "Those of files that their language's settings place among the tests on either side, or that test-files.support names.", "type": "integer", "minimum": 0},

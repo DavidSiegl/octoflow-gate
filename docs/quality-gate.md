@@ -322,15 +322,14 @@ one of lines it kept, all of them, by an edit outside them, where the base held 
 lines, whatever its kind, though they were test code, and the finding points at its first line: an `except Exception:`
 whose body the change emptied to `pass`, or an `if err != nil` block whose statements it deleted or commented out. A
 block or body that did nothing at the base stays no finding whatever the change does to its comments. A file whose diff
-shows no line, as one `.gitattributes` marks `-diff`, gives none of these, its kept lines being unknown. A test kept,
-renamed or moved carries what weakened its old self: a `skip`, `platform-only`, `swallowed-error` or `tautology` on an
-added line is no finding when its old self had the same code there, its arguments included, whatever the layout, in Go
-and Python whatever its comments, and in Python whatever a string's quotes or a list's closing comma. A mark in a
-parametrized case, `pytest.param(2, marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On
-the test's own decorators or attributes, above its `def` or `fn`, that holds always; in its body only when the body is
-the same, since an edited body's `cfg` or skip may now cover other statements. So moving a test with its `#[cfg(unix)]`
-or its `t.Skip` adds no skip, but an `#[ignore]` added on the way is still one, and so is a `skipif` whose condition
-changed.
+shows no line, as one only renamed, gives none of these. A test kept, renamed or moved carries what weakened its old
+self: a `skip`, `platform-only`, `swallowed-error` or `tautology` on an added line is no finding when its old self had
+the same code there, its arguments included, whatever the layout, in Go and Python whatever its comments, and in Python
+whatever a string's quotes or a list's closing comma. A mark in a parametrized case, `pytest.param(2,
+marks=pytest.mark.xfail)`, is that case's, so one moved to another case is new. On the test's own decorators or
+attributes, above its `def` or `fn`, that holds always; in its body only when the body is the same, since an edited
+body's `cfg` or skip may now cover other statements. So moving a test with its `#[cfg(unix)]` or its `t.Skip` adds no
+skip, but an `#[ignore]` added on the way is still one, and so is a `skipif` whose condition changed.
 
 It reads Python, Rust and Go, and golden files whatever their language; another language is another front end beside
 `crates/lang-python`, `crates/lang-rust` and `crates/lang-go` ([reading the source](#reading-the-source)).
@@ -1375,6 +1374,10 @@ name that holds one keeps its linter findings. In the contents of a file a linte
 ends a line at is still the failed condition above. A test file that `test-integrity` cannot decode is an
 `unreadable` finding of that check, since its tests cannot be compared.
 
+A Python, Rust or Go file is judged by its lines even where git diffs it as binary, as one `.gitattributes` marks
+`-diff` or `binary`: the gate has git diff it again as text. Any other file git diffs as binary, such as an image, has
+no added lines for a check to read.
+
 A file whose name is not UTF-8 is read the same way, and the quality file writes each byte it cannot decode as
 `\xNN`. By the same convention it writes a character that ends a line in some reader, such as `\r`, `\x85` or
 U+2028, as `\x0d`, `\x85` or `\u2028`, wherever it appears in a list item or a name, so that each item stays on
@@ -2102,8 +2105,9 @@ group, as [schema/quality-v2.json](../schema/quality-v2.json) words it:
   counted; a language with nothing to mutate, whose tool made no mutant, or whose run failed has none, and no language
   has one when the gate skipped the check.
 - `size`: the lines added and removed, as `git diff --numstat` counts them from the base over the files the gate sees,
-  an untracked file's lines as added; the files touched, and of them the test files; and the tests added and edited,
-  as the checks that run changed tests pick them, a test being added when its file's base has none of its name.
+  an untracked file's lines as added, and those of a Python, Rust or Go file that git diffs as binary counted too; the
+  files touched, and of them the test files; and the tests added and edited, as the checks that run changed tests pick
+  them, a test being added when its file's base has none of its name.
 - `duplication`: the lines the change adds that hold a block the duplicated-blocks check reports, a block
   the change adds twice counted at its later copy.
 

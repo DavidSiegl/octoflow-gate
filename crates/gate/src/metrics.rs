@@ -95,7 +95,8 @@ impl Serialize for MutantCounts {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Size {
     /// The lines the change adds, as `git diff --numstat` from the base counts them over the files the gate sees, a
-    /// file it neither tracks nor ignores counted as added: binary files count none.
+    /// file it neither tracks nor ignores counted as added: binary files count none, but a source file git diffs as
+    /// binary counts its lines (diff::change_diff).
     pub lines_added: usize,
     /// The lines the change removes, counted as [`Size::lines_added`] counts those it adds.
     pub lines_removed: usize,

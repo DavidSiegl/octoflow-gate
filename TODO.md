@@ -50,3 +50,24 @@ None.
   findings, but none the gate could read". It fails closed, and such a line cannot be told from output that is no
   finding. Closes with mypy read from its `--output json`, a finding a line whatever its message or file name holds
   (review 131, F3).
+- **doc-names reports a name by the full path of the type or module holding it, re-exported by its own name.** `pub use
+  ops::Calc;` or `from .ops import Calc` binds `calc::Calc` alone (`re_exports`, `crates/lang-rust/src/docs.rs` and
+  `crates/lang-python/src/docs.rs`), so after `Calc` moves to ops.rs a doc's `calc::Calc::add` is reported, though
+  `Calc::add` is not and a glob of ops would keep both; so is one of a module, as `pub use ops::deeper;` or `from .
+  import render`. Closes with an import of one name of a tree's module taking what that name holds, as a glob and a
+  Python assignment do.
+- **doc-names does not find the module some globs and assignments read, and reports the names they keep.** In Rust, a
+  `pub use m::*` where only another `use` names `m`, as after `use crate::ops as m;`, or where `m` is a crate whose name
+  is not its directory's (`modules_read`, `crates/lang-rust/src/docs.rs`), and the names of a module that a glob brings
+  into a module a second glob then brings on, as `calc::deeper::leaf::f` where `deeper` has `leaf` by a glob
+  (`names_of_declared`); in Python, `markdown = pkg.render.markdown` after `import pkg` alone, or after `from . import
+  sub` for `sub.render.markdown` (`imported`, `crates/lang-python/src/docs.rs`). Closes with a path followed through
+  what a `use` binds and the package names of Cargo.toml, and with a package's submodules reached through its name.
+- **doc-names leaves a dead name unreported where it cannot tell what a glob brings** (review 135 F2, F7). A glob of
+  another Rust crate reads every crate in a directory of that name (`modules_read`, `crates/lang-rust/src/docs.rs`):
+  with crates/calc and a fixture tests/fixtures/calc/src/lib.rs that has `pub fn other`, "a dead `api::other`" behind
+  `pub use calc::*;` is not reported. And a Python module that imports its `__all__`, or builds it, keeps every name
+  (`all_names`, `crates/lang-python/src/docs.rs`): with `from .render import __all__` and `def helper` in
+  pkg/__init__.py, "`app.helper` is among the re-exports, though Python brings only `html`". Closes, the first, by the
+  path or the workspace member Cargo.toml gives the dependency; the second, by reading the `__all__` of the module it is
+  imported from.

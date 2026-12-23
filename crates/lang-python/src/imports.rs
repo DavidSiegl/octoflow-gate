@@ -45,9 +45,10 @@ pub fn imports(files: &[(OsString, Vec<u8>)]) -> ImportGraph {
 }
 
 /// What an import is resolved against: the tree's Python files, and the importing one.
-struct Resolver<'a> {
-    present: &'a HashSet<&'a Path>,
-    file: &'a Path,
+pub(crate) struct Resolver<'a> {
+    /// Every Python file of the tree, by its path from the tree's top level.
+    pub present: &'a HashSet<&'a Path>,
+    pub file: &'a Path,
 }
 
 impl Resolver<'_> {
@@ -70,6 +71,29 @@ impl Resolver<'_> {
         let deepest =
             |root: &&str| (1..=segments.len()).rev().find_map(|n| self.module(Path::new(root), &segments[..n]));
         ROOTS.iter().find_map(deepest)
+    }
+
+    /// The file of the module `dotted` (`a.b.c`) names, whole, looked up from each of [`ROOTS`] in turn.
+    pub fn whole(&self, dotted: &str) -> Option<PathBuf> {
+        let segments: Vec<&str> = dotted.split('.').collect();
+        ROOTS.iter().find_map(|root| self.module(Path::new(root), &segments))
+    }
+
+    /// The file a `from m import …` statement `node` takes `name` from: that of the submodule `m.name` where there is
+    /// one, else that of `m`; that of `m` for no name, as for a `*`.
+    pub fn imported_from(&self, node: Node, name: Option<&str>, text: Text) -> Option<PathBuf> {
+        let module = node.child_by_field_name("module_name")?;
+        // Where the module is looked up from, and its own segments: a relative import's after its dots.
+        let (dirs, dotted): (Vec<PathBuf>, &str) = if module.kind() == "relative_import" {
+            let written = text.of(module);
+            let dots = written.len() - written.trim_start_matches('.').len();
+            (self.relative_dir(dots).into_iter().collect(), written[dots..].trim())
+        } else {
+            (ROOTS.iter().map(PathBuf::from).collect(), text.of(module))
+        };
+        let segments: Vec<&str> = dotted.split('.').filter(|s| !s.is_empty()).collect();
+        let submodule = |dir: &PathBuf| self.module(dir, &[&segments[..], &[name?]].concat());
+        dirs.iter().find_map(|dir| submodule(dir).or_else(|| self.module(dir, &segments)))
     }
 
     /// The directory a relative import of `dots` dots (`.` is one) starts from: the importing file's own, one level up
@@ -125,16 +149,6 @@ fn collect(node: Node, text: Text, resolver: &Resolver, deferred: bool, out: &mu
 
 /// Appends to `out` the imports of `from … import …` statement `node`.
 fn from_import(node: Node, text: Text, resolver: &Resolver, deferred: bool, out: &mut Vec<Import>) {
-    let Some(module) = node.child_by_field_name("module_name") else { return };
-    // Where the module is looked up from, and its own segments: a relative import's after its dots.
-    let (dirs, dotted): (Vec<PathBuf>, &str) = if module.kind() == "relative_import" {
-        let written = text.of(module);
-        let dots = written.len() - written.trim_start_matches('.').len();
-        (resolver.relative_dir(dots).into_iter().collect(), written[dots..].trim())
-    } else {
-        (ROOTS.iter().map(PathBuf::from).collect(), text.of(module))
-    };
-    let segments: Vec<&str> = dotted.split('.').filter(|s| !s.is_empty()).collect();
     let names = fields(node, "name");
     let named_ones: Vec<(Option<&str>, u32)> = if names.is_empty() {
         vec![(None, line(node))]
@@ -142,14 +156,7 @@ fn from_import(node: Node, text: Text, resolver: &Resolver, deferred: bool, out:
         names.iter().map(|n| (Some(text.of(n.child_by_field_name("name").unwrap_or(*n))), line(*n))).collect()
     };
     for (name, at) in named_ones {
-        let submodule = |dir: &PathBuf| {
-            let name = name?;
-            let mut longer = segments.clone();
-            longer.push(name);
-            resolver.module(dir, &longer)
-        };
-        let found = dirs.iter().find_map(|dir| submodule(dir).or_else(|| resolver.module(dir, &segments)));
-        if let Some(module) = found {
+        if let Some(module) = resolver.imported_from(node, name, text) {
             out.push(Import { module: module.into(), line: at, statement: line(node)..=end_line(node), deferred });
         }
     }

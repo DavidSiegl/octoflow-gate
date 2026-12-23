@@ -2,6 +2,7 @@
 //! its docstrings.
 //! What the check decides with them is crates/gate/tests/doc_names.rs's.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use lang_python::{definitions, doc_comments, re_exports};
@@ -79,7 +80,7 @@ fn docstrings_are_listed_at_their_line_without_quotes_their_shared_indentation_r
 }
 
 #[test]
-fn module_level_imports_are_listed_by_the_name_they_bind_in_the_module_a_glob_or_a_nested_one_by_none() {
+fn docs_module_level_imports_are_listed_by_the_name_they_bind_in_the_module_a_nested_one_by_none() {
     let source = "\
 from .render import markdown, html as page
 from . import render
@@ -103,11 +104,9 @@ def f():
 class C:
     from attr import field
 ";
-    let names: Vec<String> =
-        re_exports(Path::new("pkg/report.py"), source.as_bytes()).iter().map(|n| n.join(".")).collect();
     assert_eq!(
-        names,
-        [
+        re_exported(&[("pkg/report.py", source)]),
+        names(&[
             "pkg.report.markdown",
             "pkg.report.page",
             "pkg.report.render",
@@ -115,12 +114,107 @@ class C:
             "pkg.report.j",
             "pkg.report.sys",
             "pkg.report.Parser",
-            "pkg.report.Parser",
             "pkg.report.Never",
-        ]
+        ])
     );
-    let package = re_exports(Path::new("pkg/__init__.py"), b"from .report import markdown\n");
-    let package: Vec<String> = package.iter().map(|n| n.join(".")).collect();
-    assert_eq!(package, ["pkg.markdown"]);
-    assert!(re_exports(Path::new("pkg/bad.py"), b"from .report import (\n").is_empty());
+    assert_eq!(re_exported(&[("pkg/__init__.py", "from .report import markdown\n")]), names(&["pkg.markdown"]));
+    assert_eq!(re_exported(&[("pkg/bad.py", "from .report import (\n")]), names(&[]));
+}
+
+/// The names the modules of `files`, each (path, source), re-export, their parts joined by `.`.
+fn re_exported(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let files: Vec<_> = files.iter().map(|(path, source)| ((*path).into(), source.as_bytes().to_vec())).collect();
+    re_exports(&files).iter().map(|name| name.join(".")).collect()
+}
+
+/// `written` as [`re_exported`] gives names.
+fn names(written: &[&str]) -> BTreeSet<String> {
+    written.iter().map(ToString::to_string).collect()
+}
+
+const RENDER: &str = "\
+import json
+
+def markdown():
+    pass
+
+def _private():
+    pass
+
+class Report:
+    def render(self):
+        pass
+";
+
+/// What `from .render import *` binds in pkg/report.py, pkg/render.py being `RENDER` then `all`, but for `pkg.report.`.
+fn starred(all: &str) -> BTreeSet<String> {
+    let render = format!("{RENDER}\n{all}");
+    let files = [("pkg/report.py", "from .render import *\n"), ("pkg/render.py", render.as_str())];
+    re_exported(&files).iter().filter_map(|name| name.strip_prefix("pkg.report.")).map(String::from).collect()
+}
+
+#[test]
+fn docs_a_star_import_re_exports_the_public_names_of_its_module_or_those_its_all_lists() {
+    let public = names(&["json", "markdown", "Report", "Report.render"]);
+    assert_eq!(starred(""), public);
+    assert_eq!(
+        starred("__all__ = ['_private', \"Report\", 'missing']\n"),
+        names(&["_private", "Report", "Report.render"])
+    );
+    assert_eq!(starred("__all__ = ()\n"), names(&[]));
+    // An `__all__` that cannot be told keeps every name.
+    let every = names(&["json", "markdown", "_private", "Report", "Report.render"]);
+    for all in ["__all__ = ['Report']\n__all__ += other\n", "__all__ = [*other, 'Report']\n", "__all__ = f()\n"] {
+        assert_eq!(starred(all), every, "{all}");
+    }
+}
+
+#[test]
+fn docs_an_all_is_read_where_only_words_or_another_module_s_name_it_and_keeps_every_name_where_imported() {
+    let listed = names(&["Report", "Report.render"]);
+    assert_eq!(starred("__all__ = ['Report']\n\"\"\"See __all__.\"\"\"\n"), listed);
+    assert_eq!(starred("__all__ = ['Report']\nother = json.__all__\ndef f(): return __all__\n"), listed);
+    let imported = starred("from .other import names as __all__\n");
+    assert!(imported.contains("_private") && imported.contains("markdown"), "{imported:?}");
+}
+
+#[test]
+fn docs_star_imports_are_followed_through_modules_and_end_where_they_read_each_other() {
+    let files = [
+        ("src/pkg/__init__.py", "from pkg.a import *\n"),
+        ("src/pkg/a.py", "from .b import *\nfrom . import *\ndef one(): pass\n"),
+        ("src/pkg/b.py", "from .a import *\nfrom library import *\ndef two(): pass\n"),
+    ];
+    let expected = ["src.pkg.one", "src.pkg.two", "src.pkg.a.two", "src.pkg.b.one"];
+    assert_eq!(re_exported(&files), names(&expected));
+}
+
+#[test]
+fn docs_an_assignment_re_exports_a_name_of_the_tree_and_nothing_else() {
+    let assigned = |source: &str| {
+        let files = [("pkg/report.py", source), ("pkg/render.py", RENDER)];
+        re_exported(&files).contains("pkg.report.markdown")
+    };
+    for source in [
+        "from . import render\nmarkdown = render.markdown\n",
+        "from . import render as r\nmarkdown: object = r.markdown\n",
+        "import pkg.render\nmarkdown = pkg.render.markdown\n",
+        "import pkg.render as r\nif r:\n    markdown = r.Report.render\n",
+        "from .render import markdown as md\nmarkdown = md\n",
+        "def _markdown(): pass\nmarkdown = _markdown\n",
+        "class R:\n    def md(self): pass\nmarkdown = R.md\n",
+    ] {
+        assert!(assigned(source), "{source}");
+    }
+    for source in [
+        "from . import render\nmarkdown = render.missing\n",
+        "from . import render\nmarkdown = render.markdown()\n",
+        "from . import render\ndef f():\n    markdown = render.markdown\n",
+        "import library\nmarkdown = library.markdown\n",
+        "markdown = 1\n",
+        "markdown = markdown\n",
+        "markdown: object\n",
+    ] {
+        assert!(!assigned(source), "{source}");
+    }
 }

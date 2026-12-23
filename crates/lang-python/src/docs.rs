@@ -1,12 +1,15 @@
 //! What a Python file holds that docs name and are: its definitions and re-exports, by their qualified names, and its
 //! docstrings.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::slice;
 
-use model::{dedented, Definition, Doc};
+use model::{dedented, follow_takes, Definition, Doc, ModuleNames, NameParts, Take};
 use tree_sitter::Node;
 
-use crate::imports::type_checking;
+use crate::imports::{type_checking, Resolver};
 use crate::syntax::{children, declaration, digest_leaving_out, fields, line, named, Text};
 use crate::{decode, docstring, parse, STATEMENT_HOLDERS};
 
@@ -49,36 +52,210 @@ pub fn definitions(path: &Path, source: &[u8]) -> Vec<Definition> {
     out.into_iter().map(|(_, d)| d).collect()
 }
 
-/// The names the Python source `source`, the file at `path` from the tree's top level, binds by an import at module
-/// level, so that code reaches them by the module's path though it defines them nowhere: each `import` and `from …
-/// import` outside every def and class, under a module-level statement such as an `if` or a `try` too, but in the body
-/// of an `if TYPE_CHECKING:`, which never runs, in the order written. A name's parts are the module's, as
-/// [`definitions`] names them, then the name bound: its `as` name, the first part of a dotted `import a.b`, or the name
-/// a `from … import` brings in, as `["pkg", "report", "markdown"]` for `from .render import markdown` in pkg/report.py.
-/// A name bound twice is listed twice; a `*` import binds none here, since which names it brings in depends on the
-/// module it reads. None where `source` cannot be read as Python ([`crate::read`]).
-pub fn re_exports(path: &Path, source: &[u8]) -> Vec<Vec<String>> {
-    let Ok(decoded) = decode::decode(source) else { return vec![] };
-    let Ok(tree) = parse(&decoded) else { return vec![] };
-    let text = Text(&decoded);
-    let module = module_path(path);
-    let mut out = vec![];
-    let mut todo = vec![tree.root_node()];
-    while let Some(node) = todo.pop() {
-        for child in named(node) {
-            match child.kind() {
-                "import_statement" | "import_from_statement" => {
-                    let bound = |n: Node| (n.start_byte(), [module.clone(), vec![bound_by_import(n, text)]].concat());
-                    out.extend(fields(child, "name").into_iter().map(bound));
-                }
-                "if_statement" if type_checking(child, text) => todo.extend(fields(child, "alternative")),
-                kind if STATEMENT_HOLDERS.contains(&kind) => todo.push(child),
-                _ => {}
+/// The names the modules of `files`, each Python file of one tree as (path from the tree's top level, its bytes), bind
+/// at module level without defining them, so that code reaches them by the module's path: outside every def and class,
+/// under a module-level statement such as an `if` or a `try` too, but not in the body of an `if TYPE_CHECKING:`, which
+/// never runs. A name's parts are the module's, as [`definitions`] names them, then those within it.
+///
+/// Each `import` and `from … import` binds its `as` name, the first part of a dotted `import a.b`, or the name a `from
+/// … import` brings in, as `["pkg", "report", "markdown"]` for `from .render import markdown` in pkg/report.py.
+///
+/// A `from m import *` binds what the module `m` of the tree, found as [`crate::imports`] finds one, defines or itself
+/// binds here, a class with its methods: the names its `__all__` lists; without one, those that open with no `_`; and
+/// every one where `__all__` is not one list or tuple of plain strings. Of a module the tree lacks it binds none.
+///
+/// An assignment to one name binds it when its right side is a name of the tree, dotted or not: one the file defines
+/// or binds, or one that a module of the tree the file imports has, as `markdown = render.markdown` beside `from .
+/// import render`. Any other, as of a call, a literal or an attribute of a library, binds none.
+///
+/// A file that cannot be read as Python ([`crate::read`]) has no names.
+pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
+    let present: HashSet<&Path> = files.iter().map(|(path, _)| Path::new(path)).collect();
+    let mut modules: BTreeMap<PathBuf, ModuleNames> = BTreeMap::new();
+    // Each `*` import, as (the module it reads, the one it stands in).
+    let mut stars: Vec<(PathBuf, PathBuf)> = vec![];
+    // Each module that has an `__all__`, with the names it lists; None where they cannot be told.
+    let mut listed: HashMap<PathBuf, Option<HashSet<String>>> = HashMap::new();
+    let mut takes: Vec<Take<PathBuf>> = vec![];
+    for (path, source) in files {
+        let Ok(decoded) = decode::decode(source) else { continue };
+        let Ok(tree) = parse(&decoded) else { continue };
+        let (file, text) = (Path::new(path), Text(&decoded));
+        let statements = module_statements(tree.root_node(), text);
+        let own_parts = |d: Definition| d.name[module_path(file).len()..].to_vec();
+        let Imported { names, modules: imported, stars: read } =
+            imported(&statements, text, &Resolver { present: &present, file });
+        let names = ModuleNames {
+            defined: definitions(file, source).into_iter().map(own_parts).collect(),
+            bound: names.into_iter().map(|name| vec![name]).collect(),
+            // A star import binds over a def above it, so none hides what one brings.
+            hiding: BTreeSet::new(),
+        };
+        modules.insert(file.to_path_buf(), names);
+        stars.extend(read.into_iter().map(|from| (from, file.to_path_buf())));
+        listed.extend(all_names(&statements, text).map(|names| (file.to_path_buf(), names)));
+        for (alias, target) in statements.iter().filter_map(|s| alias(*s, text)) {
+            let within = |(prefix, module): &(Vec<String>, PathBuf)| {
+                let rest = target.strip_prefix(&prefix[..]).filter(|rest| !rest.is_empty())?;
+                Some((module.clone(), rest.to_vec()))
+            };
+            let own = (file.to_path_buf(), target.clone());
+            for (from, target) in imported.iter().filter_map(within).chain([own]) {
+                let alias = alias.clone();
+                let taken_as =
+                    move |name: &[String]| Some([slice::from_ref(&alias), name.strip_prefix(&target[..])?].concat());
+                takes.push(Take { from, into: file.to_path_buf(), taken_as: Box::new(taken_as) });
             }
         }
     }
-    out.sort_by_key(|(start, _)| *start);
-    out.into_iter().map(|(_, name)| name).collect()
+    for (from, into) in stars {
+        let listed = listed.get(&from);
+        let taken_as = move |name: &[String]| {
+            let brought = match listed {
+                Some(Some(listed)) => listed.contains(&name[0]),
+                Some(None) => true,
+                None => !name[0].starts_with('_'),
+            };
+            brought.then(|| name.to_vec())
+        };
+        takes.push(Take { from, into, taken_as: Box::new(taken_as) });
+    }
+    follow_takes(&mut modules, &takes);
+    let qualified = |(file, names): (PathBuf, ModuleNames)| {
+        names.bound.into_iter().map(move |own| [module_path(&file), own].concat())
+    };
+    modules.into_iter().flat_map(qualified).collect()
+}
+
+/// Each statement that runs as the module `root` is loaded, in no set order: those at its top and in the statements
+/// there that hold others, but for the body of an `if TYPE_CHECKING:`. A def and a class are one each.
+fn module_statements<'t>(root: Node<'t>, text: Text) -> Vec<Node<'t>> {
+    let mut out = vec![];
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        for child in named(node) {
+            match child.kind() {
+                "if_statement" if type_checking(child, text) => todo.extend(fields(child, "alternative")),
+                kind if STATEMENT_HOLDERS.contains(&kind) => todo.push(child),
+                _ => out.push(child),
+            }
+        }
+    }
+    out
+}
+
+/// What the import statements of a module bring into it.
+#[derive(Default)]
+struct Imported {
+    /// The names they bind.
+    names: Vec<String>,
+    /// Each dotted name by which the module's code then reaches a module of the tree, by its parts, with that
+    /// module's file: `render` after `from . import render`, `pkg` and `pkg.render` after `import pkg.render`.
+    modules: Vec<(Vec<String>, PathBuf)>,
+    /// The file of each module of the tree a `*` reads.
+    stars: Vec<PathBuf>,
+}
+
+/// What the import statements among `statements`, a module's, bring into it, `resolver` being for its file.
+fn imported(statements: &[Node], text: Text, resolver: &Resolver) -> Imported {
+    let mut out = Imported::default();
+    let imports = |s: &&Node| matches!(s.kind(), "import_statement" | "import_from_statement");
+    for statement in statements.iter().filter(imports) {
+        let names = fields(*statement, "name");
+        out.names.extend(names.iter().map(|name| bound_by_import(*name, text)));
+        let written = |name: Node| text.of(name.child_by_field_name("name").unwrap_or(name)).to_string();
+        match statement.kind() {
+            "import_from_statement" => {
+                let module = resolver.imported_from(*statement, None, text);
+                for name in &names {
+                    let submodule = resolver.imported_from(*statement, Some(&written(*name)), text);
+                    let submodule = submodule.filter(|submodule| Some(submodule) != module.as_ref());
+                    out.modules.extend(submodule.map(|m| (vec![bound_by_import(*name, text)], m)));
+                }
+                out.stars.extend(module.filter(|_| names.is_empty()));
+            }
+            _ => {
+                for name in names {
+                    let dotted = written(name);
+                    if name.child_by_field_name("alias").is_some() {
+                        let module = resolver.whole(&dotted);
+                        out.modules.extend(module.map(|m| (vec![bound_by_import(name, text)], m)));
+                        continue;
+                    }
+                    let ends = dotted.match_indices('.').map(|(end, _)| end).chain([dotted.len()]);
+                    for prefix in ends.map(|end| &dotted[..end]) {
+                        let parts = prefix.split('.').map(String::from).collect();
+                        out.modules.extend(resolver.whole(prefix).map(|m| (parts, m)));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The one name the statement `statement` assigns to and the parts of the name, dotted or not, it assigns, as
+/// (`markdown`, [`render`, `markdown`]) for `markdown = render.markdown`; None for any other statement.
+fn alias(statement: Node, text: Text) -> Option<(String, Vec<String>)> {
+    let (left, right) = assignment(statement)?;
+    let mut parts = vec![];
+    let mut node = right;
+    while node.kind() == "attribute" {
+        parts.push(text.of(node.child_by_field_name("attribute")?).to_string());
+        node = node.child_by_field_name("object")?;
+    }
+    if left.kind() != "identifier" || node.kind() != "identifier" {
+        return None;
+    }
+    parts.push(text.of(node).to_string());
+    parts.reverse();
+    Some((text.of(left).to_string(), parts))
+}
+
+/// The names the `__all__` of a module of the statements `statements` lists. None where it has none; Some(None) where
+/// it cannot be told what it lists, as it is imported, or is not one list or tuple of plain strings that no other
+/// statement names.
+fn all_names(statements: &[Node], text: Text) -> Option<Option<HashSet<String>>> {
+    let mut naming = statements.iter().filter(|s| names_all(**s, text));
+    let first = naming.next()?;
+    let string = |node: Node| match &children(node)[..] {
+        [_, content, _] if node.kind() == "string" && content.kind() == "string_content" => {
+            Some(text.of(*content).to_string())
+        }
+        _ => None,
+    };
+    let listed = assignment(*first)
+        .filter(|(left, right)| text.of(*left) == "__all__" && matches!(right.kind(), "list" | "tuple"))
+        .and_then(|(_, right)| named(right).into_iter().map(string).collect());
+    Some(listed.filter(|_| naming.next().is_none()))
+}
+
+/// Whether the module-level statement `statement` binds or uses the name `__all__` as the module is loaded: not one
+/// that writes it in a string or as another module's, `render.__all__`, nor a def or a class.
+fn names_all(statement: Node, text: Text) -> bool {
+    match statement.kind() {
+        "import_statement" | "import_from_statement" => {
+            fields(statement, "name").into_iter().any(|name| bound_by_import(name, text) == "__all__")
+        }
+        "function_definition" | "class_definition" => false,
+        _ => {
+            let mut todo = vec![statement];
+            while let Some(node) = todo.pop() {
+                if node.kind() == "identifier" && text.of(node) == "__all__" {
+                    return true;
+                }
+                let attribute = node.child_by_field_name("attribute").filter(|_| node.kind() == "attribute");
+                todo.extend(named(node).into_iter().filter(|child| Some(*child) != attribute));
+            }
+            false
+        }
+    }
+}
+
+/// The (left, right) sides of the assignment `statement` is; None where it is none, or assigns nothing.
+fn assignment(statement: Node) -> Option<(Node, Node)> {
+    let assignment = statement.named_child(0).filter(|a| a.kind() == "assignment")?;
+    Some((assignment.child_by_field_name("left")?, assignment.child_by_field_name("right")?))
 }
 
 /// The name an import statement's imported name `name` (an `import` or `from … import` statement's field `name`)

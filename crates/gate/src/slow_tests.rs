@@ -11,12 +11,11 @@ use crate::report::Finding;
 /// `slow-tests`, at each test whose longest case ran for more than `limit` seconds, rounded to hundredths, naming
 /// that time. A test is judged by its longest case, not their sum: a Go test's case already holds its subtests' time,
 /// and each parameter set of a pytest test is a test of its own to pytest. A case whose report gives no time counts
-/// for none, and a test whose cases may be another's too (changed_cases::TestCases::shared) is not judged: the time
-/// could be a namesake's.
+/// for none, nor does one whose time may be another test's (changed_cases::TestCases::own).
 pub fn slow_tests(changed: &ChangedCases, limit: u64) -> Vec<Finding> {
     let mut out = vec![];
-    for t in changed.python.iter().chain(&changed.rust).chain(&changed.go).filter(|t| !t.shared) {
-        let Some(longest) = t.cases.iter().filter_map(|case| case.time).max() else { continue };
+    for t in changed.python.iter().chain(&changed.rust).chain(&changed.go) {
+        let Some(longest) = t.own.iter().filter_map(|case| case.time).max() else { continue };
         let seconds = (longest.as_secs_f64() * 100.0).round() / 100.0;
         if seconds <= limit as f64 {
             continue;

@@ -171,3 +171,66 @@ fn a_test_a_subclass_runs_is_not_judged_by_the_time_of_the_subclass_s_override()
     let (found, said) = findings(&repo, &[("tests.test_memory.TestMemory.test_get", Some("10"))]);
     assert_eq!(found, [("tests/test_memory.py".into(), 2, "warning".into())], "{said}");
 }
+
+/// The findings on a change that adds tests/contract.py, whose `TestContract` has a `test_get` at line 2, and
+/// `files`, by a report whose cases, `classname.name` each, all ran 10 seconds.
+fn contract_findings(files: &[(&str, &str)], cases: &[&str]) -> (Vec<Found>, String) {
+    let repo = Repo::with(&[("gate.toml", &b"[linters]\nruff = []\nmypy = []\n"[..]), ("calc.py", b"")]);
+    repo.put("tests/contract.py", b"class TestContract:\n    def test_get(self):\n        assert self.get()\n");
+    for (path, source) in files {
+        repo.put(path, source.as_bytes());
+    }
+    let cases: Vec<_> = cases.iter().map(|case| (*case, Some("10"))).collect();
+    findings(&repo, &cases)
+}
+
+/// What [`contract_findings`] gives when `TestContract.test_get` is blamed, and nothing else.
+fn contract_blamed() -> Vec<Found> {
+    vec![("tests/contract.py".into(), 2, "warning".into())]
+}
+
+#[test]
+fn a_slow_test_that_ran_only_in_classes_that_inherit_it_is_found() {
+    let memory = "from tests.contract import TestContract\n\n\nclass TestMemory(TestContract):\n    pass\n";
+    let aliased = "from tests import contract as c\n\n\nclass Base(c.TestContract):\n    pass\n\n\n\
+                   class TestDisk(Base):\n    def get(self):\n        return 1\n";
+    let files = [("tests/test_memory.py", memory), ("tests/test_disk.py", aliased)];
+    let of_memory = "tests.test_memory.TestMemory.test_get";
+    for cases in [&[of_memory][..], &[of_memory, "tests.test_disk.TestDisk.test_get"]] {
+        let (found, said) = contract_findings(&files, cases);
+        assert_eq!(found, contract_blamed(), "{cases:?}: {said}");
+        assert!(said.contains("`TestContract.test_get` ran for 10 seconds"), "{said}");
+    }
+    // Beside a run that may be an override's, and a class of the same name in a file the case is not of.
+    let calls_it = "from tests.contract import TestContract\n\n\nclass TestDisk(TestContract):\n    test_get = slow\n";
+    let namesake = "class TestMemory:\n    test_get = slow\n";
+    let files = [files[0], ("tests/test_disk.py", calls_it), ("tests/test_other.py", namesake)];
+    let (found, said) = contract_findings(&files, &[of_memory, "tests.test_disk.TestDisk.test_get"]);
+    assert_eq!(found, contract_blamed(), "{said}");
+}
+
+#[test]
+fn a_test_is_not_blamed_for_the_time_of_what_a_subclass_may_run_in_its_place() {
+    let other = ("tests/other.py", "class TestOther:\n    test_get = slow\n");
+    let import = "from tests.contract import TestContract\n";
+    for (shape, rest) in [
+        ("a def", "class TestMemory(TestContract):\n    def test_get(self):\n        super().test_get()\n"),
+        ("an assignment", "class TestMemory(TestContract):\n    test_get = slow\n"),
+        ("an assignment from outside", "class TestMemory(TestContract):\n    pass\n\n\nTestMemory.test_get = slow\n"),
+        (
+            "a base by another name",
+            "from tests.other import TestOther as Base\n\n\nclass TestMemory(Base, TestContract):\n    pass\n",
+        ),
+        ("a base outside the tree", "from lib import Base\n\n\nclass TestMemory(Base, TestContract):\n    pass\n"),
+        ("a computed base", "class TestMemory(made(), TestContract):\n    pass\n"),
+        (
+            "two classes of the name",
+            "class TestMemory(TestContract):\n    pass\n\n\nclass TestMemory(Base):\n    pass\n",
+        ),
+    ] {
+        let memory = format!("{import}{rest}");
+        let files = [other, ("tests/test_memory.py", &memory[..])];
+        let (found, said) = contract_findings(&files, &["tests.test_memory.TestMemory.test_get"]);
+        assert!(!found.contains(&contract_blamed()[0]), "{shape}: {said}");
+    }
+}

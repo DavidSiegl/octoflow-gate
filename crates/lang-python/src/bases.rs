@@ -194,7 +194,7 @@ impl<'f> Tree<'f> {
             let (first, rest) = name.split_first()?;
             let module = self.modules.get(file).filter(|module| module.whole && module.stars.is_empty())?;
             let [Binding { to, at_top: true }] = &module.bindings.get(first)?[..] else { return None };
-            if name.iter().any(|part| self.set_as_attributes.contains(part)) {
+            if name.iter().any(|part| self.sets_attribute(part)) {
                 return None;
             }
             at = match to {
@@ -214,6 +214,12 @@ impl<'f> Tree<'f> {
             };
         }
         None
+    }
+
+    /// Whether some file of the tree assigns to or deletes an attribute `name` of anything but `self` or `cls`, as
+    /// `C.f = g` does f.
+    pub fn sets_attribute(&self, name: &str) -> bool {
+        self.set_as_attributes.contains(name)
     }
 
     /// Every name by which a class may go that is one of `mentions`, names in a base list of the module at `file`, or
@@ -300,6 +306,6 @@ impl<'f> Tree<'f> {
         self.may_be(package).into_iter().all(|file| {
             let module = self.modules.get(file);
             module.is_some_and(|m| m.whole && m.stars.is_empty() && !m.bindings.contains_key(name))
-        }) && !self.set_as_attributes.contains(name)
+        }) && !self.sets_attribute(name)
     }
 }

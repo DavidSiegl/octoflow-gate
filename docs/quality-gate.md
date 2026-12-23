@@ -852,12 +852,18 @@ base, and mutation testing runs it against each mutant. A test is judged by its 
 test's case already holds the time of its subtests, and each parameter set of a pytest test is a test of its own. A case
 whose report gives no time counts for nothing. A test whose cases may be another's is not judged, as the time could be
 the other's: a Python test whose case names a module that two test files could be, as pytest names `a/test_calc.py` and
-`b/test_calc.py` both `test_calc` when it roots each in its own directory; one that ran only in a class that inherits
-it, whose override may call it and take the time itself; or a Rust test in a file whose crate roots are all where Cargo
-never looks for a target, matched by the end of its path. A Rust test of a package whose name another Cargo project of
-the tree gives its own, which the gate takes for one package, can take the time of the other's test of the same path and
-target. A test the change leaves alone is not judged however slow; with no report of the base's run, the gate cannot
-tell a test the change made slower.
+`b/test_calc.py` both `test_calc` when it roots each in its own directory; or a Rust test in a file whose crate roots
+are all where Cargo never looks for a target, matched by the end of its path. A Python test that ran only in classes
+that inherit it, as a contract class's does, is judged by the runs of those that surely ran it and nothing in its place.
+Such a class and every class it inherits from, the test's own included, have only bases told exactly, as
+[never-ran](#never-ran) says, so one that inherits a class from outside the tree, as `unittest.TestCase` or `abc.ABC`,
+tells nothing, nor does a decorated one or one inside a class or a function. The test's name is bound in them by one
+`def` of a class's body alone, not by an assignment as `test_get = slow`, an import, a `def` under an `if` or
+`self.test_get = slow`; no file assigns to an attribute of that name, as `TestMemory.test_get = slow`; and where two of
+the classes define it, the one inherits from the other. A name set by a call, as `setattr(TestMemory, "test_get",
+slow)`, is not seen. A Rust test of a package whose name another Cargo project of the tree gives its own, which the gate
+takes for one package, can take the time of the other's test of the same path and target. A test the change leaves alone
+is not judged however slow; with no report of the base's run, the gate cannot tell a test the change made slower.
 
 ### Flaky tests
 

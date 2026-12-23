@@ -1,5 +1,5 @@
-//! What the quality file tells a reviewer about the added lines themselves, read from the working tree: the
-//! suppressions they add, and the line ends a linter reads that git does not.
+//! What the quality file tells a reviewer about the change's lines themselves, read from the working tree: the
+//! suppressions it adds or brings into effect, and the line ends a linter reads that git does not.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -65,42 +65,47 @@ static SYNTAXES: [Syntax; 4] = [
         ),
     },
     // A directive for golangci-lint, `//nolint` or `//nolint:linter,...`, and `// nolint`, which its 1.x releases also
-    // took; one for staticcheck, `//lint:ignore` or `//lint:file-ignore`; and the line of the generated-code header
-    // (https://go.dev/s/generatedcode) wherever it stands, below the `package` clause and in a raw string too: for
-    // staticcheck, as golangci-lint 2.15.0 runs it, any such line makes the file a generated one it reports nothing on,
-    // though the gate reads only a header that marks the file (lang_go::generated_markers).
+    // took; one for staticcheck, `//lint:ignore` or `//lint:file-ignore`; and a line that has staticcheck, as
+    // golangci-lint 2.15.0 runs it, take the file for a generated one and report nothing on it, wherever the line
+    // stands, below the `package` clause and in a raw string too: the generated-code header
+    // (https://go.dev/s/generatedcode), also with nothing between its two halves, and the one older cgo releases wrote.
+    // The gate itself reads only a header that marks the file (lang_go::generated_markers).
     Syntax {
         holds: |path| path.ends_with(b".go"),
-        pattern: r"//\s*nolint\b|//lint:(?:file-)?ignore\b|^// Code generated .* DO NOT EDIT\.\r?$",
+        pattern: concat!(
+            r"//\s*nolint\b|//lint:(?:file-)?ignore\b",
+            r"|^// Code generated (?:.* )?DO NOT EDIT\.\r?$|^// Created by cgo - DO NOT EDIT\r?$"
+        ),
     },
 ];
 
-/// The (path, line, text) of each added line, in the working tree at `root`, that silences something the gate runs,
-/// in path and line order, the text stripped and cut to 160 characters, or only `gitleaks:allow` for a line that holds
-/// [`GITLEAKS_ALLOW`], which may hold a secret. `changed` is the lines the change added, as
-/// Sources::added_or_brought_into_effect gives them. A file's suppressions are those of its kind: Python's
-/// ([`python_suppressions`]) for a `.py` file or a script whose `#!` line names python, whatever else its name says,
-/// and otherwise those of the first of [`SYNTAXES`] that holds it; in a file of Python, Rust or Go, also a line that
-/// holds its language's generated-file marker (sources::generated_markers), which takes the whole file out of the
-/// linters but gitleaks, the parser checks and coverage, so that a hand-written file that gains one is seen; in every
-/// file, also a line that holds [`GITLEAKS_ALLOW`]. Errs when a file the change adds lines to cannot be read.
-pub fn added_suppressions(root: &Path, changed: &ChangedLines) -> Result<Vec<(OsString, u32, String)>, Unjudged> {
+/// The (path, line, text) of each line of `candidates`, in the working tree at `root`, that silences something the gate
+/// runs, in path and line order, the text stripped and cut to 160 characters, or only `gitleaks:allow` for a line that
+/// holds [`GITLEAKS_ALLOW`], which may hold a secret. `candidates` is what Sources::added_or_brought_into_effect gives,
+/// not the added lines alone (Change::changed), which lack a marker of the base that the change makes count. A file's
+/// suppressions are those of its kind: Python's ([`python_suppressions`]) for a `.py` file or a script whose `#!` line
+/// names python, whatever else its name says, and otherwise those of the first of [`SYNTAXES`] that holds it; in a file
+/// of Python, Rust or Go, also a line that holds its language's generated-file marker (sources::generated_markers),
+/// which takes the whole file out of the linters but gitleaks, the parser checks and coverage, so that a hand-written
+/// file that gains one is seen; in every file, also a line that holds [`GITLEAKS_ALLOW`]. Errs when a file with a line
+/// in `candidates` cannot be read.
+pub fn added_suppressions(root: &Path, candidates: &ChangedLines) -> Result<Vec<(OsString, u32, String)>, Unjudged> {
     static PATTERNS: LazyLock<Vec<Regex>> =
         LazyLock::new(|| SYNTAXES.iter().map(|s| Regex::new(s.pattern).expect("a valid regex")).collect());
     let mut out = vec![];
-    for (path, added, lines) in files_with_added_lines(root, changed)? {
+    for (path, numbers, lines) in files_with_lines(root, candidates)? {
         let text = |n: u32| lines.get(n as usize - 1).map(|l| String::from_utf8_lossy(l)).unwrap_or_default();
         let python = lang_python::is_python(path.as_bytes(), || lines[0].clone());
         let mut suppressing: BTreeSet<u32> = if python {
-            python_suppressions(&lines).into_iter().filter(|n| added.contains(n)).collect()
+            python_suppressions(&lines).into_iter().filter(|n| numbers.contains(n)).collect()
         } else if let Some(k) = SYNTAXES.iter().position(|s| (s.holds)(path.as_bytes())) {
-            added.iter().copied().filter(|&n| PATTERNS[k].is_match(&text(n))).collect()
+            numbers.iter().copied().filter(|&n| PATTERNS[k].is_match(&text(n))).collect()
         } else {
             BTreeSet::new()
         };
-        suppressing.extend(generated_markers(path.as_bytes(), &lines.join(&b'\n')).intersection(added));
+        suppressing.extend(generated_markers(path.as_bytes(), &lines.join(&b'\n')).intersection(numbers));
         let allowing = |n: &u32| lines.get(*n as usize - 1).is_some_and(|l| contains(l, GITLEAKS_ALLOW));
-        let allowed: BTreeSet<u32> = added.iter().copied().filter(allowing).collect();
+        let allowed: BTreeSet<u32> = numbers.iter().copied().filter(allowing).collect();
         suppressing.extend(&allowed);
         for n in suppressing {
             let shown = if allowed.contains(&n) {
@@ -116,7 +121,7 @@ pub fn added_suppressions(root: &Path, changed: &ChangedLines) -> Result<Vec<(Os
 
 /// The numbers, from 1 and in order, of the lines of a Python file that silence something: those where a comment
 /// that [`PYTHON_SUPPRESSION`] matches starts, so that the same words in a string are none. `lines` is the file's
-/// lines as [`files_with_added_lines`] splits them. In a file that crates/lang-python cannot read, each line the
+/// lines as [`files_with_lines`] splits them. In a file that crates/lang-python cannot read, each line the
 /// pattern matches, so that a suppression in a file ruff reports as broken is still listed.
 fn python_suppressions(lines: &[Vec<u8>]) -> Vec<u32> {
     static PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(PYTHON_SUPPRESSION).expect("a valid regex"));
@@ -152,7 +157,7 @@ pub fn stray_line_ends(
         .map(|(p, added)| (p.clone(), added.clone()))
         .collect();
     let mut out = vec![];
-    for (path, added, lines) in files_with_added_lines(root, &read)? {
+    for (path, added, lines) in files_with_lines(root, &read)? {
         let last = added.last().copied().unwrap_or(0) as usize;
         let ends = &line_ends[path.as_os_str()];
         let first = lines.iter().take(last).enumerate().find_map(|(k, line)| {
@@ -185,19 +190,19 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// One file the change adds lines to: its path, those lines' numbers, and its lines as [`files_with_added_lines`]
-/// splits them.
-type AddedTo<'a> = (&'a OsString, &'a BTreeSet<u32>, Vec<Vec<u8>>);
+/// One file of a [`ChangedLines`]: its path, the numbers given for it, and all its lines as [`files_with_lines`] splits
+/// them.
+type FileLines<'a> = (&'a OsString, &'a BTreeSet<u32>, Vec<Vec<u8>>);
 
-/// (path, the lines `changed` says the change added to it, its lines) for each file in `changed` with added lines,
-/// in path order, as the working tree at `root` has it.
+/// (path, the numbers `wanted` gives for it, its lines) for each file in `wanted` with a number, in path order, as the
+/// working tree at `root` has it.
 ///
 /// The lines are numbered as git numbers them: split at `\n` alone, each without it, so line n is `lines[n - 1]`.
 /// A symlink's one line is the name it points to, which is what git diffs, not its target's text. A directory, such
 /// as a submodule, whose commit is what changed, is left out. Errs when a file cannot be read.
-fn files_with_added_lines<'a>(root: &Path, changed: &'a ChangedLines) -> Result<Vec<AddedTo<'a>>, Unjudged> {
+fn files_with_lines<'a>(root: &Path, wanted: &'a ChangedLines) -> Result<Vec<FileLines<'a>>, Unjudged> {
     let mut out = vec![];
-    for (path, added) in changed.iter().filter(|(_, added)| !added.is_empty()) {
+    for (path, numbers) in wanted.iter().filter(|(_, numbers)| !numbers.is_empty()) {
         let full = root.join(path);
         let read = match full.symlink_metadata() {
             Ok(meta) if meta.file_type().is_symlink() => {
@@ -209,7 +214,7 @@ fn files_with_added_lines<'a>(root: &Path, changed: &'a ChangedLines) -> Result<
         let bytes = read.map_err(|e| {
             Unjudged(format!("cannot read {}, which the change edits: {e}", crate::text::shown_path(path)))
         })?;
-        out.push((path, added, bytes.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect()));
+        out.push((path, numbers, bytes.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect()));
     }
     Ok(out)
 }
@@ -302,14 +307,17 @@ x = 1
             ("a.go", format!("{header}\r\n\npackage a\n").as_bytes()),
             ("below.go", format!("package a\n\n{header}\n").as_bytes()),
             ("raw.go", format!("package a\n\nconst header = `\n{header}\n`\n").as_bytes()),
+            ("testdata/b.go", format!("{header}\npackage b\n").as_bytes()),
             ("within.go", format!("package a\n\nconst header = \"{header}\"\n").as_bytes()),
         ]);
-        let added: Vec<(&str, &[u32])> =
-            ["a.go", "below.go", "raw.go", "within.go"].iter().map(|p| (*p, &[1, 2, 3, 4, 5][..])).collect();
+        let added: Vec<(&str, &[u32])> = ["a.go", "below.go", "raw.go", "testdata/b.go", "within.go"]
+            .iter()
+            .map(|p| (*p, &[1, 2, 3, 4, 5][..]))
+            .collect();
         let at = |path: &str, n: u32| (OsString::from(path), n, header.to_string());
         assert_eq!(
             added_suppressions(&root, &lines(&added)).unwrap(),
-            [at("a.go", 1), at("below.go", 3), at("raw.go", 4)]
+            [at("a.go", 1), at("below.go", 3), at("raw.go", 4), at("testdata/b.go", 1)]
         );
     }
 
@@ -405,6 +413,9 @@ x = 1
             "//lint:file-ignore U1000 generated",
             "// Code generated by hand. DO NOT EDIT.",
             "// Code generated by protoc-gen-go. DO NOT EDIT.\r",
+            "// Code generated DO NOT EDIT.",
+            "// Created by cgo - DO NOT EDIT",
+            "// Created by cgo - DO NOT EDIT\r",
         ] {
             assert!(go.is_match(line), "{line}");
         }
@@ -414,6 +425,10 @@ x = 1
             "//lint:check SA1019",
             "// Code generated by hand. Edit freely.",
             "\t// Code generated x DO NOT EDIT.",
+            "// Code generated xDO NOT EDIT.",
+            "// Code generated x DO NOT EDIT",
+            "// Created by cgo - DO NOT EDIT.",
+            " // Created by cgo - DO NOT EDIT",
         ] {
             assert!(!go.is_match(line), "{line}");
         }

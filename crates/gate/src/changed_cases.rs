@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use checks::ChangedFile;
-use model::{SourceFile, Test};
+use model::{Platform, SourceFile, Test};
 
 use crate::cargo_manifest::PackageManifest;
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
-use crate::junit::{nextest_case, Case, Outcome};
+use crate::junit::{nextest_case, Case, Outcome, Writer};
 use crate::pytest;
 use crate::rust_test::RustTest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
@@ -35,8 +35,6 @@ pub struct ChangedCases<'s, 'c> {
     /// parsed, by its path from the tree's top, with why, a clause such as "cannot read …": the tests of its project
     /// are left out.
     pub unread_manifests: Vec<(PathBuf, String)>,
-    /// As test_commands::TestResults's, of the reports the cases are of.
-    pub ran_here: bool,
 }
 
 /// One changed test and the cases that ran it.
@@ -58,60 +56,65 @@ pub struct TestCases<'s, 'c> {
     /// the same path and target in another Cargo project of the tree whose package has the same name, too rare to tell
     /// apart.
     pub shared: bool,
+    /// The platforms that ran the test's project, each once: those of what wrote the reports (junit::Writer::platform)
+    /// that hold a case of its language's tests there, whether or not one is the test. Never empty; None among them is
+    /// a platform the gate cannot tell.
+    pub platforms: Vec<Option<Platform>>,
     /// The working tree's model of the test's file and of the test in it, when its front end could read the file.
     pub model: Option<(&'s SourceFile, &'s Test)>,
 }
 
 /// The tests `sources` adds or edits, each with the cases of `cases`, every case of the JUnit reports the gate read,
-/// that are its runs; `ran_here` is those reports' test_commands::TestResults::ran_here. A test is matched to a case by
-/// its names alone: Python's by its module path dotted and its qualified name, as the last parts of pytest's classname
-/// and name, a parametrized test by each of its parameter sets and a module skipped whole by its module; Rust's by the
-/// binary id of each target that builds its file (cargo_manifest::PackageManifest::binary_id) and its whole path in
-/// that target, its file's module path and its path in the file, as the case's name; Go's by its package's import path
-/// and its name, a subtest counting for its test. No case known to be pytest's (junit::Writer::is_pytest) is a Rust or
-/// Go test's, whatever its name. A Rust file builds in the targets of the crate roots the module tree reaches it from
-/// (lang_rust::modules), and in its own when it is a target's crate root too, as a `tests/<stem>.rs` another test
-/// declares; a crate root at a place Cargo looks for targets that its manifest builds nothing from, as a
-/// `tests/<stem>.rs` under `autotests = false`, builds it in none. One whose crate roots are all at places Cargo never
-/// looks for targets, as a file a macro declares or one below a file that does not parse, is one the module tree missed
-/// a `mod` to, and may still be built: its tests are matched by their package and the end of their path, as
-/// `tests::adds` ends `calc::tests::adds`, and are [`TestCases::shared`]. Two tests whose files share a name in Python,
-/// two Rust tests of one path and target in two Cargo projects of the tree whose packages share a name, or one Rust
-/// test in such a file and another whose path ends as its own, can be taken for each other.
+/// that are its runs; `by_commands` is those reports' test_commands::TestResults::by_commands. A test is matched to a
+/// case by its names alone: Python's by its module path dotted and its qualified name, as the last parts of pytest's
+/// classname and name, a parametrized test by each of its parameter sets and a module skipped whole by its module;
+/// Rust's by the binary id of each target that builds its file (cargo_manifest::PackageManifest::binary_id) and its
+/// whole path in that target, its file's module path and its path in the file, as the case's name; Go's by its
+/// package's import path and its name, a subtest counting for its test. No case known to be pytest's
+/// (junit::Writer::is_pytest) is a Rust or Go test's, whatever its name. A Rust file builds in the targets of the crate
+/// roots the module tree reaches it from (lang_rust::modules), and in its own when it is a target's crate root too, as
+/// a `tests/<stem>.rs` another test declares; a crate root at a place Cargo looks for targets that its manifest builds
+/// nothing from, as a `tests/<stem>.rs` under `autotests = false`, builds it in none. One whose crate roots are all at
+/// places Cargo never looks for targets, as a file a macro declares or one below a file that does not parse, is one the
+/// module tree missed a `mod` to, and may still be built: its tests are matched by their package and the end of their
+/// path, as `tests::adds` ends `calc::tests::adds`, and are [`TestCases::shared`]. Two tests whose files share a name
+/// in Python, two Rust tests of one path and target in two Cargo projects of the tree whose packages share a name, or
+/// one Rust test in such a file and another whose path ends as its own, can be taken for each other.
 ///
 /// The changed tests are those flaky-tests and passes-at-base run: Python's as pytest::changed_tests gives them, of
 /// those pytest collects by its default names (`test*` functions, `test*` methods of `Test*` classes); Rust's and Go's
 /// as changed_tests::changed_tests does, Go's `TestX` and `FuzzX` (an `ExampleX` runs only with an output comment). A
 /// test of a project none of whose tests of its language any case runs is left out: a Python test when no case is
-/// pytest's, a Rust one when none but pytest's is of its Cargo package, a Go one when none but pytest's is of its
-/// module. So is one whose project's manifest cannot be read, which `unread_manifests` names, and a Go one of a package
-/// that no case ran because its tests did not build or load ([`unbuilt_packages`]).
+/// pytest's, a Rust one when none but pytest's and those named as Go's ([`go_test_case_package`]) is of its Cargo
+/// package, a Go one when none named as Go's but pytest's and nextest's is of its module. So is one whose project's
+/// manifest cannot be read, which `unread_manifests` names, and a Go one of a package that no case ran because its tests did not build
+/// or load ([`unbuilt_packages`]).
 ///
 /// Errs when a Rust test is changed and one of the working tree's `.rs` files, whose module tree places it in its
 /// targets, cannot be read.
 pub fn changed_cases<'s, 'c>(
     sources: &'s Sources,
     cases: &'c [Case],
-    ran_here: bool,
+    by_commands: bool,
 ) -> Result<ChangedCases<'s, 'c>, Unjudged> {
     let mut unread_manifests = vec![];
     let python_tests = collected_python_tests(sources);
     let mut unjudged_python = vec![];
     let commands = &sources.change.settings.test_commands;
-    if ran_here && !commands.iter().any(|command| command.runs_pytest && !command.junit.is_empty()) {
+    if by_commands && !commands.iter().any(|command| command.runs_pytest && !command.junit.is_empty()) {
         unjudged_python.extend(python_tests.keys().map(|(path, _)| path.clone()));
         unjudged_python.dedup();
     }
     // By its names alone, pytest's `calc.test_add` could be of a crate `calc`, and its `calc.test_x.test_y` of a Go
     // module `calc`.
     let not_pytests: Vec<&Case> = cases.iter().filter(|case| case.writer.is_pytest() != Some(true)).collect();
+    let maybe_go_s: Vec<&Case> = not_pytests.iter().copied().filter(|case| case.writer != Writer::Nextest).collect();
     Ok(ChangedCases {
         python: python_cases(sources, python_tests, cases)?,
         unjudged_python,
         rust: rust_cases(sources, &not_pytests, &mut unread_manifests)?,
-        go: go_cases(sources, &not_pytests, &mut unread_manifests),
+        go: go_cases(sources, &maybe_go_s, &mut unread_manifests),
         unread_manifests,
-        ran_here,
     })
 }
 
@@ -149,6 +152,17 @@ fn model_of<'f>(
     Some((source, source.tests.iter().find(|t| is_it(t))?))
 }
 
+/// The platforms of `cases`, those of one project, as [`TestCases::platforms`] holds them.
+fn platforms_of<'c>(cases: impl Iterator<Item = &'c Case>) -> Vec<Option<Platform>> {
+    let mut out = vec![];
+    for platform in cases.map(|case| case.writer.platform()) {
+        if !out.contains(&platform) {
+            out.push(platform);
+        }
+    }
+    out
+}
+
 /// Whether `names` holds two that differ.
 fn names_two<'n>(mut names: impl Iterator<Item = &'n str>) -> bool {
     let first = names.next();
@@ -184,6 +198,7 @@ fn python_cases<'s, 'c>(
     if pytest_cases.is_empty() {
         return Ok(vec![]);
     }
+    let platforms = platforms_of(pytest_cases.iter().map(|c| c.case));
     // The classes of the tree, read once a test needs them.
     let mut classes_now: Option<Vec<lang_python::Class>> = None;
     let mut out = vec![];
@@ -214,7 +229,8 @@ fn python_cases<'s, 'c>(
         let shared = inherited_run || names_two(of_it.iter().map(|c| c.name)) || of_it.iter().any(|c| c.of_two_files);
         let model = model_of(&sources.python.files, &path, |t| t.name == name);
         let cases = of_it.into_iter().map(|c| c.case).collect();
-        out.push(TestCases { test: ChangedTest { path, name, line, parametrized: false }, cases, shared, model });
+        let test = ChangedTest { path, name, line, parametrized: false };
+        out.push(TestCases { test, cases, shared, platforms: platforms.clone(), model });
     }
     Ok(out)
 }
@@ -350,7 +366,10 @@ fn rust_cases<'s, 'c>(
         let of_package = |case: &Case| {
             nextest_case(&case.name).is_some_and(|(binary, _)| binary.split("::").next() == Some(&package.name[..]))
         };
-        if !cases.iter().copied().any(of_package) {
+        // A Go module of the package's name has cases that read as the library's, as `calc.TestAdd`.
+        let is_go_s = |case: &Case| case.writer != Writer::Nextest && go_test_case_package(&case.name).is_some();
+        let platforms = platforms_of(cases.iter().copied().filter(|case| of_package(case) && !is_go_s(case)));
+        if platforms.is_empty() {
             continue;
         }
         let places = modules.get(&t.path).map_or(&[][..], |p| &p[..]);
@@ -361,7 +380,7 @@ fn rust_cases<'s, 'c>(
         let runs = |name| RustTest::new(name, t.parametrized, &test_names).cases(cases.iter().copied(), |c| &c.name);
         let of_it = names.into_iter().flat_map(runs).collect();
         let model = model_of(&sources.rust.files, &t.path, |m| m.line == t.line);
-        out.push(TestCases { test: t, cases: of_it, shared, model });
+        out.push(TestCases { test: t, cases: of_it, shared, platforms, model });
     }
     Ok(out)
 }
@@ -451,7 +470,7 @@ impl Packages<'_> {
     }
 }
 
-/// [`changed_cases`]'s Go tests by `cases`, those not known to be pytest's, pushing to `unread` each go.mod that cannot
+/// [`changed_cases`]'s Go tests by `cases`, those not known to be pytest's or nextest's, pushing to `unread` each go.mod that cannot
 /// be read.
 fn go_cases<'s, 'c>(
     sources: &'s Sources,
@@ -481,17 +500,12 @@ fn go_cases<'s, 'c>(
             let file = dir.join(within).join("x_test.go");
             project_dir(file.as_os_str(), GO_MANIFEST, holds_go_mod) == Some(dir)
         };
-        let of_module: Vec<&Case> = cases
-            .iter()
-            .copied()
-            .filter(|case| {
-                case.name.starts_with(&format!("{module}."))
-                    || case
-                        .name
-                        .strip_prefix(&format!("{module}/"))
-                        .is_some_and(|rest| of_module_dir(go_case_package(rest)))
-            })
-            .collect();
+        // Another runner's case can open with the module's path too, as nextest's of a crate of the module's name.
+        let is_of_module = |case: &Case| {
+            let package = case.name.strip_prefix(&module).and_then(go_test_case_package);
+            package.is_some_and(|p| p.is_empty() || p.strip_prefix('/').is_some_and(of_module_dir))
+        };
+        let of_module: Vec<&Case> = cases.iter().copied().filter(|case| is_of_module(case)).collect();
         if of_module.is_empty() {
             continue;
         }
@@ -504,6 +518,7 @@ fn go_cases<'s, 'c>(
         if unbuilt.contains(import.as_str()) {
             continue;
         }
+        let platforms = platforms_of(of_module.iter().copied());
         let test = format!("{import}.{}", t.name);
         let of_it = of_module
             .into_iter()
@@ -511,7 +526,7 @@ fn go_cases<'s, 'c>(
             .collect();
         let model = model_of(&sources.go.files, &t.path, |m| m.line == t.line);
         // An import path and a name are one test's alone; the other cases are its subtests'.
-        out.push(TestCases { test: t, cases: of_it, shared: false, model });
+        out.push(TestCases { test: t, cases: of_it, shared: false, platforms, model });
     }
     out
 }
@@ -527,17 +542,19 @@ fn unbuilt_packages<'c>(cases: &[&'c Case]) -> HashSet<&'c str> {
     packages.filter(|package| !ran.contains(package)).collect()
 }
 
-/// The package directory, from its module's, of `rest`, what follows a module's path and `/` in a gotestsum case
-/// (`sub/x.y.TestAdd/one` → `sub/x.y`): as [`go_test_case_package`] gives it, else up to the first `.`.
-fn go_case_package(rest: &str) -> &str {
-    go_test_case_package(rest).unwrap_or_else(|| rest.find('.').map_or(rest, |k| &rest[..k]))
-}
-
-/// What precedes the test's name in `name`, a gotestsum case's name or what follows a module's path and `/` in one:
-/// up to the first `.` that a `Test`, `Fuzz` or `Example` follows, as a test's name opens, so the package's import
-/// path or its directory from the module's. None when no such `.` is there, as in another runner's case such as
-/// cargo-nextest's `calc.tests::add`. A directory a dot and one of those open, as `x.Testdata`, is cut there.
+/// What precedes the test's name in `name`, a gotestsum case's name or what follows a module's path in one: up to the
+/// first `.` that a Go test's name follows, a `Test`, `Fuzz`, `Example` or `Benchmark` and more letters, digits or `_`
+/// up to the end or a subtest's `/`; so the package's import path, or what of it follows the module's. None when no
+/// such `.` is there, as in cargo-nextest's `calc.tests::add`, or a `::` precedes it, which no import path holds, as in
+/// its `calc::cli.TestAdd`. By its name alone, nextest's case of a function named as a Go test at the root of a
+/// library, `calc.TestAdd`, is one of a Go package `calc`. A directory a dot and such a name open, as `x.Testdata`, is
+/// cut there.
 fn go_test_case_package(name: &str) -> Option<&str> {
-    let opens_test = |k: usize| ["Test", "Fuzz", "Example"].iter().any(|p| name[k + 1..].starts_with(p));
-    name.match_indices('.').map(|(k, _)| k).find(|&k| opens_test(k)).map(|k| &name[..k])
+    let opens_test = |k: usize| {
+        let test = name[k + 1..].split('/').next().unwrap_or("");
+        ["Test", "Fuzz", "Example", "Benchmark"].iter().any(|p| test.starts_with(p))
+            && test.chars().all(|c| c.is_alphanumeric() || c == '_')
+    };
+    let package = name.match_indices('.').map(|(k, _)| k).find(|&k| opens_test(k)).map(|k| &name[..k]);
+    package.filter(|p| !p.contains("::"))
 }

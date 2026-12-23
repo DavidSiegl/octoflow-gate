@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use model::{first_line, Lines, Weakening, WeakeningKind};
+use model::{first_line, Lines, Platforms, Weakening, WeakeningKind};
 
 use crate::syntax::{Attr, Fn, Mod};
 
@@ -32,8 +32,8 @@ pub fn skips(tests: &[&Fn], holding: &[&Mod], inner: &[Attr], among_tests: bool)
 }
 
 /// The weakening starting at line `n` whose skipping attributes are `attributes`: platform-only when `weighed` and each
-/// is a platform-only cfg ([`platform_oses`]), holding here when each holds on the gate's own `target_os`; else a skip
-/// naming the first that is not.
+/// is a platform-only cfg ([`platform_oses`]), keeping the test on the platforms each holds on; else a skip naming the
+/// first that is not.
 fn skip(n: u32, attributes: &[&Attr], weighed: bool) -> Weakening {
     let code = model::without_whitespace(&attributes.iter().map(|a| a.text.as_str()).collect::<String>());
     let wraps = |a: &&Attr| u32::try_from(a.text.matches('\n').count()).unwrap_or(u32::MAX);
@@ -50,7 +50,7 @@ fn skip(n: u32, attributes: &[&Attr], weighed: bool) -> Weakening {
         None => Weakening {
             lines,
             kind: WeakeningKind::PlatformOnly {
-                holds_here: each.iter().flatten().fold(here(), |k, oses| k & oses) != 0,
+                kept_on: platforms_of(each.iter().flatten().fold(EVERYWHERE, |k, oses| k & oses)),
             },
             code,
             message: format!(
@@ -145,9 +145,19 @@ fn platform_oses(attribute: &str) -> Option<Oses> {
     (oses != 0 && tokens.get(i..i + 2) == Some(&[")", "]"][..])).then_some(oses)
 }
 
-/// The gate's own `target_os` among [`TARGET_OSES`], as the gate binary was built for; none when it is not there.
-fn here() -> Oses {
-    TARGET_OSES.iter().position(|(os, _)| *os == std::env::consts::OS).map_or(0, |k| 1 << k)
+/// The platforms whose operating system is one of `oses`, whatever their architecture, by the `target_os` rustc gives
+/// the targets of each `GOOS`. None is of `target_os = "none"`, which no `GOOS` stands for, nor any on a `GOOS` whose
+/// `target_os` [`TARGET_OSES`] lacks.
+fn platforms_of(oses: Oses) -> Platforms {
+    Platforms::those(|platform| {
+        let target_os = match platform.os() {
+            "darwin" => "macos",
+            "wasip1" => "wasi",
+            "js" => "unknown",
+            os => os,
+        };
+        TARGET_OSES.iter().position(|(os, _)| *os == target_os).is_some_and(|k| oses & 1 << k != 0)
+    })
 }
 
 /// The tokens of `attribute`, each after any whitespace: a name, a string literal with its quotes, or any other

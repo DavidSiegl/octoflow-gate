@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use model::Platform;
+
 use crate::xml::{self, Element};
 use crate::Unjudged;
 
@@ -45,8 +47,8 @@ pub enum Writer {
     /// cargo-nextest, by its suites' name; of the same reports as `Pytest`.
     Nextest,
     /// The gate.toml `[[test]]` command that names it, whatever its suites are named; `runs_pytest` is that command's
-    /// settings::TestCommand::runs_pytest.
-    Command { runs_pytest: bool },
+    /// settings::TestCommand::runs_pytest, `platform` its settings::TestCommand::platform.
+    Command { runs_pytest: bool, platform: Option<Platform> },
 }
 
 impl Writer {
@@ -56,7 +58,16 @@ impl Writer {
             Writer::Unknown => None,
             Writer::Pytest => Some(true),
             Writer::Nextest => Some(false),
-            Writer::Command { runs_pytest } => Some(runs_pytest),
+            Writer::Command { runs_pytest, .. } => Some(runs_pytest),
+        }
+    }
+
+    /// The platform the tests of its reports were built for; None when the gate cannot tell, as for a report `--tests`
+    /// names, which may come from any.
+    pub fn platform(self) -> Option<Platform> {
+        match self {
+            Writer::Command { platform, .. } => platform,
+            Writer::Unknown | Writer::Pytest | Writer::Nextest => None,
         }
     }
 }

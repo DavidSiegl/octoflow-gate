@@ -144,3 +144,24 @@ None.
   the case, one of the classname `pytest` alone being of an unknown writer, would close it, but was decided against: a
   pytest report under `--junit-prefix=pytest` that holds only modules skipped whole would then judge no Python test,
   without a word. Closes with a mark that tells go-junit-report's suites from pytest's (review 136, F4).
+- **On a host whose architecture Go has no name for, a Rust test that never ran is only a warning.** As cross-review 153
+  put it (R1-2, 2026-12-23), `Platform::here` (`crates/model/src/platform.rs`) "is None when the architecture is
+  unmapped, even where the operating system is known, and then every Rust platform `cfg` turns its test off", so a
+  `#[cfg(target_os = "linux")]` test in a target that is never built is `skipped` where it should be `unreported`. Left
+  are m68k, csky, hexagon, loongarch32 and the MIPS r6 ones, for none of which the gate is released; a command's
+  `platform` key gets past it. Closes with a platform that can hold an operating system alone.
+- **A crate whose only reported cases are root functions named as Go tests is not judged when a `[[test]]` command wrote
+  the report, though nextest's suites name their runner.** As cross-review 153 put it (R3-1, 2026-12-23),
+  `run_test_command` (`crates/gate/src/test_commands.rs`) "gives every case `Writer::Command`, over the
+  `Writer::Nextest` that `junit_outcomes` read from the suites", so the writer checks in `changed_cases` and
+  `rust_cases` (`crates/gate/src/changed_cases.rs`) help `--tests` reports alone. A crate `calc` whose command's one
+  case is `calc.BenchmarkAdd` or `calc.TestAdd` gets no never-ran finding for a new test no report lists; and a Go
+  module `calc` is judged by that report, its new `TestNew` `unreported` though no command ran a Go test. Rust warns
+  about such names, and one ordinary case has the crate judged. Closes with the runner the suites name kept beside the
+  command's platform.
+- **A failing Go benchmark's second case still lends its platform to a crate of the module's name.** As cross-review 153
+  put it (R3-2, 2026-12-23), "Go names a benchmark with `-<GOMAXPROCS>` on its `--- FAIL` line once it fails after its
+  first run", so gotestsum reports `calc.BenchmarkBad-10` beside `calc.BenchmarkBad`, and `go_test_case_package`
+  (`crates/gate/src/changed_cases.rs`), which takes letters, digits and `_` only, takes it for no Go case. A Rust test
+  under a `#[cfg]` of that command's platform is then `unreported` where it should be `skipped`: one more error in a run
+  the failing benchmark fails anyway. Closes with `-` and digits allowed at the end of a `Benchmark` name.

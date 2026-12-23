@@ -7,8 +7,10 @@
 //! Lines are numbered from 1, as git and the quality file number them.
 
 pub use module_names::{follow_takes, ModuleNames, NameParts, Take, TakenAs};
+pub use platform::{Platform, Platforms, GOARCHES, GOOSES};
 
 mod module_names;
+mod platform;
 
 /// One source file, on one side of a change, as its language's front end reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -245,12 +247,11 @@ pub enum WeakeningKind {
     ExpectedFailure,
     /// It turns a test off on the platforms whose code is not built, which a spec can ask for.
     PlatformOnly {
-        /// Whether the platform the gate runs on is one it keeps the test on, so that the test runs there: the
-        /// platform the gate binary was built for (`std::env::consts`), its Go `GOOS` and `GOARCH` or its Rust
-        /// `target_os`; a Go constraint naming a toolchain or release tag holds only where it holds for the go tool's
-        /// default compiler, `gc`, with cgo and without and whatever its release. False where the front end cannot
-        /// tell, as for a platform it does not know.
-        holds_here: bool,
+        /// The platforms it is sure to keep the test on, so that the test runs there: a Go constraint naming a
+        /// toolchain or release tag keeps it on those where it holds for the go tool's default compiler, `gc`, with
+        /// cgo and without and whatever its release. Empty where it holds on none that [`Platform`] can name, as a
+        /// Rust `cfg(target_os = "none")`.
+        kept_on: Platforms,
     },
     /// It throws away the failure that would fail the test.
     SwallowedError,

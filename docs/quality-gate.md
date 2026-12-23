@@ -736,13 +736,19 @@ these is a finding:
   as a `pytestmark` or a `//go:build`; but not a skip in a helper or fixture, nor an `xfail` mark or `expectedFailure`,
   which runs the test, though an `xfail` mark given `run=False`, or a `pytest.xfail()` call, which ends the test where
   it stands, is a skip), or a Go file name's platform suffix. It is one to weigh: a test that needs a network or another
-  platform can be meant to skip here. A platform-only `#[cfg]`, build constraint or file name that the gate's own
-  platform meets turns nothing off when the gate ran the tests through its `[[test]]` commands, on that platform, so a
-  test of it that no case is is `unreported`: as a new `TestX` in `calc_linux_test.go` on a Linux agent. The platform is
-  the one the gate was built for, its `target_os`, or its `GOOS` and `GOARCH`, and a Go constraint naming a toolchain or
-  release tag is met only where it holds for `gc` with cgo and without, whatever the release: `linux && go1.26` is not,
-  as an older toolchain leaves the file out. The reports `--tests` names can come from a run on another platform, so
-  there any of them turns the test off.
+  platform can be meant to skip here. A platform-only `#[cfg]`, build constraint or file name turns nothing off when
+  the platform of a `[[test]]` command that should have run the test meets it, so a test of it that no case is is
+  `unreported`: as a new `TestX` in `calc_linux_test.go` on a Linux agent. A command's platform is the one its
+  `platform` key names, as `platform = "linux/386"` for `GOARCH=386 gotestsum …`, and without the key the one the gate
+  was built for: a command that cross-builds, or runs its tests in a container of another platform, needs the key. The
+  key is a `GOOS` and a `GOARCH` as Go names them, for every language; a Rust `cfg` is judged by the `target_os` the
+  `GOOS` stands for, `macos` for `darwin`. The commands that should have run a test are those whose JUnit reports hold a
+  case of its project, its Go module or Cargo package: with one for `linux/386` and one for `linux/amd64`, a test of
+  `calc_amd64_test.go` that neither ran is `unreported`, and with the first alone it is `skipped`, also beside a command
+  that runs only another project's tests on amd64. A Go constraint naming a toolchain or release tag is met only where
+  it holds for `gc` with cgo and without, whatever the release: `linux && go1.26` is not, as an older toolchain leaves
+  the file out. The reports `--tests` names can come from a run on any platform, so there any of them turns the test
+  off.
 
 A parametrized test or a Go test with subtests counts as run when any of its cases ran; an xfail ran. The scope of
 `unreported` is the project, not the target or package a command selects: a `[[test]]` command that runs only some of a
@@ -773,18 +779,21 @@ pytest's. Where the suites' names tell neither runner, as after pytest's `junit_
 or in gotestsum's reports, which name only packages, a case is Python's when it opens with the module path of a
 `test_*.py` or `*_test.py` file or of a changed test's file, which can leave out a `check_*.py` or take in a
 `calc.adds`. A case is of a Go module when its package lies in the module's directory and in no module nested there; a
-case's package ends at the first dot a `Test`, `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a
-test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests did not build
-has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one an import of
-which could not be found, with `[setup failed]`, under go 1.24 and later. That failure is the finding, and the package's
-changed tests are not judged, unless a case of one of the package's tests ran in another report, as of a command with
-other build tags. Under an older go, a package an import of which could not be found gets no case, so never-ran cannot
-tell that it did not load. Two Python test files that share a name, two Rust tests of one path and target in two Cargo
-projects whose packages share a name, or a Rust test in such a file and one whose path ends as its own, can be taken for
-each other, which can let a test pass unreported. A Rust case named below a test, as `adds::case_1` is below `adds`, is
-its parameter set when the test has an attribute that may be a macro's, as rstest's, unless the tree's Rust files hold a
-test of that name, or one above it, in a module named as the test, whatever `#[cfg]` the module is under: it is then
-that module's.
+case's package ends at the first dot a Go test's name follows, `Test`, `Fuzz`, `Example` or `Benchmark` and more
+letters, digits or `_`. A case without one, as nextest's `calc.tests::adds`, or with a `::` before it, as
+`calc::cli.TestAdd`, is of no Go module, nor is any of a report `--tests` names whose suites are nextest's; a case
+so named, as `calc.TestAdd`, in any other report does not have a Cargo package `calc` judged. `TestMain` is a package's entry
+point, not a test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests
+did not build has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one
+an import of which could not be found, with `[setup failed]`, under go 1.24 and later. That failure is the finding, and
+the package's changed tests are not judged, unless a case of one of the package's tests ran in another report, as of a
+command with other build tags. Under an older go, a package an import of which could not be found gets no case, so
+never-ran cannot tell that it did not load. Two Python test files that share a name, two Rust tests of one path and
+target in two Cargo projects whose packages share a name, or a Rust test in such a file and one whose path ends as its
+own, can be taken for each other, which can let a test pass unreported. A Rust case named below a test, as
+`adds::case_1` is below `adds`, is its parameter set when the test has an attribute that may be a macro's, as rstest's,
+unless the tree's Rust files hold a test of that name, or one above it, in a module named as the test, whatever `#[cfg]`
+the module is under: it is then that module's.
 
 Names cannot always tell the two apart, so never-ran can be wrong about such a test in either direction (issue #252):
 
@@ -1479,8 +1488,8 @@ numbered as one list, issues first, at most 50 in all, then a count:
   `complexity.growth` or `duplicated-blocks.min-tokens` raised; `licenses.allow` grown or `[licenses]` removed;
   `[advisories]` removed; a `layers` rule removed, or a glob dropped from its list; a `[[test]]` removed, matched by
   `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` changed, as from true to false its
-  cases no longer judge Python tests and from false to true no longer Rust or Go tests; and a `build-config` entry
-  removed.
+  cases no longer judge Python tests and from false to true no longer Rust or Go tests, or its `platform` changed, as a
+  test only the former one keeps on is then no longer `unreported`; and a `build-config` entry removed.
   For an edit to the top-level `pyproject.toml`, the one whose rules judge the change, it lists likewise what the edit
   loosens in ruff's, mypy's, pytest's, coverage's and mutmut's settings (`crates/gate/src/loosened/pyproject.rs`). A
   list of codes, globs or paths left out reads as empty, pytest's `testpaths` included, not as the tool's default, while
@@ -1921,7 +1930,7 @@ trailing `/**` for all below.
 | `budgets.changed-test` | 5 | seconds a test the change adds or edits may run before slow-tests weighs it, a whole number, at least 1 |
 | `licenses.allow` | none, the check off | the SPDX ids of the licenses [the licenses check](#licenses) takes, at least one, as `["MIT", "Apache-2.0"]` |
 | `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |
-| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), and `pytest`, `true` when its JUnit reports are all pytest's, `false` by default: of the commands' cases, only such a command's judge the Python tests never-ran and slow-tests weigh, and they judge no Rust or Go test, so a command that runs pytest, through a script or not, must say so, and one that runs another runner too is split in two; where none says so and names a `junit` report, a change to Python tests gets a `never-ran not-run` warning. Whether a report `--tests` names is pytest's goes by its suites' names, as [never ran](#never-ran) describes. The gate runs them, as [running the tests](#running-the-tests) says |
+| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), `platform`, the `GOOS` and `GOARCH` its tests are built for, as `"linux/386"`, the gate's own by default, by which [never ran](#never-ran) judges a test left out on other platforms (one the gate does not know is refused), and `pytest`, `true` when its JUnit reports are all pytest's, `false` by default: of the commands' cases, only such a command's judge the Python tests never-ran and slow-tests weigh, and they judge no Rust or Go test, so a command that runs pytest, through a script or not, must say so, and one that runs another runner too is split in two; where none says so and names a `junit` report, a change to Python tests gets a `never-ran not-run` warning. Whether a report `--tests` names is pytest's goes by its suites' names, as [never ran](#never-ran) describes. The gate runs them, as [running the tests](#running-the-tests) says |
 
 The linters' rules stay in their own files, as below. A CI that passes `main`'s `gate.toml` with `--config`, with
 `main`'s `pyproject.toml` beside it when `main` has one, judges a change by the settings and the rules of `main`, so a

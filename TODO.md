@@ -182,3 +182,11 @@ None.
   edits it alters the base's copy too, and passes-at-base and linters-at-base judge contents the base never had. `git
   archive`, used before todo/104, did the same (review 156, round 2, 2026-12-23). Closes with such a filter started
   where the base's own version of its script is already written.
+- **actionlint's comparison with the base is still turned off by two links that hide nothing the base had.** A tracked
+  link among actionlint's own files (`.github/workflows/r.yml`) that dangles at the base and that the change re-points:
+  `InCopy::reading` (`crates/gate/src/linters_at_base.rs`) counts a file the linter takes as lacked whenever the copy
+  has none, whatever the working tree has where the base's link leads. And a tracked link that dangles at the base and
+  whose target the change itself adds as a tracked file: `InCopy::lacks_used` sees the target in the working tree alone.
+  Both give a `linters-at-base not-run` warning, so a finding the change causes in an untouched workflow is counted and
+  does not fail (seen in todo/111, 2026-12-23). Closes with the first held to `lacks_used` too, and a target git tracks
+  in the working tree taken for the change's own there.

@@ -67,9 +67,11 @@ be copied into it or the linter fails over the base, is a `linters-at-base not-r
 whose older findings are then only counted. So, for ruff, mypy and actionlint, whose findings in a file depend on what
 other files hold (modules, or the local workflows and actions a workflow uses), is a copy that may lack a file the
 working tree has: a submodule, at the base or the working tree, whose checkout in the working tree has files, or a file
-the base tracks that the copy lacks, as a link to a file git does not track (for ruff and mypy one they lint, for
-actionlint any); for ruff and mypy also, at any depth outside the directories below, a Python file git ignores in the
-working tree, such as a generated module, an ignored link to a directory, or an ignored directory that cannot be read.
+the base tracks and they lint that the copy lacks, as a link to a file git does not track. For actionlint so is any
+other link the base tracks that leads nowhere in the copy and, followed in the working tree, to what a `uses:` can
+reach: a `.yml` or `.yaml` file, or a directory holding, at any depth, one or a link to a directory. For ruff and mypy
+so is, at any depth outside the directories below, a Python file git ignores in the working tree, such as a generated
+module, an ignored link to a directory, or an ignored directory that cannot be read.
 For pymarkdown and shellcheck only the findings on a file the copy lacks are counted. `timings` gives the base runs as
 the step `linters-at-base`. clippy and golangci-lint are not compared, as their base run would be
 a second build, nor gitleaks and the formatters.

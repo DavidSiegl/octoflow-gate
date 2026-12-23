@@ -736,3 +736,106 @@ fn a_tracked_link_to_an_action_only_the_working_tree_has_turns_actionlint_s_comp
     let why = "the base's copy lacks `.github/actions/a`, which the base tracks";
     assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(why)), "{quality:#}");
 }
+
+/// A workflow whose step passes the input `nope` to the action at `uses`.
+fn passes_nope_to(uses: &str) -> String {
+    format!(
+        "on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: {uses}\n        with:\n          \
+         nope: x\n"
+    )
+}
+
+/// A composite action whose one input is `input`.
+fn action_taking(input: &str) -> String {
+    format!(
+        "name: a\ndescription: a\ninputs:\n  {input}:\n    description: an input\nruns:\n  using: composite\n  \
+         steps:\n    - run: echo hi\n      shell: bash\n"
+    )
+}
+
+/// A repository whose base has a workflow passing `nope` to the tracked action `used`, which takes it, with `files`,
+/// each of `links`, a path and its target, and git ignoring `/built/`. Its change has `used` take `x` instead, so that
+/// actionlint has a finding in the untouched workflow that the base did not have.
+fn breaks_a_call_beside(files: &[(&str, &[u8])], links: &[(&str, &str)]) -> Repo {
+    let repo = Repo::with(&[
+        RUFF_AND_MYPY,
+        (".gitignore", b"/built/\n"),
+        (".github/workflows/ci.yml", passes_nope_to("./used").as_bytes()),
+        ("used/action.yml", action_taking("nope").as_bytes()),
+    ]);
+    for (path, target) in links {
+        link(&repo, path, target);
+    }
+    repo.commit(files, "what lies beside");
+    repo.put("used/action.yml", action_taking("x").as_bytes());
+    repo
+}
+
+/// Makes `path` in `repo`'s working tree a link to `target`, in place of any link there.
+fn link(repo: &Repo, path: &str, target: &str) {
+    let at = repo.repo.join(path);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    if at.symlink_metadata().is_ok() {
+        std::fs::remove_file(&at).unwrap();
+    }
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+/// Asserts that the gate failed `repo`'s change on the untouched workflow alone, actionlint compared with the base.
+fn fails_on_the_untouched_workflow(repo: &Repo) {
+    let (code, quality) = gate(repo);
+    assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
+    assert_eq!(code, 1, "{quality:#}");
+    let failing: Vec<_> = findings(&quality, "actionlint").into_iter().filter(|f| f.3).map(|f| f.0).collect();
+    assert_eq!(failing, [".github/workflows/ci.yml"], "{quality:#}");
+}
+
+#[test]
+fn a_link_to_an_action_the_change_re_points_keeps_actionlint_compared() {
+    // The working tree has no `gone` either, so the base's copy lacks nothing the base had.
+    let repo = breaks_a_call_beside(&[], &[(".github/actions/a", "../../gone/a")]);
+    link(&repo, ".github/actions/a", "../../used");
+    fails_on_the_untouched_workflow(&repo);
+}
+
+#[test]
+fn a_link_to_a_link_the_change_re_points_keeps_actionlint_compared() {
+    // `a` leads somewhere in the working tree only because `current`, which it leads to, was re-pointed.
+    let repo = breaks_a_call_beside(&[], &[(".github/actions/a", "../../current"), ("current", "gone/a")]);
+    link(&repo, "current", "used");
+    fails_on_the_untouched_workflow(&repo);
+}
+
+#[test]
+fn a_re_pointed_link_whose_old_action_the_working_tree_has_turns_actionlint_s_comparison_off() {
+    let repo = breaks_a_call_beside(&[], &[(".github/actions/a", "../../built/a")]);
+    repo.put("built/a/action.yml", action_taking("x").as_bytes());
+    link(&repo, ".github/actions/a", "../../used");
+    passes_uncompared(gate(&repo), "the base's copy lacks `.github/actions/a`, which the base tracks");
+}
+
+#[test]
+fn links_into_built_output_that_is_no_action_keep_actionlint_compared() {
+    let repo =
+        breaks_a_call_beside(&[], &[("docs/api", "../built/doc"), ("compile_commands.json", "built/commands.json")]);
+    repo.put("built/doc/gate/index.html", b"<html></html>\n");
+    repo.put("built/commands.json", b"[]\n");
+    fails_on_the_untouched_workflow(&repo);
+}
+
+#[test]
+fn an_export_ignored_file_keeps_actionlint_compared() {
+    let files: [(&str, &[u8]); 2] = [(".gitattributes", b"/tests export-ignore\n"), ("tests/notes.txt", b"notes\n")];
+    let repo = breaks_a_call_beside(&files, &[]);
+    fails_on_the_untouched_workflow(&repo);
+}
+
+#[test]
+fn a_link_to_a_directory_with_an_action_or_a_workflow_beneath_turns_actionlint_s_comparison_off() {
+    // A `uses:` names a path through the link: `./shared/ci/a`, or `./shared/ci/reusable.yaml`.
+    for beneath in ["ci/a/action.yml", "ci/reusable.yaml"] {
+        let repo = breaks_a_call_beside(&[], &[("shared", "built/shared")]);
+        repo.put(format!("built/shared/{beneath}"), action_taking("x").as_bytes());
+        passes_uncompared(gate(&repo), "the base's copy lacks `shared`, which the base tracks");
+    }
+}

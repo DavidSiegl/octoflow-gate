@@ -196,7 +196,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         to_weigh,
         failing_tests: tests.failing(),
         coverage,
-        suppressions: added_suppressions(&root, changed)?,
+        suppressions: added_suppressions(&root, &sources.added_or_brought_into_effect()?)?,
         edited_config: edited_config(&touched, &change.settings),
         tool_config: tool_config(&root, &touched, cargo_home_in(&root, &tool_env()).as_deref()),
         lock_edits: edits,

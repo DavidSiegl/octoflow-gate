@@ -125,6 +125,24 @@ impl<'a> Sources<'a> {
         held.iter().any(|language| language.generated(&source))
     }
 
+    /// The lines the change added (Change::changed) and, of each of its files that a tool generated in the working tree
+    /// and not at the base ([`Sources::generated`]), each line that marks it ([`generated_markers`]), added or not: a
+    /// marker the base holds takes effect too when the change takes it out of a string, or moves it up among the lines
+    /// where it counts. Errs when such a file cannot be read.
+    pub(crate) fn added_or_brought_into_effect(&self) -> Result<ChangedLines, Unjudged> {
+        let mut out = self.change.changed.clone();
+        for file in &self.change.files {
+            let Some(after) = file.after.as_deref().filter(|path| self.generated(path, false)) else { continue };
+            if file.before.as_deref().is_some_and(|path| self.generated(path, true)) {
+                continue;
+            }
+            let unread = |e| Unjudged(format!("{} could not be read: {e}", text::shown_path(after)));
+            let source = std::fs::read(self.change.root.join(after)).map_err(unread)?;
+            out.entry(after.to_os_string()).or_default().extend(generated_markers(after.as_bytes(), &source));
+        }
+        Ok(out)
+    }
+
     /// (path, bytes) of each of the working tree's judged regular files (Change::judged) outside mutmut's state that
     /// holds `language`'s source ([`Sources::holds_source`]) and `wanted` accepts, in byte order of their paths,
     /// generated ones included: the caller tells those by [`Language::generated`]. Errs when one cannot be read.

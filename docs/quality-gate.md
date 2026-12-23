@@ -1414,15 +1414,18 @@ numbered as one list, issues first, at most 50 in all, then a count:
   `# pragma no cover`, but in a file that does not parse, where the two cannot be told apart, on any
   line; `# shellcheck disable`, also after other directives, as `# shellcheck shell=sh disable=SC2086`, on one line of a
   `.sh` file or of a workflow under `.github/workflows/`, as the file writes it, so not one that only YAML's escapes or
-  folded lines make; in Markdown, a `<!-- pyml disable` pragma that is a line of its own, from
-  its first column, as pymarkdown reads one; the attributes in Rust; in Go, golangci-lint's `//nolint`, with or without
-  a space after the `//`, staticcheck's `//lint:ignore` and `//lint:file-ignore`, and the generated-code header `// Code
-  generated ... DO NOT EDIT.`, which takes the whole file out of the checks that read Go ([reading the
-  source](#reading-the-source)); in a Python or Rust file, also a line among its first 5 that holds the generated-file
-  marker, a comment opening with `@generated` or `This file is @generated` (the full rule under
-  [reading the source](#reading-the-source)), which takes the whole file out of the linters but gitleaks, the parser
-  checks and coverage. Any other file has none of these. In every file, a line that holds `gitleaks:allow`, anywhere on
-  it, is listed too, since gitleaks leaves out what it finds on it; its text is shown as `gitleaks:allow` alone, since
+  folded lines make; in Markdown, a `<!-- pyml disable` pragma that is a line of its own, from its first column, as
+  pymarkdown reads one; the attributes in Rust; in Go, golangci-lint's `//nolint`, with or without a space after the
+  `//`, staticcheck's `//lint:ignore` and `//lint:file-ignore`, and the generated-code header `// Code generated ... DO
+  NOT EDIT.`, on a line of its own wherever it stands, below the `package` clause and in a raw string too, as
+  staticcheck reports nothing on a file with such a line, though only one before the clause takes the file out of the
+  gate's own checks ([reading the source](#reading-the-source)); in a Python or Rust file, also a line among its first 5
+  that holds the generated-file marker, a comment opening with `@generated` or `This file is @generated` (the full rule
+  under [reading the source](#reading-the-source)), which takes the whole file out of the linters but gitleaks, the
+  parser checks and coverage. A marker or header the base already holds is listed as well when the change makes it
+  count, by taking it out of a string or moving it up among those lines, so that the file was not generated at the base
+  and now is. Any other file has none of these. In every file, a line that holds `gitleaks:allow`, anywhere on it, is
+  listed too, since gitleaks leaves out what it finds on it; its text is shown as `gitleaks:allow` alone, since
   the rest of it may be the secret.
 - **Build configuration**: an edit to `pyproject.toml` or `uv.lock` (`BUILD_CONFIG_FILES`), to the `gate.toml` at the
   top level, or to a file the settings add with a note of their own is noted, since each can change how the change was
@@ -1785,10 +1788,10 @@ comment of the file's language, opened by `#` in Python and by `//`, `//!` or `/
 files are tagged `@generated` or a heading `//! # @generated files`, is none, and so is the other language's comment
 (`generated_markers` in `crates/parse-tree/src/lib.rs`). Both markers are read from the comments the language's parser
 finds, in a file that does not parse from those it still places, so a string or a docstring that holds one marks no
-file; an added marker is listed among the suppressions too. A generated file is read by none of the checks above but as
-the imports of dependency cycles' and import layers' graphs, whose lines it adds those checks do not judge, and as the
-definitions doc names finds still in the tree, its own docs left out; nor by the linters but gitleaks, nor counted in
-coverage of new code; it is [generated edit](#generated-edit)'s alone. A
+file; a marker the change adds, or makes count, is listed among the suppressions too. A generated file is read by none
+of the checks above but as the imports of dependency cycles' and import layers' graphs, whose lines it adds those checks
+do not judge, and as the definitions doc names finds still in the tree, its own docs left out; nor by the linters but
+gitleaks, nor counted in coverage of new code; it is [generated edit](#generated-edit)'s alone. A
 file not read can still be the code a change edits (`GoChange::is_code`). Each is read on each side of the change where
 it is a regular file: at the base as git stores it, and in the working tree. A side that is a symbolic link, a
 submodule, a directory or a special file is not read: a link's change is the name it points to, a submodule's object is

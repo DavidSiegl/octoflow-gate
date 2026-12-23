@@ -75,14 +75,18 @@ gives the base runs as the step `linters-at-base`. clippy and golangci-lint are 
 a second build, nor gitleaks and the formatters.
 
 What git ignores where a tool installs packages keeps no comparison off, as its Python is taken for none of the
-project's modules, even where a setting such as mypy's `mypy_path` names a path in it:
+project's modules:
 
 - a virtual environment (a directory holding `pyvenv.cfg`) or a conda environment (one holding `conda-meta/`), or a link
   to either;
 - a directory named `.pixi`, `node_modules` or `.direnv`, but not a link of that name;
-- a link into `/nix/store`, such as the `result` of `nix build`;
+- a link into `/nix/store`, such as the `result` of `nix build`, but not one named `*.py` or `*.pyi`;
 - the directory `CARGO_HOME` names in the gate's environment, when it lies in the tree. A cargo home there that the
   variable does not name counts as any other ignored directory.
+
+A project can still import from such a place: through a setting such as mypy's `mypy_path`, or with none by the place's
+own name, as `from gen.proto import foo_pb2` does where `gen` links to generated modules in `/nix/store`. The base's copy
+lacks those modules, so an older finding that rests on them can fail a change that did not cause it.
 
 | Linter | Files | Rules |
 |---|---|---|

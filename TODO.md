@@ -144,3 +144,9 @@ None.
   the case, one of the classname `pytest` alone being of an unknown writer, would close it, but was decided against: a
   pytest report under `--junit-prefix=pytest` that holds only modules skipped whole would then judge no Python test,
   without a word. Closes with a mark that tells go-junit-report's suites from pytest's (review 136, F4).
+- **No test shows the gate comparing with the base beside a link into the Nix store that holds Python.** As cross-review
+  154 put it (F3, 2026-12-23): "A1's Nix case is covered only by a unit test of `installed` on links that dangle on a
+  host without Nix, and a dangling link was no doubt before the change either"
+  (`a_link_into_the_nix_store_is_installed_and_one_elsewhere_is_not`, `crates/gate/src/linters_at_base.rs`). The
+  reviewer saw the comparison made in a run with a directory bound at `/nix/store` by `bwrap`. Closes with a test in
+  `crates/gate/tests/linters_at_base.rs` that does the same, once the builds have bubblewrap or a store.

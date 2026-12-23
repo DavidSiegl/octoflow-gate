@@ -344,28 +344,35 @@ fn ignored_python(change: &Change) -> Option<String> {
     None
 }
 
-/// The entries that mark the directory holding them, whatever its name, as an environment Python is installed in: a
-/// virtual environment's (PEP 405) and a conda environment's.
-const ENVIRONMENT_MARKERS: [&str; 2] = ["pyvenv.cfg", "conda-meta"];
 /// The names of the directories pixi, Node's package managers and direnv install into.
 const INSTALL_DIR_NAMES: [&str; 3] = [".pixi", "node_modules", ".direnv"];
 /// Where Nix keeps what it builds, which its `result` links lead into.
 const NIX_STORE: &str = "/nix/store";
 
 /// Whether `at`, a path from `root`, the working tree's top, is where a tool installs packages, whose Python is taken
-/// for none of the project's modules, so that the base's copy may lack it: a directory holding one of
-/// [`ENVIRONMENT_MARKERS`], or a link to one; a directory, not a link, of one of [`INSTALL_DIR_NAMES`]; a link whose
-/// own target is in [`NIX_STORE`], leading anywhere or not; or `cargo_home`, the CARGO_HOME in the tree as
-/// [`cargo_home_in`] gives it. An interpreter's environment is reached through its absolute path in both runs; the
-/// rest is left out though mypy's or ruff's settings could name a path in it, as a doubt would keep the comparison off
-/// on every run.
+/// for none of the project's modules, so that the base's copy may lack it: a virtual environment, a directory holding
+/// `pyvenv.cfg` (PEP 405), or a conda one, holding a directory `conda-meta`, or a link to either; a directory, not a
+/// link, of one of [`INSTALL_DIR_NAMES`]; a link whose own target is in [`NIX_STORE`], leading anywhere or not, but for
+/// one named as a Python file, a module of its own; or `cargo_home`, the CARGO_HOME in the tree as [`cargo_home_in`]
+/// gives it.
+///
+/// The project may import from such a place all the same, by a setting that names a path in it or, with none, by the
+/// place's own name, as `gen` of a link `gen` into the store. The base's run then lacks those modules, and a finding
+/// that rests on them fails a change that did not cause it. That is accepted, as a doubt here would keep the comparison
+/// off on every run.
 fn installed(root: &Path, at: &Path, cargo_home: Option<&Path>) -> bool {
     let full = root.join(at);
     let named = at.file_name().is_some_and(|name| INSTALL_DIR_NAMES.iter().any(|n| name == *n));
-    ENVIRONMENT_MARKERS.iter().any(|marker| full.join(marker).symlink_metadata().is_ok())
+    full.join("pyvenv.cfg").symlink_metadata().is_ok()
+        || full.join("conda-meta").is_dir()
         || (named && full.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
-        || full.read_link().is_ok_and(|to| to.starts_with(NIX_STORE))
+        || (!python_file(at) && full.read_link().is_ok_and(|to| to.starts_with(NIX_STORE)))
         || cargo_home == Some(at)
+}
+
+/// Whether `at` is named as a Python module's file or its stub.
+fn python_file(at: &Path) -> bool {
+    at.extension().is_some_and(|e| e == "py" || e == "pyi")
 }
 
 /// What `at`, a path from `root`, the working tree's top, to an entry git ignores or one beneath it, says about a
@@ -382,7 +389,7 @@ fn entries_to_search(root: &Path, at: &Path) -> ControlFlow<String, Vec<PathBuf>
         Ok(meta) => meta,
         Err(e) => return unreadable(e),
     };
-    if at.extension().is_some_and(|e| e == "py" || e == "pyi") {
+    if python_file(at) {
         return ControlFlow::Break(format!("`{shown}`, a Python file git ignores in the working tree, is not in it"));
     }
     if meta.file_type().is_symlink() && full.is_dir() {

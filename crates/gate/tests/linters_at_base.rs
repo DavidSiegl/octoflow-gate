@@ -346,9 +346,15 @@ fn an_ignored_build_directory_holding_python_takes_no_report_from_a_base_run() {
 /// Asserts that the gate passed `repo`'s change, its mypy findings only counted, with a `linters-at-base not-run`
 /// warning whose message holds `why`.
 fn passes_with_mypy_uncompared(repo: &Repo, why: &str) {
-    let (code, quality) = gate(repo);
+    let run = gate(repo);
+    assert_eq!(findings(&run.1, "mypy"), [], "{:#}", run.1);
+    passes_uncompared(run, why);
+}
+
+/// Asserts of a run's exit status and quality.json that the gate passed, with a `linters-at-base not-run` warning whose
+/// message holds `why`.
+fn passes_uncompared((code, quality): (i32, Value), why: &str) {
     assert_eq!(code, 0, "{quality:#}");
-    assert_eq!(findings(&quality, "mypy"), [], "{quality:#}");
     let warnings = findings(&quality, "linters-at-base not-run");
     assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(why)), "{quality:#}");
 }
@@ -451,10 +457,27 @@ fn python_files_in_the_cargo_home_leave_the_comparison_on_only_while_it_is_the_c
 
     let mut command = repo.gate_command("HEAD");
     command.env("CARGO_HOME", repo.outside.join("cargo"));
-    let (code, quality) = gate_run(&repo, command);
-    assert_eq!(code, 0, "{quality:#}");
-    let warnings = findings(&quality, "linters-at-base not-run");
-    assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(script)), "{quality:#}");
+    passes_uncompared(gate_run(&repo, command), script);
+}
+
+#[test]
+fn a_file_named_conda_meta_makes_no_environment_of_its_directory() {
+    let repo = Repo::with(&[IMPORT_USED, RUFF_AND_MYPY, (".gitignore", b"gen/\n")]);
+    repo.put("gen/conda-meta", b"");
+    repo.put("gen/dep.py", b"x = 1\n");
+    repo.put("f.py", IMPORT_UNUSED);
+    passes_uncompared(gate(&repo), "`gen/dep.py`, a Python file git ignores in the working tree, is not in it");
+}
+
+#[test]
+fn a_python_file_that_is_a_link_into_the_nix_store_turns_the_comparison_off() {
+    // A generated module of the project's, which Nix built. The link leads nowhere where there is no such store, which
+    // decides nothing here.
+    let repo = Repo::with(&[IMPORT_USED, RUFF_AND_MYPY, (".gitignore", b"settings_gen.py\n")]);
+    std::os::unix::fs::symlink("/nix/store/0c1p5z-settings_gen.py", repo.repo.join("settings_gen.py")).unwrap();
+    repo.put("f.py", IMPORT_UNUSED);
+    let why = "`settings_gen.py`, a Python file git ignores in the working tree, is not in it";
+    passes_uncompared(gate(&repo), why);
 }
 
 #[test]
@@ -632,11 +655,8 @@ fn a_link_named_as_a_tool_s_directory_turns_the_comparison_off() {
     std::fs::create_dir_all(&out).unwrap();
     std::os::unix::fs::symlink(&out, repo.repo.join("node_modules")).unwrap();
     repo.put("f.py", IMPORT_UNUSED);
-    let (code, quality) = gate(&repo);
-    assert_eq!(code, 0, "{quality:#}");
-    let warnings = findings(&quality, "linters-at-base not-run");
     let why = "`node_modules`, a link to a directory git ignores in the working tree, is not in it";
-    assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(why)), "{quality:#}");
+    passes_uncompared(gate(&repo), why);
 }
 
 #[test]

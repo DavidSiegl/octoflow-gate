@@ -9,10 +9,11 @@ use model::{Import, ImportGraph};
 use tree_sitter::Node;
 
 use crate::syntax::{end_line, fields, line, named, Text};
+use crate::STATEMENT_HOLDERS;
 
 /// The directories, from the tree's top level, that an absolute import is looked up from, in order: the top, then
 /// `src`, the two layouts a project's own packages take.
-const ROOTS: [&str; 2] = ["", "src"];
+pub(crate) const ROOTS: [&str; 2] = ["", "src"];
 
 /// The imports between `files`, each Python file of one tree as (path from the tree's top level, its bytes): every
 /// file of `files` keyed, with the imports it makes of the others.
@@ -160,6 +161,36 @@ fn from_import(node: Node, text: Text, resolver: &Resolver, deferred: bool, out:
             out.push(Import { module: module.into(), line: at, statement: line(node)..=end_line(node), deferred });
         }
     }
+}
+
+/// Each statement that runs as the module `root` is loaded, in no set order: those at its top and in the statements
+/// there that hold others, but for the body of an `if TYPE_CHECKING:`. A def and a class are one each.
+pub(crate) fn module_statements<'t>(root: Node<'t>, text: Text) -> Vec<Node<'t>> {
+    let mut out = vec![];
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        for child in named(node) {
+            match child.kind() {
+                "if_statement" if type_checking(child, text) => todo.extend(fields(child, "alternative")),
+                kind if STATEMENT_HOLDERS.contains(&kind) => todo.push(child),
+                _ => out.push(child),
+            }
+        }
+    }
+    out
+}
+
+/// What an import statement's imported name `name` (its field `name`) is called where it comes from, dotted or not.
+pub(crate) fn imported_name<'t>(name: Node, text: Text<'t>) -> &'t str {
+    text.of(name.child_by_field_name("name").unwrap_or(name))
+}
+
+/// The parts of the module path of the Python file at `path`: its directories and its stem, an `__init__` left out.
+pub(crate) fn module_path(path: &Path) -> Vec<String> {
+    let parts: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let dirs = parts[..parts.len().saturating_sub(1)].iter().cloned();
+    dirs.chain(Some(stem).filter(|s| s != "__init__")).collect()
 }
 
 /// Whether `if_statement` `node` tests `TYPE_CHECKING` or `typing.TYPE_CHECKING`, alone.

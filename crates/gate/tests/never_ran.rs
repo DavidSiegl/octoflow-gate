@@ -1030,6 +1030,164 @@ fn a_python_test_ran_in_a_class_that_may_inherit_it() {
     }
 }
 
+/// The findings on a change that adds tests/other.py, whose `TestOther` has a `test_get` at line 2, and `files`, when
+/// the one case reported is `test_get` of the `TestMemory` in tests/test_memory.py.
+fn found_when_only_test_memory_ran(files: &[(&str, &str)]) -> (Vec<Found>, String) {
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+    repo.put("tests/other.py", b"class TestOther:\n    def test_get(self):\n        assert self.get()\n");
+    for (path, source) in files {
+        repo.put(path, source.as_bytes());
+    }
+    let [flag, report] = one_case_report(&repo, "tests.test_memory.TestMemory", "test_get");
+    findings_given(&repo, &[&flag, &report])
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_that_names_its_base_by_another_name() {
+    for (binding, base) in [
+        ("from tests.other import TestOther as Base", "Base"),
+        ("from .other import TestOther as Base", "Base"),
+        ("import tests.other as o", "o.TestOther"),
+        ("from tests import other as o\n\nBase = o.TestOther", "Base"),
+        // pytest puts the directory of a test file with no package around it on sys.path.
+        ("from other import TestOther as Base", "Base"),
+    ] {
+        let memory = format!("{binding}\n\n\nclass TestMemory({base}):\n    pass\n");
+        let (found, said) = found_when_only_test_memory_ran(&[("tests/test_memory.py", &memory)]);
+        assert_eq!(found, [], "{binding}: {said}");
+    }
+}
+
+/// Asserts that tests/other.py's test ran for each of `trees`, (a name for the case, files), where the case of
+/// [`found_when_only_test_memory_ran`] is its run or may be.
+fn assert_ran_in_test_memory(trees: &[(&str, &[(&str, &str)])]) {
+    for (shape, files) in trees {
+        let (found, said) = found_when_only_test_memory_ran(files);
+        assert!(!found.contains(&at("tests/other.py", 2, "unreported", "error")), "{shape}: {found:?} {said}");
+    }
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_is_computed() {
+    assert_ran_in_test_memory(&[
+        (
+            "a method of the base called",
+            &[(
+                "tests/test_memory.py",
+                "from tests.other import TestOther\n\n\nclass TestMemory(TestOther.configured('m')):\n    pass\n",
+            )],
+        ),
+        (
+            "a star import bound again",
+            &[(
+                "tests/test_memory.py",
+                "from tests.other import *\n\nTestOther = deco(TestOther)\n\n\nclass TestMemory(TestOther):\n    pass\n",
+            )],
+        ),
+        (
+            "a factory's",
+            &[(
+                "tests/test_memory.py",
+                "TestOther = make_base()\n\n\nclass TestMemory(TestOther):\n    pass\n",
+            )],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_is_bound_nearer_than_the_module() {
+    let plain = ("tests/plain.py", "class TestOther:\n    pass\n");
+    assert_ran_in_test_memory(&[
+        (
+            "an alias in the function",
+            &[(
+                "tests/test_memory.py",
+                "def made():\n    from tests.other import TestOther as Base\n\n    class TestMemory(Base):\n        \
+                 pass\n\n    return TestMemory\n\n\nTestMemory = made()\n",
+            )],
+        ),
+        (
+            "an import in the function over the module's",
+            &[
+                plain,
+                (
+                    "tests/test_memory.py",
+                    "from tests.plain import TestOther\n\n\ndef made():\n    from tests.other import TestOther\n\n    \
+                     class TestMemory(TestOther):\n        pass\n\n    return TestMemory\n\n\nTestMemory = made()\n",
+                ),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_s_module_can_be_two() {
+    let class = "\n\n\nclass TestMemory(impl.TestOther):\n    pass\n";
+    let plain = "class TestOther:\n    pass\n";
+    let unresolved =
+        format!("try:\n    import tests.fast as impl\nexcept ImportError:\n    import other as impl{class}");
+    let taken = format!("if F:\n    import tests.fast as impl\nelse:\n    from tests.registry import impl{class}");
+    assert_ran_in_test_memory(&[
+        (
+            "a helper beside the test file and one at the top",
+            &[
+                ("other.py", plain),
+                ("tests/test_memory.py", "from other import TestOther\n\n\nclass TestMemory(TestOther):\n    pass\n"),
+            ],
+        ),
+        ("an unresolved import beside one", &[("tests/fast.py", plain), ("tests/test_memory.py", &unresolved)]),
+        (
+            "a from import beside a module's",
+            &[
+                ("tests/fast.py", plain),
+                ("tests/registry.py", "from tests import other as impl\n"),
+                ("tests/test_memory.py", &taken),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_is_reached_through_a_package() {
+    let memory = |imports: &str, base: &str| format!("{imports}\n\n\nclass TestMemory({base}):\n    pass\n");
+    let own = memory("import tests.util", "tests.Base");
+    let submodule = memory("import tests as t\nimport tests.registry", "t.registry.Base");
+    assert_ran_in_test_memory(&[
+        (
+            "a name of the package beside an import of its submodule",
+            &[
+                ("tests/__init__.py", "from .other import TestOther as Base\n"),
+                ("tests/util.py", "X = 1\n"),
+                ("tests/test_memory.py", &own),
+            ],
+        ),
+        (
+            "a submodule as an attribute of the package",
+            &[
+                ("tests/__init__.py", ""),
+                ("tests/registry.py", "from tests.other import TestOther as Base\n"),
+                ("tests/test_memory.py", &submodule),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_did_not_run_in_a_class_whose_base_is_another_module_s() {
+    for (base, plain) in [("TestPlain", "TestPlain"), ("TestOther", "TestOther")] {
+        let plain = format!("class {plain}:\n    pass\n");
+        for (binding, written) in [
+            (format!("from tests.plain import {base} as Base"), "Base".to_string()),
+            ("import tests.plain as p".to_string(), format!("p.{base}")),
+        ] {
+            let memory = format!("{binding}\n\n\nclass TestMemory({written}):\n    pass\n");
+            let files = [("tests/plain.py", &plain[..]), ("tests/test_memory.py", &memory)];
+            let (found, said) = found_when_only_test_memory_ran(&files);
+            assert_eq!(found, [at("tests/other.py", 2, "unreported", "error")], "{binding}: {said}");
+        }
+    }
+}
+
 #[test]
 fn a_python_test_ran_in_a_class_of_its_own_class_s_name_that_inherits_it() {
     let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);

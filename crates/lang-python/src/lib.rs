@@ -9,6 +9,7 @@ use std::path::Path;
 use model::{zero, Binding, Function, Item, Lines, Sleep, SourceFile, Unreadable};
 use tree_sitter::{Node, Parser, Tree};
 
+mod bases;
 mod binds;
 mod classes;
 mod code_tokens;

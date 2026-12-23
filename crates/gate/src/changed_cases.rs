@@ -184,7 +184,8 @@ fn collected_python_tests(sources: &Sources) -> pytest::Tests {
 /// case is pytest's.
 ///
 /// A method no case is named by takes the cases of the classes that inherit it, in any file ([`inheriting`]): pytest
-/// names an inherited test by the class it runs in. Errs when a file of the working tree cannot be read.
+/// names an inherited test by the class it runs in. A case is told to be such a class's by the class's own name and the
+/// method's, so one of a namesake in another file counts too. Errs when a file of the working tree cannot be read.
 fn python_cases<'s, 'c>(
     sources: &'s Sources,
     tests: pytest::Tests,
@@ -215,14 +216,11 @@ fn python_cases<'s, 'c>(
         if let (true, Some((classes, method))) = (of_it.is_empty(), name.rsplit_once('.')) {
             let known = match &mut classes_now {
                 Some(known) => known,
-                none => {
-                    let files = sources.tree_now(b".py")?;
-                    none.insert(files.iter().flat_map(|(_, source)| lang_python::classes(source)).collect())
-                }
+                none => none.insert(lang_python::classes(&sources.tree_now(b".py")?)),
             };
             let class = classes.rsplit('.').next().unwrap_or(classes);
             let inherited: Vec<String> =
-                inheriting(known, class, method).iter().map(|sub| format!("{sub}.{method}")).collect();
+                inheriting(known, &path, class, method).iter().map(|sub| format!("{sub}.{method}")).collect();
             of_it = pytest_cases.iter().filter(|c| inherited.iter().any(|test| ends(c.name, test))).collect();
             inherited_run = !of_it.is_empty();
         }
@@ -235,19 +233,19 @@ fn python_cases<'s, 'c>(
     Ok(out)
 }
 
-/// The names of those of `classes`, a tree's Python classes, that may run the `method` of the class named `class`,
-/// inheriting it at any depth: neither a class that replaces the method ([`lang_python::Class::replaces`]) nor one
-/// below only such classes. Classes are told by their own names alone, so one can be given what its namesake in
-/// another module inherits, a run too many, and is not given what a class naming it by another name inherits, as after
-/// `import ... as`, a run too few (issue #250).
-fn inheriting<'k>(classes: &'k [lang_python::Class], class: &'k str, method: &str) -> HashSet<&'k str> {
+/// The names of those of `classes`, a tree's Python classes, that may run the `method` of the class named `class` in
+/// the file at `path`, inheriting it at any depth: neither a class that replaces the method
+/// ([`lang_python::Class::replaces`]) nor one below only such classes.
+fn inheriting<'k>(classes: &'k [lang_python::Class], path: &OsStr, class: &str, method: &str) -> HashSet<&'k str> {
     let mut out = HashSet::new();
-    let mut next = vec![class];
+    let own = classes.iter().enumerate().filter(|(_, c)| c.file == path && c.name == class);
+    let mut next: Vec<usize> = own.map(|(k, _)| k).collect();
+    let mut seen: HashSet<usize> = next.iter().copied().collect();
     while let Some(base) = next.pop() {
-        let below = classes.iter().filter(|c| c.bases.iter().any(|b| b == base));
-        for sub in below.filter(|c| !c.replaces.iter().any(|m| m == method)) {
-            if out.insert(sub.name.as_str()) {
-                next.push(&sub.name);
+        for (k, sub) in classes.iter().enumerate().filter(|(_, c)| c.bases.contains(&base)) {
+            if !sub.replaces.iter().any(|m| m == method) && seen.insert(k) {
+                out.insert(sub.name.as_str());
+                next.push(k);
             }
         }
     }

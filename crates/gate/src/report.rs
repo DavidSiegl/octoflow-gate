@@ -474,16 +474,13 @@ struct JsonSuppression<'a> {
 // The sections of the quality file after its first, each as lines that start with a blank one.
 
 fn issues_section(issues: &[Finding], elsewhere: usize) -> Vec<String> {
-    let mut out = vec![String::new(), "## Issues on changed lines".into(), String::new()];
+    let mut out = vec![String::new(), "## Issues".into(), String::new()];
     if issues.is_empty() {
         out.push("None.".into());
     }
     out.extend(issues.iter().take(QUALITY_FINDINGS_LIMIT).enumerate().map(|(k, f)| numbered(k + 1, f)));
     if let Some(more) = issues.len().checked_sub(QUALITY_FINDINGS_LIMIT).filter(|&more| more > 0) {
-        out.extend([
-            String::new(),
-            format!("{more} more issues on changed lines are not listed; fix the ones above first."),
-        ]);
+        out.extend([String::new(), format!("{more} more issues are not listed; fix the ones above first.")]);
     }
     if elsewhere > 0 {
         out.extend([

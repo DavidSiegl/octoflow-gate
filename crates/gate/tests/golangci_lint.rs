@@ -160,7 +160,7 @@ fn code_that_does_not_compile_fails_the_gate_naming_the_type_checker_s_first_err
         ),
         "{out}"
     );
-    assert!(out.contains("## Issues on changed lines\n\nNone.\n"), "{out}");
+    assert!(out.contains("## Issues\n\nNone.\n"), "{out}");
 }
 
 #[test]

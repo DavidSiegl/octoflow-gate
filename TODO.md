@@ -71,3 +71,8 @@ None.
   pkg/__init__.py, "`app.helper` is among the re-exports, though Python brings only `html`". Closes, the first, by the
   path or the workspace member Cargo.toml gives the dependency; the second, by reading the `__all__` of the module it is
   imported from.
+- **The quality file's count of the other open issues gives a reason that is no longer the whole one**
+  (`issues_section`, `crates/gate/src/report.rs`). It says they "are not on lines this change added, so they are not
+  listed", but a finding on an older line is listed when the base did not have it, so one report can list such a finding
+  and say this of the rest (todo/112). Closes with the sentence saying that the base had them too, or could not be
+  compared, and the golden files regenerated.

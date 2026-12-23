@@ -727,6 +727,29 @@ fn a_go_test_is_not_judged_by_the_platform_of_a_crate_of_its_module_s_name() {
     assert_eq!(only_rule(&repo), "skipped");
 }
 
+#[test]
+fn a_crate_s_cases_named_as_go_tests_have_it_judged_where_no_go_case_could_be_so_named() {
+    let test = |name: &str| format!("#[test]\nfn {name}() {{\n    assert_eq!(1 + 1, 2);\n}}\n");
+    let changed = [("tests/more.rs", &test("fresh")[..])];
+    let repo = Repo::calc_package(&[("src/lib.rs", ""), ("tests/it.rs", &test("TestOther"))], &changed);
+    let expected = [at("tests/more.rs", 2, "unreported", "error")];
+    // The binary id of a target but the library is no import path; the library's is one, but for nextest's suites.
+    for (suites, class) in [("", "calc::it"), (" name=\"nextest-run\"", "calc")] {
+        let case = format!("<testcase classname=\"{class}\" name=\"TestOther\"/>");
+        let report = repo.outside.join("junit.xml");
+        std::fs::write(&report, format!("<testsuites{suites}><testsuite>{case}</testsuite></testsuites>")).unwrap();
+        let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+        assert_eq!(found, expected, "{class}{suites}: {said}");
+    }
+}
+
+#[test]
+fn a_go_benchmark_s_case_has_its_module_judged() {
+    let benchmark = r#"<testcase classname="example.com/calc" name="BenchmarkAdd"/>"#;
+    let repo = go_repo(&[(benchmark, "")], &[("sub/calc_test.go", "", "TestNew")]);
+    assert_eq!(only_rule(&repo), "unreported");
+}
+
 /// The gate's own `GOARCH`; None on an arch these tests do not map, where the gate may know no platform of its own.
 fn host_goarch() -> Option<&'static str> {
     match std::env::consts::ARCH {
@@ -893,7 +916,10 @@ fn a_rust_platform_cfg_the_gate_s_platform_meets_turns_off_no_test_its_own_comma
 fn a_command_s_platform_key_replaces_the_gate_s_platform_for_a_rust_cfg() {
     let report = r#"<testsuites><testsuite><testcase classname="calc" name="adds"/></testsuite></testsuites>"#;
     // Of a Go module of the crate's name, whose platform is none of the crate's.
-    let go_report = r#"<testsuites><testsuite><testcase classname="calc" name="TestAdd"/></testsuite></testsuites>"#;
+    let go_report = concat!(
+        r#"<testsuites><testsuite><testcase classname="calc" name="TestAdd"/>"#,
+        r#"<testcase classname="calc" name="BenchmarkAdd"/></testsuite></testsuites>"#
+    );
     let gate_toml = |goos: &str| {
         format!(
             "[linters]\nclippy = []\nrustfmt = []\n\n[[test]]\nname = \"nextest\"\n\

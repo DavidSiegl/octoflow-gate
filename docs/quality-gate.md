@@ -779,20 +779,21 @@ pytest's. Where the suites' names tell neither runner, as after pytest's `junit_
 or in gotestsum's reports, which name only packages, a case is Python's when it opens with the module path of a
 `test_*.py` or `*_test.py` file or of a changed test's file, which can leave out a `check_*.py` or take in a
 `calc.adds`. A case is of a Go module when its package lies in the module's directory and in no module nested there; a
-case's package ends at the first dot a Go test's name follows, `Test`, `Fuzz` or `Example` and more letters, digits or
-`_`. A case without one, as nextest's `calc.tests::adds`, is of no Go module, and one with one, as `calc.TestAdd`, does
-not have a Cargo package `calc` judged. `TestMain` is a package's entry point, not a
-test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests did not build
-has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one an import of
-which could not be found, with `[setup failed]`, under go 1.24 and later. That failure is the finding, and the package's
-changed tests are not judged, unless a case of one of the package's tests ran in another report, as of a command with
-other build tags. Under an older go, a package an import of which could not be found gets no case, so never-ran cannot
-tell that it did not load. Two Python test files that share a name, two Rust tests of one path and target in two Cargo
-projects whose packages share a name, or a Rust test in such a file and one whose path ends as its own, can be taken for
-each other, which can let a test pass unreported. A Rust case named below a test, as `adds::case_1` is below `adds`, is
-its parameter set when the test has an attribute that may be a macro's, as rstest's, unless the tree's Rust files hold a
-test of that name, or one above it, in a module named as the test, whatever `#[cfg]` the module is under: it is then
-that module's.
+case's package ends at the first dot a Go test's name follows, `Test`, `Fuzz`, `Example` or `Benchmark` and more
+letters, digits or `_`. A case without one, as nextest's `calc.tests::adds`, or with a `::` before it, as
+`calc::cli.TestAdd`, is of no Go module, nor is any of a report `--tests` names whose suites are nextest's; a case
+so named, as `calc.TestAdd`, in any other report does not have a Cargo package `calc` judged. `TestMain` is a package's entry
+point, not a test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests
+did not build has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one
+an import of which could not be found, with `[setup failed]`, under go 1.24 and later. That failure is the finding, and
+the package's changed tests are not judged, unless a case of one of the package's tests ran in another report, as of a
+command with other build tags. Under an older go, a package an import of which could not be found gets no case, so
+never-ran cannot tell that it did not load. Two Python test files that share a name, two Rust tests of one path and
+target in two Cargo projects whose packages share a name, or a Rust test in such a file and one whose path ends as its
+own, can be taken for each other, which can let a test pass unreported. A Rust case named below a test, as
+`adds::case_1` is below `adds`, is its parameter set when the test has an attribute that may be a macro's, as rstest's,
+unless the tree's Rust files hold a test of that name, or one above it, in a module named as the test, whatever `#[cfg]`
+the module is under: it is then that module's.
 
 Names cannot always tell the two apart, so never-ran can be wrong about such a test in either direction (issue #252):
 

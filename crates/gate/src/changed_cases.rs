@@ -13,7 +13,7 @@ use model::{Platform, SourceFile, Test};
 use crate::cargo_manifest::PackageManifest;
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
-use crate::junit::{nextest_case, Case, Outcome};
+use crate::junit::{nextest_case, Case, Outcome, Writer};
 use crate::pytest;
 use crate::rust_test::RustTest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
@@ -86,8 +86,8 @@ pub struct TestCases<'s, 'c> {
 /// as changed_tests::changed_tests does, Go's `TestX` and `FuzzX` (an `ExampleX` runs only with an output comment). A
 /// test of a project none of whose tests of its language any case runs is left out: a Python test when no case is
 /// pytest's, a Rust one when none but pytest's and those named as Go's ([`go_test_case_package`]) is of its Cargo
-/// package, a Go one when none named as Go's but pytest's is of its module. So is one whose project's manifest cannot
-/// be read, which `unread_manifests` names, and a Go one of a package that no case ran because its tests did not build
+/// package, a Go one when none named as Go's but pytest's and nextest's is of its module. So is one whose project's
+/// manifest cannot be read, which `unread_manifests` names, and a Go one of a package that no case ran because its tests did not build
 /// or load ([`unbuilt_packages`]).
 ///
 /// Errs when a Rust test is changed and one of the working tree's `.rs` files, whose module tree places it in its
@@ -108,11 +108,12 @@ pub fn changed_cases<'s, 'c>(
     // By its names alone, pytest's `calc.test_add` could be of a crate `calc`, and its `calc.test_x.test_y` of a Go
     // module `calc`.
     let not_pytests: Vec<&Case> = cases.iter().filter(|case| case.writer.is_pytest() != Some(true)).collect();
+    let maybe_go_s: Vec<&Case> = not_pytests.iter().copied().filter(|case| case.writer != Writer::Nextest).collect();
     Ok(ChangedCases {
         python: python_cases(sources, python_tests, cases)?,
         unjudged_python,
         rust: rust_cases(sources, &not_pytests, &mut unread_manifests)?,
-        go: go_cases(sources, &not_pytests, &mut unread_manifests),
+        go: go_cases(sources, &maybe_go_s, &mut unread_manifests),
         unread_manifests,
     })
 }
@@ -366,7 +367,7 @@ fn rust_cases<'s, 'c>(
             nextest_case(&case.name).is_some_and(|(binary, _)| binary.split("::").next() == Some(&package.name[..]))
         };
         // A Go module of the package's name has cases that read as the library's, as `calc.TestAdd`.
-        let is_go_s = |case: &Case| go_test_case_package(&case.name).is_some();
+        let is_go_s = |case: &Case| case.writer != Writer::Nextest && go_test_case_package(&case.name).is_some();
         let platforms = platforms_of(cases.iter().copied().filter(|case| of_package(case) && !is_go_s(case)));
         if platforms.is_empty() {
             continue;
@@ -469,7 +470,7 @@ impl Packages<'_> {
     }
 }
 
-/// [`changed_cases`]'s Go tests by `cases`, those not known to be pytest's, pushing to `unread` each go.mod that cannot
+/// [`changed_cases`]'s Go tests by `cases`, those not known to be pytest's or nextest's, pushing to `unread` each go.mod that cannot
 /// be read.
 fn go_cases<'s, 'c>(
     sources: &'s Sources,
@@ -542,16 +543,18 @@ fn unbuilt_packages<'c>(cases: &[&'c Case]) -> HashSet<&'c str> {
 }
 
 /// What precedes the test's name in `name`, a gotestsum case's name or what follows a module's path in one: up to the
-/// first `.` that a Go test's name follows, a `Test`, `Fuzz` or `Example` and more letters, digits or `_` up to the
-/// end or a subtest's `/`; so the package's import path, or what of it follows the module's. None when no such `.` is
-/// there, as in another runner's case such as cargo-nextest's `calc.tests::add`, but for one of a function named as a
-/// Go test at the root of a library, `calc.TestAdd`. A directory a dot and such a name open, as `x.Testdata`, is cut
-/// there.
+/// first `.` that a Go test's name follows, a `Test`, `Fuzz`, `Example` or `Benchmark` and more letters, digits or `_`
+/// up to the end or a subtest's `/`; so the package's import path, or what of it follows the module's. None when no
+/// such `.` is there, as in cargo-nextest's `calc.tests::add`, or a `::` precedes it, which no import path holds, as in
+/// its `calc::cli.TestAdd`. By its name alone, nextest's case of a function named as a Go test at the root of a
+/// library, `calc.TestAdd`, is one of a Go package `calc`. A directory a dot and such a name open, as `x.Testdata`, is
+/// cut there.
 fn go_test_case_package(name: &str) -> Option<&str> {
     let opens_test = |k: usize| {
         let test = name[k + 1..].split('/').next().unwrap_or("");
-        ["Test", "Fuzz", "Example"].iter().any(|p| test.starts_with(p))
+        ["Test", "Fuzz", "Example", "Benchmark"].iter().any(|p| test.starts_with(p))
             && test.chars().all(|c| c.is_alphanumeric() || c == '_')
     };
-    name.match_indices('.').map(|(k, _)| k).find(|&k| opens_test(k)).map(|k| &name[..k])
+    let package = name.match_indices('.').map(|(k, _)| k).find(|&k| opens_test(k)).map(|k| &name[..k]);
+    package.filter(|p| !p.contains("::"))
 }

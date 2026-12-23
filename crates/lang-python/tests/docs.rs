@@ -80,45 +80,75 @@ fn docstrings_are_listed_at_their_line_without_quotes_their_shared_indentation_r
 }
 
 #[test]
-fn docs_module_level_imports_are_listed_by_the_name_they_bind_in_the_module_a_nested_one_by_none() {
+fn docs_module_level_imports_of_the_tree_are_listed_by_the_name_they_bind_in_the_module_a_nested_one_by_none() {
     let source = "\
 from .render import markdown, html as page
 from . import render
-import os.path
-import json as j, sys
+import tools.paths
+import tools.paths as p, tools.missing as m
 from .all import *
 try:
     from fast import Parser
 except ImportError:
     from slow import Parser
 if TYPE_CHECKING:
-    from typing import Never
+    from tools import Never
 else:
-    from typing_extensions import Never
+    from tools import Always
 
 
 def f():
-    from inner import hidden
+    from tools import hidden
 
 
 class C:
-    from attr import field
+    from tools import field
 ";
+    let files = [
+        ("pkg/report.py", source),
+        ("pkg/render.py", ""),
+        ("src/tools/__init__.py", ""),
+        ("src/tools/paths.py", ""),
+        ("slow.py", ""),
+    ];
     assert_eq!(
-        re_exported(&[("pkg/report.py", source)]),
+        re_exported(&files),
         names(&[
             "pkg.report.markdown",
             "pkg.report.page",
             "pkg.report.render",
-            "pkg.report.os",
-            "pkg.report.j",
-            "pkg.report.sys",
+            "pkg.report.tools",
+            "pkg.report.p",
+            "pkg.report.m",
             "pkg.report.Parser",
-            "pkg.report.Never",
+            "pkg.report.Always",
         ])
     );
-    assert_eq!(re_exported(&[("pkg/__init__.py", "from .report import markdown\n")]), names(&["pkg.markdown"]));
-    assert_eq!(re_exported(&[("pkg/bad.py", "from .report import (\n")]), names(&[]));
+    let package = [("pkg/__init__.py", "from .report import markdown\n"), ("pkg/report.py", "")];
+    assert_eq!(re_exported(&package), names(&["pkg.markdown"]));
+    assert_eq!(re_exported(&[("pkg/bad.py", "from .report import (\n"), ("pkg/report.py", "")]), names(&[]));
+}
+
+#[test]
+fn docs_an_import_of_a_library_is_not_listed_nor_what_a_star_import_or_an_assignment_takes_of_it() {
+    let report = "\
+import markdown
+import os.path, json as j
+from library import html
+from pkg._native import text
+md = markdown
+page = html
+";
+    let files = [("pkg/report.py", report), ("pkg/__init__.py", "from .report import *\n"), ("pkg/markdown.py", "")];
+    assert_eq!(re_exported(&files), names(&[]));
+}
+
+#[test]
+fn docs_a_relative_import_is_listed_whether_or_not_the_tree_has_the_module() {
+    let report = "from ._native import markdown, html as page\nfrom . import built\nfrom ._native import *\n";
+    let files = [("pkg/report.py", report), ("pkg/__init__.py", "from .report import *\n")];
+    let brought = ["markdown", "page", "built"].map(|name| [format!("pkg.{name}"), format!("pkg.report.{name}")]);
+    assert_eq!(re_exported(&files), BTreeSet::from_iter(brought.into_iter().flatten()));
 }
 
 /// The names the modules of `files`, each (path, source), re-export, their parts joined by `.`.
@@ -134,6 +164,7 @@ fn names(written: &[&str]) -> BTreeSet<String> {
 
 const RENDER: &str = "\
 import json
+from . import other
 
 def markdown():
     pass
@@ -149,13 +180,14 @@ class Report:
 /// What `from .render import *` binds in pkg/report.py, pkg/render.py being `RENDER` then `all`, but for `pkg.report.`.
 fn starred(all: &str) -> BTreeSet<String> {
     let render = format!("{RENDER}\n{all}");
-    let files = [("pkg/report.py", "from .render import *\n"), ("pkg/render.py", render.as_str())];
+    let files =
+        [("pkg/report.py", "from .render import *\n"), ("pkg/render.py", render.as_str()), ("pkg/other.py", "")];
     re_exported(&files).iter().filter_map(|name| name.strip_prefix("pkg.report.")).map(String::from).collect()
 }
 
 #[test]
 fn docs_a_star_import_re_exports_the_public_names_of_its_module_or_those_its_all_lists() {
-    let public = names(&["json", "markdown", "Report", "Report.render"]);
+    let public = names(&["other", "markdown", "Report", "Report.render"]);
     assert_eq!(starred(""), public);
     assert_eq!(
         starred("__all__ = ['_private', \"Report\", 'missing']\n"),
@@ -163,7 +195,7 @@ fn docs_a_star_import_re_exports_the_public_names_of_its_module_or_those_its_all
     );
     assert_eq!(starred("__all__ = ()\n"), names(&[]));
     // An `__all__` that cannot be told keeps every name.
-    let every = names(&["json", "markdown", "_private", "Report", "Report.render"]);
+    let every = names(&["other", "markdown", "_private", "Report", "Report.render"]);
     for all in ["__all__ = ['Report']\n__all__ += other\n", "__all__ = [*other, 'Report']\n", "__all__ = f()\n"] {
         assert_eq!(starred(all), every, "{all}");
     }
@@ -176,6 +208,46 @@ fn docs_an_all_is_read_where_only_words_or_another_module_s_name_it_and_keeps_ev
     assert_eq!(starred("__all__ = ['Report']\nother = json.__all__\ndef f(): return __all__\n"), listed);
     let imported = starred("from .other import names as __all__\n");
     assert!(imported.contains("_private") && imported.contains("markdown"), "{imported:?}");
+}
+
+#[test]
+fn docs_an_all_is_read_where_other_statements_only_read_it_and_keeps_every_name_where_one_may_change_it() {
+    let listed = names(&["Report", "Report.render"]);
+    for reading in [
+        "for n in __all__:\n    print(n)\n",
+        "assert len(__all__) == 1\n",
+        "first = __all__[0]\n",
+        "other[__all__[0]] = 1\ndel other[__all__[0]]\n",
+        "names = sorted(__all__) + [n for n in __all__]\n",
+        "if 'Report' in __all__:\n    at = __all__.index('Report')\n",
+        "render.__all__ = []\nrender.__all__.append('markdown')\n",
+        "if TYPE_CHECKING:\n    __all__ += ['markdown']\n",
+    ] {
+        assert_eq!(starred(&format!("__all__ = ['Report']\n{reading}")), listed, "{reading}");
+        assert_eq!(starred(&format!("{reading}__all__ = ['Report']\n")), listed, "{reading}");
+    }
+    for changing in [
+        "__all__ = ['markdown']\n",
+        "__all__ += ['markdown']\n",
+        "__all__.append('markdown')\n",
+        "for n in other:\n    __all__.extend(n)\n",
+        "add = __all__.append\n",
+        "__all__[0] = 'markdown'\n",
+        "__all__[1:] += ['markdown']\n",
+        "del __all__[0]\n",
+        "__all__[0], other = 'markdown', 1\n",
+        "[other, *__all__[1:]] = other\n",
+        "(__all__[0]) = 'markdown'\n",
+        "del __all__[0], other\n",
+        "del (__all__[0])\n",
+        "for __all__[0] in other:\n    pass\n",
+        "with other as __all__[0]:\n    pass\n",
+        "del __all__\n",
+        "for __all__ in other:\n    pass\n",
+        "with other as __all__:\n    pass\n",
+    ] {
+        assert!(starred(&format!("__all__ = ['Report']\n{changing}")).contains("markdown"), "{changing}");
+    }
 }
 
 #[test]

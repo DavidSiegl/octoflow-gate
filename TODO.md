@@ -47,14 +47,15 @@ None.
   ops::Calc;` or `from .ops import Calc` binds `calc::Calc` alone (`re_exports`, `crates/lang-rust/src/docs.rs` and
   `crates/lang-python/src/docs.rs`), so after `Calc` moves to ops.rs a doc's `calc::Calc::add` is reported, though
   `Calc::add` is not and a glob of ops would keep both; so is one of a module, as `pub use ops::deeper;` or `from .
-  import render`. Closes with an import of one name of a tree's module taking what that name holds, as a glob and a
-  Python assignment do.
+  import render`. Nor is it known whether a Rust `use` binds a type or a function, so a private `fn Calc` hides a type
+  `Calc` that a glob brings from a module that has it by a `use`. Closes with an import of one name of a tree's module
+  taking what that name holds, as a glob and a Python assignment do.
 - **doc-names does not find the module some globs and assignments read, and reports the names they keep.** In Rust, a
   `pub use m::*` where only another `use` names `m`, as after `use crate::ops as m;`, or where `m` is a crate whose name
   is not its directory's (`modules_read`, `crates/lang-rust/src/docs.rs`), and the names of a module that a glob brings
   into a module a second glob then brings on, as `calc::deeper::leaf::f` where `deeper` has `leaf` by a glob
-  (`names_of_declared`); in Python, `markdown = pkg.render.markdown` after `import pkg` alone, or after `from . import
-  sub` for `sub.render.markdown` (`imported`, `crates/lang-python/src/docs.rs`). Closes with a path followed through
+  (`TreeNames::bound`); in Python, `markdown = pkg.render.markdown` after `import pkg` alone, or after `from . import
+  sub` for `sub.render.markdown` (`Imported`, `crates/lang-python/src/docs.rs`). Closes with a path followed through
   what a `use` binds and the package names of Cargo.toml, and with a package's submodules reached through its name.
 - **doc-names leaves a dead name unreported where it cannot tell what a glob brings** (review 135 F2, F7). A glob of
   another Rust crate reads every crate in a directory of that name (`modules_read`, `crates/lang-rust/src/docs.rs`):
@@ -75,3 +76,17 @@ None.
   as a type of background task; a teammate midway through an edit is judged. Not run; whether an idle teammate stays
   listed is unknown". If one does, waiting for it would leave the session unjudged. Closes with a live session that
   shows what an idle teammate's entry says, and then `teammate` waited for or the limit named in docs/agent-loop.md.
+- **doc-names takes an import of a package kept elsewhere than the tree's top or `src` for a library's, and reports the
+  name it keeps.** An absolute Python import is looked up from those two directories alone (`ROOTS`,
+  `crates/lang-python/src/imports.rs`), so with the package in services/api/pkg, `from pkg.render import markdown` in
+  its report.py does not keep `report.markdown` alive, where `from .render import markdown` does; dependency-cycles and
+  import-layers miss the same imports. So does it with an absolute import of a module of the tree's own package that has
+  no `.py` file, a compiled or generated one, as `from pkg._native import markdown`, though `import pkg._native as
+  markdown` counts; and with one of a script's sibling, as `from render import markdown` in tools/report.py beside
+  tools/render.py, which works when the script is run (review 141 F4). Closes, the first, with the roots read from the
+  project's settings, or taken from the directories that hold a top-level package; the second, with an import whose
+  package the tree has counted whatever the module; the third, with a script's own directory among the roots.
+- **In doc-names a Rust item that a `cfg` other than `test` may leave out hides what a glob brings by its name**
+  (`TreeNames::add_item`, `crates/lang-rust/src/docs.rs`). With `pub use ops::*;` beside `#[cfg(windows)] mod deeper;`,
+  a doc's `calc::deeper::far` is reported though ops.rs's `pub mod deeper` has it in every other build. Closes with an
+  item under any `cfg` hiding nothing.

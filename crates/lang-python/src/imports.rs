@@ -66,7 +66,7 @@ impl Resolver<'_> {
 
     /// The file of the deepest of `dotted` (`a.b.c`) and its prefixes there is one of, looked up from each of
     /// [`ROOTS`] in turn.
-    fn absolute(&self, dotted: &str) -> Option<PathBuf> {
+    pub fn absolute(&self, dotted: &str) -> Option<PathBuf> {
         let segments: Vec<&str> = dotted.split('.').collect();
         let deepest =
             |root: &&str| (1..=segments.len()).rev().find_map(|n| self.module(Path::new(root), &segments[..n]));

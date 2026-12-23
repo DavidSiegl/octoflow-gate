@@ -11,7 +11,7 @@ use tree_sitter::{Node, Parser, Tree};
 
 use crate::imports::{named_modules, segments, FileModule};
 use crate::path_name;
-use crate::syntax::{first_held, named, tokens, unraw, Text};
+use crate::syntax::{first_held, named, only_in_test_builds, opens_test_only, tokens, unraw, Text};
 
 /// The functions, methods and types the Rust source `source`, the file at `path` from the tree's top level, defines,
 /// in the order they start: each `fn`, with a body or not, that no other `fn` holds, and each `struct`, `enum`,
@@ -57,21 +57,24 @@ fn module_name(item: Node, text: Text) -> Option<String> {
     Some(unraw(text.of(name)).to_string())
 }
 
+/// Whether `node` is a `fn`, with a body or not.
+fn is_function(node: Node) -> bool {
+    matches!(node.kind(), "function_item" | "function_signature_item")
+}
+
+/// Whether `item` is a struct with no braces, `struct Unit;` or `struct Tuple(u8);`, whose name is a value's too.
+fn has_constructor(item: Node) -> bool {
+    let body = item.child_by_field_name("body");
+    item.kind() == "struct_item" && body.is_none_or(|body| body.kind() != "field_declaration_list")
+}
+
 /// The functions, methods and types the item `item` is or holds, as [`definitions`] lists them, each with its name's
 /// parts within the module.
 fn defined_by<'t>(item: Node<'t>, text: Text) -> Vec<(Node<'t>, Vec<String>)> {
     let own = |node: Node| node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string());
     let definition = |node: Node| {
-        matches!(
-            node.kind(),
-            "function_item"
-                | "function_signature_item"
-                | "struct_item"
-                | "enum_item"
-                | "union_item"
-                | "type_item"
-                | "trait_item"
-        )
+        is_function(node)
+            || matches!(node.kind(), "struct_item" | "enum_item" | "union_item" | "type_item" | "trait_item")
     };
     let mut out = vec![];
     if definition(item) {
@@ -97,110 +100,161 @@ fn defined_by<'t>(item: Node<'t>, text: Text) -> Vec<(Node<'t>, Vec<String>)> {
 /// the last segment of a path, or for a `self` in a list the segment before the list, as `["geo_lib", "shapes",
 /// "markdown"]` for `pub use render::markdown;` in crates/geo-lib/src/shapes.rs.
 ///
-/// A glob (`*`) binds each name of that visibility the module it reads defines or itself re-exports: a type's with
-/// its methods', and those of each module it declares with such a visibility, at any depth, as `["calc", "deeper",
-/// "far"]` for `pub use ops::*;` where ops.rs has `pub mod deeper { pub fn far() {} }`; but not a name a definition,
-/// or a module, of the module the glob stands in shadows. The module read is one of the tree's: of the same crate, by
-/// a path from the module, `crate`, `self` or `super`, or of a crate named as the directory holding its `src/lib.rs`,
-/// a `-` read as `_`, every one so named, and then only its `pub` names count. A glob of anything else, as of another
-/// library, an enum or a module only a `use` names, binds none, and neither does one in a file that does not parse.
+/// A glob (`*`) binds each name of that visibility the module it reads defines or itself re-exports: a type's with its
+/// methods', and those of each module it declares with such a visibility, at any depth, as `["calc", "deeper", "far"]`
+/// for `pub use ops::*;` where ops.rs has `pub mod deeper { pub fn far() {} }`; but not a name an item of the module
+/// the glob stands in shadows: a function that of a function, a type or a module that of either, a struct with no
+/// braces that of all three, a function or a type one the module read has by a `use`, and an item only a test build has
+/// none. The module read is one of the tree's: of the same crate, by a path from the module, `crate`, `self` or
+/// `super`, or of a crate named as the directory holding its `src/lib.rs`, a `-` read as `_`, every one so named, and
+/// then only its `pub` names count. A glob of anything else, as of another library, an enum or a module only a `use`
+/// names, binds none, and neither does one in a file that does not parse.
 ///
 /// An `as _` binds none, nor does a private `use` or one marked `pub(self)` or `pub(in self)`, as private. A file that
 /// is not UTF-8 has no names.
 pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
     let read_by = modules_read(files);
-    let mut names: BTreeMap<SeenFrom, ModuleNames> = BTreeMap::new();
-    // What each module has of the modules it declares, by their names, filled in once `names` is whole.
-    let mut nested: BTreeMap<SeenFrom, ModuleNames> = BTreeMap::new();
-    // The modules each declares, by name.
-    let mut declared: BTreeMap<SeenFrom, Vec<(String, FileModule)>> = BTreeMap::new();
-    let mut globs: Vec<Take<SeenFrom>> = vec![];
-    for (file, (_, source)) in files.iter().enumerate() {
-        let Some(tree) = parse(source) else { continue };
-        let text = Text::of_file(source);
-        let items = module_items(tree.root_node(), text);
-        for (scope, item) in &items {
-            let module = (file, scope.clone());
-            let defined: Vec<NameParts> = defined_by(*item, text).into_iter().map(|(_, own)| own).collect();
-            for reach in Reach::Everywhere.and_narrower() {
-                // An impl's methods are no names of the module's own.
-                let own = defined.iter().filter(|own| own.len() == 1 && item.kind() != "impl_item");
-                names.entry((*reach, module.clone())).or_default().hiding.extend(own.flatten().cloned());
-                nested.entry((*reach, module.clone())).or_default().hiding.extend(module_name(*item, text));
-            }
-            for reach in Reach::of(*item, text).into_iter().flat_map(Reach::and_narrower) {
-                let at = (*reach, module.clone());
-                let names = names.entry(at.clone()).or_default();
-                names.defined.extend(defined.iter().cloned());
-                if let Some(name) = module_name(*item, text) {
-                    let (_, modules) = read_by(file, scope, &["self".to_string(), name.clone()]);
-                    declared.entry(at.clone()).or_default().extend(modules.into_iter().map(|m| (name.clone(), m)));
-                }
-                for bound in bound_by(*item, text) {
-                    match bound {
-                        Bound::Name(own) => {
-                            names.bound.insert(vec![own]);
-                        }
-                        Bound::Glob(path) => {
-                            let (read_from, modules) = read_by(file, scope, &path);
-                            globs.extend(modules.into_iter().map(|from| Take {
-                                from: (read_from.max(*reach), from),
-                                into: at.clone(),
-                                taken_as: Box::new(|name| Some(name.to_vec())),
-                            }));
-                        }
-                    }
-                }
-            }
+    let trees: Vec<Option<Tree>> = files.iter().map(|(_, source)| parse(source)).collect();
+    let text = |file: usize| Text::of_file(&files[file].1);
+    let opens_test_only =
+        |file: &usize| trees[*file].as_ref().is_some_and(|tree| opens_test_only(tree.root_node(), text(*file)));
+    let test_files = (0..files.len()).filter(opens_test_only).map(|file| (file, vec![])).collect();
+    let mut names = TreeNames::default();
+    for (file, tree) in trees.iter().enumerate() {
+        let Some(tree) = tree else { continue };
+        let items = module_items(tree.root_node(), text(file));
+        let (impls, others): (Vec<_>, Vec<_>) = items.into_iter().partition(|(_, item)| item.kind() == "impl_item");
+        for (scope, item) in others {
+            let read = |path: &[String]| read_by(file, &scope, path);
+            names.add_item(&(file, scope.clone()), item, text(file), &read, &test_files);
         }
-        // An impl has no visibility of its own: what it holds is reached wherever its type is.
-        for (scope, item) in items.iter().filter(|(_, item)| item.kind() == "impl_item") {
-            for reach in Reach::Everywhere.and_narrower() {
-                let Some(names) = names.get_mut(&(*reach, (file, scope.clone()))) else { continue };
-                for (_, own) in defined_by(*item, text) {
-                    if names.defined.contains(&own[..1]) {
-                        names.defined.insert(own);
-                    }
-                }
-            }
+        for (scope, item) in impls {
+            names.add_impl(&(file, scope), item, text(file));
         }
     }
-    follow_takes(&mut names, &globs);
-    // Followed apart from `names`, and not fed back into it: a module whose glob reads the one declaring it holds
-    // itself, at every depth, and so has names without end.
-    for (module, held) in &mut nested {
-        held.defined = names_of_declared(module, &names, &declared, &mut vec![]);
-    }
-    follow_takes(&mut nested, &globs);
-    let within_crate = names.into_iter().chain(nested).filter(|((reach, _), _)| *reach == Reach::Crate);
-    let qualified = |((_, (file, scope)), names): (SeenFrom, ModuleNames)| {
-        let module = [module_path(Path::new(&files[file].0)), scope].concat();
-        names.bound.into_iter().map(move |own| [&module[..], &own[..]].concat())
+    let within_crate = names.bound().into_iter().filter(|((reach, _), _)| *reach == Reach::Crate);
+    let qualified = |((_, (file, scope)), own): (SeenFrom, NameParts)| {
+        [module_path(Path::new(&files[file].0)), scope, own].concat()
     };
-    within_crate.flat_map(qualified).collect()
+    within_crate.map(qualified).collect()
 }
 
-/// The names in `names` of the modules `module` declares, at any depth, each by its parts from `module`; `declared`
-/// has the modules each declares, and `within` those the search came through, which `#[path]`s can make loop.
-fn names_of_declared(
-    module: &SeenFrom,
-    names: &BTreeMap<SeenFrom, ModuleNames>,
-    declared: &BTreeMap<SeenFrom, Vec<(String, FileModule)>>,
-    within: &mut Vec<SeenFrom>,
-) -> BTreeSet<NameParts> {
-    let mut out = BTreeSet::new();
-    if within.contains(module) {
-        return out;
+/// The names the modules of a tree have, and what they take from one another, as the code of each [`Reach`] sees them.
+///
+/// Rust's two namespaces are apart, since an item hides only what is in its own: a type or a module what is in `types`,
+/// a function what is in `functions`, and a struct with no braces, whose name is its constructor's too, both.
+#[derive(Default)]
+struct TreeNames {
+    /// The types, with what they hold.
+    types: BTreeMap<SeenFrom, ModuleNames>,
+    functions: BTreeMap<SeenFrom, ModuleNames>,
+    /// The names a `use` or an `extern crate` binds, of either namespace. A function or a type hides one, but a module
+    /// does not, as in `mod sum; pub use sum::*;`, where sum.rs brings the function `sum` by a `use`.
+    used: BTreeMap<SeenFrom, ModuleNames>,
+    /// The modules each declares, by name, which are in the namespace of types.
+    declared: BTreeMap<SeenFrom, Vec<(String, FileModule)>>,
+    globs: Vec<Take<'static, SeenFrom>>,
+}
+
+impl TreeNames {
+    /// Adds what the item `item` of the module `module`, any but an impl, defines, declares, binds and hides there.
+    /// `read` gives the modules a path written in `module` names, as [`modules_read`] does, and `test_files` has each
+    /// file that opens with `#![cfg(test)]`.
+    fn add_item(
+        &mut self,
+        module: &FileModule,
+        item: Node,
+        text: Text,
+        read: &dyn Fn(&[String]) -> Read,
+        test_files: &BTreeSet<FileModule>,
+    ) {
+        let defined: Vec<NameParts> = defined_by(item, text).into_iter().map(|(_, own)| own).collect();
+        let (functions, types) = if is_function(item) { (defined, vec![]) } else { (vec![], defined) };
+        let declares = module_name(item, text).map(|name| (read(&["self".to_string(), name.clone()]).1, name));
+        let in_test_file = declares.iter().any(|(files, _)| !files.is_empty() && files.is_subset(test_files));
+        let hides = !in_test_file && !only_in_test_builds(item, text);
+        for reach in Reach::Everywhere.and_narrower().iter().filter(|_| hides) {
+            let at = (*reach, module.clone());
+            let of_types = types.iter().map(|own| &own[0]).chain(declares.iter().map(|(_, name)| name));
+            self.types.entry(at.clone()).or_default().hiding.extend(of_types.cloned());
+            let constructors = types.iter().filter(|_| has_constructor(item));
+            let of_functions = functions.iter().chain(constructors).map(|own| own[0].clone());
+            self.functions.entry(at.clone()).or_default().hiding.extend(of_functions);
+            let of_either = functions.iter().chain(&types).map(|own| own[0].clone());
+            self.used.entry(at).or_default().hiding.extend(of_either);
+        }
+        for reach in Reach::of(item, text).into_iter().flat_map(Reach::and_narrower) {
+            let at = (*reach, module.clone());
+            self.types.entry(at.clone()).or_default().defined.extend(types.iter().cloned());
+            self.functions.entry(at.clone()).or_default().defined.extend(functions.iter().cloned());
+            let used = self.used.entry(at.clone()).or_default();
+            let modules = declares.iter().flat_map(|(files, name)| files.iter().map(|m| (name.clone(), m.clone())));
+            self.declared.entry(at.clone()).or_default().extend(modules);
+            for bound in bound_by(item, text) {
+                match bound {
+                    Bound::Name(own) => {
+                        used.bound.insert(vec![own]);
+                    }
+                    Bound::Glob(path) => {
+                        let (read_from, modules) = read(&path);
+                        self.globs.extend(modules.into_iter().map(|from| Take {
+                            from: (read_from.max(*reach), from),
+                            into: at.clone(),
+                            taken_as: Box::new(|name| Some(name.to_vec())),
+                        }));
+                    }
+                }
+            }
+        }
     }
-    within.push(module.clone());
-    for (name, held) in declared.get(module).into_iter().flatten() {
-        let held = (module.0, held.clone());
-        let own = names.get(&held).into_iter().flat_map(|n| n.defined.iter().chain(&n.bound).cloned());
-        let deeper = names_of_declared(&held, names, declared, within);
-        out.extend(own.chain(deeper).map(|own| [slice::from_ref(name), &own[..]].concat()));
+
+    /// Adds what the impl `item` of the module `module` holds, once every other item of the module is added: an impl
+    /// has no visibility of its own, and what it holds is reached wherever its type is.
+    fn add_impl(&mut self, module: &FileModule, item: Node, text: Text) {
+        for reach in Reach::Everywhere.and_narrower() {
+            let Some(types) = self.types.get_mut(&(*reach, module.clone())) else { continue };
+            let held = defined_by(item, text).into_iter().map(|(_, own)| own);
+            let held: Vec<NameParts> = held.filter(|own| types.defined.contains(&own[..1])).collect();
+            types.defined.extend(held);
+        }
     }
-    within.pop();
-    out
+
+    /// Each name a module binds without defining it, with the module, what its globs bring it included.
+    fn bound(mut self) -> Vec<(SeenFrom, NameParts)> {
+        for names in [&mut self.types, &mut self.functions, &mut self.used] {
+            follow_takes(names, &self.globs);
+        }
+        // What each module has of the modules it declares, by their names. Followed apart from `types` and not fed back
+        // into it: a module whose glob reads the one declaring it holds itself, at every depth, and so has names
+        // without end.
+        let of_declared = |(module, own): (&SeenFrom, &ModuleNames)| {
+            let defined = self.of_declared(module, &mut vec![]);
+            (module.clone(), ModuleNames { defined, bound: BTreeSet::new(), hiding: own.hiding.clone() })
+        };
+        let mut nested: BTreeMap<SeenFrom, ModuleNames> = self.types.iter().map(of_declared).collect();
+        follow_takes(&mut nested, &self.globs);
+        let each = self.types.into_iter().chain(self.functions).chain(self.used).chain(nested);
+        each.flat_map(|(module, names)| names.bound.into_iter().map(move |own| (module.clone(), own))).collect()
+    }
+
+    /// The names of the modules `module` declares, at any depth, each by its parts from `module`; `within` has the
+    /// modules the search came through, which `#[path]`s can make loop.
+    fn of_declared(&self, module: &SeenFrom, within: &mut Vec<SeenFrom>) -> BTreeSet<NameParts> {
+        let mut out = BTreeSet::new();
+        if within.contains(module) {
+            return out;
+        }
+        within.push(module.clone());
+        for (name, held) in self.declared.get(module).into_iter().flatten() {
+            let held = (module.0, held.clone());
+            let names = [&self.types, &self.functions, &self.used].into_iter().filter_map(|names| names.get(&held));
+            let own = names.flat_map(|n| n.defined.iter().chain(&n.bound).cloned());
+            let deeper = self.of_declared(&held, within);
+            out.extend(own.chain(deeper).map(|own| [slice::from_ref(name), &own[..]].concat()));
+        }
+        within.pop();
+        out
+    }
 }
 
 /// The code that may name what a module has.
@@ -214,6 +268,9 @@ enum Reach {
 
 /// A module, as the code of a [`Reach`] sees it.
 type SeenFrom = (Reach, FileModule);
+
+/// The modules a path names, with the reach the code that writes it sees them with.
+type Read = (Reach, BTreeSet<FileModule>);
 
 impl Reach {
     /// The widest code the visibility of the item `item` lets name it outside its module; None for an item with none,
@@ -239,9 +296,7 @@ impl Reach {
 /// The modules a glob reads, as [`re_exports`] says, for the globs of `files`, with the reach it reads them with:
 /// [`named_modules`], but that a path which names none in its own crate is read from each crate its first segment
 /// names.
-fn modules_read(
-    files: &[(OsString, Vec<u8>)],
-) -> impl Fn(usize, &[String], &[String]) -> (Reach, BTreeSet<FileModule>) {
+fn modules_read(files: &[(OsString, Vec<u8>)]) -> impl Fn(usize, &[String], &[String]) -> Read {
     let mut libraries: HashMap<String, Vec<usize>> = HashMap::new();
     for (file, (path, _)) in files.iter().enumerate() {
         if let ([krate], true) = (&module_path(Path::new(path))[..], Path::new(path).ends_with("src/lib.rs")) {

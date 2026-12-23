@@ -351,10 +351,7 @@ impl Walk<'_> {
         if !item {
             return;
         }
-        let body = node.child_by_field_name("body").filter(|_| kind == "mod_item");
-        let marked = preceding_attributes(node).into_iter().any(|a| holds_only_under_test(a, text))
-            || body.is_some_and(|b| opens_test_only(b, text));
-        if marked {
+        if only_in_test_builds(node, text) {
             let line = self.line(text, node);
             let first = outer_attributes(node, text, self.lines).0.unwrap_or(line);
             let last = self.lines.line(text.end(node).saturating_sub(1));
@@ -1173,6 +1170,14 @@ pub fn parse_whole(source: &[u8]) -> Option<Tree> {
 /// Whether `body`, a file's or an inline module's, opens with `#![cfg(test)]`, making the whole of it test code.
 pub fn opens_test_only(body: Node, text: Text) -> bool {
     named(body).into_iter().any(|n| n.kind() == "inner_attribute_item" && holds_only_under_test(n, text))
+}
+
+/// Whether the item `item` is compiled only under `cfg(test)` by what is written on it: a `cfg` before it that needs
+/// `test`, or for an inline module one its body opens with. What holds it is not looked at, nor a `mod x;`'s file.
+pub fn only_in_test_builds(item: Node, text: Text) -> bool {
+    let body = item.child_by_field_name("body").filter(|_| item.kind() == "mod_item");
+    preceding_attributes(item).into_iter().any(|a| holds_only_under_test(a, text))
+        || body.is_some_and(|b| opens_test_only(b, text))
 }
 
 /// Whether the attribute item `item` is a `cfg` whose predicate holds only under `cfg(test)`: `test`, or an `all`

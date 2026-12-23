@@ -688,21 +688,26 @@ definition when its parts are the last parts of the definition's name, so `repor
 A name is a finding to weigh, `doc-names`, at its line, when it names a definition one of the change's files held at the
 base and no source file of the working tree defines or re-exports by that name, wherever the doc is and whether the
 change touched it or not. A re-export is a name a module binds by Python's `import` or `from … import` at module level,
-outside the body of an `if TYPE_CHECKING:`, or by Rust's `pub use` or `pub extern crate` (or `pub(crate)`), as `from
-.render import markdown` in `report.py` keeps `report.markdown` alive. A glob re-exports the names of the module it
-reads, those that module has only by a re-export included, when the tree holds that module: for Python's `from .render
-import *` the names `__all__` lists or, without one, those that open with no `_`; for Rust's `pub use ops::*` the ones
-with a visibility, and those of the modules it declares with one, as `calc::deeper::far` of a `pub mod deeper` in
-ops.rs. The module Rust's glob reads is one of the same crate, or of a crate named as its directory, of which the `pub`
-names alone count. Where the gate cannot tell what `__all__` lists, as when it is imported or added to, every name of
-the module counts. A Python assignment re-exports when its right side is a name the tree has, as `markdown =
-render.markdown` beside `from . import render`, and not when it is anything else, as a call. When the change's files
-define, under a name the base held in none of them, exactly one definition of the same code but its name, its doc
-comments or docstrings and its comments, and the change removed no other definition of that code, the finding names it
-as what may be the new name: `` `Calc::add` names code the change removed; `Calc::plus`, which it added with the same
-code, may be its new name ``. Two small definitions, as two empty classes or two whose body is only a docstring, can
-share their code, so that is no proof of a rename. A name the gate cannot resolve, as one of another crate's, names
-nothing and is no finding.
+outside the body of an `if TYPE_CHECKING:`, of a module the tree holds, or by Rust's `pub use` or `pub extern crate` (or
+`pub(crate)`), as `from .render import markdown` in `report.py` keeps `report.markdown` alive. A relative Python import
+keeps its names alive even where the tree lacks the module, as a compiled one. An absolute import of anything the tree
+lacks, as `import markdown` of the library, keeps none: the tree's modules are found as for dependency-cycles, an
+absolute import from the tree's top and from `src`. A glob re-exports the names of the module it reads, those that
+module has only by a re-export included, when the tree holds that module: for Python's `from .render import *` the names
+`__all__` lists or, without one, those that open with no `_`; for Rust's `pub use ops::*` the ones with a visibility,
+and those of the modules it declares with one, as `calc::deeper::far` of a `pub mod deeper` in ops.rs. The module Rust's
+glob reads is one of the same crate, or of a crate named as its directory, of which the `pub` names alone count. An item
+of the module the glob stands in hides what the glob would bring by its name, a function only a function, a type or a
+module only those, and a struct with no braces all three, unless only a test build has the item (`#[cfg(test)]`). Where
+the gate cannot tell what `__all__` lists, as when it is imported or added to, every name of the module counts; a
+statement that only reads it, as `for name in __all__:`, does not make it so. A Python assignment re-exports when its
+right side is a name the tree has, as `markdown = render.markdown` beside `from . import render`, and not when it is
+anything else, as a call. When the change's files define, under a name the base held in none of them, exactly one
+definition of the same code but its name, its doc comments or docstrings and its comments, and the change removed no
+other definition of that code, the finding names it as what may be the new name: `` `Calc::add` names code the change
+removed; `Calc::plus`, which it added with the same code, may be its new name ``. Two small definitions, as two empty
+classes or two whose body is only a docstring, can share their code, so that is no proof of a rename. A name the gate
+cannot resolve, as one of another crate's, names nothing and is no finding.
 
 ### Never ran
 

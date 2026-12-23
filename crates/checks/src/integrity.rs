@@ -415,69 +415,76 @@ fn first_added(file: &ChangedFile, w: &Weakening) -> Option<u32> {
     file.added.range(w.lines.first..=w.lines.last).next().copied()
 }
 
-/// The (before, after) pairs of a test's assertions `was` and `now` that kept their shape but not their literals, those
-/// of one shape together.
+/// The (before, after) pairs of a test's assertions `was` and `now` that kept their shape but not their literals.
 ///
-/// The assertions of each shape are aligned on their own, as [`changed_in_order`] says, so one moved past, added
-/// beside or removed from beside an assertion of another shape hides no edit of that one and is none itself. Two of
-/// one shape that swapped places are a sequence whose values changed: what tells them apart is only their literals.
-/// An assertion without literals takes no part: it has none to change.
+/// The two sides are first aligned in order, an assertion paired only with one of its own shape: of the alignments that
+/// pair the most assertions, the one that pairs the most left whole. So every expected value of a sequence edited at
+/// once is reported, even where the new values repeat old ones; an assertion added or removed, of any shape, leaves the
+/// others paired with themselves; and where two alignments score the same, the earlier assertions are paired first, so
+/// an edit beside an added assertion of its shape is reported against whichever of the two comes first.
+///
+/// Those the alignment leaves out are then paired whatever their order, as [`changed_out_of_order`] says, so that an
+/// assertion moved past an edited one does not hide the edit. An assertion without literals takes no part: it has none
+/// to change, and paired it could only keep others from being paired.
 fn changed_literals<'a>(was: &'a [Assertion], now: &'a [Assertion]) -> Vec<(&'a Assertion, &'a Assertion)> {
-    // The assertions of each shape, at the base and now.
-    let mut by_shape: BTreeMap<&str, (Vec<&Assertion>, Vec<&Assertion>)> = BTreeMap::new();
-    for a in was.iter().filter(|a| !a.literals.is_empty()) {
-        by_shape.entry(&a.shape).or_default().0.push(a);
-    }
-    for a in now.iter().filter(|a| !a.literals.is_empty()) {
-        by_shape.entry(&a.shape).or_default().1.push(a);
-    }
-    by_shape.into_values().flat_map(|(was, now)| changed_in_order(&was, &now)).collect()
-}
-
-/// The (before, after) pairs whose literals differ in the alignment of `was` with `now`, assertions of one shape.
-///
-/// The two sides are aligned in order: of the alignments that pair the most assertions, the one that pairs the most
-/// left whole. So every expected value of a sequence edited at once is reported, even where the new values repeat old
-/// ones; an assertion added or removed leaves the others paired with themselves; and where two alignments score the
-/// same, the earlier assertions are paired first, so an edit beside an added assertion is reported against whichever
-/// of the two comes first.
-fn changed_in_order<'a>(was: &[&'a Assertion], now: &[&'a Assertion]) -> Vec<(&'a Assertion, &'a Assertion)> {
-    let best = best_alignments(was, now);
+    let with_literals =
+        |side: &'a [Assertion]| -> Vec<&'a Assertion> { side.iter().filter(|a| !a.literals.is_empty()).collect() };
+    let (was, now) = (with_literals(was), with_literals(now));
+    let best = best_alignments(&was, &now);
     let mut out = vec![];
+    // The assertions of each side the alignment pairs with none.
+    let (mut was_left, mut now_left) = (vec![], vec![]);
     let (mut i, mut j) = (0, 0);
     while i < was.len() && j < now.len() {
-        if paired_score(was[i], now[j], best[i + 1][j + 1]) == best[i][j] {
+        if paired_score(was[i], now[j], best[i + 1][j + 1]) == Some(best[i][j]) {
             if was[i].literals != now[j].literals {
                 out.push((was[i], now[j]));
             }
             (i, j) = (i + 1, j + 1);
         } else if best[i][j] == best[i + 1][j] {
+            was_left.push(was[i]);
             i += 1;
         } else {
+            now_left.push(now[j]);
             j += 1;
         }
     }
+    was_left.extend(&was[i..]);
+    now_left.extend(&now[j..]);
+    out.extend(changed_out_of_order(was_left, now_left));
     out
 }
 
-/// The score of the best alignment, as [`changed_in_order`] ranks them, of `was[i..]` with `now[j..]`, for every `i`
+/// The (before, after) pairs of `was` with `now`, assertions whose order tells nothing, that kept their shape but not
+/// their literals: each one left whole is taken for the same assertion moved, and the others of each shape are paired
+/// in turn.
+fn changed_out_of_order<'a>(
+    mut was: Vec<&'a Assertion>,
+    mut now: Vec<&'a Assertion>,
+) -> Vec<(&'a Assertion, &'a Assertion)> {
+    let mut take = |same: &dyn Fn(&Assertion) -> bool| now.iter().position(|b| same(b)).map(|k| now.remove(k));
+    was.retain(|a| take(&|b| a.shape == b.shape && a.literals == b.literals).is_none());
+    was.into_iter().filter_map(|a| Some((a, take(&|b| a.shape == b.shape)?))).collect()
+}
+
+/// The score of the best alignment, as [`changed_literals`] ranks them, of `was[i..]` with `now[j..]`, for every `i`
 /// and `j` up to both lengths: (assertions paired, of those the ones left whole).
 fn best_alignments(was: &[&Assertion], now: &[&Assertion]) -> Vec<Vec<(usize, usize)>> {
     let mut best = vec![vec![(0, 0); now.len() + 1]; was.len() + 1];
     for i in (0..was.len()).rev() {
         for j in (0..now.len()).rev() {
             let skipped = best[i + 1][j].max(best[i][j + 1]);
-            best[i][j] = paired_score(was[i], now[j], best[i + 1][j + 1]).max(skipped);
+            best[i][j] = paired_score(was[i], now[j], best[i + 1][j + 1]).map_or(skipped, |p| p.max(skipped));
         }
     }
     best
 }
 
-/// The score, as [`best_alignments`] gives one, of an alignment that pairs `x` with `y`, of one shape, and then aligns
-/// what follows them as well as `after` scores.
-fn paired_score(x: &Assertion, y: &Assertion, after: (usize, usize)) -> (usize, usize) {
+/// The score, as [`best_alignments`] gives one, of an alignment that pairs `x` with `y` and then aligns what follows
+/// them as well as `after` scores; None when their shapes differ, so that they cannot be paired.
+fn paired_score(x: &Assertion, y: &Assertion, after: (usize, usize)) -> Option<(usize, usize)> {
     let (paired, whole) = after;
-    (paired + 1, whole + usize::from(x.literals == y.literals))
+    (x.shape == y.shape).then_some((paired + 1, whole + usize::from(x.literals == y.literals)))
 }
 
 #[cfg(test)]
@@ -521,6 +528,23 @@ mod tests {
         assert_eq!(changes(&[("add", "3"), ("name", "k")], &[("name", "k"), ("add", "3")]), []);
         let was = [("add", "3"), ("name", "k"), ("add", "5"), ("len", "1")];
         assert_eq!(changes(&was, &[("len", "1"), ("add", "3"), ("add", "5"), ("name", "k")]), []);
+    }
+
+    #[test]
+    fn an_assertion_moved_past_one_of_its_shape_and_one_of_another_is_unchanged() {
+        let was = [("f", "1"), ("f", "2"), ("name", "k")];
+        assert_eq!(changes(&was, &[("f", "2"), ("name", "k"), ("f", "1")]), []);
+        let was = [("f", "1"), ("f", "2"), ("name", "k"), ("len", "1"), ("add", "3")];
+        let now = [("name", "k"), ("len", "1"), ("add", "3"), ("f", "2"), ("f", "1")];
+        assert_eq!(changes(&was, &now), [], "both moved, and swapped");
+        let now = [("name", "k"), ("len", "1"), ("add", "3"), ("f", "2"), ("f", "4")];
+        assert_eq!(changes(&was, &now), [change("1", "4")], "both moved, and one edited");
+    }
+
+    #[test]
+    fn an_edited_value_is_found_though_an_assertion_added_later_holds_the_old_one() {
+        let now = [("n", "2"), ("name", "k"), ("n", "1")];
+        assert_eq!(changes(&[("n", "1"), ("name", "k")], &now), [change("1", "2")]);
     }
 
     #[test]

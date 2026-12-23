@@ -99,6 +99,17 @@ The gate runs the project's tests itself, with the `[[test]]` commands of its `g
 JUnit and coverage reports they write. A CI that already ran the tests passes their reports with `--tests` and
 `--coverage` instead, and the gate runs no test command.
 
+### Running it from a test
+
+A test that runs the gate, as this repository's own do, may itself run under cargo-nextest or cargo-llvm-cov, whose
+variables would reach the tools the gate starts:
+
+- Under cargo-nextest, which sets `NEXTEST`, no tool gets `NEXTEST` or a `NEXTEST_*` variable, one you set yourself
+  included. Where `NEXTEST` is not set, your `NEXTEST_*` settings reach the `[[test]]` commands.
+- cargo-llvm-cov is supported in its rustc wrapper mode only, its default. Under `cargo llvm-cov --no-rustc-wrapper`,
+  the binaries a tool builds may leave `default_*.profraw` files in the directories they run in. An environment
+  exported by `cargo llvm-cov show-env` is not supported either.
+
 ### Reading the report from a program
 
 Read `quality.json`, not the quality file, whose wording may change in any release. The JSON Schema

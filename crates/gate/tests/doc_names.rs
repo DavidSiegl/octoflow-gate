@@ -365,6 +365,8 @@ fn a_function_whose_name_only_an_import_of_a_library_binds_is_found() {
         ("import markdown\n", &["report.markdown", "calc::sum"][..]),
         ("from library import markdown\n", &["report.markdown", "calc::sum"]),
         ("from .render import markdown\n", &["calc::sum"]),
+        // The package's own, as one that is compiled, though the tree has no file of it.
+        ("from ._native import markdown\n", &["calc::sum"]),
     ] {
         assert_eq!(lost_in_readme(&moved_functions(import, "")), lost, "{import}");
     }

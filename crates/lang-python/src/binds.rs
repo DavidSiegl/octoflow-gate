@@ -66,18 +66,8 @@ pub fn binds<'t>(node: Node, text: Text<'t>) -> Vec<Bound<'t>> {
             out.extend(parameters.into_iter().map(|p| name_at(p, p, How::Parameter)));
             out.extend(type_parameters(node, text));
         }
-        "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
-            out.extend(fields(node, "left").into_iter().flat_map(|left| targets(left, text)));
-        }
-        "with_item" => {
-            // `with (open(p) as f):` holds its one item in parentheses, and `with (open(p) as f,):` in a tuple.
-            let items = match node.child_by_field_name("value").map(unparenthesized) {
-                Some(tuple) if tuple.kind() == "tuple" => named(tuple),
-                value => value.into_iter().collect(),
-            };
-            let aliases = items.into_iter().filter(|v| v.kind() == "as_pattern");
-            let aliases = aliases.filter_map(|v| v.child_by_field_name("alias"));
-            out.extend(aliases.flat_map(|alias| targets(alias, text)));
+        "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" | "with_item" => {
+            out.extend(stored(node).into_iter().filter_map(|target| bound_by_target(target, text)));
         }
         "except_clause" | "except_group_clause" => {
             let alias = of_kind(node, "as_pattern").first().and_then(|v| v.child_by_field_name("alias"));
@@ -139,19 +129,32 @@ pub fn deleted<'t>(node: Node, text: Text<'t>) -> Vec<&'t str> {
     if node.kind() != "delete_statement" {
         return vec![];
     }
-    let stored = named(node).into_iter().flat_map(|target| targets(target, text));
-    stored.filter(|b| b.how == How::Name).map(|b| b.name).collect()
+    let bound = stored(node).into_iter().filter_map(|target| bound_by_target(target, text));
+    bound.filter(|b| b.how == How::Name).map(|b| b.name).collect()
 }
 
-/// What assigning to `target` binds: `target` when it is a name, the names in it when it is a tuple, a list, a
-/// starred or parenthesized target, and the attribute when it is one of `self` or `cls`. A subscript and any other
-/// attribute bind nothing.
-fn targets<'t>(target: Node, text: Text<'t>) -> Vec<Bound<'t>> {
+/// Each target `node` itself assigns to, as an assignment, a loop or a with's `as` does, or deletes, in the order they
+/// are written: a name, an attribute or a subscript, those in a tuple, a list, a star or parentheses one by one. None
+/// for any other node.
+pub fn stored(node: Node) -> Vec<Node> {
+    let targets = match node.kind() {
+        "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => fields(node, "left"),
+        "with_item" => {
+            // `with (open(p) as f):` holds its one item in parentheses, and `with (open(p) as f,):` in a tuple.
+            let items = match node.child_by_field_name("value").map(unparenthesized) {
+                Some(tuple) if tuple.kind() == "tuple" => named(tuple),
+                value => value.into_iter().collect(),
+            };
+            let aliases = items.into_iter().filter(|v| v.kind() == "as_pattern");
+            aliases.filter_map(|v| v.child_by_field_name("alias")).collect()
+        }
+        "delete_statement" => named(node),
+        _ => return vec![],
+    };
     let mut out = vec![];
-    let mut todo = vec![target];
+    let mut todo: Vec<Node> = targets.into_iter().rev().collect();
     while let Some(node) = todo.pop() {
         match node.kind() {
-            "identifier" => out.push(Bound::new(text.of(node), node.start_position(), How::Name)),
             "pattern_list"
             | "tuple_pattern"
             | "list_pattern"
@@ -161,20 +164,23 @@ fn targets<'t>(target: Node, text: Text<'t>) -> Vec<Bound<'t>> {
             | "list"
             | "parenthesized_expression"
             | "as_pattern_target"
-            | "expression_list" => {
-                todo.extend(named(node).into_iter().rev());
-            }
-            "attribute" => {
-                let object = node.child_by_field_name("object").filter(|o| o.kind() == "identifier");
-                let own = object.is_some_and(|o| matches!(text.of(o), "self" | "cls"));
-                if let Some(attribute) = node.child_by_field_name("attribute").filter(|_| own) {
-                    out.push(Bound::new(text.of(attribute), node.start_position(), How::SelfAttribute));
-                }
-            }
+            | "expression_list" => todo.extend(named(node).into_iter().rev()),
+            "identifier" | "attribute" | "subscript" => out.push(node),
             _ => {}
         }
     }
     out
+}
+
+/// What assigning to `target`, one that [`stored`] gives, binds: a name, or the attribute when it is one of `self` or
+/// `cls`. A subscript and any other attribute bind nothing.
+fn bound_by_target<'t>(target: Node, text: Text<'t>) -> Option<Bound<'t>> {
+    if target.kind() == "identifier" {
+        return Some(Bound::new(text.of(target), target.start_position(), How::Name));
+    }
+    let object = target.child_by_field_name("object").filter(|o| o.kind() == "identifier")?;
+    let attribute = target.child_by_field_name("attribute").filter(|_| matches!(text.of(object), "self" | "cls"))?;
+    Some(Bound::new(text.of(attribute), target.start_position(), How::SelfAttribute))
 }
 
 /// The name of each parameter of `parameters`, a def's `parameters` or a lambda's `lambda_parameters`, in order.

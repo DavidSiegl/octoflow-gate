@@ -287,9 +287,30 @@ fn docs_a_function_and_a_type_of_one_name_do_not_hide_each_other_but_a_type_and_
     };
     assert_eq!(brought("fn Button() {}", class), names(&["Button", "Button::click"]));
     assert_eq!(brought("struct Button {}", "pub fn Button() {}\n"), names(&["Button"]));
+    // A struct with no braces is a function of its name too, or a constant.
+    for own in ["struct Button;", "struct Button(u8);"] {
+        assert_eq!(brought(own, "pub fn Button() {}\n"), names(&[]), "{own}");
+    }
     assert_eq!(brought("struct Button {}", class), names(&[]));
     assert_eq!(brought("mod Button {}", class), names(&[]));
     assert_eq!(brought("struct inner {}", "pub mod inner {\n    pub fn far() {}\n}\n"), names(&[]));
+}
+
+#[test]
+fn docs_a_function_or_a_type_hides_a_name_a_glob_brings_through_a_use_but_a_module_does_not() {
+    let brought = |own: &str| {
+        let own = format!("pub use super::ops::*;\n{own}\n");
+        let files = [
+            ("src/lib.rs", "mod b;\nmod ops;\nmod render;\npub use b::*;\n"),
+            ("src/b.rs", own.as_str()),
+            ("src/ops.rs", "pub use crate::render::markdown;\n"),
+            ("src/render.rs", "pub fn markdown() {}\n"),
+        ];
+        re_exported(&files)
+    };
+    assert_eq!(brought("fn markdown() {}"), names(&["ops::markdown"]));
+    assert_eq!(brought("struct markdown {}"), names(&["ops::markdown"]));
+    assert_eq!(brought("mod markdown {}"), names(&["ops::markdown", "b::markdown", "markdown"]));
 }
 
 #[test]

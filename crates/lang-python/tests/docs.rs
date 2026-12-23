@@ -135,13 +135,20 @@ fn docs_an_import_of_a_library_is_not_listed_nor_what_a_star_import_or_an_assign
 import markdown
 import os.path, json as j
 from library import html
-from .missing import text
-from .. import above
+from pkg._native import text
 md = markdown
 page = html
 ";
     let files = [("pkg/report.py", report), ("pkg/__init__.py", "from .report import *\n"), ("pkg/markdown.py", "")];
     assert_eq!(re_exported(&files), names(&[]));
+}
+
+#[test]
+fn docs_a_relative_import_is_listed_whether_or_not_the_tree_has_the_module() {
+    let report = "from ._native import markdown, html as page\nfrom . import built\nfrom ._native import *\n";
+    let files = [("pkg/report.py", report), ("pkg/__init__.py", "from .report import *\n")];
+    let brought = ["markdown", "page", "built"].map(|name| [format!("pkg.{name}"), format!("pkg.report.{name}")]);
+    assert_eq!(re_exported(&files), BTreeSet::from_iter(brought.into_iter().flatten()));
 }
 
 /// The names the modules of `files`, each (path, source), re-export, their parts joined by `.`.
@@ -210,6 +217,7 @@ fn docs_an_all_is_read_where_other_statements_only_read_it_and_keeps_every_name_
         "for n in __all__:\n    print(n)\n",
         "assert len(__all__) == 1\n",
         "first = __all__[0]\n",
+        "other[__all__[0]] = 1\ndel other[__all__[0]]\n",
         "names = sorted(__all__) + [n for n in __all__]\n",
         "if 'Report' in __all__:\n    at = __all__.index('Report')\n",
         "render.__all__ = []\nrender.__all__.append('markdown')\n",
@@ -227,6 +235,13 @@ fn docs_an_all_is_read_where_other_statements_only_read_it_and_keeps_every_name_
         "__all__[0] = 'markdown'\n",
         "__all__[1:] += ['markdown']\n",
         "del __all__[0]\n",
+        "__all__[0], other = 'markdown', 1\n",
+        "[other, *__all__[1:]] = other\n",
+        "(__all__[0]) = 'markdown'\n",
+        "del __all__[0], other\n",
+        "del (__all__[0])\n",
+        "for __all__[0] in other:\n    pass\n",
+        "with other as __all__[0]:\n    pass\n",
         "del __all__\n",
         "for __all__ in other:\n    pass\n",
         "with other as __all__:\n    pass\n",

@@ -62,6 +62,12 @@ fn is_function(node: Node) -> bool {
     matches!(node.kind(), "function_item" | "function_signature_item")
 }
 
+/// Whether `item` is a struct with no braces, `struct Unit;` or `struct Tuple(u8);`, whose name is a value's too.
+fn has_constructor(item: Node) -> bool {
+    let body = item.child_by_field_name("body");
+    item.kind() == "struct_item" && body.is_none_or(|body| body.kind() != "field_declaration_list")
+}
+
 /// The functions, methods and types the item `item` is or holds, as [`definitions`] lists them, each with its name's
 /// parts within the module.
 fn defined_by<'t>(item: Node<'t>, text: Text) -> Vec<(Node<'t>, Vec<String>)> {
@@ -94,14 +100,15 @@ fn defined_by<'t>(item: Node<'t>, text: Text) -> Vec<(Node<'t>, Vec<String>)> {
 /// the last segment of a path, or for a `self` in a list the segment before the list, as `["geo_lib", "shapes",
 /// "markdown"]` for `pub use render::markdown;` in crates/geo-lib/src/shapes.rs.
 ///
-/// A glob (`*`) binds each name of that visibility the module it reads defines or itself re-exports: a type's with
-/// its methods', and those of each module it declares with such a visibility, at any depth, as `["calc", "deeper",
-/// "far"]` for `pub use ops::*;` where ops.rs has `pub mod deeper { pub fn far() {} }`; but not a name an item of the
-/// module the glob stands in shadows: a function that of a function, a type or a module that of either, and an item
-/// only a test build has none. The module read is one of the tree's: of the same crate, by a path from the module,
-/// `crate`, `self` or `super`, or of a crate named as the directory holding its `src/lib.rs`, a `-` read as `_`, every
-/// one so named, and then only its `pub` names count. A glob of anything else, as of another library, an enum or a
-/// module only a `use` names, binds none, and neither does one in a file that does not parse.
+/// A glob (`*`) binds each name of that visibility the module it reads defines or itself re-exports: a type's with its
+/// methods', and those of each module it declares with such a visibility, at any depth, as `["calc", "deeper", "far"]`
+/// for `pub use ops::*;` where ops.rs has `pub mod deeper { pub fn far() {} }`; but not a name an item of the module
+/// the glob stands in shadows: a function that of a function, a type or a module that of either, a struct with no
+/// braces that of all three, a function or a type one the module read has by a `use`, and an item only a test build has
+/// none. The module read is one of the tree's: of the same crate, by a path from the module, `crate`, `self` or
+/// `super`, or of a crate named as the directory holding its `src/lib.rs`, a `-` read as `_`, every one so named, and
+/// then only its `pub` names count. A glob of anything else, as of another library, an enum or a module only a `use`
+/// names, binds none, and neither does one in a file that does not parse.
 ///
 /// An `as _` binds none, nor does a private `use` or one marked `pub(self)` or `pub(in self)`, as private. A file that
 /// is not UTF-8 has no names.
@@ -134,12 +141,16 @@ pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
 
 /// The names the modules of a tree have, and what they take from one another, as the code of each [`Reach`] sees them.
 ///
-/// Rust's two namespaces are apart, since an item hides only what is in its own: types with what they hold, and
-/// functions. A name a `use` binds may be of either, and is in both.
+/// Rust's two namespaces are apart, since an item hides only what is in its own: a type or a module what is in `types`,
+/// a function what is in `functions`, and a struct with no braces, whose name is its constructor's too, both.
 #[derive(Default)]
 struct TreeNames {
+    /// The types, with what they hold.
     types: BTreeMap<SeenFrom, ModuleNames>,
     functions: BTreeMap<SeenFrom, ModuleNames>,
+    /// The names a `use` or an `extern crate` binds, of either namespace. A function or a type hides one, but a module
+    /// does not, as in `mod sum; pub use sum::*;`, where sum.rs brings the function `sum` by a `use`.
+    used: BTreeMap<SeenFrom, ModuleNames>,
     /// The modules each declares, by name, which are in the namespace of types.
     declared: BTreeMap<SeenFrom, Vec<(String, FileModule)>>,
     globs: Vec<Take<'static, SeenFrom>>,
@@ -166,21 +177,23 @@ impl TreeNames {
             let at = (*reach, module.clone());
             let of_types = types.iter().map(|own| &own[0]).chain(declares.iter().map(|(_, name)| name));
             self.types.entry(at.clone()).or_default().hiding.extend(of_types.cloned());
-            self.functions.entry(at).or_default().hiding.extend(functions.iter().map(|own| own[0].clone()));
+            let constructors = types.iter().filter(|_| has_constructor(item));
+            let of_functions = functions.iter().chain(constructors).map(|own| own[0].clone());
+            self.functions.entry(at.clone()).or_default().hiding.extend(of_functions);
+            let of_either = functions.iter().chain(&types).map(|own| own[0].clone());
+            self.used.entry(at).or_default().hiding.extend(of_either);
         }
         for reach in Reach::of(item, text).into_iter().flat_map(Reach::and_narrower) {
             let at = (*reach, module.clone());
-            let own_types = self.types.entry(at.clone()).or_default();
-            let own_functions = self.functions.entry(at.clone()).or_default();
-            own_types.defined.extend(types.iter().cloned());
-            own_functions.defined.extend(functions.iter().cloned());
+            self.types.entry(at.clone()).or_default().defined.extend(types.iter().cloned());
+            self.functions.entry(at.clone()).or_default().defined.extend(functions.iter().cloned());
+            let used = self.used.entry(at.clone()).or_default();
             let modules = declares.iter().flat_map(|(files, name)| files.iter().map(|m| (name.clone(), m.clone())));
             self.declared.entry(at.clone()).or_default().extend(modules);
             for bound in bound_by(item, text) {
                 match bound {
                     Bound::Name(own) => {
-                        own_types.bound.insert(vec![own.clone()]);
-                        own_functions.bound.insert(vec![own]);
+                        used.bound.insert(vec![own]);
                     }
                     Bound::Glob(path) => {
                         let (read_from, modules) = read(&path);
@@ -208,8 +221,9 @@ impl TreeNames {
 
     /// Each name a module binds without defining it, with the module, what its globs bring it included.
     fn bound(mut self) -> Vec<(SeenFrom, NameParts)> {
-        follow_takes(&mut self.types, &self.globs);
-        follow_takes(&mut self.functions, &self.globs);
+        for names in [&mut self.types, &mut self.functions, &mut self.used] {
+            follow_takes(names, &self.globs);
+        }
         // What each module has of the modules it declares, by their names. Followed apart from `types` and not fed back
         // into it: a module whose glob reads the one declaring it holds itself, at every depth, and so has names
         // without end.
@@ -219,7 +233,7 @@ impl TreeNames {
         };
         let mut nested: BTreeMap<SeenFrom, ModuleNames> = self.types.iter().map(of_declared).collect();
         follow_takes(&mut nested, &self.globs);
-        let each = self.types.into_iter().chain(self.functions).chain(nested);
+        let each = self.types.into_iter().chain(self.functions).chain(self.used).chain(nested);
         each.flat_map(|(module, names)| names.bound.into_iter().map(move |own| (module.clone(), own))).collect()
     }
 
@@ -233,7 +247,7 @@ impl TreeNames {
         within.push(module.clone());
         for (name, held) in self.declared.get(module).into_iter().flatten() {
             let held = (module.0, held.clone());
-            let names = [&self.types, &self.functions].into_iter().filter_map(|names| names.get(&held));
+            let names = [&self.types, &self.functions, &self.used].into_iter().filter_map(|names| names.get(&held));
             let own = names.flat_map(|n| n.defined.iter().chain(&n.bound).cloned());
             let deeper = self.of_declared(&held, within);
             out.extend(own.chain(deeper).map(|own| [slice::from_ref(name), &own[..]].concat()));

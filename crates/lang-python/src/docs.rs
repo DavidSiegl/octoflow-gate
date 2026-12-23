@@ -9,7 +9,7 @@ use std::slice;
 use model::{dedented, follow_takes, Definition, Doc, ModuleNames, NameParts, Take};
 use tree_sitter::Node;
 
-use crate::binds::{binds, deleted};
+use crate::binds::{binds, deleted, stored};
 use crate::imports::{type_checking, Resolver};
 use crate::syntax::{children, declaration, digest_leaving_out, fields, line, named, Text};
 use crate::{decode, docstring, parse, STATEMENT_HOLDERS};
@@ -60,8 +60,9 @@ pub fn definitions(path: &Path, source: &[u8]) -> Vec<Definition> {
 ///
 /// Each `import` and `from … import` of a module of the tree, found as [`crate::imports`] finds one, binds its `as`
 /// name, the first part of a dotted `import a.b`, or the name a `from … import` brings in, whether or not the module
-/// has it, as `["pkg", "report", "markdown"]` for `from .render import markdown` in pkg/report.py. One of anything
-/// else, as of a library, binds none.
+/// has it, as `["pkg", "report", "markdown"]` for `from .render import markdown` in pkg/report.py. So does a relative
+/// one of a module the tree lacks, as a compiled one, since it can never be a library's. One of anything else, as of a
+/// library, binds none.
 ///
 /// A `from m import *` binds what the module `m` of the tree defines or itself binds here, a class with its methods:
 /// the names its `__all__` lists; without one, those that open with no `_`; and every one where `__all__` is not one
@@ -150,7 +151,7 @@ fn module_statements<'t>(root: Node<'t>, text: Text) -> Vec<Node<'t>> {
 /// What the import statements of a module bring into it.
 #[derive(Default)]
 struct Imported {
-    /// The names those of a module of the tree bind.
+    /// The names those bind that are of a module of the tree, or relative.
     names: Vec<String>,
     /// Each dotted name by which the module's code then reaches a module of the tree, by its parts, with that
     /// module's file: `render` after `from . import render`, `pkg` and `pkg.render` after `import pkg.render`.
@@ -193,11 +194,12 @@ impl Imported {
     /// Adds what the `from … import …` statement `statement` brings in.
     fn add_from_import(&mut self, statement: Node, text: Text, resolver: &Resolver) {
         let module = resolver.imported_from(statement, None, text);
+        let relative = statement.child_by_field_name("module_name").is_some_and(|m| m.kind() == "relative_import");
         let names = fields(statement, "name");
         for name in &names {
             let from = resolver.imported_from(statement, Some(imported_name(*name, text)), text);
             let bound = bound_by_import(*name, text);
-            self.names.extend(from.iter().map(|_| bound.clone()));
+            self.names.extend((relative || from.is_some()).then(|| bound.clone()));
             // Any other file than the module's own is its submodule of that name.
             self.modules.extend(from.filter(|from| Some(from) != module.as_ref()).map(|from| (vec![bound], from)));
         }
@@ -262,23 +264,14 @@ const CHANGING_METHODS: [&str; 6] = ["append", "clear", "extend", "insert", "pop
 /// Whether `node` itself, not a node it holds, binds or deletes the name `__all__`, assigns to or deletes an item of
 /// it, or names one of its [`CHANGING_METHODS`]. A function it is passed to is taken to leave it as it is.
 fn changes_all(node: Node, text: Text) -> bool {
-    let of_all = |field: &str| {
+    let of_all = |node: Node, field: &str| {
         node.child_by_field_name(field).is_some_and(|n| n.kind() == "identifier" && text.of(n) == "__all__")
     };
-    match node.kind() {
-        "attribute" => {
-            let method = node.child_by_field_name("attribute").map(|n| text.of(n));
-            of_all("object") && method.is_some_and(|method| CHANGING_METHODS.contains(&method))
-        }
-        "subscript" => {
-            let changed = |holder: Node| match holder.kind() {
-                "assignment" | "augmented_assignment" => holder.child_by_field_name("left") == Some(node),
-                kind => kind == "delete_statement",
-            };
-            of_all("value") && node.parent().is_some_and(changed)
-        }
-        _ => binds(node, text).iter().any(|b| b.name == "__all__") || deleted(node, text).contains(&"__all__"),
-    }
+    let method = node.child_by_field_name("attribute").filter(|_| node.kind() == "attribute").map(|n| text.of(n));
+    method.is_some_and(|method| of_all(node, "object") && CHANGING_METHODS.contains(&method))
+        || stored(node).into_iter().any(|target| target.kind() == "subscript" && of_all(target, "value"))
+        || binds(node, text).iter().any(|b| b.name == "__all__")
+        || deleted(node, text).contains(&"__all__")
 }
 
 /// The (left, right) sides of the assignment `node`; None where it is none, or assigns nothing.

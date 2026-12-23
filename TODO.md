@@ -124,8 +124,9 @@ None.
 - **A file that is not Python, Rust or Go and that git diffs as binary has no added lines, so a suppression added to it
   or an edit to a golden file is not listed.** The gate diffs source files as text whatever `.gitattributes` says
   (`change_diff`, `crates/gate/src/diff.rs`), but not a Markdown, shell, workflow or golden file marked `-diff` or
-  `binary`. So `added_suppressions` (`crates/gate/src/suppressions.rs`) misses a `# shellcheck disable` or
-  `gitleaks:allow` added there, a linter's finding on such a line counts as one off the added lines, and a golden file
-  edited with the code gives no `expected-value-changed` (`changed_golden_files`, `crates/gate/src/parser_checks.rs`;
-  review 145, S3). Closes with the files the linters and suppressions read by line, and golden files, diffed with
-  `--text` too (`names_source`, `crates/gate/src/sources.rs`).
+  `binary`. So `added_suppressions` (`crates/gate/src/suppressions.rs`) misses a `gitleaks:allow` added there and a
+  `# shellcheck disable` added to a shell script or to a workflow that does not parse as YAML; one in a `run:` of a
+  workflow that parses is listed, as those are compared with the base's. A linter's finding on such a line counts as one
+  off the added lines, and a golden file edited with the code gives no `expected-value-changed` (`changed_golden_files`,
+  `crates/gate/src/parser_checks.rs`; review 145, S3). Closes with the files the linters and suppressions read by line,
+  and golden files, diffed with `--text` too (`names_source`, `crates/gate/src/sources.rs`).

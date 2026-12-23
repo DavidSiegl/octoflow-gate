@@ -10,7 +10,7 @@ use model::{dedented, follow_takes, Definition, Doc, ModuleNames, NameParts, Tak
 use tree_sitter::Node;
 
 use crate::binds::{binds, deleted, stored};
-use crate::imports::{module_statements, type_checking, Imported, Resolver};
+use crate::imports::{imported_name, module_path, module_statements, type_checking, Resolver};
 use crate::syntax::{assigned, children, declaration, digest_leaving_out, dotted_name, fields, line, named, Text};
 use crate::{decode, docstring, parse, STATEMENT_HOLDERS};
 
@@ -87,7 +87,7 @@ pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
         let (file, text) = (Path::new(path), Text(&decoded));
         let statements = module_statements(tree.root_node(), text);
         let own_parts = |d: Definition| d.name[module_path(file).len()..].to_vec();
-        let Imported { names, modules: imported, stars: read, .. } =
+        let Imported { names, modules: imported, stars: read } =
             Imported::by(&statements, text, &Resolver { present: &present, file });
         let names = ModuleNames {
             defined: definitions(file, source).into_iter().map(own_parts).collect(),
@@ -129,6 +129,65 @@ pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
         names.bound.into_iter().map(move |own| [module_path(&file), own].concat())
     };
     modules.into_iter().flat_map(qualified).collect()
+}
+
+/// What the import statements of a module bring into it.
+#[derive(Default)]
+struct Imported {
+    /// The names those bind that are of a module of the tree, or relative.
+    names: Vec<String>,
+    /// Each dotted name by which the module's code then reaches a module of the tree, by its parts, with that
+    /// module's file: `render` after `from . import render`, `pkg` and `pkg.render` after `import pkg.render`.
+    modules: Vec<(Vec<String>, PathBuf)>,
+    /// The file of each module of the tree a `*` reads.
+    stars: Vec<PathBuf>,
+}
+
+impl Imported {
+    /// What the import statements among `statements`, a module's, bring into it, `resolver` being for its file.
+    fn by(statements: &[Node], text: Text, resolver: &Resolver) -> Imported {
+        let mut out = Imported::default();
+        for statement in statements {
+            match statement.kind() {
+                "import_statement" => out.add_import(*statement, text, resolver),
+                "import_from_statement" => out.add_from_import(*statement, text, resolver),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Adds what the `import …` statement `statement` brings in.
+    fn add_import(&mut self, statement: Node, text: Text, resolver: &Resolver) {
+        for name in fields(statement, "name") {
+            let (dotted, bound) = (imported_name(name, text), bound_by_import(name, text));
+            self.names.extend(resolver.absolute(dotted).map(|_| bound.clone()));
+            if name.child_by_field_name("alias").is_some() {
+                self.modules.extend(resolver.whole(dotted).map(|m| (vec![bound], m)));
+                continue;
+            }
+            let ends = dotted.match_indices('.').map(|(end, _)| end).chain([dotted.len()]);
+            for prefix in ends.map(|end| &dotted[..end]) {
+                let parts = prefix.split('.').map(String::from).collect();
+                self.modules.extend(resolver.whole(prefix).map(|m| (parts, m)));
+            }
+        }
+    }
+
+    /// Adds what the `from … import …` statement `statement` brings in.
+    fn add_from_import(&mut self, statement: Node, text: Text, resolver: &Resolver) {
+        let module = resolver.imported_from(statement, None, text);
+        let relative = statement.child_by_field_name("module_name").is_some_and(|m| m.kind() == "relative_import");
+        let names = fields(statement, "name");
+        for name in &names {
+            let from = resolver.imported_from(statement, Some(imported_name(*name, text)), text);
+            let bound = bound_by_import(*name, text);
+            self.names.extend((relative || from.is_some()).then(|| bound.clone()));
+            // Any other file than the module's own is its submodule of that name.
+            self.modules.extend(from.filter(|from| Some(from) != module.as_ref()).map(|from| (vec![bound], from)));
+        }
+        self.stars.extend(module.filter(|_| names.is_empty()));
+    }
 }
 
 /// The one name the statement `statement` assigns to and the parts of the name, dotted or not, it assigns, as
@@ -188,12 +247,14 @@ fn changes_all(node: Node, text: Text) -> bool {
         || deleted(node, text).contains(&"__all__")
 }
 
-/// The parts of the module path of the Python file at `path`: its directories and its stem, an `__init__` left out.
-fn module_path(path: &Path) -> Vec<String> {
-    let parts: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let dirs = parts[..parts.len().saturating_sub(1)].iter().cloned();
-    dirs.chain(Some(stem).filter(|s| s != "__init__")).collect()
+/// The name an import statement's imported name `name` (an `import` or `from … import` statement's field `name`)
+/// binds: its `as` name, else the first part of its dotted name.
+fn bound_by_import(name: Node, text: Text) -> String {
+    let written = match name.child_by_field_name("alias") {
+        Some(alias) => text.of(alias),
+        None => imported_name(name, text),
+    };
+    written.split('.').next().unwrap_or(written).to_string()
 }
 
 /// The docstrings of the Python source `source`, in the order they start: the module's, each class's and each

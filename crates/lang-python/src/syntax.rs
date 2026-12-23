@@ -38,6 +38,17 @@ pub fn named(node: Node) -> Vec<Node> {
     node.named_children(&mut node.walk()).filter(|c| !is_trivia(*c)).collect()
 }
 
+/// `node` and every named node below it, in no particular order.
+pub fn below(node: Node) -> Vec<Node> {
+    let mut out = vec![node];
+    let mut read = 0;
+    while let Some(node) = out.get(read).copied() {
+        out.extend(named(node));
+        read += 1;
+    }
+    out
+}
+
 /// `node`'s children of the kind `kind`, in source order.
 pub fn of_kind<'a>(node: Node<'a>, kind: &str) -> Vec<Node<'a>> {
     children(node).into_iter().filter(|c| c.kind() == kind).collect()

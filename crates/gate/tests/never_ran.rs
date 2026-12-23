@@ -1058,6 +1058,95 @@ fn a_python_test_ran_in_a_class_that_names_its_base_by_another_name() {
     }
 }
 
+/// Asserts that tests/other.py's test ran for each of `trees`, (a name for the case, files), where the case of
+/// [`found_when_only_test_memory_ran`] is its run or may be.
+fn assert_ran_in_test_memory(trees: &[(&str, &[(&str, &str)])]) {
+    for (shape, files) in trees {
+        let (found, said) = found_when_only_test_memory_ran(files);
+        assert!(!found.contains(&at("tests/other.py", 2, "unreported", "error")), "{shape}: {found:?} {said}");
+    }
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_is_computed() {
+    assert_ran_in_test_memory(&[
+        (
+            "a method of the base called",
+            &[(
+                "tests/test_memory.py",
+                "from tests.other import TestOther\n\n\nclass TestMemory(TestOther.configured('m')):\n    pass\n",
+            )],
+        ),
+        (
+            "a star import bound again",
+            &[(
+                "tests/test_memory.py",
+                "from tests.other import *\n\nTestOther = deco(TestOther)\n\n\nclass TestMemory(TestOther):\n    pass\n",
+            )],
+        ),
+        (
+            "a factory's",
+            &[(
+                "tests/test_memory.py",
+                "TestOther = make_base()\n\n\nclass TestMemory(TestOther):\n    pass\n",
+            )],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_is_bound_nearer_than_the_module() {
+    let plain = ("tests/plain.py", "class TestOther:\n    pass\n");
+    assert_ran_in_test_memory(&[
+        (
+            "an alias in the function",
+            &[(
+                "tests/test_memory.py",
+                "def made():\n    from tests.other import TestOther as Base\n\n    class TestMemory(Base):\n        \
+                 pass\n\n    return TestMemory\n\n\nTestMemory = made()\n",
+            )],
+        ),
+        (
+            "an import in the function over the module's",
+            &[
+                plain,
+                (
+                    "tests/test_memory.py",
+                    "from tests.plain import TestOther\n\n\ndef made():\n    from tests.other import TestOther\n\n    \
+                     class TestMemory(TestOther):\n        pass\n\n    return TestMemory\n\n\nTestMemory = made()\n",
+                ),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_s_module_can_be_two() {
+    let class = "\n\n\nclass TestMemory(impl.TestOther):\n    pass\n";
+    let plain = "class TestOther:\n    pass\n";
+    let unresolved =
+        format!("try:\n    import tests.fast as impl\nexcept ImportError:\n    import other as impl{class}");
+    let taken = format!("if F:\n    import tests.fast as impl\nelse:\n    from tests.registry import impl{class}");
+    assert_ran_in_test_memory(&[
+        (
+            "a helper beside the test file and one at the top",
+            &[
+                ("other.py", plain),
+                ("tests/test_memory.py", "from other import TestOther\n\n\nclass TestMemory(TestOther):\n    pass\n"),
+            ],
+        ),
+        ("an unresolved import beside one", &[("tests/fast.py", plain), ("tests/test_memory.py", &unresolved)]),
+        (
+            "a from import beside a module's",
+            &[
+                ("tests/fast.py", plain),
+                ("tests/registry.py", "from tests import other as impl\n"),
+                ("tests/test_memory.py", &taken),
+            ],
+        ),
+    ]);
+}
+
 #[test]
 fn a_python_test_did_not_run_in_a_class_whose_base_is_another_module_s() {
     for (base, plain) in [("TestPlain", "TestPlain"), ("TestOther", "TestOther")] {

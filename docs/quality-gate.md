@@ -803,11 +803,19 @@ Names cannot always tell the two apart, so never-ran can be wrong about such a t
   macro call's arguments hold, as proptest's, which are not read; those in a file whose crate roots are all where Cargo
   never looks for a target, as above; or those in a `tests/<stem>.rs` that another test file declares as a module too.
 
-A Python class inherits what the names in its base list lead to through its file's imports and assignments, so
-`TestOther` after `from tests.other import TestOther as Base` and `class TestMemory(Base)`. A base the tree does not
-tell, as one imported from a module found neither from the tree's top nor from `src`, is taken to be every class of the
-name it has where it comes from. The case is matched by the inheriting class's own name, so that a test that never ran
-passes when a class of that name in another file ran a method of the test's name.
+Which class a Python class inherits is told exactly only where the tree leaves no doubt of it: the class stands at
+module level, and its base is a name, as `Base` or `o.TestOther`, that imports lead from to one class. On the way each
+name is bound once in its file, by an import or an undecorated class, and set from no other, as by
+`o.TestOther = made()`; no file has a `*` import; and each module imported can be only one file of the tree, at its top
+or in `src`. Any other base goes by names: it is every class of the tree that has a name the base is written with, or
+the name that an import or an assignment of the file, or of a file it imports from, gave another, as `TestOther` in
+`from tests.other import TestOther as Base`. So never-ran can be wrong about an inherited test in either direction:
+
+- It lets a test that never ran pass when a class that inherits a namesake of its class, through a base that goes by
+  names, ran a method of the test's name; or when a class with the name of one that does inherit it did, in any file, as
+  a case is matched by its class's own name.
+- It reports a test that ran only in a class whose base has another name by other means than those, as a loop's variable,
+  a parameter, or what a function returns.
 
 And it reports a Python test that ran as `unreported` when the cases of a report known to be pytest's, by its command's
 `pytest` key or its suite's name, open with more than the test's path in the tree: a `--junit-prefix`, or, under a

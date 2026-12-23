@@ -358,3 +358,54 @@ fn a_function_of_a_module_moved_behind_a_glob_is_found_only_where_the_module_has
     repo.put("crates/calc/src/ops.rs", deeper.as_bytes());
     assert_eq!(lost_in_readme(&repo), ["calc::deeper::far"]);
 }
+
+#[test]
+fn a_function_whose_name_only_an_import_of_a_library_binds_is_found() {
+    for (import, lost) in [
+        ("import markdown\n", &["report.markdown", "calc::sum"][..]),
+        ("from library import markdown\n", &["report.markdown", "calc::sum"]),
+        ("from .render import markdown\n", &["calc::sum"]),
+    ] {
+        assert_eq!(lost_in_readme(&moved_functions(import, "")), lost, "{import}");
+    }
+}
+
+#[test]
+fn a_name_an_all_that_is_only_read_does_not_list_is_found() {
+    for reading in ["for n in __all__:\n    print(n)\n", "assert len(__all__) == 1\n"] {
+        let repo = moved_functions("from .render import *\n", "pub use ops::*;\n");
+        edit(&repo, "pkg/render.py", "def markdown():", "__all__ = ['html']\n\n\ndef markdown():");
+        let render = std::fs::read_to_string(repo.repo.join("pkg/render.py")).unwrap();
+        repo.put("pkg/render.py", format!("{render}\n\ndef html():\n    return 1\n\n\n{reading}").as_bytes());
+        assert_eq!(lost_in_readme(&repo), ["report.markdown"], "{reading}");
+    }
+}
+
+/// The names README.md is found to give code by that is gone, of a crate calc whose src/lib.rs holds `item` at the
+/// base, and after the change `kept` beside a glob of ops.rs, where `item` then is; README.md names `name`.
+fn lost_behind_a_glob(name: &str, item: &str, kept: &str) -> Vec<String> {
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("README.md", format!("# calc\n\nSee `{name}`.\n").as_bytes()),
+        ("crates/calc/Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("crates/calc/src/lib.rs", item.as_bytes()),
+    ]);
+    repo.put("crates/calc/src/lib.rs", format!("mod ops;\n\npub use ops::*;\n\n{kept}").as_bytes());
+    repo.put("crates/calc/src/ops.rs", item.as_bytes());
+    repo.put("crates/calc/src/testing.rs", b"");
+    lost_in_readme(&repo)
+}
+
+#[test]
+fn a_name_moved_behind_a_glob_is_no_finding_beside_an_item_that_does_not_hide_it() {
+    let testing = "pub mod testing {\n    pub fn near() {}\n}\n";
+    let button = "pub struct Button;\n\nimpl Button {\n    pub fn click(&self) {}\n}\n";
+    for (name, item, kept) in [
+        ("calc::sum", "pub fn sum() {}\n", "#[cfg(test)]\nfn sum() {}\n"),
+        ("calc::testing::near", testing, "#[cfg(test)]\nmod testing;\n"),
+        ("calc::Button::click", button, "#[allow(non_snake_case)]\npub fn Button() {}\n"),
+    ] {
+        assert_eq!(lost_behind_a_glob(name, item, kept), [""; 0], "{kept}");
+    }
+    assert_eq!(lost_behind_a_glob("calc::testing::near", testing, "mod testing;\n"), ["calc::testing::near"]);
+}

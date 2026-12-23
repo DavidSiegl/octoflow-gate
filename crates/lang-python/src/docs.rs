@@ -9,6 +9,7 @@ use std::slice;
 use model::{dedented, follow_takes, Definition, Doc, ModuleNames, NameParts, Take};
 use tree_sitter::Node;
 
+use crate::binds::{binds, deleted};
 use crate::imports::{type_checking, Resolver};
 use crate::syntax::{children, declaration, digest_leaving_out, fields, line, named, Text};
 use crate::{decode, docstring, parse, STATEMENT_HOLDERS};
@@ -57,12 +58,14 @@ pub fn definitions(path: &Path, source: &[u8]) -> Vec<Definition> {
 /// under a module-level statement such as an `if` or a `try` too, but not in the body of an `if TYPE_CHECKING:`, which
 /// never runs. A name's parts are the module's, as [`definitions`] names them, then those within it.
 ///
-/// Each `import` and `from … import` binds its `as` name, the first part of a dotted `import a.b`, or the name a `from
-/// … import` brings in, as `["pkg", "report", "markdown"]` for `from .render import markdown` in pkg/report.py.
+/// Each `import` and `from … import` of a module of the tree, found as [`crate::imports`] finds one, binds its `as`
+/// name, the first part of a dotted `import a.b`, or the name a `from … import` brings in, whether or not the module
+/// has it, as `["pkg", "report", "markdown"]` for `from .render import markdown` in pkg/report.py. One of anything
+/// else, as of a library, binds none.
 ///
-/// A `from m import *` binds what the module `m` of the tree, found as [`crate::imports`] finds one, defines or itself
-/// binds here, a class with its methods: the names its `__all__` lists; without one, those that open with no `_`; and
-/// every one where `__all__` is not one list or tuple of plain strings. Of a module the tree lacks it binds none.
+/// A `from m import *` binds what the module `m` of the tree defines or itself binds here, a class with its methods:
+/// the names its `__all__` lists; without one, those that open with no `_`; and every one where `__all__` is not one
+/// list or tuple of plain strings that nothing in the module changes. Of a module the tree lacks it binds none.
 ///
 /// An assignment to one name binds it when its right side is a name of the tree, dotted or not: one the file defines
 /// or binds, or one that a module of the tree the file imports has, as `markdown = render.markdown` beside `from .
@@ -84,7 +87,7 @@ pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
         let statements = module_statements(tree.root_node(), text);
         let own_parts = |d: Definition| d.name[module_path(file).len()..].to_vec();
         let Imported { names, modules: imported, stars: read } =
-            imported(&statements, text, &Resolver { present: &present, file });
+            Imported::by(&statements, text, &Resolver { present: &present, file });
         let names = ModuleNames {
             defined: definitions(file, source).into_iter().map(own_parts).collect(),
             bound: names.into_iter().map(|name| vec![name]).collect(),
@@ -93,7 +96,7 @@ pub fn re_exports(files: &[(OsString, Vec<u8>)]) -> BTreeSet<NameParts> {
         };
         modules.insert(file.to_path_buf(), names);
         stars.extend(read.into_iter().map(|from| (from, file.to_path_buf())));
-        listed.extend(all_names(&statements, text).map(|names| (file.to_path_buf(), names)));
+        listed.extend(all_names(tree.root_node(), text).map(|names| (file.to_path_buf(), names)));
         for (alias, target) in statements.iter().filter_map(|s| alias(*s, text)) {
             let within = |(prefix, module): &(Vec<String>, PathBuf)| {
                 let rest = target.strip_prefix(&prefix[..]).filter(|rest| !rest.is_empty())?;
@@ -147,7 +150,7 @@ fn module_statements<'t>(root: Node<'t>, text: Text) -> Vec<Node<'t>> {
 /// What the import statements of a module bring into it.
 #[derive(Default)]
 struct Imported {
-    /// The names they bind.
+    /// The names those of a module of the tree bind.
     names: Vec<String>,
     /// Each dotted name by which the module's code then reaches a module of the tree, by its parts, with that
     /// module's file: `render` after `from . import render`, `pkg` and `pkg.render` after `import pkg.render`.
@@ -156,48 +159,56 @@ struct Imported {
     stars: Vec<PathBuf>,
 }
 
-/// What the import statements among `statements`, a module's, bring into it, `resolver` being for its file.
-fn imported(statements: &[Node], text: Text, resolver: &Resolver) -> Imported {
-    let mut out = Imported::default();
-    let imports = |s: &&Node| matches!(s.kind(), "import_statement" | "import_from_statement");
-    for statement in statements.iter().filter(imports) {
-        let names = fields(*statement, "name");
-        out.names.extend(names.iter().map(|name| bound_by_import(*name, text)));
-        let written = |name: Node| text.of(name.child_by_field_name("name").unwrap_or(name)).to_string();
-        match statement.kind() {
-            "import_from_statement" => {
-                let module = resolver.imported_from(*statement, None, text);
-                for name in &names {
-                    let submodule = resolver.imported_from(*statement, Some(&written(*name)), text);
-                    let submodule = submodule.filter(|submodule| Some(submodule) != module.as_ref());
-                    out.modules.extend(submodule.map(|m| (vec![bound_by_import(*name, text)], m)));
-                }
-                out.stars.extend(module.filter(|_| names.is_empty()));
+impl Imported {
+    /// What the import statements among `statements`, a module's, bring into it, `resolver` being for its file.
+    fn by(statements: &[Node], text: Text, resolver: &Resolver) -> Imported {
+        let mut out = Imported::default();
+        for statement in statements {
+            match statement.kind() {
+                "import_statement" => out.add_import(*statement, text, resolver),
+                "import_from_statement" => out.add_from_import(*statement, text, resolver),
+                _ => {}
             }
-            _ => {
-                for name in names {
-                    let dotted = written(name);
-                    if name.child_by_field_name("alias").is_some() {
-                        let module = resolver.whole(&dotted);
-                        out.modules.extend(module.map(|m| (vec![bound_by_import(name, text)], m)));
-                        continue;
-                    }
-                    let ends = dotted.match_indices('.').map(|(end, _)| end).chain([dotted.len()]);
-                    for prefix in ends.map(|end| &dotted[..end]) {
-                        let parts = prefix.split('.').map(String::from).collect();
-                        out.modules.extend(resolver.whole(prefix).map(|m| (parts, m)));
-                    }
-                }
+        }
+        out
+    }
+
+    /// Adds what the `import …` statement `statement` brings in.
+    fn add_import(&mut self, statement: Node, text: Text, resolver: &Resolver) {
+        for name in fields(statement, "name") {
+            let (dotted, bound) = (imported_name(name, text), bound_by_import(name, text));
+            self.names.extend(resolver.absolute(dotted).map(|_| bound.clone()));
+            if name.child_by_field_name("alias").is_some() {
+                self.modules.extend(resolver.whole(dotted).map(|m| (vec![bound], m)));
+                continue;
+            }
+            let ends = dotted.match_indices('.').map(|(end, _)| end).chain([dotted.len()]);
+            for prefix in ends.map(|end| &dotted[..end]) {
+                let parts = prefix.split('.').map(String::from).collect();
+                self.modules.extend(resolver.whole(prefix).map(|m| (parts, m)));
             }
         }
     }
-    out
+
+    /// Adds what the `from … import …` statement `statement` brings in.
+    fn add_from_import(&mut self, statement: Node, text: Text, resolver: &Resolver) {
+        let module = resolver.imported_from(statement, None, text);
+        let names = fields(statement, "name");
+        for name in &names {
+            let from = resolver.imported_from(statement, Some(imported_name(*name, text)), text);
+            let bound = bound_by_import(*name, text);
+            self.names.extend(from.iter().map(|_| bound.clone()));
+            // Any other file than the module's own is its submodule of that name.
+            self.modules.extend(from.filter(|from| Some(from) != module.as_ref()).map(|from| (vec![bound], from)));
+        }
+        self.stars.extend(module.filter(|_| names.is_empty()));
+    }
 }
 
 /// The one name the statement `statement` assigns to and the parts of the name, dotted or not, it assigns, as
 /// (`markdown`, [`render`, `markdown`]) for `markdown = render.markdown`; None for any other statement.
 fn alias(statement: Node, text: Text) -> Option<(String, Vec<String>)> {
-    let (left, right) = assignment(statement)?;
+    let (left, right) = assigned(statement.named_child(0)?)?;
     let mut parts = vec![];
     let mut node = right;
     while node.kind() == "attribute" {
@@ -212,50 +223,73 @@ fn alias(statement: Node, text: Text) -> Option<(String, Vec<String>)> {
     Some((text.of(left).to_string(), parts))
 }
 
-/// The names the `__all__` of a module of the statements `statements` lists. None where it has none; Some(None) where
-/// it cannot be told what it lists, as it is imported, or is not one list or tuple of plain strings that no other
-/// statement names.
-fn all_names(statements: &[Node], text: Text) -> Option<Option<HashSet<String>>> {
-    let mut naming = statements.iter().filter(|s| names_all(**s, text));
-    let first = naming.next()?;
+/// The names the `__all__` of the module `root` lists. None where it has none; Some(None) where it cannot be told what
+/// it lists, as it is imported, or is not one list or tuple of plain strings that nothing else changes as the module is
+/// loaded.
+fn all_names(root: Node, text: Text) -> Option<Option<HashSet<String>>> {
+    let mut changes = vec![];
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        if changes_all(node, text) {
+            changes.push(node);
+        }
+        match node.kind() {
+            "function_definition" | "class_definition" => {}
+            "if_statement" if type_checking(node, text) => todo.extend(fields(node, "alternative")),
+            _ => todo.extend(named(node)),
+        }
+    }
     let string = |node: Node| match &children(node)[..] {
         [_, content, _] if node.kind() == "string" && content.kind() == "string_content" => {
             Some(text.of(*content).to_string())
         }
         _ => None,
     };
-    let listed = assignment(*first)
-        .filter(|(left, right)| text.of(*left) == "__all__" && matches!(right.kind(), "list" | "tuple"))
-        .and_then(|(_, right)| named(right).into_iter().map(string).collect());
-    Some(listed.filter(|_| naming.next().is_none()))
-}
-
-/// Whether the module-level statement `statement` binds or uses the name `__all__` as the module is loaded: not one
-/// that writes it in a string or as another module's, `render.__all__`, nor a def or a class.
-fn names_all(statement: Node, text: Text) -> bool {
-    match statement.kind() {
-        "import_statement" | "import_from_statement" => {
-            fields(statement, "name").into_iter().any(|name| bound_by_import(name, text) == "__all__")
-        }
-        "function_definition" | "class_definition" => false,
-        _ => {
-            let mut todo = vec![statement];
-            while let Some(node) = todo.pop() {
-                if node.kind() == "identifier" && text.of(node) == "__all__" {
-                    return true;
-                }
-                let attribute = node.child_by_field_name("attribute").filter(|_| node.kind() == "attribute");
-                todo.extend(named(node).into_iter().filter(|child| Some(*child) != attribute));
-            }
-            false
-        }
+    match changes[..] {
+        [] => None,
+        [only] => Some(
+            assigned(only)
+                .filter(|(left, right)| left.kind() == "identifier" && matches!(right.kind(), "list" | "tuple"))
+                .and_then(|(_, right)| named(right).into_iter().map(string).collect()),
+        ),
+        _ => Some(None),
     }
 }
 
-/// The (left, right) sides of the assignment `statement` is; None where it is none, or assigns nothing.
-fn assignment(statement: Node) -> Option<(Node, Node)> {
-    let assignment = statement.named_child(0).filter(|a| a.kind() == "assignment")?;
+/// The methods of a list that change which items it holds.
+const CHANGING_METHODS: [&str; 6] = ["append", "clear", "extend", "insert", "pop", "remove"];
+
+/// Whether `node` itself, not a node it holds, binds or deletes the name `__all__`, assigns to or deletes an item of
+/// it, or names one of its [`CHANGING_METHODS`]. A function it is passed to is taken to leave it as it is.
+fn changes_all(node: Node, text: Text) -> bool {
+    let of_all = |field: &str| {
+        node.child_by_field_name(field).is_some_and(|n| n.kind() == "identifier" && text.of(n) == "__all__")
+    };
+    match node.kind() {
+        "attribute" => {
+            let method = node.child_by_field_name("attribute").map(|n| text.of(n));
+            of_all("object") && method.is_some_and(|method| CHANGING_METHODS.contains(&method))
+        }
+        "subscript" => {
+            let changed = |holder: Node| match holder.kind() {
+                "assignment" | "augmented_assignment" => holder.child_by_field_name("left") == Some(node),
+                kind => kind == "delete_statement",
+            };
+            of_all("value") && node.parent().is_some_and(changed)
+        }
+        _ => binds(node, text).iter().any(|b| b.name == "__all__") || deleted(node, text).contains(&"__all__"),
+    }
+}
+
+/// The (left, right) sides of the assignment `node`; None where it is none, or assigns nothing.
+fn assigned(node: Node) -> Option<(Node, Node)> {
+    let assignment = Some(node).filter(|a| a.kind() == "assignment")?;
     Some((assignment.child_by_field_name("left")?, assignment.child_by_field_name("right")?))
+}
+
+/// What an import statement's imported name `name` (its field `name`) is called where it comes from, dotted or not.
+fn imported_name<'t>(name: Node, text: Text<'t>) -> &'t str {
+    text.of(name.child_by_field_name("name").unwrap_or(name))
 }
 
 /// The name an import statement's imported name `name` (an `import` or `from … import` statement's field `name`)
@@ -263,7 +297,7 @@ fn assignment(statement: Node) -> Option<(Node, Node)> {
 fn bound_by_import(name: Node, text: Text) -> String {
     let written = match name.child_by_field_name("alias") {
         Some(alias) => text.of(alias),
-        None => text.of(name.child_by_field_name("name").unwrap_or(name)),
+        None => imported_name(name, text),
     };
     written.split('.').next().unwrap_or(written).to_string()
 }

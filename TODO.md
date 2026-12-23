@@ -60,8 +60,8 @@ None.
   `pub use m::*` where only another `use` names `m`, as after `use crate::ops as m;`, or where `m` is a crate whose name
   is not its directory's (`modules_read`, `crates/lang-rust/src/docs.rs`), and the names of a module that a glob brings
   into a module a second glob then brings on, as `calc::deeper::leaf::f` where `deeper` has `leaf` by a glob
-  (`names_of_declared`); in Python, `markdown = pkg.render.markdown` after `import pkg` alone, or after `from . import
-  sub` for `sub.render.markdown` (`imported`, `crates/lang-python/src/docs.rs`). Closes with a path followed through
+  (`TreeNames::bound`); in Python, `markdown = pkg.render.markdown` after `import pkg` alone, or after `from . import
+  sub` for `sub.render.markdown` (`Imported`, `crates/lang-python/src/docs.rs`). Closes with a path followed through
   what a `use` binds and the package names of Cargo.toml, and with a package's submodules reached through its name.
 - **doc-names leaves a dead name unreported where it cannot tell what a glob brings** (review 135 F2, F7). A glob of
   another Rust crate reads every crate in a directory of that name (`modules_read`, `crates/lang-rust/src/docs.rs`):
@@ -71,3 +71,13 @@ None.
   pkg/__init__.py, "`app.helper` is among the re-exports, though Python brings only `html`". Closes, the first, by the
   path or the workspace member Cargo.toml gives the dependency; the second, by reading the `__all__` of the module it is
   imported from.
+- **doc-names takes an import of a package kept elsewhere than the tree's top or `src` for a library's, and reports the
+  name it keeps.** An absolute Python import is looked up from those two directories alone (`ROOTS`,
+  `crates/lang-python/src/imports.rs`), so with the package in services/api/pkg, `from pkg.render import markdown` in
+  its report.py does not keep `report.markdown` alive, where `from .render import markdown` does; dependency-cycles and
+  import-layers miss the same imports. Closes with the roots read from the project's settings, or taken from the
+  directories that hold a top-level package.
+- **In doc-names a Rust item that a `cfg` other than `test` may leave out hides what a glob brings by its name**
+  (`TreeNames::add_item`, `crates/lang-rust/src/docs.rs`). With `pub use ops::*;` beside `#[cfg(windows)] mod deeper;`,
+  a doc's `calc::deeper::far` is reported though ops.rs's `pub mod deeper` has it in every other build. Closes with an
+  item under any `cfg` hiding nothing.

@@ -259,6 +259,40 @@ fn docs_an_item_of_its_own_hides_what_a_glob_would_bring_but_a_module_hides_no_f
 }
 
 #[test]
+fn docs_an_item_only_a_test_build_has_hides_nothing_a_glob_brings() {
+    let ops = "pub fn sum() {}\npub mod testing {\n    pub fn near() {}\n}\n";
+    let brought = |own: &str, testing: &str| {
+        let root = format!("mod ops;\npub use ops::*;\n{own}");
+        re_exported(&[("src/lib.rs", root.as_str()), ("src/ops.rs", ops), ("src/testing.rs", testing)])
+    };
+    let both = names(&["sum", "testing::near"]);
+    for own in [
+        "#[cfg(test)]\nfn sum() {}\n#[cfg(test)]\nmod testing;\n",
+        "#[cfg(all(test, unix))]\nfn sum() {}\nmod testing {\n    #![cfg(test)]\n}\n",
+    ] {
+        assert_eq!(brought(own, ""), both, "{own}");
+    }
+    assert_eq!(brought("mod testing;\n", "#![cfg(test)]\n"), both);
+    assert_eq!(brought("#[cfg(not(test))]\nfn sum() {}\nmod testing;\n", ""), names(&[]));
+}
+
+#[test]
+fn docs_a_function_and_a_type_of_one_name_do_not_hide_each_other_but_a_type_and_a_module_do() {
+    let class = "pub struct Button;\nimpl Button {\n    pub fn click() {}\n}\n";
+    let brought = |own: &str, ops: &str| {
+        let own = format!("pub use super::ops::*;\n{own}\n");
+        let files =
+            [("src/lib.rs", "mod b;\nmod ops;\npub use b::*;\n"), ("src/b.rs", own.as_str()), ("src/ops.rs", ops)];
+        re_exported(&files).into_iter().filter(|name| !name.starts_with("b::")).collect::<BTreeSet<String>>()
+    };
+    assert_eq!(brought("fn Button() {}", class), names(&["Button", "Button::click"]));
+    assert_eq!(brought("struct Button {}", "pub fn Button() {}\n"), names(&["Button"]));
+    assert_eq!(brought("struct Button {}", class), names(&[]));
+    assert_eq!(brought("mod Button {}", class), names(&[]));
+    assert_eq!(brought("struct inner {}", "pub mod inner {\n    pub fn far() {}\n}\n"), names(&[]));
+}
+
+#[test]
 fn docs_globs_that_read_each_other_or_nothing_of_the_tree_end() {
     let files = [
         ("src/lib.rs", "mod a;\nmod b;\n"),

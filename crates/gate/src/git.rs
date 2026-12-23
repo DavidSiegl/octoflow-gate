@@ -1,6 +1,6 @@
 //! git, as the gate asks it about the tree it judges.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -21,29 +21,32 @@ pub fn run<S: AsRef<OsStr>>(cwd: &Path, args: &[S]) -> Result<Finished, Unjudged
     run_fed(cwd, args, &Fed::default())
 }
 
+/// The variable that names the index git reads and writes in place of the repository's own, by a path git resolves in
+/// the directory it runs in.
+const INDEX: &str = "GIT_INDEX_FILE";
+
 /// What a git command [`run_fed`] runs takes beside its arguments.
 struct Fed<'a> {
     /// What git reads on its standard input; empty for nothing.
     input: &'a [u8],
-    /// The index git reads and writes in place of the repository's own; None for the repository's own.
-    index: Option<&'a OsStr>,
+    /// Variables set for git beside those every tool gets, as [`INDEX`].
+    env: &'a [(&'a str, &'a OsStr)],
     /// Seconds the command may take.
     seconds: u64,
 }
 
 impl Default for Fed<'_> {
     fn default() -> Self {
-        Fed { input: &[], index: None, seconds: TIMEOUT }
+        Fed { input: &[], env: &[], seconds: TIMEOUT }
     }
 }
 
-/// [`run`] with what `fed` says in place of its nothing on standard input, the repository's index and a minute.
+/// [`run`] with what `fed` says in place of its nothing on standard input, no variables and a minute.
 fn run_fed<S: AsRef<OsStr>>(cwd: &Path, args: &[S], fed: &Fed) -> Result<Finished, Unjudged> {
     let mut argv: Vec<&OsStr> = vec![OsStr::new("git"), OsStr::new("-C"), cwd.as_os_str()];
     argv.extend(args.iter().map(AsRef::as_ref));
-    let env: Vec<(&str, &OsStr)> = fed.index.map(|index| ("GIT_INDEX_FILE", index)).into_iter().collect();
-    let (input, seconds) = (fed.input, fed.seconds);
-    let extras = Extras { input, env: &env, ..Extras::default() };
+    let Fed { input, env, seconds } = *fed;
+    let extras = Extras { input, env, ..Extras::default() };
     match process::run_with(&argv, Path::new("."), Duration::from_secs(seconds), &extras) {
         Err(e) => Err(Unjudged(format!("{}: {e}", command(cwd, args)))),
         Ok(done) if done.stopped => {
@@ -159,28 +162,29 @@ impl UntrackedAdded {
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
         ];
-        output_fed(root, &args, &Fed { input: &input, index: Some(&index), ..Fed::default() })?;
+        output_fed(root, &args, &Fed { input: &input, env: &[(INDEX, &index)], ..Fed::default() })?;
         Ok(UntrackedAdded { root: root.to_path_buf(), index: Some((index, dir)) })
     }
 
     /// The standard output of `git -C root args`, `root` the top level [`UntrackedAdded::new`] was given, run on its
     /// working tree with the untracked files added. Errs as [`output`] does.
     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Vec<u8>, Unjudged> {
-        let index = self.index.as_ref().map(|(index, _)| index.as_os_str());
-        output_fed(&self.root, args, &Fed { index, ..Fed::default() })
+        let env: Vec<(&str, &OsStr)> = self.index.iter().map(|(index, _)| (INDEX, index.as_os_str())).collect();
+        output_fed(&self.root, args, &Fed { env: &env, ..Fed::default() })
     }
 }
 
 /// Writes every file git tracks at `commit` in the repository whose working tree's top is `root` to `dest`, an existing
-/// empty directory, as a checkout of it would: with the line ends and filters its attributes ask for, a symbolic link
-/// as a link, wherever it points, and a submodule as an empty directory. `export-ignore` and `export-subst`, which are
+/// empty directory, as a checkout of it would: with the line ends and filters the commit's own attributes ask for, each
+/// filter started at `root`, a symbolic link as a link, wherever it points, and a submodule as an empty directory.
+/// `export-ignore` and `export-subst`, which are
 /// for archives, change nothing. The repository, its index and its working tree stay as they are, and none of its hooks
 /// runs.
 ///
-/// Gives back the submodules, each by its path and the commit recorded for it, in git's order. Errs as [`output`] does,
-/// but that writing the files may take [`process::TOOL_TIMEOUT`]; when a file would land outside `dest`, its path
-/// leading out of it or through a link of the commit's own; and when no directory for a scratch index can be made in the
-/// system's temporary one. `dest` may then hold part of the files.
+/// Gives back the submodules, each by its path and the commit recorded for it, in git's order. Errs as [`output`]
+/// does, but that writing the files may take [`process::TOOL_TIMEOUT`]; when a file would land outside `dest`, its
+/// path leading out of it or through a link of the commit's own; and when no directory for a scratch index can be
+/// made in the system's temporary one. `dest` may then hold part of the files.
 pub fn check_out(root: &Path, commit: &str, dest: &Path) -> Result<Vec<(OsString, String)>, Unjudged> {
     let listed = output(root, &["ls-tree", "-r", "-z", commit])?;
     // Each entry is `<mode> <type> <object>\t<path>`; a submodule's mode is 160000 and its object the commit.
@@ -209,18 +213,69 @@ pub fn check_out(root: &Path, commit: &str, dest: &Path) -> Result<Vec<(OsString
     // The repository's own settings would have the index leave out what a sparse checkout does, keep part of itself in
     // the repository, and call a hook once written.
     let settings = ["-c", "core.sparseCheckout=false", "-c", "core.splitIndex=false", "-c", "core.hooksPath=/dev/null"];
-    let fed = || Fed { index: Some(index.as_os_str()), seconds: process::TOOL_TIMEOUT, ..Fed::default() };
     // Refuses a path that leads out of the tree, or into `.git`.
-    output_fed(root, &[&settings[..], &["read-tree", commit]].concat(), &fed())?;
+    output_fed(
+        root,
+        &[&settings[..], &["read-tree", commit]].concat(),
+        &Fed { env: &[(INDEX, index.as_os_str())], ..Fed::default() },
+    )?;
+
+    // The copy is git's work tree, as git reads the attributes of the one it has before the index's, and so the
+    // commit's. But git starts filters at the work tree's top, where one named by a relative path is not there yet.
+    let top = std::path::absolute(root).map_err(failed)?;
+    let filters = filters_started_at_top(root)?;
+    let mut env = vec![(INDEX, index.as_os_str()), (FILTERS_TOP, top.as_os_str())];
+    env.extend(filters.iter().map(|f| (f.variable.as_str(), f.command.as_os_str())));
     let mut work_tree = OsString::from("--work-tree=");
     work_tree.push(dest);
     let mut args: Vec<&OsStr> = settings.iter().map(OsStr::new).collect();
+    args.extend(filters.iter().map(|f| f.option.as_os_str()));
     args.extend([&work_tree, OsStr::new("checkout-index"), OsStr::new("--all")]);
-    output_fed(root, &args, &fed())?;
+    output_fed(root, &args, &Fed { env: &env, seconds: process::TOOL_TIMEOUT, ..Fed::default() })?;
 
     let submodules = entries.iter().filter(|(meta, _)| meta.starts_with(b"160000 "));
     let recorded = |meta: &[u8]| text::lossless(meta.rsplit(|&b| b == b' ').next().unwrap_or_default());
     Ok(submodules.map(|(meta, path)| (path.to_os_string(), recorded(meta))).collect())
+}
+
+/// The variable that holds the absolute path of the directory a [`Filter`]'s command starts in.
+const FILTERS_TOP: &str = "GATE_FILTERS_TOP";
+
+/// One of the commands git's configuration gives a filter for writing files, made to start in [`FILTERS_TOP`].
+struct Filter {
+    /// The variable to set to `command`, which `option` names.
+    variable: String,
+    /// The shell command.
+    command: OsString,
+    /// The option of git that has it run `command` in place of the configured one.
+    option: OsString,
+}
+
+/// The [`Filter`]s of the configuration git reads in the repository at `root`, but for those set to nothing, which are
+/// off. Errs as [`output`] does.
+fn filters_started_at_top(root: &Path) -> Result<Vec<Filter>, Unjudged> {
+    let listed = output(root, &["config", "-z", "--list"])?;
+    // Each entry is `<key>\n<value>`; of a key set more than once the last counts.
+    let configured: BTreeMap<&[u8], &[u8]> = listed
+        .split(|&b| b == 0)
+        .filter_map(|entry| {
+            let end = entry.iter().position(|&b| b == b'\n')?;
+            Some((&entry[..end], &entry[end + 1..]))
+        })
+        .collect();
+    let writes = |key: &[u8]| key.starts_with(b"filter.") && (key.ends_with(b".smudge") || key.ends_with(b".process"));
+    let on = configured.into_iter().filter(|(key, value)| writes(key) && !value.is_empty());
+    let started_at_top = |(n, (key, value)): (usize, (&[u8], &[u8]))| {
+        let variable = format!("GATE_FILTER_{n}");
+        let mut command = OsString::from(format!("cd \"${FILTERS_TOP}\" || exit\n"));
+        command.push(OsStr::from_bytes(value));
+        // Not `-c <key>=<value>`, which ends the key at the first `=`, one in the filter's name included.
+        let mut option = OsString::from("--config-env=");
+        option.push(OsStr::from_bytes(key));
+        option.push(format!("={variable}"));
+        Filter { variable, command, option }
+    };
+    Ok(on.enumerate().map(started_at_top).collect())
 }
 
 /// Copies the index file at `own` to `copy` with its modification time, by which git tells a file it must read again
@@ -387,6 +442,47 @@ mod tests {
         assert_eq!(read(".gitattributes"), attributes);
         // The attributes that are not for archives hold, as in any checkout.
         assert_eq!(read("run.bat"), "x\r\n");
+    }
+
+    #[test]
+    fn a_checkout_s_filters_start_at_the_repository_s_top_as_the_commit_s_attributes_ask() {
+        use std::os::unix::fs::PermissionsExt;
+        let (repo, dest) = (ScratchDir::new(), ScratchDir::new());
+        // a.txt is written before the script that smudges it, z.txt after.
+        let files = [
+            (".gitattributes", "*.txt filter=smudged\n*.log filter=a=b\n*.off filter=off\n"),
+            ("a.txt", "raw\n"),
+            ("plain.md", "raw\n"),
+            ("q.log", "raw\n"),
+            ("r.off", "raw\n"),
+            ("scripts/smudge.sh", "#!/bin/sh\nsed s/raw/smudged/\n"),
+            ("z.txt", "raw\n"),
+        ];
+        committed(&repo, &files);
+        let script = repo.join("scripts/smudge.sh");
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        output(&repo, &["config", "filter.smudged.smudge", "./scripts/smudge.sh # of %f"]).unwrap();
+        // Answers git's greeting as no filter does, so git leaves the file as it is; its name is one `git -c` cannot
+        // hold.
+        output(&repo, &["config", "filter.a=b.process", r"pwd >started-in; printf '0009nope\n'; cat >/dev/null"])
+            .unwrap();
+        // Set twice, the last time to nothing, which turns it off.
+        output(&repo, &["config", "--add", "filter.off.smudge", "echo wrong"]).unwrap();
+        output(&repo, &["config", "--add", "filter.off.smudge", ""]).unwrap();
+        // The working tree's attributes are not the commit's.
+        std::fs::write(repo.join(".gitattributes"), "*.md filter=smudged\n").unwrap();
+        for required in ["false", "true"] {
+            output(&repo, &["config", "filter.smudged.required", required]).unwrap();
+            let dest = dest.join(required);
+            std::fs::create_dir(&dest).unwrap();
+            check_out(&repo, "HEAD", &dest).unwrap();
+            let read = |path: &str| std::fs::read_to_string(dest.join(path)).unwrap();
+            assert_eq!((read("a.txt"), read("z.txt")), ("smudged\n".into(), "smudged\n".into()), "{required}");
+            for path in ["plain.md", "q.log", "r.off"] {
+                assert_eq!(read(path), "raw\n", "{path}, {required}");
+            }
+            assert!(repo.join("started-in").is_file() && !dest.join("started-in").exists(), "{required}");
+        }
     }
 
     #[test]

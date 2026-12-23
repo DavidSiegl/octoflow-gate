@@ -175,5 +175,5 @@ None.
   a `not-run` finding, cargo-nextest saying "failed to parse nextest config at `tmp/gate-<pid>-2/scratch/nextest.toml`":
   the check hands it paths relative to the gate's own directory, and it runs in the copy (seen in todo/104, 2026-12-23;
   the gate before it did the same). `in_copy` (`crates/gate/src/copies.rs`) makes the copy's directory in
-  `std::env::temp_dir()` as it is given. Closes with that directory's path made absolute there, and the two calls of
+  `std::env::temp_dir()` as it is given. Closes with that directory's path made absolute there, and the calls of
   `std::path::absolute` in `check_out` (`crates/gate/src/git.rs`) dropped where they then change nothing.

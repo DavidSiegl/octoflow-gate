@@ -318,8 +318,8 @@ fn modules_read(files: &[(OsString, Vec<u8>)]) -> impl Fn(usize, &[String], &[St
     }
 }
 
-/// What a `use` or an `extern crate` binds in its module.
-enum Bound {
+/// What a `use` or an `extern crate` binds in the module or the block it is in.
+pub(crate) enum Bound {
     /// One name, whatever it is of.
     Name(String),
     /// The names of the module at a path, as [`segments`] gives one.
@@ -327,7 +327,7 @@ enum Bound {
 }
 
 /// What the item `item` binds, where it is a `use` or an `extern crate`, as [`re_exports`] says; none otherwise.
-fn bound_by(item: Node, text: Text) -> Vec<Bound> {
+pub(crate) fn bound_by(item: Node, text: Text) -> Vec<Bound> {
     let mut out = vec![];
     match item.kind() {
         "use_declaration" => {

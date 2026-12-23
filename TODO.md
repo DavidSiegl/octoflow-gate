@@ -92,9 +92,14 @@ None.
   item under any `cfg` hiding nothing.
 - **A Rust fn that calls what a `use` in its body names as the fn counts as recursive, and so does one that holds an
   `impl` whose method of its name calls itself.** `fn used(n: u8) { use std::convert::identity as used; used(n) }`
-  scores a recursion point: `FlowWalk` (`crates/lang-rust/src/syntax.rs`) takes parameters, patterns and nested fns
-  into scope, not a `use` or an item of another kind. In `impl S { fn run(&self) { struct L; impl L { fn run(&self) {
+  scores a recursion point: `FlowWalk` (`crates/lang-rust/src/syntax.rs`) reads what a `use` brings as the file's fn
+  of the name, as it may be (`use self::used`). In `impl S { fn run(&self) { struct L; impl L { fn run(&self) {
   self.run() } } } }` the inner call scores its own point and one for `S::run`, since `calls`
   (`crates/lang-rust/src/lib.rs`) reads the `self` and `Self` of the held `impl` as the outer fn's (both seen with the
-  gate on 2026-12-23, todo/106). Closes with those names taken into scope as the others are, and with the `self` and
-  `Self` calls of a held `impl` or `trait` left out of the outer fn's.
+  gate on 2026-12-23, todo/106). Closes with the `use`'s path followed to the file's fn or left out, and with the
+  `self` and `Self` calls of a held `impl` or `trait` left out of the outer fn's.
+- **A Rust fn that calls itself through a glob in a block that hides a local of its name scores no recursion.** In
+  `fn step(n: u8) { let step = |n: u8| n; { use self::*; step(n - 1) } }` the glob brings the file's `step` back over
+  the `let` (rustc, 2026-12-23), but `bind_items` (`crates/lang-rust/src/syntax.rs`) knows no name a glob brings, so
+  the call is taken for one of the `let` (left by review 151 F3). Closes with a glob of the fn's own module bringing
+  the names of the file's fns there.

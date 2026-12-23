@@ -550,6 +550,45 @@ fn outer() {
 }
 
 #[test]
+fn a_held_fn_written_once_per_cfg_keeps_the_complexity_of_each_copy_s_recursion() {
+    // concat! keeps the cfg off the start of a line, as in the test of test modules below.
+    let source = concat!(
+        "fn outer() {\n",
+        "    #[cfg(unix)] fn walk(n: u8) { walk(n - 1) }         // +1\n",
+        "    #[cfg(windows)] fn walk(n: u8) { walk(n - 1) }      // +1\n",
+        "    #[cfg(not(any(unix, windows)))] use other::walk;\n",
+        "    walk(1)\n}\n"
+    );
+    assert_eq!(score(source), 2);
+}
+
+#[test]
+fn a_call_in_a_held_module_reaches_no_local_around_it_and_adds_complexity() {
+    let scores = scores_of(
+        r#"
+fn past_let(n: u8) { let past_let = n; mod m { use super::*; pub fn go(n: u8) { past_let(n - 1) } } m::go(past_let) }     // +1
+fn past_fn(n: u8) { fn past_fn(n: u8) {} mod m { use super::*; pub fn go(n: u8) { past_fn(n - 1) } } past_fn(n) }         // +1
+fn own(n: u8) { mod m { fn own(n: u8) {} pub fn go(n: u8) { own(n) } } m::go(n) }
+fn after(n: u8) { let after = |n: u8| n; mod m {} after(n) }
+"#,
+    );
+    assert_eq!(scores, named(&[("past_let", 1), ("past_fn", 1), ("own", 0), ("after", 0)]));
+}
+
+#[test]
+fn a_use_in_a_block_that_hides_a_local_named_as_its_fn_adds_complexity() {
+    let scores = scores_of(
+        r#"
+fn over_let(n: u8) { let over_let = n - 1; { use self::over_let; over_let(n - 1) } }     // +1
+fn over_fn(n: u8) { fn over_fn(n: u8) {} { use self::{over_fn}; over_fn(n - 1) } }       // +1
+fn under_let(n: u8) { { use self::under_let; let under_let = |n: u8| n; under_let(n) } }
+fn after_block(n: u8) { let after_block = |n: u8| n; { use self::after_block; } after_block(n) }
+"#,
+    );
+    assert_eq!(scores, named(&[("over_let", 1), ("over_fn", 1), ("under_let", 0), ("after_block", 0)]));
+}
+
+#[test]
 fn question_marks_blocks_and_a_macro_s_tokens_add_nothing_but_its_expression_arguments_count() {
     assert_eq!(
         score(

@@ -92,14 +92,15 @@ None.
   item under any `cfg` hiding nothing.
 - **A Rust fn that calls what a `use` in its body names as the fn counts as recursive, and so does one that holds an
   `impl` whose method of its name calls itself.** `fn used(n: u8) { use std::convert::identity as used; used(n) }`
-  scores a recursion point: `FlowWalk` (`crates/lang-rust/src/syntax.rs`) reads what a `use` brings as the file's fn
-  of the name, as it may be (`use self::used`). In `impl S { fn run(&self) { struct L; impl L { fn run(&self) {
-  self.run() } } } }` the inner call scores its own point and one for `S::run`, since `calls`
-  (`crates/lang-rust/src/lib.rs`) reads the `self` and `Self` of the held `impl` as the outer fn's (both seen with the
+  scores a recursion point: `FlowWalk` (`crates/lang-rust/src/syntax.rs`) reads no `use`, so the call goes to the file's
+  fn of the name. In `impl S { fn run(&self) { struct L; impl L { fn run(&self) { self.run() } } } }` the inner call
+  scores its own point and one for `S::run`, since `calls` (`crates/lang-rust/src/lib.rs`) reads the `self` and `Self` of the held `impl` as the outer fn's (both seen with the
   gate on 2026-12-23, todo/106). Closes with the `use`'s path followed to the file's fn or left out, and with the
   `self` and `Self` calls of a held `impl` or `trait` left out of the outer fn's.
-- **A Rust fn that calls itself through a glob in a block that hides a local of its name scores no recursion.** In
-  `fn step(n: u8) { let step = |n: u8| n; { use self::*; step(n - 1) } }` the glob brings the file's `step` back over
-  the `let` (rustc, 2026-12-23), but `bind_items` (`crates/lang-rust/src/syntax.rs`) knows no name a glob brings, so
-  the call is taken for one of the `let` (left by review 151 F3). Closes with a glob of the fn's own module bringing
-  the names of the file's fns there.
+- **A `use` in an inner block that brings the file's fn back over a local loses the recursion point** (review 151 F3,
+  todo/106). As the reviewer put it (2026-12-23), "`fn step(n: u8) { let step = n - 1; { use self::step; step(n - 1) }
+  }` scores 0 at the head, 1 at the base: the block's `use` hides the outer `let`, but the walk finds the `let` and
+  leaves the call out". So does a glob, `use self::*`. `FlowWalk` (`crates/lang-rust/src/syntax.rs`) reads no `use`:
+  hiding a local by every name one brings was tried and dropped, since `use std::mem;` hides no parameter `mem`, a
+  module being no value (review 151 F5). Closes with a `use`'s path followed to the file's fn, and only then hiding the
+  local.

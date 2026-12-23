@@ -566,8 +566,16 @@ fn a_held_fn_written_once_per_cfg_keeps_the_complexity_of_each_copy_s_recursion(
 fn a_call_in_a_held_module_reaches_no_local_around_it_and_adds_complexity() {
     let scores = scores_of(
         r#"
-fn past_let(n: u8) { let past_let = n; mod m { use super::*; pub fn go(n: u8) { past_let(n - 1) } } m::go(past_let) }     // +1
-fn past_fn(n: u8) { fn past_fn(n: u8) {} mod m { use super::*; pub fn go(n: u8) { past_fn(n - 1) } } past_fn(n) }         // +1
+fn past_let(n: u8) {
+    let past_let = n;
+    mod m { use super::*; pub fn go(n: u8) { past_let(n - 1) } }        // +1
+    m::go(past_let)
+}
+fn past_fn(n: u8) {
+    fn past_fn(n: u8) {}
+    mod m { use super::*; pub fn go(n: u8) { past_fn(n - 1) } }         // +1
+    past_fn(n)
+}
 fn own(n: u8) { mod m { fn own(n: u8) {} pub fn go(n: u8) { own(n) } } m::go(n) }
 fn after(n: u8) { let after = |n: u8| n; mod m {} after(n) }
 "#,
@@ -576,16 +584,17 @@ fn after(n: u8) { let after = |n: u8| n; mod m {} after(n) }
 }
 
 #[test]
-fn a_use_in_a_block_that_hides_a_local_named_as_its_fn_adds_complexity() {
+fn a_use_of_a_module_or_a_crate_named_as_a_local_leaves_the_complexity_of_calls_of_the_local() {
     let scores = scores_of(
         r#"
-fn over_let(n: u8) { let over_let = n - 1; { use self::over_let; over_let(n - 1) } }     // +1
-fn over_fn(n: u8) { fn over_fn(n: u8) {} { use self::{over_fn}; over_fn(n - 1) } }       // +1
-fn under_let(n: u8) { { use self::under_let; let under_let = |n: u8| n; under_let(n) } }
-fn after_block(n: u8) { let after_block = |n: u8| n; { use self::after_block; } after_block(n) }
+fn mem(mem: impl Fn(u8)) { use std::mem; mem(1) }
+fn env(n: u8) { let env = |n: u8| n; { use std::env; env(n); } }
+fn vec(vec: impl Fn(u8)) { use std::vec::{self}; vec(1) }
+fn alloc(alloc: impl Fn(u8)) { extern crate alloc; alloc(1) }
+fn outer() { fn fmt(n: u8) { use std::fmt; if n > 0 { fmt(n - 1) } } fmt(1) }     // +2, +1
 "#,
     );
-    assert_eq!(scores, named(&[("over_let", 1), ("over_fn", 1), ("under_let", 0), ("after_block", 0)]));
+    assert_eq!(scores, named(&[("mem", 0), ("env", 0), ("vec", 0), ("alloc", 0), ("outer", 3)]));
 }
 
 #[test]

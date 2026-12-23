@@ -12,8 +12,6 @@ use tree_sitter::{Node, Parser, Tree};
 
 pub use parse_tree::{children, named};
 
-use crate::docs::{bound_by, Bound};
-
 /// The macros a test asserts with, by the last segment of their path.
 const ASSERTION_MACROS: &[&str] =
     &["assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne", "panic"];
@@ -638,29 +636,19 @@ struct FlowWalk<'a> {
     held: Option<HeldFn>,
 }
 
-/// A name a fn's body or its parameters bind.
+/// A name a fn's parameters, a pattern in its body or a fn it holds bind.
 struct Local {
     name: String,
-    names: Named,
-}
-
-/// What a [`Local`] names.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Named {
-    Variable,
-    /// A held fn, by the id of the block or the module's body it is written in: one for all the copies of a fn
-    /// written once per `cfg`, since a build has one of them.
-    HeldFn(usize),
-    /// What a `use` brings, which may be the file's fn of the name: a call of it is read as one of that.
-    Import,
+    /// For a held fn, the id of the block or the module's body it is written in, which tells it from another of its
+    /// name but not from a copy of it under another `cfg`, since a build has one of them; None for a variable.
+    held_in: Option<usize>,
 }
 
 /// A fn that the walked one holds.
 struct HeldFn {
     name: String,
-    /// What a call of its bare name reaches when it reaches it; None for an `impl`'s or a `trait`'s, which only `self`
-    /// or `Self` calls.
-    bare: Option<Named>,
+    /// Its [`Local::held_in`]; None for an `impl`'s or a `trait`'s, which only `self` or `Self` calls.
+    held_in: Option<usize>,
     /// Whether a call of itself was met in its body, outside the fns it holds in turn.
     recursive: bool,
 }
@@ -697,7 +685,11 @@ impl FlowWalk<'_> {
             }
             // A body's or an inline module's items are in scope in the whole of it, before they are written too.
             "block" | "declaration_list" => self.scoped(|w| {
-                w.bind_items(node, text);
+                for item in named(node).into_iter().filter(|n| n.kind() == "function_item") {
+                    if let Some(name) = item.child_by_field_name("name") {
+                        w.locals.push(Local { name: unraw(text.of(name)).into(), held_in: Some(node.id()) });
+                    }
+                }
                 w.children(node, text, out);
             }),
             // A module sees no name of the fn around it.
@@ -732,17 +724,17 @@ impl FlowWalk<'_> {
     /// Records a call of `path`: of the held fn the walk is in, of a local, or one for [`flow`] to give.
     fn call(&mut self, path: Vec<String>) {
         let local = match path.as_slice() {
-            [name] => self.locals.iter().rev().find(|l| l.name == *name).map(|l| l.names),
+            [name] => self.locals.iter().rev().find(|l| l.name == *name).map(|l| l.held_in),
             _ => None,
         };
         if let Some(held) = &mut self.held {
             held.recursive |= match path.as_slice() {
-                [name] => *name == held.name && local.is_some() && local == held.bare,
-                [own, name] => held.bare.is_none() && (own == "self" || own == "Self") && *name == held.name,
+                [name] => *name == held.name && held.held_in.is_some() && local == Some(held.held_in),
+                [own, name] => held.held_in.is_none() && (own == "self" || own == "Self") && *name == held.name,
                 _ => false,
             };
         }
-        if matches!(local, None | Some(Named::Import)) {
+        if local.is_none() {
             self.calls.push(path);
         }
     }
@@ -758,22 +750,7 @@ impl FlowWalk<'_> {
     /// Takes the names that the pattern `pattern` binds into scope.
     fn bind(&mut self, pattern: Node, text: Text) {
         let names = pattern_names(pattern, text).into_iter();
-        self.locals.extend(names.map(|n| Local { name: unraw(text.of(n)).into(), names: Named::Variable }));
-    }
-
-    /// Takes the fns that `body`, a block or an inline module's body, holds directly into scope, and the names its
-    /// `use`s bring. A glob's names are not known here, so it brings none.
-    fn bind_items(&mut self, body: Node, text: Text) {
-        let items = named(body);
-        let imported = items.iter().flat_map(|item| bound_by(*item, text)).filter_map(|bound| match bound {
-            Bound::Name(name) => Some(Local { name, names: Named::Import }),
-            Bound::Glob(_) => None,
-        });
-        self.locals.extend(imported);
-        // After the imports: one of a fn's name is there only for the builds the fn's `cfg` leaves out.
-        let fns = items.iter().filter(|n| n.kind() == "function_item").filter_map(|f| f.child_by_field_name("name"));
-        let names = Named::HeldFn(body.id());
-        self.locals.extend(fns.map(|name| Local { name: unraw(text.of(name)).into(), names }));
+        self.locals.extend(names.map(|n| Local { name: unraw(text.of(n)).into(), held_in: None }));
     }
 
     /// [`FlowWalk::bind`] of the pattern in `node`'s field `field`, if it has one.
@@ -899,8 +876,8 @@ impl FlowWalk<'_> {
     /// A fn the walked one holds, `node`; `method` says whether it is an `impl`'s or a `trait`'s.
     fn nested_fn(&mut self, node: Node, text: Text, method: bool, out: &mut Vec<Flow>) {
         let name = node.child_by_field_name("name").map(|n| unraw(text.of(n))).unwrap_or_default().into();
-        let bare = node.parent().filter(|_| !method).map(|body| Named::HeldFn(body.id()));
-        let held = HeldFn { name, bare, recursive: false };
+        let held_in = node.parent().filter(|_| !method).map(|body| body.id());
+        let held = HeldFn { name, held_in, recursive: false };
         let around = self.held.replace(held);
         let body = self.body(node, text);
         let recursive = std::mem::replace(&mut self.held, around).is_some_and(|h| h.recursive);

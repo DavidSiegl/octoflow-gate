@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::change::{still_held, under_mutmut_state, Change};
+use crate::config_edits::cargo_home_in;
 use crate::copies::{finding, in_base_alone_copy, rules_in_copy, OnCopy};
 use crate::diff::ChangedLines;
 use crate::linters::{Linter, LINTERS};
+use crate::process::tool_env;
 use crate::report::{finding_fingerprint, with_base_had, Finding};
 use crate::text::{self, series};
 use crate::timings::Step;
@@ -314,21 +316,25 @@ impl Doubts {
 /// Why the base's copy may lack a Python module `change`'s working tree has outside the files git tracks, a clause;
 /// None when it lacks none. A module may be missing when git ignores, at any depth, a `.py` or `.pyi` file, a link to
 /// a directory, which is not followed, or a directory that cannot be read; or when git cannot list what it ignores.
-/// A virtual environment (a directory holding `pyvenv.cfg`, PEP 405), or a link to one, is left out: mypy and ruff
-/// reach it through the interpreter's absolute path in both runs.
+/// What [`installed`] takes is left out, with everything beneath it.
 fn ignored_python(change: &Change) -> Option<String> {
     let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"];
     let listed = match git::output(&change.root, &args) {
         Ok(listed) => listed,
         Err(Unjudged(e)) => return Some(format!("git could not list the files it ignores in the working tree: {e}")),
     };
+    let cargo_home = cargo_home_in(&change.root, &tool_env());
+    let left_out = |at: &Path| installed(&change.root, at, cargo_home.as_deref());
     for path in listed.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         let within = Path::new(OsStr::from_bytes(path.strip_suffix(b"/").unwrap_or(path)));
-        if within.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && virtual_env(&change.root.join(a))) {
+        if within.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && left_out(a)) {
             continue;
         }
         let mut stack = vec![within.to_path_buf()];
         while let Some(at) = stack.pop() {
+            if left_out(&at) {
+                continue;
+            }
             match entries_to_search(&change.root, &at) {
                 ControlFlow::Continue(beneath) => stack.extend(beneath),
                 ControlFlow::Break(why) => return Some(why),
@@ -338,15 +344,41 @@ fn ignored_python(change: &Change) -> Option<String> {
     None
 }
 
-/// Whether `dir` is a virtual environment, one holding `pyvenv.cfg` (PEP 405), a link to one counting as one.
-fn virtual_env(dir: &Path) -> bool {
-    dir.join("pyvenv.cfg").symlink_metadata().is_ok()
+/// The names of the directories pixi, Node's package managers and direnv install into.
+const INSTALL_DIR_NAMES: [&str; 3] = [".pixi", "node_modules", ".direnv"];
+/// Where Nix keeps what it builds, which its `result` links lead into.
+const NIX_STORE: &str = "/nix/store";
+
+/// Whether `at`, a path from `root`, the working tree's top, is where a tool installs packages, whose Python is taken
+/// for none of the project's modules, so that the base's copy may lack it: a virtual environment, a directory holding
+/// `pyvenv.cfg` (PEP 405), or a conda one, holding a directory `conda-meta`, or a link to either; a directory, not a
+/// link, of one of [`INSTALL_DIR_NAMES`]; a link whose own target is in [`NIX_STORE`], leading anywhere or not, but for
+/// one named as a Python file, a module of its own; or `cargo_home`, the CARGO_HOME in the tree as [`cargo_home_in`]
+/// gives it.
+///
+/// The project may import from such a place all the same, by a setting that names a path in it or, with none, by the
+/// place's own name, as `gen` of a link `gen` into the store. The base's run then lacks those modules, and a finding
+/// that rests on them fails a change that did not cause it. That is accepted, as a doubt here would keep the comparison
+/// off on every run.
+fn installed(root: &Path, at: &Path, cargo_home: Option<&Path>) -> bool {
+    let full = root.join(at);
+    let named = at.file_name().is_some_and(|name| INSTALL_DIR_NAMES.iter().any(|n| name == *n));
+    full.join("pyvenv.cfg").symlink_metadata().is_ok()
+        || full.join("conda-meta").is_dir()
+        || (named && full.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
+        || (!python_file(at) && full.read_link().is_ok_and(|to| to.starts_with(NIX_STORE)))
+        || cargo_home == Some(at)
+}
+
+/// Whether `at` is named as a Python module's file or its stub.
+fn python_file(at: &Path) -> bool {
+    at.extension().is_some_and(|e| e == "py" || e == "pyi")
 }
 
 /// What `at`, a path from `root`, the working tree's top, to an entry git ignores or one beneath it, says about a
 /// Python module missing from the base's copy, as [`ignored_python`] reads it: Break with the clause when it may hide
 /// one, a `.py` or `.pyi` file, a link to a directory or an entry that cannot be read; else Continue with the entries
-/// of a directory to search in turn, paths from `root`, none for a file, a virtual environment or a link to one.
+/// of a directory to search in turn, paths from `root`, none for a file.
 fn entries_to_search(root: &Path, at: &Path) -> ControlFlow<String, Vec<PathBuf>> {
     let full = root.join(at);
     let shown = text::shown_path(at.as_os_str());
@@ -357,10 +389,7 @@ fn entries_to_search(root: &Path, at: &Path) -> ControlFlow<String, Vec<PathBuf>
         Ok(meta) => meta,
         Err(e) => return unreadable(e),
     };
-    if virtual_env(&full) {
-        return ControlFlow::Continue(vec![]);
-    }
-    if at.extension().is_some_and(|e| e == "py" || e == "pyi") {
+    if python_file(at) {
         return ControlFlow::Break(format!("`{shown}`, a Python file git ignores in the working tree, is not in it"));
     }
     if meta.file_type().is_symlink() && full.is_dir() {
@@ -431,4 +460,23 @@ fn base_files(change: &Change) -> Result<(JudgedFiles, Vec<OsString>), String> {
 /// A finding to weigh of [`CHECK`], on no file, saying `message`.
 fn warning(message: String) -> Finding {
     Finding { path: None, line: None, severity: "warning".into(), rule: format!("{CHECK} not-run"), message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::ScratchDir;
+
+    #[test]
+    fn a_link_into_the_nix_store_is_installed_and_one_elsewhere_is_not() {
+        // The links dangle where there is no Nix, which decides nothing here.
+        let root = ScratchDir::new();
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        link("/nix/store/0c1p5z-hello-2.12", "result");
+        link("/nix/storefront/hello", "storefront");
+        link("/srv/nix/store/hello", "srv");
+        assert!(installed(&root, Path::new("result"), None));
+        assert!(!installed(&root, Path::new("storefront"), None));
+        assert!(!installed(&root, Path::new("srv"), None));
+    }
 }

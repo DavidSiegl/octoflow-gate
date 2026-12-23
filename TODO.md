@@ -165,3 +165,9 @@ None.
   (`crates/gate/src/changed_cases.rs`), which takes letters, digits and `_` only, takes it for no Go case. A Rust test
   under a `#[cfg]` of that command's platform is then `unreported` where it should be `skipped`: one more error in a run
   the failing benchmark fails anyway. Closes with `-` and digits allowed at the end of a `Benchmark` name.
+- **No test shows the gate comparing with the base beside a link into the Nix store that holds Python.** As cross-review
+  154 put it (F3, 2026-12-23): "A1's Nix case is covered only by a unit test of `installed` on links that dangle on a
+  host without Nix, and a dangling link was no doubt before the change either"
+  (`a_link_into_the_nix_store_is_installed_and_one_elsewhere_is_not`, `crates/gate/src/linters_at_base.rs`). The
+  reviewer saw the comparison made in a run with a directory bound at `/nix/store` by `bwrap`. Closes with a test in
+  `crates/gate/tests/linters_at_base.rs` that does the same, once the builds have bubblewrap or a store.

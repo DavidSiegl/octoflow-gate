@@ -68,12 +68,25 @@ whose older findings are then only counted. So, for ruff, mypy and actionlint, w
 other files hold (modules, or the local workflows and actions a workflow uses), is a copy that may lack a file the
 working tree has: a submodule, at the base or the working tree, whose checkout in the working tree has files, or a file
 the base tracks that the copy leaves out, as one `.gitattributes` marks `export-ignore` (for ruff and mypy one they
-lint, for actionlint any); for ruff and mypy also, at any depth outside a virtual environment (a directory holding
-`pyvenv.cfg`, which both runs reach through the interpreter), a Python file git ignores in the working tree, such as a
-generated module, an ignored link to a directory, or an ignored directory that cannot be read. For pymarkdown and
-shellcheck only the findings on a file the copy leaves out are counted. `timings` gives the base runs as the step
-`linters-at-base`. clippy and golangci-lint are not compared, as their base run would be a second build, nor gitleaks
-and the formatters.
+lint, for actionlint any); for ruff and mypy also, at any depth outside the directories below, a Python file git
+ignores in the working tree, such as a generated module, an ignored link to a directory, or an ignored directory that
+cannot be read. For pymarkdown and shellcheck only the findings on a file the copy leaves out are counted. `timings`
+gives the base runs as the step `linters-at-base`. clippy and golangci-lint are not compared, as their base run would be
+a second build, nor gitleaks and the formatters.
+
+What git ignores where a tool installs packages keeps no comparison off, as its Python is taken for none of the
+project's modules:
+
+- a virtual environment (a directory holding `pyvenv.cfg`) or a conda environment (one holding `conda-meta/`), or a link
+  to either;
+- a directory named `.pixi`, `node_modules` or `.direnv`, but not a link of that name;
+- a link into `/nix/store`, such as the `result` of `nix build`, but not one named `*.py` or `*.pyi`;
+- the directory `CARGO_HOME` names in the gate's environment, when it lies in the tree. A cargo home there that the
+  variable does not name counts as any other ignored directory.
+
+A project can still import from such a place: through a setting such as mypy's `mypy_path`, or with none by the place's
+own name, as `from gen.proto import foo_pb2` does where `gen` links to generated modules in `/nix/store`. The base's copy
+lacks those modules, so an older finding that rests on them can fail a change that did not cause it.
 
 | Linter | Files | Rules |
 |---|---|---|

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::change::{still_held, under_mutmut_state, Change};
-use crate::copies::{failed, finding, in_base_alone_copy, remove_entry, OnCopy};
+use crate::copies::{finding, in_base_alone_copy, rules_in_copy, OnCopy};
 use crate::diff::ChangedLines;
 use crate::linters::{Linter, LINTERS};
 use crate::report::{finding_fingerprint, with_base_had, Finding};
@@ -145,7 +145,7 @@ fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (Bas
     let mut ran: Vec<(&Linter, Result<Vec<Finding>, String>)> = vec![];
     let mut unread: Vec<OsString> = vec![];
     let run: OnCopy = Box::new(|copy| {
-        let rules = match rules_in_copy(change, rules, &copy.tree) {
+        let rules = match rules.map(|rules| rules_in_copy(change, rules, &copy.tree)).transpose() {
             Ok(rules) => rules,
             Err(e) => {
                 // In `in_copy`'s shape: a rule of its own, which the caller names after the check below.
@@ -278,24 +278,6 @@ impl InCopy<'_> {
     }
 }
 
-/// The rules the base runs take: `rules`, the head's, but where they lie in `change`'s working tree, a copy of them at
-/// the same path in `tree`, the base's copy, replacing the base's file there, so that what they name relative to their
-/// own directory, as mypy's `$MYPY_CONFIG_FILE_DIR`, is the base's. Errs, a clause, when the copy cannot be written,
-/// or a link out of `tree`, or a file, lies on the way to that path there ([`within_copy`]).
-fn rules_in_copy(change: &Change, rules: Option<&Path>, tree: &Path) -> Result<Option<PathBuf>, String> {
-    let Some(rules) = rules else { return Ok(None) };
-    let Ok(within) = rules.strip_prefix(&change.root) else { return Ok(Some(rules.to_path_buf())) };
-    let Some(dest) = within_copy(tree, within)? else {
-        return Err(format!(
-            "a link out of it or a file lies on the way to {} there",
-            text::shown_path(within.as_os_str())
-        ));
-    };
-    remove_entry(&dest).map_err(|e| failed("remove", &dest, &e))?;
-    std::fs::copy(rules, &dest).map_err(|e| failed("copy", rules, &e))?;
-    Ok(Some(dest))
-}
-
 /// What in `change`'s working tree the base's copy may lack, which a linter that reads other files may read
 /// ([`base_runs`]).
 struct Doubts {
@@ -424,28 +406,6 @@ fn checked_out_submodules(change: &Change, at_base: Vec<OsString>) -> Result<Vec
         .filter(|p| holds_files(&change.root.join(p)))
         .map(|p| format!("the submodule `{}` has files in the working tree", text::shown_path(p)))
         .collect())
-}
-
-/// `tree`/`within`, `within` a path from the top of the copy `tree`, once each directory above it there is a real
-/// one, or a link to one inside `tree`, making those missing; None when a link out of `tree`, or to no directory, or a
-/// file is on the way, so that nothing written or removed at the path lands outside the copy, as copy_base_with_tests
-/// keeps it. Errs, a clause, when `tree` cannot be resolved or a directory cannot be made.
-fn within_copy(tree: &Path, within: &Path) -> Result<Option<PathBuf>, String> {
-    let top = tree.canonicalize().map_err(|e| failed("resolve", tree, &e))?;
-    let mut at = tree.to_path_buf();
-    for part in within.parent().into_iter().flat_map(Path::components) {
-        at.push(part);
-        match at.symlink_metadata() {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(meta) if meta.file_type().is_symlink() => match at.canonicalize() {
-                Ok(real) if real.starts_with(&top) && real.is_dir() => {}
-                _ => return Ok(None),
-            },
-            Ok(_) => return Ok(None),
-            Err(_) => std::fs::create_dir(&at).map_err(|e| failed("make", &at, &e))?,
-        }
-    }
-    Ok(Some(tree.join(within)))
 }
 
 /// The files git tracks at `change`'s base, by path from the top, in byte order, but for submodules, which hold no file

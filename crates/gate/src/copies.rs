@@ -346,6 +346,45 @@ fn unlinked_path(dest: &Path, path: &OsStr) -> Result<PathBuf, String> {
     Ok(at.join(path.file_name().unwrap_or_default()))
 }
 
+/// The rules a tool run on `tree`, a copy of a side of `change`, takes: `rules`, the head's, but where they lie in
+/// `change`'s working tree, a copy of them at the same path in `tree`, replacing the file there, so that what they
+/// name relative to their own directory, as mypy's `$MYPY_CONFIG_FILE_DIR`, is the copy's. Errs, a clause, when the
+/// copy cannot be written, or a link out of `tree`, or a file, lies on the way to that path there ([`within_copy`]).
+pub fn rules_in_copy(change: &Change, rules: &Path, tree: &Path) -> Result<PathBuf, String> {
+    let Ok(within) = rules.strip_prefix(&change.root) else { return Ok(rules.to_path_buf()) };
+    let Some(dest) = within_copy(tree, within)? else {
+        return Err(format!(
+            "a link out of it or a file lies on the way to {} there",
+            text::shown_path(within.as_os_str())
+        ));
+    };
+    remove_entry(&dest).map_err(|e| failed("remove", &dest, &e))?;
+    std::fs::copy(rules, &dest).map_err(|e| failed("copy", rules, &e))?;
+    Ok(dest)
+}
+
+/// `tree`/`within`, `within` a path from the top of the copy `tree`, once each directory above it there is a real
+/// one, or a link to one inside `tree`, making those missing; None when a link out of `tree`, or to no directory, or a
+/// file is on the way, so that nothing written or removed at the path lands outside the copy, as copy_base_with_tests
+/// keeps it. Errs, a clause, when `tree` cannot be resolved or a directory cannot be made.
+fn within_copy(tree: &Path, within: &Path) -> Result<Option<PathBuf>, String> {
+    let top = tree.canonicalize().map_err(|e| failed("resolve", tree, &e))?;
+    let mut at = tree.to_path_buf();
+    for part in within.parent().into_iter().flat_map(Path::components) {
+        at.push(part);
+        match at.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(meta) if meta.file_type().is_symlink() => match at.canonicalize() {
+                Ok(real) if real.starts_with(&top) && real.is_dir() => {}
+                _ => return Ok(None),
+            },
+            Ok(_) => return Ok(None),
+            Err(_) => std::fs::create_dir(&at).map_err(|e| failed("make", &at, &e))?,
+        }
+    }
+    Ok(Some(tree.join(within)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

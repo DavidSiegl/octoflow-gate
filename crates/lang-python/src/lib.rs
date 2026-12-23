@@ -185,6 +185,12 @@ pub fn comments(source: &[u8]) -> Option<Vec<(u32, String)>> {
     Some(out)
 }
 
+/// The lines, from 1 and in order, that say a tool generated the Python source `source`, by a `#` comment
+/// ([`parse_tree::generated_markers`]).
+pub fn generated_markers(source: &[u8]) -> Vec<u32> {
+    parse_tree::generated_markers(source, "comment", &["#"], |text| tree_of(text).ok())
+}
+
 /// The tree of the Python source `text`, as [`tree_of`] gives it. Errs when it does not parse, as [`read`] says.
 fn parse(text: &str) -> Result<Tree, Unreadable> {
     let tree = tree_of(text)?;

@@ -1,4 +1,5 @@
-//! What a Go file holds that docs name and are: its definitions, by their qualified names, and its doc comments.
+//! What a Go file holds that docs name and are: its definitions, by their qualified names, its doc comments,
+//! and the comments that say a tool generated it.
 
 use model::{Definition, Doc};
 use tree_sitter::{Node, Parser, Tree};
@@ -72,6 +73,34 @@ fn unmarked(written: &str) -> &str {
             inner.strip_prefix(' ').unwrap_or(inner)
         }
     }
+}
+
+/// The lines, from 1 and in order, that say a tool generated the Go source `source`, by the header
+/// <https://go.dev/s/generatedcode> fixes: a line of a comment before the first text that is none, the `package`
+/// clause, that is `// Code generated ` and ` DO NOT EDIT.` with any text between, a `\r` before its `\n` allowed. A
+/// source that does not parse is read by the comments its tree still has, and one that is not UTF-8 with U+FFFD for
+/// what is not.
+pub fn generated_markers(source: &[u8]) -> Vec<u32> {
+    const START: &str = "// Code generated ";
+    const END: &str = " DO NOT EDIT.";
+    // The gate asks this of every file of a tree, so that only one that may be marked is parsed.
+    if !source.windows(START.len()).any(|w| w == START.as_bytes()) {
+        return vec![];
+    }
+    let source = String::from_utf8_lossy(source);
+    let Some((tree, text)) = parse(source.as_bytes()) else { return vec![] };
+    let mut out = vec![];
+    for comment in named(tree.root_node()).into_iter().take_while(|n| n.kind() == "comment") {
+        // The header starts its line, so one that a comment opens further in is none.
+        let indented = usize::from(comment.start_position().column > 0);
+        for (n, written) in (line(comment)..).zip(text.of(comment).split('\n')).skip(indented) {
+            let written = written.strip_suffix('\r').unwrap_or(written);
+            if written.strip_prefix(START).is_some_and(|rest| rest.ends_with(END)) {
+                out.push(n);
+            }
+        }
+    }
+    out
 }
 
 /// `source` parsed as Go, with its text; None where it is not UTF-8.

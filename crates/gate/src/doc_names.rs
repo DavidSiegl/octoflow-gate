@@ -151,7 +151,7 @@ fn tree_names_and_docs(sources: &Sources) -> Result<(HashSet<Vec<String>>, Docs)
             for definition in definitions(Path::new(&path), &bytes) {
                 defined.extend(answers_to(&definition.name).map(<[String]>::to_vec));
             }
-            if !exempt(&path) && !(language.generated)(&bytes) {
+            if !exempt(&path) && !language.generated(&bytes) {
                 docs.extend(doc_comments(&bytes).into_iter().map(|doc| (path.clone(), doc)));
             }
         }

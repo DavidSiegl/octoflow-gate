@@ -1380,11 +1380,13 @@ as one list, issues first, at most 50 in all, then a count:
   `build-config` entry removed.
   For an edit to the top-level `pyproject.toml`, the one whose rules judge the change, it lists likewise what the edit
   loosens in ruff's, mypy's, pytest's, coverage's and mutmut's settings (`crates/gate/src/loosened/pyproject.rs`). A
-  list of codes, globs or paths left out reads as empty, ruff's `select` and pytest's `testpaths` included, not as the
-  tool's default, while a mypy flag left out takes mypy's default, and coverage's `fail_under` 0. Ruff's: a code
-  dropped from `select` or `extend-select`; a code added to `ignore` or `extend-ignore`; a glob, or a code under one,
-  added in `per-file-ignores` or `extend-per-file-ignores`; and a glob added to `exclude` or `extend-exclude`. Ruff
-  takes each of the keys that pick rules, all but the two excludes, from `[tool.ruff.lint]`
+  list of codes, globs or paths left out reads as empty, pytest's `testpaths` included, not as the tool's default, while
+  a mypy flag left out takes mypy's default, and coverage's `fail_under` 0. Ruff's: a code dropped from `select` or
+  `extend-select`; a `select` set where the base set none at either placement, listed as replacing ruff's default rules
+  even where it narrows nothing, since the gate does not work out which rules went; a code added to `ignore` or
+  `extend-ignore`; a glob, or a code under one, added in `per-file-ignores` or `extend-per-file-ignores`; and a glob
+  added to `exclude` or `extend-exclude`. Ruff takes each of the keys that pick rules, all but the two excludes, from
+  `[tool.ruff.lint]`
   where that sets it and else from `[tool.ruff]`, and they are compared where ruff takes them from, so moving one
   unchanged from one placement to the other lists nothing, while a `[tool.ruff.lint]` `select` narrower than the
   `[tool.ruff]` one it replaces lists what it drops; the excludes of both placements apply, and each placement's are
@@ -1428,14 +1430,15 @@ as one list, issues first, at most 50 in all, then a count:
   and quality.json's `loosened` holds all of them. Globs, names, module patterns and codes are compared as written: a
   glob replaced by a wider one reads as one dropped and one added, not as a widening, and ruff's `select` going from
   `E` to `E501` reads as `E` dropped, prefixes and ruff's own rule selection not resolved. A tightening, and an edit
-  to any other key, lists nothing, and an edit that loosens nothing has no `loosened`. A `gate.toml` the change adds
-  is compared against the gate's defaults, and a `pyproject.toml` against absent tables; one it deletes is compared
-  the other way, its base against those defaults, which the gate and the tools then judge by: deleting a `gate.toml`
-  that holds `[licenses]` or a `[[test]]` lists their removal, and deleting a `pyproject.toml` lists each code its
-  ruff `select` had as dropped. When either side does not parse or is no regular file, nothing is listed and the
-  item's text says what the edit loosens could not be compared. A loosening is listed, never failed, as a
-  suppression is: a CI that passes `main`'s settings with `--config` judges this change by them already, and what
-  the edit loosens bites on the changes after it, so it is shown to whoever reviews this one.
+  to any other key, lists nothing, and an edit that loosens nothing has no `loosened`. A `gate.toml` the change adds is
+  compared against the gate's defaults, and a `pyproject.toml` against absent tables, so that its ruff `select` is
+  listed as replacing the defaults; one it deletes is compared the other way, its base against those defaults, which the
+  gate and the tools then judge by: deleting a `gate.toml` that holds `[licenses]` or a `[[test]]` lists their removal,
+  and deleting a `pyproject.toml` lists each code its ruff `select` had as dropped. When either side does not parse or
+  is no regular file, nothing is listed and the item's text says what the edit loosens could not be compared. A
+  loosening is listed, never failed, as a suppression is: a CI that passes `main`'s settings with `--config` judges this
+  change by them already, and what the edit loosens bites on the changes after it, so it is shown to whoever reviews
+  this one.
 
 ### Generated edit
 

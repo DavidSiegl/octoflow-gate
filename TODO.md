@@ -74,7 +74,7 @@ None.
   with crates/calc and a fixture tests/fixtures/calc/src/lib.rs that has `pub fn other`, "a dead `api::other`" behind
   `pub use calc::*;` is not reported. And a Python module that imports its `__all__`, or builds it, keeps every name
   (`all_names`, `crates/lang-python/src/docs.rs`): with `from .render import __all__` and `def helper` in
-  pkg/__init__.py, "`app.helper` is among the re-exports, though Python brings only `html`". Closes, the first, by the
+  `pkg/__init__.py`, "`app.helper` is among the re-exports, though Python brings only `html`". Closes, the first, by the
   path or the workspace member Cargo.toml gives the dependency; the second, by reading the `__all__` of the module it is
   imported from.
 - **The Stop hook takes upstream's changes for the agent's while a merge is not committed** (the `git merge-base` in

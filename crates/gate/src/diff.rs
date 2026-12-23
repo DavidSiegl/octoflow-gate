@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 
 use crate::git::UntrackedAdded;
-use crate::Unjudged;
+use crate::{text, Unjudged};
 
 /// Line numbers, from 1, by a file's path relative to the tree's top. Which tree, and which lines, each producer
 /// says; a file with no lines maps to an empty set, which differs from its absence.
@@ -46,11 +46,9 @@ pub fn change_diff(
         let shown = diff_output(tree, &["-U0", "--text", "--no-renames"], base, &named)?;
         diff.extend(entries_of(&shown, &paths.iter().map(OsString::as_os_str).collect()));
     }
-    for (before, after) in binary.renamed.iter().filter(|(before, after)| is_source(before) || is_source(after)) {
+    for file in binary.renamed.iter().filter(|file| is_source(&file.before) || is_source(&file.after)) {
         // The base's object against the one file: git pairs nothing itself, so not another file than above.
-        let mut object = OsString::from(format!("{base}:"));
-        object.push(before);
-        diff.extend(diff_output(tree, &["-U0", "--text"], &object, &[literal_pathspec(after)])?);
+        diff.extend(diff_output(tree, &["-U0", "--text"], &file.object, &[literal_pathspec(&file.after)])?);
     }
     Ok(diff)
 }
@@ -60,19 +58,46 @@ pub fn change_diff(
 struct BinaryFiles {
     /// Those edited, added or deleted, by their one path.
     in_place: Vec<OsString>,
-    /// Those renamed, by their paths at the base and in the working tree.
-    renamed: Vec<(OsString, OsString)>,
+    renamed: Vec<BinaryRename>,
 }
 
-/// The files, of those [`change_diff`] diffs, that git diffs as binary. Errs as [`UntrackedAdded::output`] does.
+/// A file git diffs as binary that the change renames.
+struct BinaryRename {
+    /// Its path at the base.
+    before: OsString,
+    /// Its path in the working tree.
+    after: OsString,
+    /// The full id of its contents at the base. git is given this for them and never `<commit>:<before>`: it reads a
+    /// path there for revision syntax, such as `..`, first.
+    object: OsString,
+}
+
+/// The files, of those [`change_diff`] diffs, that git diffs as binary. Errs as [`UntrackedAdded::output`] does, and
+/// when git counts the lines of a rename it does not list.
 fn binary_files(tree: &UntrackedAdded, base: &str, pathspecs: &[&str]) -> Result<BinaryFiles, Unjudged> {
-    let listed = diff_output(tree, &["--numstat", "-z", "-M"], base, pathspecs)?;
+    let listed = diff_output(tree, &["--raw", "--no-abbrev", "--numstat", "-z", "-M"], base, pathspecs)?;
     let name = |field: &[u8]| OsString::from_vec(field.to_vec());
     let mut fields = listed.split(|&b| b == 0);
     let mut out = BinaryFiles::default();
-    // -z gives each file as `<added>\t<removed>\t<path>`, both counts `-` for a binary one; a rename's path is empty
-    // there, its old and new ones the next two fields. A path can itself hold a tab. The list ends with an empty field.
+    // The contents at the base of each file renamed, by its new path.
+    let mut objects: BTreeMap<&[u8], &[u8]> = BTreeMap::new();
+    // -z gives every file first as `:<mode> <mode> <object> <object> <status>` and, in the next field, its path, two
+    // fields for a rename's old and new ones. Then it gives each as `<added>\t<removed>\t<path>`, both counts `-` for a
+    // binary one; a rename's path is empty there, its old and new ones the next two fields. A path can itself hold a
+    // tab. The list ends with an empty field.
     while let Some(entry) = fields.next() {
+        if entry.starts_with(b":") {
+            let mut words = entry.split(|&b| b == b' ').skip(2);
+            let (object, status) = (words.next(), words.nth(1));
+            // The path, a rename's old one.
+            fields.next();
+            if status.is_some_and(|status| status.starts_with(b"R")) {
+                if let (Some(after), Some(object)) = (fields.next(), object) {
+                    objects.insert(after, object);
+                }
+            }
+            continue;
+        }
         let Some(path) = entry.splitn(3, |&b| b == b'\t').nth(2) else { continue };
         let binary = entry.starts_with(b"-\t-\t");
         if !path.is_empty() {
@@ -81,7 +106,11 @@ fn binary_files(tree: &UntrackedAdded, base: &str, pathspecs: &[&str]) -> Result
             }
         } else if let (Some(before), Some(after)) = (fields.next(), fields.next()) {
             if binary {
-                out.renamed.push((name(before), name(after)));
+                let (before, after, object) = (name(before), name(after), objects.get(after).map(|id| name(id)));
+                let Some(object) = object else {
+                    return Err(Unjudged(format!("git diff --raw lists no rename to {}", text::shown_path(&after))));
+                };
+                out.renamed.push(BinaryRename { before, after, object });
             }
         }
     }
@@ -114,9 +143,8 @@ fn literal_pathspec(path: &OsStr) -> OsString {
 }
 
 /// What `git diff options` prints from `base`, a commit, to the files of `tree` that `pathspecs` match, all of them
-/// when there are none, or from `base`, an object as `<commit>:<path>`, to the one file `pathspecs` name, with every
-/// setting of the user's or the change's that would alter its lines or names overridden. Errs as
-/// [`UntrackedAdded::output`] does.
+/// when there are none, or from `base`, a blob's full id, to the one file `pathspecs` name, with every setting of the
+/// user's or the change's that would alter its lines or names overridden. Errs as [`UntrackedAdded::output`] does.
 fn diff_output<S: AsRef<OsStr>>(
     tree: &UntrackedAdded,
     options: &[&str],
@@ -544,5 +572,18 @@ mod tests {
         let diff = binary_source_diff(&base, &[("cli.src", &more)]);
         assert_eq!(changed_lines(&diff), lines(&[("cli.src", &[11])]));
         assert_eq!(line_counts(&diff), (1, 1));
+    }
+
+    #[test]
+    fn a_renamed_binary_source_file_s_old_name_is_never_read_as_a_revision() {
+        let ten: String = (0..10).map(|n| format!("line {n}\n")).collect();
+        let more = format!("{ten}more\n");
+        // A range of the directory `d` with itself, a commit without a parent `y`, and an option.
+        for old in ["d..HEAD:d", "x^-y.src", "--stat"] {
+            let base = [("d/kept", "k\n"), (old, ten.as_str())];
+            let diff = binary_source_diff(&base, &[("d/kept", "k\n"), ("new.src", &more)]);
+            assert_eq!(changed_lines(&diff), lines(&[("new.src", &[11])]), "{old}");
+            assert_eq!(line_counts(&diff), (1, 0), "{old}");
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! The quality gate as a library, which the `gate` binary (main.rs) runs: it judges the change a git working tree
-//! makes since a base commit and reports on it twice, as the quality file and quality.json (report.rs).
+//! makes since a base commit and reports on it as the quality file and quality.json (report.rs), and as SARIF
+//! (sarif.rs).
 //! docs/port-differences.md lists where its reports differ from those of the gate up to 0.6.0.
 //!
 //! The re-exports below and [`Unjudged`] are the crate's whole interface, what main.rs and the integration tests
@@ -63,6 +64,7 @@ mod process;
 mod pytest;
 mod report;
 mod rust_test;
+mod sarif;
 #[cfg(test)]
 mod scratch;
 mod scratch_directory;

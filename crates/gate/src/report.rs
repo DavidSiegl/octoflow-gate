@@ -1,7 +1,7 @@
 //! The gate's report on one change and its two renderings: the quality file, Markdown for the people and agents who
 //! answer it, and quality.json, the same report as data for a program, as schema/quality-v2.json describes it
 //! (docs/quality-gate.md, "The report as a contract"); and the report on a change the gate could not judge, written
-//! the same two ways.
+//! the same two ways. sarif.rs gives both reports a third rendering.
 
 use std::ffi::OsString;
 
@@ -60,8 +60,8 @@ impl Verdict {
     }
 }
 
-/// What the gate found about one change, written two ways from this one value by [`QualityReport::markdown`] and
-/// [`QualityReport::json`]. The verdict is ERROR when a condition failed, else OK.
+/// What the gate found about one change, written from this one value by [`QualityReport::markdown`],
+/// [`QualityReport::json`] and [`QualityReport::sarif`]. The verdict is ERROR when a condition failed, else OK.
 #[derive(Clone, Debug, Default)]
 pub struct QualityReport {
     /// The full sha of HEAD of the work tree whose working tree was judged.
@@ -70,7 +70,7 @@ pub struct QualityReport {
     pub base: String,
     /// The failed conditions, each a sentence; none means the gate is OK.
     pub conditions: Vec<String>,
-    /// The findings that fail the gate. Both renderings list them before [`QualityReport::to_weigh`], and the quality
+    /// The findings that fail the gate. Each rendering lists them before [`QualityReport::to_weigh`], and the quality
     /// file numbers the two as one list.
     pub issues: Vec<Finding>,
     /// The findings to weigh, which do not fail the gate.
@@ -95,7 +95,7 @@ pub struct QualityReport {
     /// The files the change edits that a tool takes its configuration from, as config_edits::tool_config gives them.
     pub tool_config: Vec<ToolConfig>,
     /// How long the judgement and each of its steps took, which quality.json alone gives, and the checks the gate
-    /// skipped, which both renderings do.
+    /// skipped, which the quality file does too.
     pub timings: Timings,
     /// The lock files the change edits whose packages it alters, as lock_edits::lock_edits gives them.
     pub lock_edits: Vec<LockEdit>,
@@ -343,7 +343,8 @@ impl ConfigItem {
 }
 
 /// The report on a change the gate could not judge: why, and nothing else, as the gate exits 2 for it. Written as
-/// [`UnjudgedReport::markdown`] and [`UnjudgedReport::json`] say, to where a judged [`QualityReport`] would go.
+/// [`UnjudgedReport::markdown`], [`UnjudgedReport::json`] and [`UnjudgedReport::sarif`] say, to where a judged
+/// [`QualityReport`] would go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnjudgedReport {
     /// Why the change could not be judged: a sentence, such as `no-such-rev names no commit in /repo`, which the

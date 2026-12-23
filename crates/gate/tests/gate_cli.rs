@@ -45,10 +45,10 @@ fn coverage(repo: &Repo, hits: &[(u32, u32)]) -> PathBuf {
     repo.repo.join("coverage.xml")
 }
 
-/// Runs `gate --base base --tests results.xml --coverage coverage --out <outside>/quality.md` in `repo` with the
-/// linters' stubs, and a stub of uv that finds every lock file in step; gives back the finished process and the
-/// quality file and quality.json it wrote.
-fn golden_run(repo: &Repo, base: &str, coverage: &Path) -> (Output, [String; 2]) {
+/// Runs `gate --base base --tests results.xml --coverage coverage --out <outside>/quality.md --sarif
+/// <outside>/quality.sarif` in `repo` with the linters' stubs, and a stub of uv that finds every lock file in step;
+/// gives back the finished process and the quality file, quality.json and SARIF file it wrote.
+fn golden_run(repo: &Repo, base: &str, coverage: &Path) -> (Output, [String; 3]) {
     // The failing change edits a uv.lock that is no lock file, to show the edit noted; what the real uv would say of
     // it depends on its version, which a golden report must not.
     repo.stub("uv", "exit 0");
@@ -56,8 +56,10 @@ fn golden_run(repo: &Repo, base: &str, coverage: &Path) -> (Output, [String; 2])
     let mut gate = repo.gate_command(base);
     gate.args(["--python".as_ref(), common::python().as_os_str()]);
     gate.args(["--tests".as_ref(), "results.xml".as_ref(), "--coverage".as_ref(), coverage.as_os_str()]);
-    let done = gate.arg("--out").arg(&out).env("PATH", repo.stub_linters()).output().unwrap();
-    let written = [out, repo.outside.join("quality.json")].map(|p| std::fs::read_to_string(p).unwrap());
+    let sarif = repo.outside.join("quality.sarif");
+    gate.arg("--out").arg(&out).arg("--sarif").arg(&sarif);
+    let done = gate.env("PATH", repo.stub_linters()).output().unwrap();
+    let written = [out, repo.outside.join("quality.json"), sarif].map(|p| std::fs::read_to_string(p).unwrap());
     (done, written)
 }
 
@@ -73,12 +75,14 @@ fn untimed(json: &str) -> (String, serde_json::Value) {
     (shown, serde_json::from_str(timings).unwrap())
 }
 
-/// Passes when `written`, the quality file and quality.json, are tests/golden/<name>.txt and .json, with each sha of
-/// `shas` written as its name there, the JSON's gate_version as `<version>` and its timings as [`untimed`] gives them.
-fn assert_golden(name: &str, written: [String; 2], shas: &[(String, &str)]) {
+/// Passes when `written`, the quality file, quality.json and the SARIF file, are tests/golden/<name>.txt, .json and
+/// .sarif, with each sha of `shas` written as its name there, the gate's version as `<version>` and quality.json's
+/// timings as [`untimed`] gives them.
+fn assert_golden(name: &str, written: [String; 3], shas: &[(String, &str)]) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden");
-    let [file, json] = written;
-    for (text, ext) in [file, untimed(&json).0].into_iter().zip(["txt", "json"]) {
+    let [file, json, sarif] = written;
+    let sarif = common::unversioned_sarif(&sarif);
+    for (text, ext) in [file, untimed(&json).0, sarif].into_iter().zip(["txt", "json", "sarif"]) {
         let version = format!("\"gate_version\": \"{GATE_VERSION}\"");
         let mut text = text.replace(&version, "\"gate_version\": \"<version>\"");
         for (sha, shown) in shas {
@@ -99,8 +103,8 @@ fn the_file_of_a_passing_change_is_golden() {
     let (done, written) = golden_run(&repo, "HEAD", &coverage(&repo, &[(4, 1)]));
     assert_eq!(done.status.code(), Some(0), "{}", String::from_utf8_lossy(&done.stderr));
     assert_eq!(done.stdout, b"");
-    let (out, json) = (repo.outside.join("quality.md"), repo.outside.join("quality.json"));
-    let said = format!("GATE: OK, in {} and {}\n", out.display(), json.display());
+    let [out, json, sarif] = ["quality.md", "quality.json", "quality.sarif"].map(|name| repo.outside.join(name));
+    let said = format!("GATE: OK, in {}, {} and {}\n", out.display(), json.display(), sarif.display());
     assert_eq!(String::from_utf8_lossy(&done.stderr), said);
     let head = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
     assert_golden("gate_ok", written, &[(head, "<head>")]);
@@ -425,8 +429,27 @@ fn a_change_it_cannot_judge_gets_an_unjudged_report_and_exits_2() {
     }
 }
 
-/// Without --out the unjudged quality file goes to standard output, as a judged one does, and quality.json only
-/// where --json names it.
+/// --sarif adds its file and changes neither of the others; without it no SARIF file is written.
+#[test]
+fn a_sarif_file_is_written_only_when_asked_for_and_changes_no_other() {
+    let repo = repo();
+    repo.put("f.py", b"line1 = 1\nline2 = 2\nline3 = 3\nnew4 = 4\n");
+    let out = repo.outside.join("q.md");
+    let run = |args: &[&OsStr]| {
+        let done = repo.gate("HEAD", &[&[OsStr::new("--out"), out.as_os_str()][..], args].concat());
+        assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
+        let json = std::fs::read_to_string(repo.outside.join("q.json")).unwrap();
+        (std::fs::read_to_string(&out).unwrap(), untimed(&json).0)
+    };
+    let sarif = repo.outside.join("q.sarif");
+    let without = run(&[]);
+    assert!(!sarif.exists());
+    assert_eq!(run(&[OsStr::new("--sarif"), sarif.as_os_str()]), without);
+    assert!(sarif.exists());
+}
+
+/// Without --out the unjudged quality file goes to standard output, as a judged one does, and quality.json and the
+/// SARIF file only where --json and --sarif name them.
 #[test]
 fn an_unjudged_report_goes_where_a_judged_one_would() {
     let repo = repo();
@@ -434,6 +457,13 @@ fn an_unjudged_report_goes_where_a_judged_one_would() {
     assert_eq!(done.status.code(), Some(2));
     let reason = reason_said(&done);
     assert_eq!(String::from_utf8_lossy(&done.stdout), format!("GATE: UNJUDGED\n\n{reason}\n"));
+    let sarif = repo.outside.join("only.sarif");
+    let done = repo.gate("no-such-rev", &[OsStr::new("--sarif"), sarif.as_os_str()]);
+    assert_eq!(done.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&done.stdout), format!("GATE: UNJUDGED\n\n{reason}\n"));
+    let report = gate::UnjudgedReport { reason: reason.clone() };
+    assert_eq!(std::fs::read_to_string(&sarif).unwrap(), report.sarif());
+    std::fs::remove_file(&sarif).unwrap();
     let json = repo.outside.join("only.json");
     let done = repo.gate("no-such-rev", &[OsStr::new("--json"), json.as_os_str()]);
     assert_eq!(done.status.code(), Some(2));

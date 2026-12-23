@@ -35,6 +35,15 @@ pub fn run_every_check(command: &mut Command) {
     command.env(RUN_EVERY_CHECK_VARIABLE, "1");
 }
 
+/// `sarif`, a SARIF file of the gate's, with the gate's version, which the driver and each help link name, written
+/// `<version>`, as the golden SARIF files have it.
+pub fn unversioned_sarif(sarif: &str) -> String {
+    let version = gate::GATE_VERSION;
+    sarif
+        .replace(&format!("\"semanticVersion\": \"{version}\""), "\"semanticVersion\": \"<version>\"")
+        .replace(&format!("/blob/v{version}/"), "/blob/v<version>/")
+}
+
 /// A git repository on branch main in a fresh directory, beside an empty directory outside it; both are removed when
 /// it is dropped.
 pub struct Repo {

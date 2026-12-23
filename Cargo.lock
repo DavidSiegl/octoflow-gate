@@ -307,6 +307,7 @@ name = "gate"
 version = "0.31.0"
 dependencies = [
  "checks",
+ "jsonschema",
  "lang-go",
  "lang-python",
  "lang-rust",

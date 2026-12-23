@@ -42,15 +42,16 @@ It first runs the tests, with the commands the project's `gate.toml` lists as `[
 workspace's tests and measures their coverage and takes [cargo-llvm-cov and
 cargo-nextest](#rust-tests-and-coverage).
 
-It runs eleven linters over the working tree's files outside `mutants/` (below), each over the files it reads, and keeps
-the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are counted,
-never listed and never held against the change, so the gate judges the change rather than the codebase, but for those
-the change caused there, which the base did not have (below).
-Every linter but gitleaks also drops its findings on a Python, Rust or Go file a tool generated, as
-[reading the source](#reading-the-source) tells one, as golangci-lint does: such a file is fixed in what the tool
-generates it from, and a hand edit to it is [generated edit](#generated-edit)'s to weigh. gitleaks keeps them, since a
-secret is one wherever it is pasted.
-The files in the table are each linter's default, which a project's [settings](#the-gates-settings) can replace.
+### The linters
+
+The gate runs eleven linters over the working tree's files outside `mutants/` (below), each over the files it reads, and
+keeps the findings on lines the change adds, and the lineless ones on files it touches. Findings on older lines are
+counted, never listed and never held against the change, so the gate judges the change rather than the codebase, but for
+those the change caused there, which the base did not have (below). Every linter but gitleaks also drops its findings on
+a Python, Rust or Go file a tool generated, as [reading the source](#reading-the-source) tells one, as golangci-lint
+does: such a file is fixed in what the tool generates it from, and a hand edit to it is [generated
+edit](#generated-edit)'s to weigh. gitleaks keeps them, since a secret is one wherever it is pasted. The files in the
+table are each linter's default, which a project's [settings](#the-gates-settings) can replace.
 
 A finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line can still be the change's: a mypy error
 at an untouched caller of a function whose signature it altered, ruff's F401 on an `import` whose last use it removed.
@@ -214,6 +215,8 @@ shellcheck, actionlint, cargo, clippy and rustfmt come from the machine, in Jenk
 and golangci-lint. gitleaks comes from the machine where it is on `PATH`, else `ci/install-tools.sh` downloads it,
 pinned, as Jenkins's agent image has none.
 
+### The checks
+
 After the linters come the checks in the table below, in its order, which judge what the change did rather than how
 the tree reads. Each either fails the gate or only reports: a failing check's findings are issues,
 like the linters', listed as `error`, and a reporting check's are findings to weigh, listed as `warning`, which the
@@ -259,6 +262,8 @@ committed by accident. Deleting such files is no fault.
 | `declared-dependencies` | no | runtime dependencies the change adds that no code imports, and imports it adds of Python packages the project does not declare ([declared dependencies](#declared-dependencies)) |
 | `advisories` | no, and off unless the settings turn it on | known vulnerabilities the change brings in with the packages of its lock files ([advisories](#advisories)) |
 | `licenses` | no, and off unless the settings turn it on | packages the change adds to its lock files, or moves to another version, under a license the settings do not allow ([licenses](#licenses)) |
+
+### Test integrity
 
 **Test integrity** compares each test file the change touches, outside `mutants/` as above, with its base, so a
 change cannot weaken its tests unseen. Each of these is a finding:
@@ -487,6 +492,8 @@ lints Go as the table above says, and the surviving-mutants check mutation-tests
 gremlins (**Go's mutants**, below). The flaky-tests check reruns the Go tests a change adds or edits, and passes-at-base
 runs them at the base (**Flaky tests** and **Passes at base**, below).
 
+### Test sleeps
+
 **Test sleeps** finds the calls that wait a fixed time a change adds to test code, which slow every run and, on a loaded
 host, wait too little, so that a test fails by luck; waiting for the condition itself, with a deadline, does neither.
 Each is a finding to weigh, `test-sleeps`, on the call's first line the change added, naming the call. A call is one of
@@ -501,6 +508,8 @@ moves with its function is not found: where the change removes a line of sleeps 
 many of the same call, whitespace aside, in a function of the same name, the last part of its qualified one, go
 unreported, the first in the order of the change's files; so a test moved to another file, or into a class, keeps its
 sleep unreported, and one renamed does not.
+
+### Cognitive complexity
 
 **Cognitive complexity** scores the functions the change edits, so that a change cannot pile branches into the function
 it is editing rather than split it. A function counts when the change adds a line to it, decorators included, in a
@@ -584,6 +593,8 @@ lower. It reports at the `def` line, and the gate keeps a linter's finding only 
 grows an existing function, only this check reports it. A function whose `def` line the change adds, such as a new
 one, and that both flag, is two findings at its `def`.
 
+### Dependency cycles
+
 **Dependency cycles** finds the import a change adds that closes a cycle between the project's own modules: two
 modules that import each other, directly or through others, can no longer be read, tested or moved apart. It runs on
 the languages the change holds Python or Rust of, `crates/checks/src/cycles.rs` judging the import graphs the front
@@ -620,6 +631,8 @@ tests, take part in no cycle.
   code, an item marked `#[cfg(test)]` and a file only such items declare. A macro's arguments are not read.
 - Go: none. The compiler refuses an import cycle.
 
+### Duplicated blocks
+
 **Duplicated blocks** finds a block of code a change adds that the tree already holds elsewhere, or that the change adds
 twice: a copy is logic that has to be fixed twice, and a change is where it enters. It runs on each of Python, Rust and
 Go where the change adds a line to a file it judges, `crates/checks/src/duplicates.rs` comparing the tokens the front
@@ -641,6 +654,8 @@ files the settings exempt, by default the tests, fixtures and `testdata`, are ne
 shape repeat each other by design. Nothing is read at the base: a block the change moves leaves no copy behind. No
 comment suppresses a finding; it is one to weigh.
 
+### Doc references
+
 **Doc references** finds the references of the tree's Markdown files to its own files that the change broke: a rename
 or a deletion leaves a doc pointing nowhere, and the change that made it is the one to fix the doc. It reads every
 judged `.md` file of the working tree (`crates/gate/src/doc_references.rs`), whether the change touched it or not, but
@@ -655,6 +670,8 @@ directory holding one. Each is a finding at its line, an inline link's at the li
 the gate, naming the path it led to and, when git saw a rename of it, or of a file under it, where it went, or that the
 change moved the Markdown file away from it. A reference that never resolved, as one to a file still to be written, is
 no finding.
+
+### Doc names
 
 **Doc names** finds the names of code in the tree's docs that the change left naming nothing: a function, a method or
 a type it removed or renamed is still named in a doc comment, a docstring or a Markdown file, which now tells its reader
@@ -686,6 +703,8 @@ as what may be the new name: `` `Calc::add` names code the change removed; `Calc
 code, may be its new name ``. Two small definitions, as two empty classes or two whose body is only a docstring, can
 share their code, so that is no proof of a rename. A name the gate cannot resolve, as one of another crate's, names
 nothing and is no finding.
+
+### Never ran
 
 **Never ran** reads every case of the JUnit reports the gate read, those of gate.toml's `[[test]]` commands or of
 `--tests`, and judges the tests the change adds or edits by them, picked as flaky-tests and passes-at-base pick them
@@ -775,6 +794,8 @@ finding on no file but naming theirs, when the reports are of `[[test]]` command
 names a `junit` report: no case is then known to be pytest's. The finding says which of the two is missing. Reports
 `--tests` names give no such finding, as the key says nothing of them.
 
+### Slow tests
+
 **Slow tests** reads the same cases and matches them to the same tests as never-ran, judging nothing when never-ran does
 not, and weighs each test whose longest case ran longer than `budgets.changed-test` in gate.toml allows, 5 seconds
 unless it says otherwise: the time, rounded to hundredths of a second, must be over the limit, and the finding names it.
@@ -789,6 +810,8 @@ never looks for a target, matched by the end of its path. A Rust test of a packa
 the tree gives its own, which the gate takes for one package, can take the time of the other's test of the same path and
 target. A test the change leaves alone is not judged however slow; with no report of the base's run, the gate cannot
 tell a test the change made slower.
+
+### Flaky tests
 
 **Flaky tests** reruns the tests the change adds or edits, so a test that passed the build's one run by luck of
 the order is caught. A test counts when the change adds or removes a line of it in a test file outside `mutants/`, as
@@ -845,6 +868,8 @@ build in the copy, ends that package's reruns with a `not-rerun` finding saying 
 other packages' tests are rerun still. A build that takes longer than five minutes is a `not-rerun` finding on the
 package's tests. The Go reruns add at most a build of five minutes and five runs of 30 seconds for each package the
 changed tests are in.
+
+### Surviving mutants
 
 **Surviving mutants** mutation-tests the functions the change edits, so that code its tests run without checking what
 it does is found; coverage counts such code as tested. A function counts when the change adds lines to it or removes
@@ -1070,6 +1095,8 @@ are mutmut's kinds:
 - `not-mutated`: a changed function whose file lies under no go.mod in the copy;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 
+### Passes at base
+
 **Passes at base** runs the tests the change adds or edits, picked as flaky-tests picks them, against the base's code,
 since a test that passes without the change cannot be what shows the change works: coverage counts the lines it runs,
 surviving-mutants sees only the functions the change edits, and test integrity only tests getting weaker. For a bug
@@ -1158,6 +1185,8 @@ The findings are those above, `go test` in place of pytest: a stop at the budget
 after it `not-run`; a go test that cannot start, exits with a status other than 0 or 1, or fails without a test failing,
 is `not-run`.
 
+### Misses change
+
 **Misses change** asks of each test the change adds or edits, picked as passes-at-base picks them, whether it runs any
 of the code the change adds or edits at all: passes-at-base asks whether a test needs the change, and a test added
 beside a code change that executes none of the changed lines tests something else. It judges each of Python, Rust and Go
@@ -1211,6 +1240,8 @@ the test, as a file of another Go module or of a Rust package the test's program
 file that no test imports is measured all the same, as `--cov` measures a file under it. A Rust report also lists the
 files of each workspace member whose test binaries an earlier run left in the shared target directory.
 
+### Vague names
+
 **Vague names** lists the names a change binds that tell a reader nothing about what they hold: `data`, `info`, `value`,
 `status`, `handle` and `manager` (`VAGUE_WORDS` in `crates/checks`), in any case, or a name ending in one after an
 underscore, such as `raw_info` or `MAX_VALUE`, or as its last CamelCase word, such as `InfoManager`, `UserData` or
@@ -1239,6 +1270,8 @@ method implements, and so whether its name was the author's choice, cannot be to
 is read, as an override without `@override` is in Python: `func (v Version) Value() (driver.Value, error)` is a finding
 to weigh.
 
+### Untested edit
+
 **Untested edit** is one finding to weigh, `untested-edit`, for a change that adds or removes a line of code and adds or
 edits no line of a test, whatever its size: coverage is judged only from 20 new lines up, and a test the change did not
 touch may run a line it changed without checking what the line does. A line of code is one of a Python, Rust or Go file
@@ -1263,10 +1296,13 @@ test. A file the change adds or edits that no front end reads, as a fixture's da
 a test checks. The finding is on the first line of code the change adds, Python's files first, then Rust's, then Go's,
 or, where it adds none, on the first file it removes code from.
 
+### The verdict and the quality file
+
 The gate is `GATE: ERROR` when any of these holds, and `GATE: OK` otherwise:
 
 - a finding on a line the change adds, a finding of ruff, mypy, pymarkdown, shellcheck or actionlint on an older line
-  whose fingerprint the base had fewer of ([above](#the-gate)), or a finding of a failing check that it does not weigh;
+  whose fingerprint the base had fewer of ([above](#the-linters)), or a finding of a failing check that it does not
+  weigh;
 - a linter that is missing, fails, or exits "found something" with nothing the gate can read, or a Cargo workspace
   that clippy cannot compile. A gate that cannot run a check never reports it as passed. mypy's errors only in files
   the gate does not judge, as one git ignores that a judged file imports, fail nothing, unless mypy also prints a line
@@ -1854,14 +1890,14 @@ trailing `/**` for all below.
 | `budgets.changed-test` | 5 | seconds a test the change adds or edits may run before slow-tests weighs it, a whole number, at least 1 |
 | `licenses.allow` | none, the check off | the SPDX ids of the licenses [the licenses check](#licenses) takes, at least one, as `["MIT", "Apache-2.0"]` |
 | `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |
-| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), and `pytest`, `true` when its JUnit reports are all pytest's, `false` by default: of the commands' cases, only such a command's judge the Python tests never-ran and slow-tests weigh, so a command that runs pytest, through a script or not, must say so, and one that runs another runner too is split in two; where none says so and names a `junit` report, a change to Python tests gets a `never-ran not-run` warning. Whether a report `--tests` names is pytest's goes by its suites' names, as the never-ran passage under [The gate](#the-gate) describes. The gate runs them, as [running the tests](#running-the-tests) says |
+| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), and `pytest`, `true` when its JUnit reports are all pytest's, `false` by default: of the commands' cases, only such a command's judge the Python tests never-ran and slow-tests weigh, so a command that runs pytest, through a script or not, must say so, and one that runs another runner too is split in two; where none says so and names a `junit` report, a change to Python tests gets a `never-ran not-run` warning. Whether a report `--tests` names is pytest's goes by its suites' names, as [never ran](#never-ran) describes. The gate runs them, as [running the tests](#running-the-tests) says |
 
 The linters' rules stay in their own files, as below. A CI that passes `main`'s `gate.toml` with `--config`, with
 `main`'s `pyproject.toml` beside it when `main` has one, judges a change by the settings and the rules of `main`, so a
 change cannot loosen how it is judged through its own `gate.toml` either. An edit to the tree's own `gate.toml` is noted
 under build configuration as one that did not change how the change was judged when the settings came from another file
 or from the defaults, and as one that did when they came from the tree's own; either way with what the edit loosens
-([Build configuration](#the-gate)).
+([Build configuration](#the-verdict-and-the-quality-file)).
 
 `gate init`, run anywhere in a git checkout, writes a starter `gate.toml` at its top level (`init` in
 `crates/gate/src/init.rs`), guessed from the files there alone, not from what is on `PATH`, with only keys the same
@@ -1962,7 +1998,8 @@ block.
 
 ## The report as a contract
 
-The gate writes one report two ways. `quality.json` is the contract with a program that reads it back: the JSON Schema
+The gate writes one report two ways, and with `--sarif` its findings a third, [as SARIF](#the-report-as-sarif).
+`quality.json` is the contract with a program that reads it back: the JSON Schema
 [schema/quality-v2.json](../schema/quality-v2.json) says what each field holds, and its `schema_version` is raised on
 any change a reader could notice; adding an optional field does not raise it, so a reader ignores fields it does not
 know, and neither does a change to the words of a text field, as a finding's message or a failing test's detail, which
@@ -1972,25 +2009,55 @@ another line or its message counts something else; every failing test, with its 
 gate read them, line breaks included. The failed conditions, and the text each fingerprint is taken over, are instead as
 the quality file writes them, a line break escaped, so that a reader gets the same condition and fingerprint from either
 file; that text leaves out the "(the base had k findings like this one)" a linter finding's message ends with when it
-fails for the base having fewer of it ([the gate](#the-gate)), so the finding keeps the fingerprint it has without.
-Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command, linter and
-check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with how many
-findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per language:
-the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them as a report
-that was not timed writes them. Its `skipped`, there when the gate had failed before flaky-tests, surviving-mutants,
-passes-at-base and misses-change, names them and says why they did not run, as the quality file does. `metrics` gives
-numbers that say how much better or worse the change left the code ([below](#the-changes-metrics)). A reader checks
-itself against the `tests/golden/*.json` files, which the gate's tests hold its report to
+fails for the base having fewer of it ([the linters](#the-linters)), so the finding keeps the fingerprint it has
+without. Beyond the quality file, `timings` gives how long the judgement and each step of it took, each test command,
+linter and check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with
+how many findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per
+language: the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them
+as a report that was not timed writes them. Its `skipped`, there when the gate had failed before flaky-tests,
+surviving-mutants, passes-at-base and misses-change, names them and says why they did not run, as the quality file does.
+`metrics` gives numbers that say how much better or worse the change left the code ([below](#the-changes-metrics)). A
+reader checks itself against the `tests/golden/*.json` files, which the gate's tests hold its report to
 (`crates/gate/tests/golden_reports.rs`) and a release ships as `golden/`, each beside the quality file of the same
 report.
 
-A change the gate could not judge (exit status 2, [above](#the-gate)) gets an unjudged report: `gate` is `"UNJUDGED"`,
-and besides `schema_version` and `gate_version` it holds only `reason`, why, as the gate also writes it on standard
-error after `error:` and a space; a reader takes nothing else from it. `tests/golden/quality_report_unjudged.json` is
-one. `schema_version` 2 brought it in, and a judged report of version 2 is as one of version 1, which
-[schema/quality-v1.json](../schema/quality-v1.json) describes and releases before 0.29.0 write; they write no report on
-exit status 2, so a reader of both takes an exit status 2 without a report as an unjudged change, or an argument error,
-and finds why on standard error.
+A change the gate could not judge (exit status 2, [above](#the-verdict-and-the-quality-file)) gets an unjudged report:
+`gate` is `"UNJUDGED"`, and besides `schema_version` and `gate_version` it holds only `reason`, why, as the gate also
+writes it on standard error after `error:` and a space; a reader takes nothing else from it.
+`tests/golden/quality_report_unjudged.json` is one. `schema_version` 2 brought it in, and a judged report of version 2
+is as one of version 1, which [schema/quality-v1.json](../schema/quality-v1.json) describes and releases before 0.29.0
+write; they write no report on exit status 2, so a reader of both takes an exit status 2 without a report as an unjudged
+change, or an argument error, and finds why on standard error.
+
+### The report as SARIF
+
+`--sarif FILE` also writes the findings as [SARIF
+2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif-v2.1.0-errata01-os-complete.html), the format
+GitHub code scanning, other CIs and editors read findings from. The file is for showing the findings where the code is:
+it holds neither the verdict nor the failed conditions, failing tests or coverage, and `quality.json` stays the
+contract. It is one run of the tool `octoflow-gate`:
+
+- **Results.** One for each finding quality.json lists, issues first, `level` `error` for one that fails the gate and
+  `warning` for one to weigh. A finding has no column, so its region is its whole line. A finding on no line has the
+  file without a region, and one about the whole change no location.
+- **Paths** are relative to the top of the judged tree, `%SRCROOT%`, and percent-encoded, a byte that is not UTF-8 too.
+- **Fingerprints.** `partialFingerprints` holds quality.json's `fingerprint` as `octoflowGateFingerprint/v1`, and as
+  `primaryLocationLineHash`, the key GitHub follows an alert by, with `:<n>` after it for the n-th finding of that
+  fingerprint in the file, since GitHub takes results with the same value as identical.
+- **Rules.** One for each `rule` among the findings, such as `ruff F401` or `test-integrity skip`, whose `helpUri` is
+  the section of this document, at the gate's own release, on the check, or on [the linters](#the-linters).
+
+A change the gate could not judge gets a run whose `executionSuccessful` is `false`, with the reason as its
+notification and without `results`: such a file says nothing of the findings, so a CI uploads the file on exit status
+0 or 1 alone. GitHub wants a location of every result it is given, so a CI that uploads the file there first drops the
+findings about the whole change, such as a check that could not run, which the quality file and quality.json keep:
+
+```bash
+jq '.runs[].results |= map(select(.locations))' quality.sarif > upload.sarif
+```
+
+The gate's tests hold the file to `tests/golden/*.sarif`, and those to the schema OASIS publishes
+(`crates/gate/tests/golden_reports.rs`).
 
 ### The change's metrics
 

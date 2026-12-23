@@ -1,10 +1,10 @@
 //! The `gate` binary: judges the change the git working tree around the current directory makes since a commit, as
-//! gate::judge_change does, and writes the quality file and quality.json; or, as `gate init`, writes a starter
-//! gate.toml for that tree, as gate::init does.
+//! gate::judge_change does, and writes the quality file, quality.json and, when asked, a SARIF file; or, as `gate
+//! init`, writes a starter gate.toml for that tree, as gate::init does.
 //!
 //! ```text
 //! gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--out FILE] [--json FILE]
-//!      [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
+//!      [--sarif FILE] [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
 //!      [--test-contexts COVERAGE] [--python PATH]
 //! gate init
 //! gate --version
@@ -34,7 +34,7 @@ mod scratch;
 const EXIT_UNJUDGED: u8 = 2;
 
 const USAGE: &str = "usage: gate --base REV [--config FILE] [--coverage XML] [--tests XML] [--out FILE] [--json FILE]
-            [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
+            [--sarif FILE] [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
             [--test-contexts COVERAGE] [--python PATH] [--help] [--version]
        gate init";
 
@@ -75,6 +75,8 @@ options:
   --out FILE              write the quality file here instead of to standard output, and quality.json beside it,
                           its name FILE's with the .md made .json, or with .json added
   --json FILE             write quality.json, the report as data, here; with --out, instead of beside FILE
+  --sarif FILE            also write the findings here as SARIF 2.1.0, for a CI or an editor that shows findings from
+                          such a file: those that fail the gate as errors, those to weigh as warnings
   --mutation-budget SECONDS
                           the seconds the surviving-mutants check may run mutmut, cargo-mutants and gremlins for, in
                           place of gate.toml's budgets.mutation
@@ -102,6 +104,8 @@ struct Args {
     out: Option<PathBuf>,
     /// Where quality.json goes; None for nowhere. With `out`, never the file `out` names.
     json: Option<PathBuf>,
+    /// Where the SARIF file goes; None for nowhere. Never the file `out` or `json` names.
+    sarif: Option<PathBuf>,
 }
 
 /// What a command line asks for.
@@ -154,13 +158,13 @@ fn gate_command(args: &Args) -> ExitCode {
         Err(Unjudged(reason)) => {
             eprintln!("error: {reason}");
             let report = UnjudgedReport { reason };
-            if let Err(Unjudged(e)) = write_report(args, &report.markdown(), report.json()) {
+            if let Err(Unjudged(e)) = write_report(args, &report.markdown(), report.json(), report.sarif()) {
                 eprintln!("error: {e}");
             }
             return ExitCode::from(EXIT_UNJUDGED);
         }
     };
-    let written = match write_report(args, &report.markdown(), report.json()) {
+    let written = match write_report(args, &report.markdown(), report.json(), report.sarif()) {
         Ok(written) => written,
         Err(Unjudged(e)) => return fail(&e),
     };
@@ -170,17 +174,20 @@ fn gate_command(args: &Args) -> ExitCode {
     ExitCode::from(if report.verdict() == Verdict::Ok { 0 } else { 1 })
 }
 
-/// Writes a report's quality file `markdown` to `args.out`, else to standard output, and its quality.json `json` to
-/// `args.json`, if given, all of it or none (write_files). Returns the files written, as shown_path shows them; errs,
-/// with the message for after "error: ", when a file or standard output could not be written. Ctrl-C, SIGTERM or
-/// SIGHUP while it writes ends the process, as write_files says.
-fn write_report(args: &Args, markdown: &str, json: String) -> Result<Vec<String>, Unjudged> {
+/// Writes a report's quality file `markdown` to `args.out`, else to standard output, and its quality.json `json` and
+/// SARIF file `sarif` to `args.json` and `args.sarif`, where given, all of it or none (write_files). Returns the files
+/// written, as shown_path shows them; errs, with the message for after "error: ", when a file or standard output could
+/// not be written. Ctrl-C, SIGTERM or SIGHUP while it writes ends the process, as write_files says.
+fn write_report(args: &Args, markdown: &str, json: String, sarif: String) -> Result<Vec<String>, Unjudged> {
     let mut contents: Vec<(&Path, String)> = vec![];
     if let Some(out) = &args.out {
         contents.push((out, markdown.to_string()));
     }
     if let Some(path) = &args.json {
         contents.push((path, json));
+    }
+    if let Some(path) = &args.sarif {
+        contents.push((path, sarif));
     }
     write_files(&contents, args.out.is_none().then_some(markdown))?;
     Ok(contents.iter().map(|(path, _)| shown_path(path.as_os_str())).collect())
@@ -215,8 +222,8 @@ fn fail(message: &str) -> ExitCode {
 /// version, the first of them winning over unknown options and those after it, unless an option before it failed or
 /// took it for its value. Errs, with the message for after "error: ", on an unknown or incomplete option, a missing
 /// --base, a budget that is not a whole number of seconds of at least 1, --config naming a pyproject.toml, which up to
-/// 0.6.0 it took for the rules, --json naming the file --out writes, or `init` followed by anything. It takes no
-/// abbreviation of an option's name, and `init` anywhere but first is an unrecognized argument.
+/// 0.6.0 it took for the rules, --json or --sarif naming a file another of the reports goes to, or `init` followed by
+/// anything. It takes no abbreviation of an option's name, and `init` anywhere but first is an unrecognized argument.
 fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String> {
     let mut argv = argv.into_iter().peekable();
     if argv.next_if(|arg| arg == "init").is_some() {
@@ -228,7 +235,7 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
     }
     let mut base = None;
     let mut given = Given::default();
-    let (mut out, mut json) = (None, None);
+    let (mut out, mut json, mut sarif) = (None, None, None);
     let mut unrecognized: Vec<String> = vec![];
     while let Some(arg) = argv.next() {
         let (name, inline) = split_inline(arg);
@@ -259,6 +266,7 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
             "--tests" => given.tests.push(value()?.into()),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--json" => json = Some(PathBuf::from(value()?)),
+            "--sarif" => sarif = Some(PathBuf::from(value()?)),
             "--base-run-budget" => {
                 given.base_run_budget = Some(seconds(&value()?).map_err(|e| format!("argument {name}: {e}"))?);
             }
@@ -283,7 +291,14 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
             return Err("--json names the file --out writes".into());
         }
     }
-    Ok(Asked::Run(Box::new(Args { base, given, out, json })))
+    if let Some(sarif) = &sarif {
+        let others = [(&out, "the quality file"), (&json, "quality.json")];
+        let goes_there = |path: &Option<PathBuf>| path.as_ref().is_some_and(|p| real_path(p) == real_path(sarif));
+        if let Some((_, report)) = others.into_iter().find(|(path, _)| goes_there(path)) {
+            return Err(format!("--sarif names the file {report} goes to"));
+        }
+    }
+    Ok(Asked::Run(Box::new(Args { base, given, out, json, sarif })))
 }
 
 /// `arg` as an option's name and the value it carries after `=`, as in `--name=value`; the whole of `arg` and None
@@ -475,6 +490,20 @@ mod tests {
             parse(&["--base", "m", "--out", "q.md", "--json", "./q.md"]).unwrap_err(),
             "--json names the file --out writes"
         );
+    }
+
+    #[test]
+    fn a_sarif_file_goes_only_where_it_is_asked_for_and_never_over_another_report() {
+        assert_eq!(run(&["--base", "m", "--out", "q.md"]).sarif, None);
+        assert_eq!(run(&["--base", "m", "--sarif=q.sarif"]).sarif, Some("q.sarif".into()));
+        for (args, report) in [
+            (&["--out", "q.md", "--sarif", "./q.md"][..], "the quality file"),
+            (&["--out", "q.md", "--sarif", "q.json"], "quality.json"),
+            (&["--json", "a", "--sarif", "a"], "quality.json"),
+        ] {
+            let err = parse(&[&["--base", "m"], args].concat()).unwrap_err();
+            assert_eq!(err, format!("--sarif names the file {report} goes to"), "{args:?}");
+        }
     }
 
     #[test]

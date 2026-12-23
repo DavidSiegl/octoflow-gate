@@ -83,22 +83,23 @@ before them fails.
 
 ```bash
 gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--out FILE] [--json FILE]
-     [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
+     [--sarif FILE] [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
      [--test-contexts COVERAGE] [--python PATH]
 ```
 
 `--base` names the commit the change is measured from. The change is the working tree of the git repository around
 the current directory. The gate writes the quality file to `--out`, or to standard output without it. It writes
 `quality.json` to `--json`, or beside `--out`'s file, its `.md` replaced by `.json` or `.json` added (`quality.md` gives
-`quality.json`). It writes each file whole or not at all. `gate --help` describes each option, and `gate --version`
-prints `gate <version>`.
+`quality.json`). With `--sarif` it also writes the findings as SARIF 2.1.0 there, for GitHub code scanning or an editor
+([the report as SARIF](quality-gate.md#the-report-as-sarif)). It writes each file whole or not at all. `gate --help`
+describes each option, and `gate --version` prints `gate <version>`.
 
 | Exit status | Means |
 |---|---|
 | 0 | `GATE: OK` |
 | 1 | `GATE: ERROR` |
-| 2 | it could not judge the change, and the report says `GATE: UNJUDGED` and why; or its arguments were wrong, or it could not write the report, and it wrote neither file |
-| 130 | Ctrl-C, SIGTERM or SIGHUP stopped it; it wrote neither file |
+| 2 | it could not judge the change, and the report says `GATE: UNJUDGED` and why; or its arguments were wrong, or it could not write the report, and it wrote no file |
+| 130 | Ctrl-C, SIGTERM or SIGHUP stopped it; it wrote no file |
 
 The gate runs the project's tests itself, with the `[[test]]` commands of its `gate.toml` (below), and reads the
 JUnit and coverage reports they write. A CI that already ran the tests passes their reports with `--tests` and
@@ -126,7 +127,7 @@ Pin a [release](https://github.com/DavidSiegl/octoflow-gate/releases) by its ver
 `v<version>` has four assets, a tarball and its sha256 for each machine:
 
 - `octoflow-gate-<version>.tar.gz` holds `gate`, a static binary for Linux x86_64, the JSON Schema in `schema/`, golden
-  quality files in both formats in `golden/`, and the README with every file it and these docs link to: the docs of
+  quality files in each format in `golden/`, and the README with every file it and these docs link to: the docs of
   `docs/` they link, the licenses, and the two files of `ci/` named below.
 - `octoflow-gate-<version>-aarch64.tar.gz`, from 0.30.0, holds the same with `gate` a static binary for Linux aarch64
   (arm64). Releases before 0.30.0 have none: on aarch64, an older release, or the x86_64 gate run under emulation, is
@@ -229,7 +230,7 @@ Running the image:
 
 - The working directory is `/src`, so a checkout mounted there is the change. It must hold the `--base` commit, so a
   shallow clone needs that commit fetched first.
-- `--config`, `--out` and `--json` name paths inside the container, so keep them under `/src`.
+- `--config`, `--out`, `--json` and `--sarif` name paths inside the container, so keep them under `/src`.
 - The files the gate writes belong to the container's user: root, unless `docker run --user` names another.
 - Another user needs a writable `HOME` and `CARGO_HOME`, and, for a Python other than 3.14, a writable
   `UV_PYTHON_INSTALL_DIR` (`-e HOME=/tmp -e CARGO_HOME=/tmp/cargo -e UV_PYTHON_INSTALL_DIR=/tmp/uv-python`). It

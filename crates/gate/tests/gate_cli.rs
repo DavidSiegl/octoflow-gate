@@ -429,6 +429,16 @@ fn a_change_it_cannot_judge_gets_an_unjudged_report_and_exits_2() {
     }
 }
 
+#[test]
+fn the_help_and_the_docs_name_the_sarif_flag() {
+    let help = Command::new(env!("CARGO_BIN_EXE_gate")).arg("--help").output().unwrap();
+    assert!(String::from_utf8(help.stdout).unwrap().contains("\n  --sarif FILE  "));
+    for doc in ["docs/usage.md", "docs/quality-gate.md"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(doc);
+        assert!(std::fs::read_to_string(path).unwrap().contains("--sarif FILE"), "{doc}");
+    }
+}
+
 /// --sarif adds its file and changes neither of the others; without it no SARIF file is written.
 #[test]
 fn a_sarif_file_is_written_only_when_asked_for_and_changes_no_other() {

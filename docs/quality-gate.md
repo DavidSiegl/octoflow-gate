@@ -2038,8 +2038,10 @@ it holds neither the verdict nor the failed conditions, failing tests or coverag
 contract. It is one run of the tool `octoflow-gate`:
 
 - **Results.** One for each finding quality.json lists, issues first, `level` `error` for one that fails the gate and
-  `warning` for one to weigh. A finding has no column, so its region is its whole line. A finding on no line has the
-  file without a region, and one about the whole change no location.
+  `warning` for one to weigh, with its message as quality.json has it, but for each brace doubled, as SARIF writes a
+  literal one. A finding has no column, so its region is its whole line. A finding on no line has the file without a
+  region, and one about the whole change no location. A removed test's result (`test-integrity removed-test`) names the
+  path and the line the test had at the base, which the judged tree may no longer have.
 - **Paths** are relative to the top of the judged tree, `%SRCROOT%`, and percent-encoded, a byte that is not UTF-8 too.
 - **Fingerprints.** `partialFingerprints` holds quality.json's `fingerprint` as `octoflowGateFingerprint/v1`, and as
   `primaryLocationLineHash`, the key GitHub follows an alert by, with `:<n>` after it for the n-th finding of that

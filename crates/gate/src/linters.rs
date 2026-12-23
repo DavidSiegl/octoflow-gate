@@ -371,9 +371,10 @@ fn read_run(
 }
 
 /// What the linter `name` printed, `output`, a finding a line whose `detail` is as [`Kind::Lines`] says. A finding's
-/// path is made relative to `root`, the tree's top level, and its rule prefixed with the linter's name. Only `\n` ends
-/// a line, so a name holding a carriage return or U+2028 stays whole; a name that is not UTF-8 may be printed as it is,
-/// or with U+FFFD for what is not, as [`JudgedFiles`] reads it.
+/// path is made relative to `root`, the tree's top level, and its rule prefixed with the linter's name; one printed on
+/// line 0, as actionlint prints a workflow it cannot parse, is on no line. Only `\n` ends a line, so a name holding a
+/// carriage return or U+2028 stays whole; a name that is not UTF-8 may be printed as it is, or with U+FFFD for what is
+/// not, as [`JudgedFiles`] reads it.
 fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &JudgedFiles) -> Printed {
     static AT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s-u)^(?P<path>[^:]+):(?:(?P<line>[0-9]+):(?:[0-9]+:)?)? (?P<detail>.+)$").expect("valid")
@@ -408,7 +409,7 @@ fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &Judge
         let group = |name: &str| found.name(name).map(|m| text::lossless(m.as_bytes()));
         out.judged.push(Finding {
             path: Some(path),
-            line: at.name("line").and_then(|n| std::str::from_utf8(n.as_bytes()).ok()?.parse().ok()),
+            line: at.name("line").and_then(|n| std::str::from_utf8(n.as_bytes()).ok()?.parse().ok()).filter(|&n| n > 0),
             severity: group("severity").filter(|s| !s.is_empty()).unwrap_or_else(|| "error".into()),
             rule: match group("rule") {
                 Some(rule) if !rule.is_empty() => format!("{name} {rule}"),
@@ -465,6 +466,18 @@ mod tests {
         let judged = JudgedFiles::new(vec!["README.md".into()]);
         let found = read("pymarkdown", b"/w/a:b/repo/README.md:3:1: MD047: End", Path::new("/w/a:b/repo"), &judged);
         assert_eq!(fields(&found), [("README.md", Some(3), "error", "pymarkdown MD047", "End")]);
+    }
+
+    #[test]
+    fn a_finding_printed_on_line_0_is_one_on_no_line() {
+        // As actionlint 1.7.12 prints an alias of an anchor the workflow does not have.
+        let printed = b".github/workflows/ci.yml:0:0: could not parse as YAML: yaml: unknown anchor 'nope' referenced \
+                        [syntax-check]\n";
+        let judged = JudgedFiles::new(vec![".github/workflows/ci.yml".into()]);
+        let found = read("actionlint", printed, Path::new("/t"), &judged);
+        let message = "could not parse as YAML: yaml: unknown anchor 'nope' referenced";
+        let rule = "actionlint syntax-check";
+        assert_eq!(fields(&found), [(".github/workflows/ci.yml", None, "error", rule, message)]);
     }
 
     #[test]

@@ -101,7 +101,7 @@ struct Log<'a> {
 struct Run<'a> {
     tool: Tool<'a>,
     invocations: [Invocation<'a>; 1],
-    original_uri_base_ids: BTreeMap<&'a str, Described<'a>>,
+    original_uri_base_ids: BTreeMap<&'a str, Described>,
     #[serde(skip_serializing_if = "Option::is_none")]
     results: Option<Vec<SarifResult<'a>>>,
 }
@@ -126,9 +126,9 @@ struct Driver<'a> {
 struct Rule<'a> {
     /// The [`Finding::rule`] of its findings, as quality.json has it.
     id: &'a str,
-    short_description: Text<'a>,
-    full_description: Text<'a>,
-    help: Text<'a>,
+    short_description: Text,
+    full_description: Text,
+    help: Text,
     /// Where the docs of this gate's release say what the linter or check that has the rule judges.
     help_uri: String,
 }
@@ -143,8 +143,8 @@ impl<'a> Rule<'a> {
         Rule {
             id: &finding.rule,
             short_description: Text::of(&finding.rule),
-            full_description: Text { text: format!("Found by `{check}`, one of the gate's {what}.").into() },
-            help: Text { text: format!("What `{check}` judges and why: {help_uri}").into() },
+            full_description: Text::of(&format!("Found by `{check}`, one of the gate's {what}.")),
+            help: Text::of(&format!("What `{check}` judges and why: {help_uri}")),
             help_uri,
         }
     }
@@ -161,7 +161,7 @@ struct Invocation<'a> {
 #[derive(Serialize)]
 struct Notification<'a> {
     level: &'a str,
-    message: Text<'a>,
+    message: Text,
 }
 
 #[derive(Serialize)]
@@ -169,7 +169,7 @@ struct Notification<'a> {
 struct SarifResult<'a> {
     rule_id: &'a str,
     level: &'a str,
-    message: Text<'a>,
+    message: Text,
     /// The finding's one place; empty for a finding about the whole change.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     locations: Vec<Location>,
@@ -230,19 +230,21 @@ struct Region {
 }
 
 #[derive(Serialize)]
-struct Described<'a> {
-    description: Text<'a>,
+struct Described {
+    description: Text,
 }
 
 /// SARIF's message, and its multiformatMessageString, in plain text alone.
 #[derive(Serialize)]
-struct Text<'a> {
-    text: std::borrow::Cow<'a, str>,
+struct Text {
+    text: String,
 }
 
-impl<'a> Text<'a> {
-    fn of(text: &'a str) -> Self {
-        Text { text: text.into() }
+impl Text {
+    /// The message that reads as `text`: each brace is doubled, as SARIF 3.11.5 has a literal one written, since `{0}`
+    /// is a placeholder for an argument.
+    fn of(text: &str) -> Self {
+        Text { text: text.replace('{', "{{").replace('}', "}}") }
     }
 }
 
@@ -285,6 +287,22 @@ mod tests {
             assert!(page.ends_with("/docs/quality-gate.md"), "{link}");
             assert!(anchors.iter().any(|a| a == anchor), "{check}: no section #{anchor}");
         }
+    }
+
+    /// SARIF reads `{0}` in a message as a placeholder for an argument, which the file has none of.
+    #[test]
+    fn a_brace_in_a_message_is_written_as_sarif_writes_a_literal_one() {
+        let message = "`assert f() == {0}` became `assert f() == {}`";
+        let finding =
+            Finding { path: None, line: None, severity: "error".into(), rule: "r".into(), message: message.into() };
+        let judged = QualityReport { issues: vec![finding], ..Default::default() }.sarif();
+        let judged: serde_json::Value = serde_json::from_str(&judged).unwrap();
+        let text = &judged["runs"][0]["results"][0]["message"]["text"];
+        assert_eq!(text, "`assert f() == {{0}}` became `assert f() == {{}}`");
+        let unjudged = UnjudgedReport { reason: "cannot read {1}".into() }.sarif();
+        let unjudged: serde_json::Value = serde_json::from_str(&unjudged).unwrap();
+        let notification = &unjudged["runs"][0]["invocations"][0]["toolExecutionNotifications"][0];
+        assert_eq!(notification["message"]["text"], "cannot read {{1}}");
     }
 
     #[test]

@@ -240,8 +240,7 @@ mod tests {
 
     #[test]
     fn objects_are_read_in_the_order_asked_and_a_missing_one_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("gate-git-objects-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = ScratchDir::new();
         output(&dir, &["init", "--quiet"]).unwrap();
         let mut ids = vec![];
         for contents in ["one\n", "", "two\nlines\n"] {
@@ -253,7 +252,6 @@ mod tests {
         let asked: Vec<&[u8]> = [2, 0, 1, 2].iter().map(|&k| ids[k].as_slice()).collect();
         let read = objects(&dir, &asked);
         let missing = objects(&dir, &[ids[0].as_slice(), &[b'0'; 40]]);
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.unwrap(), [&b"two\nlines\n"[..], b"one\n", b"", b"two\nlines\n"]);
         let Err(Unjudged(said)) = missing else { panic!("a missing object was read") };
         assert!(said.ends_with(&format!("cat-file --batch: printed `{0} missing` for {0}", "0".repeat(40))), "{said}");

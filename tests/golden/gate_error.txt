@@ -2,6 +2,8 @@ GATE: ERROR
 
 `gate` judged the working tree at `<head>` against the base `<base>`.
 
+The gate skipped `flaky-tests`, `surviving-mutants`, `passes-at-base` and `misses-change`: the gate had already failed when their turn came, and what they find fails nothing. They run once nothing before them fails it.
+
 ## Failed conditions
 
 - 1 findings on lines the change added; each is listed below.

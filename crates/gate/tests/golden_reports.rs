@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use checks::complexity::Sums;
 use gate::{
     tool_config, touched_paths, Duplication, Finding, LockEdit, Loosened, Metrics, MutantCounts, NewCoverage,
-    PackageEdit, QualityReport, Size, ToolConfig, UnjudgedReport, GATE_VERSION, QUALITY_FINDINGS_LIMIT,
+    PackageEdit, QualityReport, Size, Skipped, Timings, ToolConfig, UnjudgedReport, GATE_VERSION,
+    QUALITY_FINDINGS_LIMIT,
 };
 
 /// Passes when `report`'s quality file and quality.json are tests/golden/<name>.txt and .json, the JSON's
@@ -189,7 +190,7 @@ fn an_error_report_over_the_limit() {
 }
 
 /// gate_error's report, built here and so held to the file whole: gate_cli.rs gets it from a failing change end to
-/// end, with two findings more, which it takes out.
+/// end.
 #[test]
 fn the_report_of_a_failing_change_is_gate_error_s() {
     let error = |path: &str, line: u32, rule: &str, message: &str| Finding {
@@ -243,6 +244,17 @@ fn the_report_of_a_failing_change_is_gate_error_s() {
         // included.
         metrics: Metrics {
             size: Size { lines_added: 29, lines_removed: 10, files: 7, test_files: 1, tests_added: 0, tests_edited: 1 },
+            ..Default::default()
+        },
+        timings: Timings {
+            skipped: Some(Skipped {
+                checks: ["flaky-tests", "surviving-mutants", "passes-at-base", "misses-change"]
+                    .map(String::from)
+                    .into(),
+                reason: "the gate had already failed when their turn came, and what they find fails nothing. \
+                         They run once nothing before them fails it."
+                    .into(),
+            }),
             ..Default::default()
         },
         ..report()

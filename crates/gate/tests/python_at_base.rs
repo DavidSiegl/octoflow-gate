@@ -96,7 +96,7 @@ impl Gate {
 fn findings(repo: &Repo, how: Gate) -> Vec<Found> {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--python").arg(how.python.unwrap_or_else(common::python)).arg("--json").arg(&json);
     command.arg("--base-run-budget").arg(how.budget.to_string()).args(["--mutation-budget", "1"]);
     let done = command.envs(how.env).output().unwrap();

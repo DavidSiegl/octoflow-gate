@@ -149,7 +149,7 @@ fn findings_in(report: &serde_json::Value) -> Vec<Found> {
 fn quality_json(repo: &Repo, how: Gate) -> serde_json::Value {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--python").arg(how.python.unwrap_or_else(common::python)).arg("--json").arg(&json);
     command.args(["--base-run-budget", "1", "--mutation-budget", &how.budget.unwrap_or(600).to_string()]);
     if let Some(rules) = how.rules {
@@ -1351,7 +1351,7 @@ fn it_reports_without_failing_the_gate() {
     change_the_functions(&repo, &["unchecked"]);
     repo.git(&["add", "-A"]);
     let python = fake_mutmut(&repo, "exit 0", Listing::Prints("    calc.x_unchecked__mutmut_1: survived\n"), "");
-    let done = repo.gate_command("HEAD").arg("--python").arg(python).output().unwrap();
+    let done = repo.every_check_command("HEAD").arg("--python").arg(python).output().unwrap();
     let printed = String::from_utf8(done.stdout).unwrap();
     assert_eq!(done.status.code(), Some(0), "{printed}");
     assert!(printed.starts_with("GATE: OK\n"), "{printed}");

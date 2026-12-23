@@ -7,8 +7,9 @@
 //! (docs/quality-gate.md, "The report as a contract").
 //!
 //! The binary also reads environment variables named `GATE_TEST_*`, which by convention only this crate's tests set,
-//! so that their runs hold on a loaded host (load averages of 25 to 47 on agentbox0 and locally, todo/57). They are
-//! neither flags nor gate.toml keys, docs/quality-gate.md does not name them, and no release promises them:
+//! so that their runs hold on a loaded host (load averages of 25 to 47 on agentbox0 and locally, todo/57), or show what
+//! a check finds whatever else fails. They are neither flags nor gate.toml keys, docs/quality-gate.md does not name
+//! them, and no release promises them:
 //!
 //! - flaky_tests' `FLAKY_RUN_SECONDS_VARIABLE` replaces the 30 seconds each pytest or go test run of the check has,
 //!   which runs met in Jenkins' PR-171 build 1 (2026-12-07) and main's build 65 (2026-12-08), each then a
@@ -16,6 +17,8 @@
 //! - surviving_mutants::python's `MUTMUT_BUDGET_AT_START_VARIABLE` has mutmut's share of the mutation budget count from
 //!   mutmut's start: readying its run spent all of a 1-second budget in Jenkins' PR-207 build 1 (2026-12-10), and
 //!   mutmut never started.
+//! - judge's `RUN_EVERY_CHECK_VARIABLE` has a gate that has already failed run the checks it would skip: what those
+//!   checks' tests judge, as a file that does not parse or a tool that is missing, often fails the gate by itself.
 
 mod advisories;
 mod budget;
@@ -98,6 +101,7 @@ pub use report::{Finding, QualityReport, UnjudgedReport, Verdict, GATE_VERSION, 
 pub use settings::{Settings, RULES_FILE};
 pub use sources::Sources;
 pub use text::{one_line, py_strip, series, shown_path};
+pub use timings::{Skipped, Timings};
 pub use untested_edit::untested_edit;
 
 /// A failure that stops the gate judging a change, so that it writes neither report and exits 2, or that stops

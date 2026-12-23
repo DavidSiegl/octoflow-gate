@@ -71,7 +71,7 @@ impl Default for Gate {
 fn findings(repo: &Repo, how: Gate) -> Vec<Found> {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--json").arg(&json).arg("--base-run-budget").arg(how.budget.to_string());
     command.args(["--mutation-budget", "1"]);
     command.env("CARGO_NET_OFFLINE", "true").envs(how.env);

@@ -72,6 +72,11 @@ The quality file also lists, without judging them, the suppressions the change a
 what its edits to `gate.toml` and to ruff's, mypy's, pytest's, coverage's and mutmut's settings in `pyproject.toml`
 loosen, and the packages it adds, removes or moves to another version in its lock files.
 
+Once the gate has failed, it skips `flaky-tests`, `surviving-mutants`, `passes-at-base` and `misses-change`, which can
+take minutes and fail nothing. A linter finding, a failing test, coverage below the minimum or a failing check run
+before them is enough. The quality file and `quality.json` say that they were skipped and why, and they run once nothing
+before them fails.
+
 [docs/quality-gate.md](quality-gate.md) says what each of these judges and why.
 
 ## Running it
@@ -104,11 +109,11 @@ JUnit and coverage reports they write. A CI that already ran the tests passes th
 Read `quality.json`, not the quality file, whose wording may change in any release. The JSON Schema
 [schema/quality-v2.json](../schema/quality-v2.json) describes it. It holds the verdict, the failed conditions, every
 finding with whether it fails the gate and a fingerprint that survives the finding moving, the failing tests, the
-coverage of new code, the suppressions added, the build configuration edited, how long each test command, linter
-and check took, and the change's metrics: its size, the cognitive complexity of the functions it changes before and
-after, what the mutation tools made of their mutants, and the lines it duplicates. The metrics judge nothing. For a
-change the gate could not judge, exit status 2, it holds only `schema_version`, `gate` `"UNJUDGED"`, `gate_version` and
-the `reason`. Releases before 0.29.0 write `schema_version` 1, which
+coverage of new code, the suppressions added, the build configuration edited, how long each test command, linter and
+check took, the checks a failed gate skipped, and the change's metrics: its size, the cognitive complexity of the
+functions it changes before and after, what the mutation tools made of their mutants, and the lines it duplicates. The
+metrics judge nothing. For a change the gate could not judge, exit status 2, it holds only `schema_version`, `gate`
+`"UNJUDGED"`, `gate_version` and the `reason`. Releases before 0.29.0 write `schema_version` 1, which
 [schema/quality-v1.json](../schema/quality-v1.json) describes, and no report on exit status 2.
 
 A change a reader could notice raises `schema_version`. A new optional field does not, and neither does new wording in

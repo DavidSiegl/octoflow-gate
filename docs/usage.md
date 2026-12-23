@@ -139,7 +139,8 @@ Pin a [release](https://github.com/DavidSiegl/octoflow-gate/releases) by its ver
 
 - `octoflow-gate-<version>.tar.gz` holds `gate`, a static binary for Linux x86_64, the JSON Schema in `schema/`, golden
   quality files in each format in `golden/`, and the README with every file it and these docs link to: the docs of
-  `docs/` they link, the licenses, and the two files of `ci/` named below.
+  `docs/` they link, the licenses, the two files of `ci/` named below, and the
+  [Stop hook for coding agents](agent-loop.md), `scripts/gate-stop-hook.sh`.
 - `octoflow-gate-<version>-aarch64.tar.gz`, from 0.30.0, holds the same with `gate` a static binary for Linux aarch64
   (arm64). Releases before 0.30.0 have none: on aarch64, an older release, or the x86_64 gate run under emulation, is
   fetched by the steps below with the plain tarball's name, not by ci/fetch-gate.sh, which asks for this one there.

@@ -858,12 +858,17 @@ that inherit it, as a contract class's does, is judged by the runs of those that
 Such a class and every class it inherits from, the test's own included, have only bases told exactly, as
 [never-ran](#never-ran) says, so one that inherits a class from outside the tree, as `unittest.TestCase` or `abc.ABC`,
 tells nothing, nor does a decorated one or one inside a class or a function. The test's name is bound in them by one
-`def` of a class's body alone, not by an assignment as `test_get = slow`, an import, a `def` under an `if` or
-`self.test_get = slow`; no file assigns to an attribute of that name, as `TestMemory.test_get = slow`; and where two of
-the classes define it, the one inherits from the other. A name set by a call, as `setattr(TestMemory, "test_get",
-slow)`, is not seen. A Rust test of a package whose name another Cargo project of the tree gives its own, which the gate
-takes for one package, can take the time of the other's test of the same path and target. A test the change leaves alone
-is not judged however slow; with no report of the base's run, the gate cannot tell a test the change made slower.
+`def` of a class's body alone, not by an assignment as `test_get = slow`, an import or a `def` under an `if`; no file
+assigns to an attribute of that name, whatever it is an attribute of, as `TestMemory.test_get = slow` or `cls.test_get =
+slow`; and where two of the classes define it, the one inherits from the other. The run's case is told to be such a
+class's only where the tree's Python files leave one reading of the whole of its name: a case
+`b.test_calc.TestMemory.test_get` may be of an `a/b/test_calc.py`, as where pytest ran in `a`, of a `b/test_calc.py`, or
+of a `test_calc.py`, as where it ran above the tree in a directory holding the tree as `b`, so with two of these files
+in the tree it judges no inherited test, whichever holds the class; nor does the case of a class inside another. A name
+set by a call, as `setattr(TestMemory, "test_get", slow)`, is not seen. A Rust test of a package whose name another
+Cargo project of the tree gives its own, which the gate takes for one package, can take the time of the other's test of
+the same path and target. A test the change leaves alone is not judged however slow; with no report of the base's run,
+the gate cannot tell a test the change made slower.
 
 ### Flaky tests
 

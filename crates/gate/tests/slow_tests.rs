@@ -184,6 +184,11 @@ fn contract_findings(files: &[(&str, &str)], cases: &[&str]) -> (Vec<Found>, Str
     findings(&repo, &cases)
 }
 
+/// Whether `found` blames a test of tests/contract.py.
+fn blames_contract(found: &[Found]) -> bool {
+    found.iter().any(|(path, ..)| path == "tests/contract.py")
+}
+
 /// What [`contract_findings`] gives when `TestContract.test_get` is blamed, and nothing else.
 fn contract_blamed() -> Vec<Found> {
     vec![("tests/contract.py".into(), 2, "warning".into())]
@@ -231,6 +236,69 @@ fn a_test_is_not_blamed_for_the_time_of_what_a_subclass_may_run_in_its_place() {
         let memory = format!("{import}{rest}");
         let files = [other, ("tests/test_memory.py", &memory[..])];
         let (found, said) = contract_findings(&files, &["tests.test_memory.TestMemory.test_get"]);
-        assert!(!found.contains(&contract_blamed()[0]), "{shape}: {said}");
+        assert!(!blames_contract(&found), "{shape}: {said}");
+    }
+}
+
+#[test]
+fn a_test_of_a_class_whose_own_base_is_outside_the_tree_is_not_blamed() {
+    let contract = "import abc\n\n\nclass TestContract(abc.ABC):\n    def test_get(self):\n        assert 1\n";
+    let files = [("tests/contract.py", contract), ("tests/test_memory.py", MEMORY)];
+    let (found, said) = contract_findings(&files, &["tests.test_memory.TestMemory.test_get"]);
+    assert!(!blames_contract(&found), "{said}");
+}
+
+/// A test file whose `TestMemory` only inherits `TestContract`.
+const MEMORY: &str = "from tests.contract import TestContract\n\n\nclass TestMemory(TestContract):\n    pass\n";
+
+#[test]
+fn a_case_that_only_one_file_fits_is_read_as_that_file_s_wherever_pytest_ran() {
+    // From the tree's top and from tests/.
+    for module in ["tests.test_memory", "test_memory"] {
+        let files = [("tests/test_memory.py", MEMORY), ("tests/test_other.py", "")];
+        let (found, said) = contract_findings(&files, &[&format!("{module}.TestMemory.test_get")]);
+        assert_eq!(found, contract_blamed(), "{module}: {said}");
+    }
+}
+
+#[test]
+fn a_case_that_may_be_of_another_class_than_the_inheriting_one_blames_no_inherited_test() {
+    let imports = "from pkg.shared import TestMemory\n";
+    let nested = format!("{MEMORY}\n\nclass TestGroup(SharedGroup):\n    pass\n");
+    for (shape, files, case) in [
+        (
+            "a file whose path the case holds more of",
+            [("tests/test_memory.py", MEMORY), ("pkg/tests/test_memory.py", imports)],
+            "pkg.tests.test_memory.TestMemory.test_get",
+        ),
+        (
+            "a file at the top beside one the case names whole",
+            [("test_memory.py", MEMORY), ("tests/test_memory.py", imports)],
+            "tests.test_memory.TestMemory.test_get",
+        ),
+        (
+            "two files whose paths end as the case opens",
+            [("tests/test_memory.py", MEMORY), ("pkg/test_memory.py", imports)],
+            "test_memory.TestMemory.test_get",
+        ),
+        (
+            "a class in another, inherited from another file",
+            [("tests/test_memory.py", &nested), ("tests/shared.py", "class SharedGroup:\n    pass\n")],
+            "tests.test_memory.TestGroup.TestMemory.test_get",
+        ),
+    ] {
+        let (found, said) = contract_findings(&files, &[case]);
+        assert!(!blames_contract(&found), "{shape}: {said}");
+    }
+}
+
+#[test]
+fn a_test_a_helper_replaces_on_the_class_it_is_given_is_not_blamed() {
+    for receiver in ["cls", "self", "target"] {
+        let helper = format!("def install({receiver}):\n    {receiver}.test_get = slow\n");
+        let memory = format!("{MEMORY}\n\ninstall(TestMemory)\n");
+        let files = [("tests/helper.py", &helper[..]), ("tests/test_memory.py", &memory)];
+        let (found, said) = contract_findings(&files, &["tests.test_memory.TestMemory.test_get"]);
+        assert!(!blames_contract(&found), "{receiver}: {said}");
     }
 }

@@ -27,9 +27,9 @@ pub struct Class {
     /// The methods the tree leaves no doubt of when they are called on it, its own and the inherited, each with the
     /// class whose def runs, by its place in what [`classes`] gives. Empty unless the class is what its name in its
     /// module is and it and every class it inherits from, at any depth, have only bases the tree leaves no doubt of. A
-    /// method is left out when one of those classes binds its name by anything but one def of its body, as `f = g` or
-    /// a def under an `if`, when any file assigns to an attribute of that name, as `C.f = g`, or when two of them
-    /// define it and neither inherits from the other. Not seen: a name set by a call, as `setattr(C, "f", g)`.
+    /// method is left out when one of those classes binds its name by anything but one def of its body, as `f = g` or a
+    /// def under an `if`, when any file assigns to an attribute of that name, as `C.f = g` or `self.f = g`, or when two
+    /// of them define it and neither inherits from the other. Not seen: a name set by a call, as `setattr(C, "f", g)`.
     pub runs: HashMap<String, usize>,
 }
 
@@ -160,7 +160,7 @@ enum Binding {
 }
 
 /// Every name that something in the body of the class definition `class` binds, at any depth: a name of a method's own
-/// scope counts too, and an attribute of `self` or `cls`, which hides the method of its name.
+/// scope counts too.
 fn bound_in(class: Node, text: Text) -> HashMap<String, Binding> {
     let mut out = HashMap::new();
     let Some(body) = class.child_by_field_name("body") else { return out };

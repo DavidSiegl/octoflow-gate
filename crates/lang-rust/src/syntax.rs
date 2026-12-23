@@ -155,9 +155,9 @@ pub struct Fn {
     /// A digest of the tokens of its outer attributes and of the fn but its name: its qualifiers, generics,
     /// parameters, result type, where clause and body.
     pub declaration: String,
-    /// For a fn with a body that no fn holds, the flow of that body and the path of each call in it, as written
-    /// (`["f"]`, `["self", "f"]`, `["Type", "f"]`), the calls of the fns and closures it holds included; None for
-    /// any other.
+    /// For a fn with a body that no fn holds, the flow of that body and the path of each call in it that reaches no
+    /// local name, as written (`["f"]`, `["self", "f"]`, `["Type", "f"]`), the calls of the fns and closures it holds
+    /// included, as [`flow`] gives them; None for any other.
     pub flow: Option<(Vec<Flow>, Vec<Vec<String>>)>,
 }
 
@@ -287,7 +287,7 @@ impl Walk<'_> {
                 self.children(node, text);
             }
             "closure_expression" => {
-                self.bind_closure_parameters(node, text);
+                self.bind_parameters(node, text, false);
                 self.returning_elsewhere(|w| w.children(node, text));
             }
             "async_block" | "try_block" => self.returning_elsewhere(|w| w.children(node, text)),
@@ -387,23 +387,15 @@ impl Walk<'_> {
 
     /// Binds the names the pattern of `arm`, a match arm, binds; its guard binds none of its own.
     fn bind_arm_pattern(&mut self, arm: Node, text: Text) {
-        let Some(pattern) = arm.child_by_field_name("pattern") else { return };
-        // A match_pattern: the pattern, then the guard as its `condition`.
-        let guard = pattern.child_by_field_name("condition");
-        for part in named(pattern).into_iter().filter(|p| Some(*p) != guard) {
-            self.bind_pattern(part, text, false);
+        for pattern in arm_patterns(arm) {
+            self.bind_pattern(pattern, text, false);
         }
     }
 
-    /// Binds the names the parameters of `closure` bind.
-    fn bind_closure_parameters(&mut self, closure: Node, text: Text) {
-        let Some(params) = closure.child_by_field_name("parameters") else { return };
-        for param in named(params) {
-            // A typed parameter holds its pattern; an untyped one is the pattern.
-            let pattern = if param.kind() == "parameter" { param.child_by_field_name("pattern") } else { Some(param) };
-            if let Some(pattern) = pattern {
-                self.bind_pattern(pattern, text, false);
-            }
+    /// Binds the names the parameters of `function`, a fn or a closure, bind; `fixed` as [`Binding::fixed`] says.
+    fn bind_parameters(&mut self, function: Node, text: Text, fixed: bool) {
+        for pattern in parameter_patterns(function) {
+            self.bind_pattern(pattern, text, fixed);
         }
     }
 
@@ -477,19 +469,13 @@ impl Walk<'_> {
         let declared: Vec<&str> =
             preceding_attributes(node).into_iter().chain(unnamed).flat_map(|n| tokens(n, text)).collect();
         let top = !self.holders.iter().any(|h| matches!(h, Holder::Fn(_)));
-        let flow = body.filter(|_| top).map(|b| flow(b, text, self.parser));
+        let flow = body.filter(|_| top).map(|_| flow(node, text, self.parser));
         let opening = body.into_iter().flat_map(named).filter(|n| n.kind() == "inner_attribute_item");
         let attr_items = preceding_attributes(node).into_iter().chain(opening);
         let expected_panic = attr_items.into_iter().find_map(|a| expected_panic(a, text, self.lines));
         let fixed = self.trait_fixes_names();
         let name = self.bind_name(node, text, fixed);
-        if let Some(params) = node.child_by_field_name("parameters") {
-            for param in named(params).into_iter().filter(|p| p.kind() == "parameter") {
-                if let Some(pattern) = param.child_by_field_name("pattern") {
-                    self.bind_pattern(pattern, text, fixed);
-                }
-            }
-        }
+        self.bind_parameters(node, text, fixed);
         self.items.fns.push(Fn {
             name: name.clone(),
             holders: self.holders.clone(),
@@ -628,23 +614,43 @@ impl Walk<'_> {
     }
 }
 
-/// The flow of a `fn`'s `body`, and the path of each call in it, the calls of the fns and closures it holds included.
-fn flow(body: Node, text: Text, parser: &mut Parser) -> (Vec<Flow>, Vec<Vec<String>>) {
-    let mut walker = FlowWalk { parser, calls: vec![], held: vec![] };
-    let mut out = vec![];
-    walker.node(body, text, &mut out);
-    walker.calls.append(&mut walker.held);
+/// The flow of the body of `function`, a `fn` with one, and the path of each call in it, the calls of the fns and
+/// closures it holds included. A call of a name bound inside `function` where the call stands, by a parameter, a
+/// pattern or a fn the body holds, reaches that and is left out.
+fn flow(function: Node, text: Text, parser: &mut Parser) -> (Vec<Flow>, Vec<Vec<String>>) {
+    let mut walker = FlowWalk { parser, calls: vec![], locals: vec![], held: None };
+    let out = walker.body(function, text);
     (out, walker.calls)
 }
 
 /// The walk [`flow`] makes.
 struct FlowWalk<'a> {
     parser: &'a mut Parser,
-    /// The path of each call met in the `fn` the walk is in, those of the closures it holds included and those of the
-    /// fns it holds not, so that a held fn is recursive by its own calls alone.
+    /// The path of each call met that reaches no local.
     calls: Vec<Vec<String>>,
-    /// The path of each call of the fns that the `fn` the walk is in holds, at any depth.
-    held: Vec<Vec<String>>,
+    /// The names in scope where the walk is that the walked fn binds, the one that hides the others of its name last.
+    /// Those of the fn around a held one stay among them: Rust refuses a held fn that names one (E0434), so no call
+    /// there is misread.
+    locals: Vec<Local>,
+    /// The innermost held fn the walk is in; None outside any.
+    held: Option<HeldFn>,
+}
+
+/// A name a fn's body or its parameters bind.
+struct Local {
+    name: String,
+    /// The id of the `function_item` it names; None for a variable.
+    item: Option<usize>,
+}
+
+/// A fn that the walked one holds.
+struct HeldFn {
+    /// The id of its `function_item`.
+    item: usize,
+    /// Its name when it is an `impl`'s or a `trait`'s, which only `self` or `Self` calls it by; None for any other.
+    method: Option<String>,
+    /// Whether a call of itself was met in its body, outside the fns it holds in turn.
+    recursive: bool,
 }
 
 impl FlowWalk<'_> {
@@ -657,8 +663,12 @@ impl FlowWalk<'_> {
             "loop_expression" | "while_expression" | "for_expression" => {
                 let head =
                     node.child_by_field_name(if node.kind() == "for_expression" { "value" } else { "condition" });
-                let level = head.map(|h| self.part(h, text)).unwrap_or_default();
-                let nested = node.child_by_field_name("body").map(|b| self.part(b, text)).unwrap_or_default();
+                let (level, nested) = self.scoped(|w| {
+                    let level = head.map(|h| w.part(h, text)).unwrap_or_default();
+                    // A `for`'s; a `while let`'s is bound by its condition.
+                    w.bind_field(node, "pattern", text);
+                    (level, node.child_by_field_name("body").map(|b| w.part(b, text)).unwrap_or_default())
+                });
                 out.push(Flow::Increment { nesting: true, level, nested });
             }
             "break_expression" | "continue_expression" => self.jump(node, text, out),
@@ -670,14 +680,28 @@ impl FlowWalk<'_> {
                 out.push(Flow::Booleans { ands, operands: held });
             }
             "closure_expression" => {
-                let body = node.child_by_field_name("body").map(|b| self.part(b, text)).unwrap_or_default();
+                let body = self.body(node, text);
                 out.push(Flow::Nesting { recursive: false, body });
+            }
+            // A body's or an inline module's items are in scope in the whole of it, before they are written too.
+            "block" | "declaration_list" => self.scoped(|w| {
+                for item in named(node).into_iter().filter(|n| n.kind() == "function_item") {
+                    if let Some(name) = item.child_by_field_name("name") {
+                        w.locals.push(Local { name: unraw(text.of(name)).into(), item: Some(item.id()) });
+                    }
+                }
+                w.children(node, text, out);
+            }),
+            // In scope in the rest of the condition and in the block it guards, whose construct ends the scope.
+            "let_condition" => {
+                self.children(node, text, out);
+                self.bind_field(node, "pattern", text);
             }
             "function_item" => self.nested_fn(node, text, false, out),
             "impl_item" | "trait_item" => self.items_of(node, text, out),
             "call_expression" => {
                 if let Some(path) = node.child_by_field_name("function").and_then(|f| call_path(f, text)) {
-                    self.calls.push(path);
+                    self.call(path);
                 }
                 self.children(node, text, out);
             }
@@ -691,6 +715,54 @@ impl FlowWalk<'_> {
         }
     }
 
+    /// Records a call of `path`: of the held fn the walk is in, of a local, or one for [`flow`] to give.
+    fn call(&mut self, path: Vec<String>) {
+        let local = match path.as_slice() {
+            [name] => self.locals.iter().rev().find(|l| l.name == *name),
+            _ => None,
+        };
+        if let Some(held) = &mut self.held {
+            held.recursive |= match (&held.method, path.as_slice()) {
+                (Some(method), [own, name]) => (own == "self" || own == "Self") && name == method,
+                _ => local.is_some_and(|l| l.item == Some(held.item)),
+            };
+        }
+        if local.is_none() {
+            self.calls.push(path);
+        }
+    }
+
+    /// Walks by `walk` what the names it binds are in scope in, and takes them out of scope after it.
+    fn scoped<T>(&mut self, walk: impl FnOnce(&mut Self) -> T) -> T {
+        let around = self.locals.len();
+        let walked = walk(self);
+        self.locals.truncate(around);
+        walked
+    }
+
+    /// Takes the names that the pattern `pattern` binds into scope.
+    fn bind(&mut self, pattern: Node, text: Text) {
+        let names = pattern_names(pattern, text).into_iter();
+        self.locals.extend(names.map(|n| Local { name: unraw(text.of(n)).into(), item: None }));
+    }
+
+    /// [`FlowWalk::bind`] of the pattern in `node`'s field `field`, if it has one.
+    fn bind_field(&mut self, node: Node, field: &str, text: Text) {
+        if let Some(pattern) = node.child_by_field_name(field) {
+            self.bind(pattern, text);
+        }
+    }
+
+    /// The flow of the body of `function`, a fn or a closure, where its parameters are in scope.
+    fn body(&mut self, function: Node, text: Text) -> Vec<Flow> {
+        self.scoped(|w| {
+            for pattern in parameter_patterns(function) {
+                w.bind(pattern, text);
+            }
+            function.child_by_field_name("body").map(|b| w.part(b, text)).unwrap_or_default()
+        })
+    }
+
     fn children(&mut self, node: Node, text: Text, out: &mut Vec<Flow>) {
         self.each(named(node), text, out);
     }
@@ -701,7 +773,8 @@ impl FlowWalk<'_> {
         }
     }
 
-    /// A `let`, `node`: its value, and its `else` block, which nests, when it is a let-else.
+    /// A `let`, `node`: its value, and its `else` block, which nests, when it is a let-else; its names are in scope
+    /// after both.
     fn let_else(&mut self, node: Node, text: Text, out: &mut Vec<Flow>) {
         if let Some(value) = node.child_by_field_name("value") {
             self.node(value, text, out);
@@ -710,6 +783,7 @@ impl FlowWalk<'_> {
             let nested = self.part(otherwise, text);
             out.push(Flow::Increment { nesting: true, level: vec![], nested });
         }
+        self.bind_field(node, "pattern", text);
     }
 
     /// A `match`, `node`: one increment for all its arms, its scrutinee at its level and each arm's guard and value
@@ -720,9 +794,14 @@ impl FlowWalk<'_> {
         let arms = node.child_by_field_name("body").map(named).unwrap_or_default();
         for arm in arms.into_iter().filter(|a| a.kind() == "match_arm") {
             let guard = arm.child_by_field_name("pattern").and_then(|p| p.child_by_field_name("condition"));
-            for part in guard.into_iter().chain(arm.child_by_field_name("value")) {
-                self.node(part, text, &mut nested);
-            }
+            self.scoped(|w| {
+                for pattern in arm_patterns(arm) {
+                    w.bind(pattern, text);
+                }
+                for part in guard.into_iter().chain(arm.child_by_field_name("value")) {
+                    w.node(part, text, &mut nested);
+                }
+            });
         }
         out.push(Flow::Increment { nesting: true, level, nested });
     }
@@ -768,8 +847,10 @@ impl FlowWalk<'_> {
         let mut node = node;
         let mut nesting = true;
         loop {
-            let level = node.child_by_field_name("condition").map(|c| self.part(c, text)).unwrap_or_default();
-            let nested = node.child_by_field_name("consequence").map(|c| self.part(c, text)).unwrap_or_default();
+            let (level, nested) = self.scoped(|w| {
+                let mut part = |field| node.child_by_field_name(field).map(|n| w.part(n, text)).unwrap_or_default();
+                (part("condition"), part("consequence"))
+            });
             out.push(Flow::Increment { nesting, level, nested });
             nesting = false;
             let Some(otherwise) = node.child_by_field_name("alternative").and_then(first_held) else {
@@ -787,20 +868,12 @@ impl FlowWalk<'_> {
 
     /// A fn the walked one holds, `node`; `method` says whether it is an `impl`'s or a `trait`'s.
     fn nested_fn(&mut self, node: Node, text: Text, method: bool, out: &mut Vec<Flow>) {
-        let Some(body) = node.child_by_field_name("body") else { return };
-        let (outer, outer_held) = (std::mem::take(&mut self.calls), std::mem::take(&mut self.held));
-        let body = self.part(body, text);
-        let own = std::mem::replace(&mut self.calls, outer);
-        let deeper = std::mem::replace(&mut self.held, outer_held);
-        let name = node.child_by_field_name("name").map(|n| unraw(text.of(n))).unwrap_or_default();
-        let itself = |path: &Vec<String>| match path.as_slice() {
-            [first, called] if method => (first == "self" || first == "Self") && called == name,
-            [called] if !method => called == name,
-            _ => false,
-        };
-        out.push(Flow::Nesting { recursive: own.iter().any(itself), body });
-        self.held.extend(own);
-        self.held.extend(deeper);
+        let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string());
+        let held = HeldFn { item: node.id(), method: name.filter(|_| method), recursive: false };
+        let around = self.held.replace(held);
+        let body = self.body(node, text);
+        let recursive = std::mem::replace(&mut self.held, around).is_some_and(|h| h.recursive);
+        out.push(Flow::Nesting { recursive, body });
     }
 }
 
@@ -970,6 +1043,27 @@ fn macro_name(node: Node) -> Node {
     } else {
         node
     }
+}
+
+/// The patterns the parameters of `function`, a fn or a closure, bind their arguments to, in order; a `self`
+/// parameter has none.
+fn parameter_patterns<'t>(function: Node<'t>) -> Vec<Node<'t>> {
+    let Some(params) = function.child_by_field_name("parameters") else { return vec![] };
+    let closure = params.kind() == "closure_parameters";
+    let pattern = |param: Node<'t>| match param.kind() {
+        "parameter" => param.child_by_field_name("pattern"),
+        // A closure's parameter without a type is its pattern.
+        _ => closure.then_some(param),
+    };
+    named(params).into_iter().filter_map(pattern).collect()
+}
+
+/// The parts of the pattern of `arm`, a match arm, its guard left out.
+fn arm_patterns(arm: Node) -> Vec<Node> {
+    let Some(pattern) = arm.child_by_field_name("pattern") else { return vec![] };
+    // A match_pattern: the pattern, then the guard as its `condition`.
+    let guard = pattern.child_by_field_name("condition");
+    named(pattern).into_iter().filter(|p| Some(*p) != guard).collect()
 }
 
 /// The identifiers `pattern` binds, in the order they are written: each identifier pattern in it but those that

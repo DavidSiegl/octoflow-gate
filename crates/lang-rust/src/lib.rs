@@ -235,8 +235,9 @@ const ANY_TRAIT: &str = "*";
 /// of its type, failing that of each impl of its type that has one; and `T::f(...)` to the fn f of an inherent impl of
 /// the type T, failing that of each impl of T that has one, failing that of the trait T. Not to a trait's default fn
 /// from an impl of it. A longer path, such as `crate::f(...)` or `super::f(...)`, `m::f(...)` for a module m, a method
-/// on anything but self and a call through a trait object resolve to none. Local names are not followed: `f(...)`
-/// where a parameter, a local closure or a nested fn is named f resolves to the module's fn f all the same.
+/// on anything but self and a call through a trait object resolve to none, and so does `f(...)` where a parameter, a
+/// variable or a nested fn named f is in scope, as [`syntax::Fn::flow`] leaves it out. An item of another kind or a
+/// `use` in the body is not followed: `f(...)` where one names f resolves to the module's fn f all the same.
 fn calls(functions: &[&Fn]) -> Vec<Vec<usize>> {
     let scopes: Vec<_> = functions.iter().map(|f| scope(f)).collect();
     let mut by_key: HashMap<FnKey, Vec<usize>> = HashMap::new();

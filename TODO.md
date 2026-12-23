@@ -90,3 +90,11 @@ None.
   (`TreeNames::add_item`, `crates/lang-rust/src/docs.rs`). With `pub use ops::*;` beside `#[cfg(windows)] mod deeper;`,
   a doc's `calc::deeper::far` is reported though ops.rs's `pub mod deeper` has it in every other build. Closes with an
   item under any `cfg` hiding nothing.
+- **A Rust fn that calls what a `use` in its body names as the fn counts as recursive, and so does one that holds an
+  `impl` whose method of its name calls itself.** `fn used(n: u8) { use std::convert::identity as used; used(n) }`
+  scores a recursion point: `FlowWalk` (`crates/lang-rust/src/syntax.rs`) takes parameters, patterns and nested fns
+  into scope, not a `use` or an item of another kind. In `impl S { fn run(&self) { struct L; impl L { fn run(&self) {
+  self.run() } } } }` the inner call scores its own point and one for `S::run`, since `calls`
+  (`crates/lang-rust/src/lib.rs`) reads the `self` and `Self` of the held `impl` as the outer fn's (both seen with the
+  gate on 2026-12-23, todo/106). Closes with those names taken into scope as the others are, and with the `self` and
+  `Self` calls of a held `impl` or `trait` left out of the outer fn's.

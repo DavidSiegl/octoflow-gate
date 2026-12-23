@@ -535,7 +535,8 @@ exempt as Python's are, where the spec of the Rust checks places them: by defaul
 `while`, `while let`, `for` and `let ... else` scores as Python's branches do; a `match` arm adds nothing, as a
 `switch`'s case does not in the paper; a run of `&&` and `||` is a sequence of boolean operators, a labelled `break` or
 `continue` a point, and `?` nothing. Recursion follows calls by path within the file: `f(...)`, `self.f(...)`,
-`Self::f(...)` and `Type::f(...)`, not `crate::f(...)` or a module's `m::f(...)`.
+`Self::f(...)` and `Type::f(...)`, not `crate::f(...)` or a module's `m::f(...)`; a call to a parameter, a variable or a
+nested `fn` of the same name, where that is in scope, is not one to the module's function.
 
 Go is judged the same way too, in the `.go` files of a Go module but its `_test.go` files, which are tests. A function
 is a function or method with a body, a method named by its receiver's type as `Stack.Push`; a `func` literal inside it

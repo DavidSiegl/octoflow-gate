@@ -32,7 +32,8 @@ pub struct Timings {
 pub struct Skipped {
     /// Their names, as findings name them, in the order they would have run.
     pub checks: Vec<String>,
-    /// Why, a clause that follows "The gate skipped these checks: ", its full stop included.
+    /// Why, as the quality file writes it after naming the checks and a colon (report::QualityReport::markdown): the
+    /// rest of that sentence, begun in lower case, and any sentence after it, each with its full stop.
     pub reason: String,
 }
 

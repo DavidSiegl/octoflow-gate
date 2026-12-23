@@ -265,6 +265,15 @@ fn a_failing_check_s_finding_skips_the_checks_that_fail_nothing_and_take_minutes
     assert_skips(&repo, &["--tests", "results.xml"], "1 findings of the `test-integrity` check");
 }
 
+/// Such a rule fails the gate by a condition of its own, without a finding.
+#[test]
+fn a_layers_rule_that_can_forbid_nothing_skips_the_checks_that_fail_nothing_and_take_minutes() {
+    let repo = repo_with_a_changed_test(None);
+    repo.put("gate.toml", b"[layers]\n\"f.py\" = [\"gone/**\"]\n");
+    let condition = "The `[layers]` rule `\"f.py\" = [\"gone/**\"]` names `gone/**`, which matches no Python";
+    assert_skips(&repo, &["--tests", "results.xml"], condition);
+}
+
 #[test]
 fn new_code_covered_too_little_skips_the_checks_that_fail_nothing_and_take_minutes() {
     let repo = repo_with_a_changed_test(None);

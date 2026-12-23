@@ -80,6 +80,19 @@ fn removing_an_import_s_last_use_fails_on_the_kept_import_line() {
 }
 
 #[test]
+fn the_quality_file_lists_a_finding_on_an_older_line_and_one_on_an_added_line_under_one_heading() {
+    let repo = repo(&[("f.py", "import os\n\nprint(os.sep)\n")]);
+    repo.put("f.py", b"import os\n\nprint(f\"/\")\n");
+    let done = repo.gate("HEAD", &[]);
+    let quality = String::from_utf8(done.stdout).unwrap();
+    assert_eq!(done.status.code(), Some(1), "{quality}");
+    let issues = "\n## Issues\n\n\
+                  1. `f.py:1` error ruff F401: `os` imported but unused\n\
+                  2. `f.py:3` error ruff F541: f-string without any placeholders\n";
+    assert!(quality.contains(issues), "{quality}");
+}
+
+#[test]
 fn a_finding_the_base_had_on_another_line_is_only_counted() {
     let repo = repo(&[("f.py", "import os\nx = 1\n")]);
     repo.put("f.py", b"y = 2\nimport os\nx = 1\n");

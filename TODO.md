@@ -104,3 +104,8 @@ None.
   hiding a local by every name one brings was tried and dropped, since `use std::mem;` hides no parameter `mem`, a
   module being no value (review 151 F5). Closes with a `use`'s path followed to the file's fn, and only then hiding the
   local.
+- **The quality file's count of the other open issues gives a reason that is no longer the whole one**
+  (`issues_section`, `crates/gate/src/report.rs`). It says they "are not on lines this change added, so they are not
+  listed", but a finding on an older line is listed when the base did not have it, so one report can list such a finding
+  and say this of the rest (todo/112). Closes with the sentence saying that the base had them too, or could not be
+  compared, and the golden files regenerated.

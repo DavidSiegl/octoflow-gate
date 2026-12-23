@@ -75,7 +75,7 @@ fn a_compile_error_on_an_old_line_fails_the_gate_naming_the_first_error() {
         ),
         "{out}"
     );
-    assert!(out.contains("## Issues on changed lines\n\nNone.\n"), "{out}");
+    assert!(out.contains("## Issues\n\nNone.\n"), "{out}");
 }
 
 #[test]

@@ -11,7 +11,7 @@ The gate skipped `flaky-tests`, `surviving-mutants`, `passes-at-base` and `misse
 - 1 tests fail; each is listed below.
 - Coverage of new code is 50.0%; the gate wants at least 80% once a change has 20 or more new lines to cover.
 
-## Issues on changed lines
+## Issues
 
 1. `f.py:4` error ruff B023: Function definition does not bind loop variable `x`
 2. `tests/test_f.py:4` error test-integrity skip: `pytest.mark.skip` added: it skips a test or expects it to fail.

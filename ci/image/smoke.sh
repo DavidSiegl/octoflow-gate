@@ -5,16 +5,15 @@
 #
 # Passes when `gate --version` names VERSION, the test and mutation tools the gate runs, cargo-machete and osv-scanner
 # are on PATH, and the gate judges a fixture project as a project runs it in the image, under `uv run`, which puts the
-# project's mypy on PATH: a change of Python, a shell script, Markdown, a GitHub workflow, a Rust crate and a Go module,
-# each clean, must come out GATE: OK. A linter the image lacks is a failed condition naming it, and so fails the check;
-# a missing test or mutation tool would only be a warning, and the fixture's one test command runs none of them, nor
-# does the fixture turn on the advisories or licenses check, which run osv-scanner, hence the PATH check. The crate
-# depends on a path crate of the fixture that its code uses, which cargo-machete judges offline, and quality.json must
-# hold no declared-dependencies finding but the `not-run` on pyproject.toml: a cargo-machete that fails, or whose
-# report the gate cannot read, is only a `not-run` warning, which GATE: OK does not catch. The one on pyproject.toml
-# is deptry's, which the fixture's Python lacks, so smoke never runs the image's deptry (issue #265). Then it
-# writes PASSED, an empty file; otherwise it exits non-zero, saying what does not hold on standard error, with the
-# quality file when the gate wrote one.
+# project's mypy on PATH and its deptry in the Python the gate runs: a change of Python, a shell script, Markdown, a
+# GitHub workflow, a Rust crate and a Go module, each clean, must come out GATE: OK. A linter the image lacks is a
+# failed condition naming it, and so fails the check; a missing test or mutation tool would only be a warning, and the
+# fixture's one test command runs none of them, nor does the fixture turn on the advisories or licenses check, which run
+# osv-scanner, hence the PATH check. quality.json must also hold no declared-dependencies finding: a deptry or
+# cargo-machete that is missing or fails, or whose report the gate cannot read, is only a `not-run` warning, which
+# GATE: OK does not catch. The change gives each something to judge: Python code to deptry, and to cargo-machete, which
+# runs offline, a crate that depends on a path crate its code uses. Then it writes PASSED, an empty file; otherwise it
+# exits non-zero, saying what does not hold on standard error, with the quality file when the gate wrote one.
 set -euo pipefail
 
 [ $# -eq 2 ] || { echo "usage: smoke.sh VERSION PASSED" >&2; exit 2; }
@@ -34,8 +33,8 @@ git config user.name smoke
 git config user.email smoke@localhost
 
 # The base: the gate's settings, with one test command, which writes a JUnit report of one passing test, and the
-# project's Python environment, with the mypy the gate runs and the files it checks: with a pyproject.toml, mypy takes
-# them from its [tool.mypy] files alone.
+# project's Python environment, with the mypy and deptry the gate runs and the files mypy checks: with a pyproject.toml,
+# mypy takes them from its [tool.mypy] files alone.
 cat >gate.toml <<'EOF'
 [[test]]
 name = "smoke"
@@ -50,11 +49,11 @@ version = "0"
 requires-python = ">=3.14"
 
 [dependency-groups]
-dev = ["mypy==2.4.0"]
+dev = ["deptry==0.25.1", "mypy==2.4.0"]
 
 [tool.uv]
 package = false
-# mypy and its dependencies as PyPI had them then, whose files it never changes: the fixture keeps no uv.lock.
+# deptry, mypy and their dependencies as PyPI had them then, whose files it never changes: the fixture keeps no uv.lock.
 exclude-newer = "2026-12-01T00:00:00Z"
 
 [tool.mypy]
@@ -149,16 +148,13 @@ if [ "$status" -ne 0 ]; then
     [ ! -f quality.md ] || cat quality.md >&2
     exit 1
 fi
-# Each declared-dependencies finding of quality.json, a line of its own, but the `not-run` on pyproject.toml, which
-# the fixture's Python, lacking deptry, always draws; an `unused` or `undeclared` there is printed too.
+# Each declared-dependencies finding of quality.json, a line of its own.
 found=$(python3 -I -c '
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     report = json.load(f)
 for finding in report["findings"]:
     if finding["check"] != "declared-dependencies":
-        continue
-    if finding["path"] == "pyproject.toml" and finding["rule"] == "declared-dependencies not-run":
         continue
     place = finding["path"] or "the change as a whole"
     print(f"{place}: {finding["rule"]}: {finding["message"]}")

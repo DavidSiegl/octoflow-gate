@@ -94,7 +94,8 @@ pub struct QualityReport {
     pub config_notes: Vec<(String, String)>,
     /// The files the change edits that a tool takes its configuration from, as config_edits::tool_config gives them.
     pub tool_config: Vec<ToolConfig>,
-    /// How long the judgement and each of its steps took; quality.json alone gives it.
+    /// How long the judgement and each of its steps took, which quality.json alone gives, and the checks the gate
+    /// skipped, which both renderings do.
     pub timings: Timings,
     /// The lock files the change edits whose packages it alters, as lock_edits::lock_edits gives them.
     pub lock_edits: Vec<LockEdit>,
@@ -123,6 +124,10 @@ impl QualityReport {
     /// wording may change in any release; a program reads [`QualityReport::json`] instead.
     pub fn markdown(&self) -> String {
         let mut out = vec![format!("GATE: {}", self.verdict().word()), String::new(), self.intro()];
+        if let Some(skipped) = &self.timings.skipped {
+            let named: Vec<String> = skipped.checks.iter().map(|check| format!("`{check}`")).collect();
+            out.extend([String::new(), format!("The gate skipped {}: {}", series(&named, None), skipped.reason)]);
+        }
         if !self.conditions.is_empty() {
             out.extend([String::new(), QUALITY_FAILED_CONDITIONS.into(), String::new()]);
             out.extend(self.conditions.iter().map(|c| one_line(&format!("- {c}"))));

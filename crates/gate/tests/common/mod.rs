@@ -18,12 +18,21 @@ pub const FLAKY_RUN_SECONDS_VARIABLE: &str = "GATE_TEST_FLAKY_RUN_SECONDS";
 /// that how long readying its run takes on a loaded host does not decide what a short budget lets mutmut do.
 pub const MUTMUT_BUDGET_AT_START_VARIABLE: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
 
+/// The variable that has a gate that has already failed run the checks it would skip.
+const RUN_EVERY_CHECK_VARIABLE: &str = "GATE_TEST_RUN_EVERY_CHECK";
+
 /// Gives `command`, a run of the gate, the bounds the gate reads only from its tests (src/lib.rs): each flaky-tests
 /// run [`FLAKY_RUN_SECONDS`], and mutmut's budget counted from its start ([`MUTMUT_BUDGET_AT_START_VARIABLE`]). A
 /// test of the budget as the gate's users have it removes that variable.
 pub fn hold_under_load(command: &mut Command) {
     command.env(FLAKY_RUN_SECONDS_VARIABLE, FLAKY_RUN_SECONDS.to_string());
     command.env(MUTMUT_BUDGET_AT_START_VARIABLE, "1");
+}
+
+/// Has `command`, a run of the gate, run flaky-tests, surviving-mutants, passes-at-base and misses-change even where
+/// the gate has already failed and would skip them, for a test of what one of them finds.
+pub fn run_every_check(command: &mut Command) {
+    command.env(RUN_EVERY_CHECK_VARIABLE, "1");
 }
 
 /// A git repository on branch main in a fresh directory, beside an empty directory outside it; both are removed when
@@ -103,6 +112,13 @@ impl Repo {
         // profile it lacks.
         command.env_remove("NEXTEST_PROFILE");
         hold_under_load(&mut command);
+        command
+    }
+
+    /// [`Repo::gate_command`] with every check run ([`run_every_check`]).
+    pub fn every_check_command(&self, base: &str) -> Command {
+        let mut command = self.gate_command(base);
+        run_every_check(&mut command);
         command
     }
 

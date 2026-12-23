@@ -34,6 +34,16 @@ impl TestResults {
         let failed = |case: &Case| (case.outcome == Outcome::Failed).then(|| (case.name.clone(), case.detail.clone()));
         self.cases.as_ref().map(|cases| cases.iter().filter_map(failed).collect())
     }
+
+    /// The tests' failed conditions: [`TestResults::problems`], then one that counts the failing tests, if any. That of
+    /// their coverage is not among them (coverage::NewCoverage::condition).
+    pub fn conditions(&self) -> Vec<String> {
+        let mut out = self.problems.clone();
+        if let Some(failing) = self.failing().filter(|failing| !failing.is_empty()) {
+            out.push(format!("{} tests fail; each is listed below.", failing.len()));
+        }
+        out
+    }
 }
 
 /// What the gate judges of the tests of the work tree at `root`.

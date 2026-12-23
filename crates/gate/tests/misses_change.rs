@@ -24,7 +24,7 @@ struct Judged {
 fn judge(repo: &Repo, args: &[&std::ffi::OsStr], path: Option<&str>) -> Judged {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]).args(args);
     if let Some(path) = path {
         command.env("PATH", path);

@@ -1,6 +1,6 @@
 //! How long the gate took over one change, step by step, for quality.json's `timings`: numbers for a program that
 //! measures the gate, such as which check a budget should go to. They differ on every run, so the quality file leaves
-//! them out (docs/quality-gate.md, "The report as a contract").
+//! them out, but for the checks a failed gate skipped (docs/quality-gate.md, "The report as a contract").
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -17,9 +17,23 @@ pub struct Timings {
     /// Each step the gate ran, in the order it ran them. Not listed, as they did not run: a linter with no file to
     /// read, the `[[test]]` commands that `--tests` or `--coverage` replace, never-ran and slow-tests when no JUnit
     /// report was read or a command's tests could not be judged, and advisories and licenses unless gate.toml turns
-    /// them on. Nor is the check of lock files left out of step (lock_files::stale_lock_files), whose stale lock files
-    /// are failed conditions rather than findings: its time counts in [`Timings::seconds`] alone.
+    /// them on. The checks a failed gate skipped are in [`Timings::skipped`] instead. Nor is the check of lock files
+    /// left out of step (lock_files::stale_lock_files), whose stale lock files are failed conditions rather than
+    /// findings: its time counts in [`Timings::seconds`] alone.
     pub steps: Vec<Step>,
+    /// The checks the gate skipped for having failed already; None when it ran them. The quality file gives this too,
+    /// alone of the timings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Skipped>,
+}
+
+/// Checks the gate would have run on the change, and did not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Skipped {
+    /// Their names, as findings name them, in the order they would have run.
+    pub checks: Vec<String>,
+    /// Why, a clause that follows "The gate skipped these checks: ", its full stop included.
+    pub reason: String,
 }
 
 /// One step of the judgement.

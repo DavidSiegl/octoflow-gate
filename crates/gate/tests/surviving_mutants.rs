@@ -69,7 +69,7 @@ fn findings(repo: &Repo, budget: Option<u64>, env: &[(&str, OsString)]) -> Vec<F
 /// [`findings`] on the working tree as it is, what git does not track left so.
 fn untracked_findings(repo: &Repo, budget: Option<u64>, env: &[(&str, OsString)]) -> Vec<Found> {
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--json").arg(&json).args(["--base-run-budget", "1"]);
     if let Some(budget) = budget {
         command.args(["--mutation-budget", &budget.to_string()]);
@@ -451,7 +451,7 @@ fn mutmut_cargo_mutants_and_gremlins_run_in_one_copy() {
     let tmp = tmp.canonicalize().unwrap();
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--python").arg(python).arg("--json").arg(&json).args(["--base-run-budget", "1"]);
     command.env("CARGO_NET_OFFLINE", "true").env("PATH", path).env("TMPDIR", &tmp);
     let done = command.output().unwrap();

@@ -36,6 +36,7 @@ fn findings(repo: &Repo, checks: &[&str], seconds: u32) -> Vec<Found> {
     command.args(["-c", "ulimit -v 4194304 && exec timeout \"$@\"", "sh", &seconds.to_string()]);
     command.arg(env!("CARGO_BIN_EXE_gate")).current_dir(&repo.repo).env_remove("NEXTEST_PROFILE");
     common::hold_under_load(&mut command);
+    common::run_every_check(&mut command);
     command.args(["--base", "HEAD", "--mutation-budget", "60", "--python"]).arg(common::python());
     let done = command.arg("--json").arg(&json).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{done:?}");

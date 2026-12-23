@@ -103,7 +103,7 @@ type Found = (Option<String>, Option<u32>, String, String);
 fn findings_with(repo: &Repo, python: &Path, env: &[(&str, OsString)]) -> Vec<Found> {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--python").arg(python).arg("--json").arg(&json);
     command.args(["--mutation-budget", "1", "--base-run-budget", "1"]);
     let done = command.envs(env.iter().map(|(k, v)| (k, v))).output().unwrap();
@@ -182,7 +182,7 @@ fn it_reports_without_failing_the_gate() {
     let repo = repo();
     repo.put(STATE, alternating().as_bytes());
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--python").arg(common::python()).arg("--json").arg(&json);
     let done = command.output().unwrap();
     assert_eq!(done.status.code(), Some(0), "{}", String::from_utf8_lossy(&done.stderr));

@@ -43,7 +43,7 @@ type Found = (Option<String>, Option<u32>, String, String);
 fn findings(repo: &Repo, budget: Option<u64>, env: &[(&str, OsString)]) -> Vec<Found> {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--json").arg(&json);
     if let Some(budget) = budget {
         command.args(["--mutation-budget", &budget.to_string()]);

@@ -222,6 +222,14 @@ instead, as `test-integrity` does for what a spec can ask for. Either kind is li
 not only on added lines, and names the check that raised it. A check that cannot run says so as one of its
 findings, so a failing check that cannot run fails the gate.
 
+A gate that has already failed skips `flaky-tests`, `surviving-mutants`, `passes-at-base` and `misses-change`. Their
+findings fail nothing, so nobody must answer them to pass, and their runs can take most of the time a build has. Any
+failed condition known before their turn skips all four: a linter's, a lock file's, a failing test or one that could not
+be judged, coverage below the minimum, or a failing check's before them in the table. A failing test is no exception,
+though `flaky-tests` might have explained it: its hint then comes once the rest passes. The quality file says under its
+first sentence that they were skipped and why, and quality.json in `timings.skipped`. Only `advisories` and `licenses`
+fail the gate after them, when they cannot run, and that skips nothing.
+
 The gate reads the change without what the tree holds under `mutants/`, mutmut's state (`Change::from_tree` in
 `crates/gate/src/judge.rs`), and every part of it reads that one change: no linter finding, suppression, line end or
 coverage counts there, no check selects a test, a function or a changed line there, or counts an edit there as a change
@@ -930,7 +938,8 @@ reads it, with no process started. So the check takes at most the budget and 75 
 the budget, mutmut does not start, and the check takes as long as readying did, with a `budget-reached` finding saying
 so. The defaults were set for octoflow, whose orchestrator gives a quality build 1200 seconds (its `QUALITY_TIMEOUT`):
 with the flaky-tests check's three minutes, passes-at-base's two, misses-change's two and the test run, such a build
-stays inside them when Jenkins starts it without a wait in the queue.
+stays inside them when Jenkins starts it without a wait in the queue. A build whose gate has already failed spends none
+of the four's time, as it skips them.
 
 A table can keep mutmut off texts that no test reads word for word, such as argparse's help and descriptions:
 `do_not_mutate_patterns = ['\bhelp=', '\bdescription=']`. mutmut matches each pattern against each source line and
@@ -1314,11 +1323,11 @@ unjudged (exit 2).
 
 The quality file starts with the `GATE:` line and a sentence that names what was judged, "`gate` judged the working tree
 at `<commit>` against the base `<commit>`", with "by the rules from ..." and "with the settings from ..." where those
-were not the tree's own `pyproject.toml` and `gate.toml`. Then it has the failed conditions, the issues (the linters'
-findings on added lines and those on older lines the base did not have, then the failing checks' that they do not
-weigh), the findings to weigh, the failing tests, coverage of new
-code, the suppressions the change adds, and the build configuration it edits. Issues and findings to weigh are numbered
-as one list, issues first, at most 50 in all, then a count:
+were not the tree's own `pyproject.toml` and `gate.toml`. A sentence after it names the checks a failed gate skipped.
+Then it has the failed conditions, the issues (the linters' findings on added lines and those on older lines the base
+did not have, then the failing checks' that they do not weigh), the findings to weigh, the failing tests, coverage of
+new code, the suppressions the change adds, and the build configuration it edits. Issues and findings to weigh are
+numbered as one list, issues first, at most 50 in all, then a count:
 
 - **Suppressions added** (`# noqa`, `# type: ignore`, `# shellcheck disable`, `<!-- pyml disable`, `# pragma: no cover`,
   `# pragma: no branch`, `# pragma: no mutate`, ruff's formatter's `# fmt: off`, `# fmt: skip` and `# yapf: disable`,
@@ -1939,10 +1948,12 @@ Beyond the quality file, `timings` gives how long the judgement and each step of
 check that ran (the lock files' check, whose findings are failed conditions, counts in the whole alone), with how many
 findings each linter and check raised and how surviving-mutants and passes-at-base spent their budgets, per language:
 the run metrics a budget or a rule is chosen by. Its numbers differ on every run; the golden files hold them as a report
-that was not timed writes them. `metrics` gives numbers that say how much better or worse the change left the code
-([below](#the-changes-metrics)). A reader checks itself against the `tests/golden/*.json` files, which the gate's tests
-hold its report to (`crates/gate/tests/golden_reports.rs`) and a release ships as `golden/`, each beside the quality
-file of the same report.
+that was not timed writes them. Its `skipped`, there when the gate had failed before flaky-tests, surviving-mutants,
+passes-at-base and misses-change, names them and says why they did not run, as the quality file does. `metrics` gives
+numbers that say how much better or worse the change left the code ([below](#the-changes-metrics)). A reader checks
+itself against the `tests/golden/*.json` files, which the gate's tests hold its report to
+(`crates/gate/tests/golden_reports.rs`) and a release ships as `golden/`, each beside the quality file of the same
+report.
 
 A change the gate could not judge (exit status 2, [above](#the-gate)) gets an unjudged report: `gate` is `"UNJUDGED"`,
 and besides `schema_version` and `gate_version` it holds only `reason`, why, as the gate also writes it on standard
@@ -1977,7 +1988,8 @@ group, as [schema/quality-v2.json](../schema/quality-v2.json) words it:
   mutants it made that the budget kept it from trying, and for Python those mutmut skipped too, where the tool says:
   mutmut and cargo-mutants do, gremlins does not, so Go's is null. A run the budget kept from starting, or whose
   results its stop lost, still gives its language an entry, with `budget_reached` and nothing counted; a language with
-  nothing to mutate, whose tool made no mutant, or whose run failed has none.
+  nothing to mutate, whose tool made no mutant, or whose run failed has none, and no language has one when the gate
+  skipped the check.
 - `size`: the lines added and removed, as `git diff --numstat` counts them from the base over the files the gate sees,
   an untracked file's lines as added; the files touched, and of them the test files; and the tests added and edited,
   as the checks that run changed tests pick them, a test being added when its file's base has none of its name.

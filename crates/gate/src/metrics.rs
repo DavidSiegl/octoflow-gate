@@ -24,7 +24,8 @@ pub struct Metrics {
     /// What each mutation tool made of the mutants of the changed functions of its language, by the language's
     /// lowercase name ("python", "rust", "go"). A language has an entry when its tool ran and its results were read,
     /// or when the budget kept a run from starting or lost its results, which [`MutantCounts::cut_short`] counts; none
-    /// when it had nothing to mutate, made no mutant, or its run failed.
+    /// when it had nothing to mutate, made no mutant, or its run failed, or when the gate skipped surviving-mutants
+    /// (timings::Timings::skipped).
     pub mutation: BTreeMap<&'static str, MutantCounts>,
     /// How large the change is.
     pub size: Size,

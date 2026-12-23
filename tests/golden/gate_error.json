@@ -113,6 +113,15 @@
   },
   "timings": {
     "seconds": 0.0,
-    "steps": []
+    "steps": [],
+    "skipped": {
+      "checks": [
+        "flaky-tests",
+        "surviving-mutants",
+        "passes-at-base",
+        "misses-change"
+      ],
+      "reason": "the gate had already failed when their turn came, and what they find fails nothing. They run once nothing before them fails it."
+    }
   }
 }

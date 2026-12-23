@@ -240,6 +240,42 @@ fn a_dry_run_without_exclude_files_the_budget_stops_is_budget_reached() {
 }
 
 #[test]
+fn every_module_s_mutants_are_tried_before_the_budget_goes_to_what_exclude_files_hides() {
+    let repo = repo("a/");
+    repo.commit(
+        &[
+            ("a/.gremlins.yaml", excluding("nowhere").as_bytes()),
+            ("b/.gremlins.yaml", excluding("nowhere").as_bytes()),
+            ("b/go.mod", b"module example.com/b\n\ngo 1.22\n"),
+            ("b/calc.go", CALC.as_bytes()),
+        ],
+        "b, and gremlins' settings",
+    );
+    for dir in ["a/", "b/"] {
+        repo.put(format!("{dir}calc.go"), format!("{CALC}{ADDED}").as_bytes());
+    }
+    // Each module's mutants are tried at once, with none printed of Unchecked and Untested; a dry run outlasts the
+    // budget, of whose 20 seconds 15 are the stop's.
+    let script = "case \" $* \" in *\" --dry-run=true \"*) trap 'exit 0' INT; sleep 30 & wait; exit 0;; esac\n\
+                  echo '      KILLED ARITHMETIC_BASE at calc.go:10:11 [calc.go:Checked:ARITHMETIC_BASE#1]'";
+    let found = findings(&repo, Some(20), &[("PATH", gremlins_stub(&repo, &answering_help(HELP_0_9_2, script)))]);
+    let stopped = "budget reached before gremlins had listed the mutants that `exclude-files` in the \
+                   `.gremlins.yaml` of the module at `a` hides: the 20 seconds of `--mutation-budget` ran out, so the \
+                   key may hide more changed functions.";
+    let unreached = "the budget ran out before gremlins listed the mutants that `exclude-files` in the \
+                     `.gremlins.yaml` of the module at `b` hides, so which changed functions the key hides is not \
+                     known.";
+    assert_eq!(
+        found,
+        [(None, None, "budget-reached".into(), stopped.into()), (None, None, "not-run".into(), unreached.into())]
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.outside.join("quality.json")).unwrap()).unwrap();
+    let counts = &report["metrics"]["mutation"]["go"];
+    assert_eq!((&counts["killed"], &counts["budget_reached"]), (&2.into(), &false.into()), "{counts}");
+}
+
+#[test]
 fn a_function_whose_edit_only_removes_lines_is_mutated_in_a_module_below_the_top() {
     let repo = repo("calc/");
     // Clamp's guard clause goes; what is left, a > 3, no test checks.

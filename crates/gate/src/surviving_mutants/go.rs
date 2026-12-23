@@ -153,6 +153,9 @@ fn unchanged_declarations(go: &GoChange, file: &ChangedFile) -> Vec<bool> {
 /// be removed, a `not-run` one saying why. A run the deadline stops is a `budget-reached` finding beside what the
 /// mutants it had tried showed, and each module after it a `not-run` one.
 ///
+/// What `exclude-files` hides is asked once every module's mutants were tried, so that it costs only the budget they
+/// left. Those runs try no mutant and count nothing.
+///
 /// Each run adds to `tally` what gremlins made of its mutants ([`run_findings`]), and a run the budget kept from
 /// starting, or a module it left unreached, the counts of one cut short.
 pub(super) fn go_mutants(
@@ -182,17 +185,19 @@ pub(super) fn go_mutants(
         out.push(not_run(&format!("could not remove mutmut's state, `{MUTMUT_STATE}/`, from the copy: {e}"), LANGUAGE));
         return out;
     }
+    let mut excluding = vec![];
     out.extend(run_in_turn(
         modules.iter().enumerate(),
         |(n, (module, mine))| {
-            let run = Run { tree, scratch: &copy.scratch.join(format!("gremlins-{n}")), base };
-            run_module(&run, module, mine, budget, tally)
+            let run = Run { tree, scratch: copy.scratch.join(format!("gremlins-{n}")), base };
+            run_module(&run, module, mine, budget, tally, &mut excluding)
         },
         |(_, (later, _))| {
             tally.add("go", MutantCounts::cut_short());
             not_reached("gremlins", &format!("the module at `{}`", dir_name(later.as_os_str())), LANGUAGE)
         },
     ));
+    out.extend(run_in_turn(&excluding, |module| hidden_functions(module, tree, budget), Excluding::not_reached));
     out
 }
 
@@ -225,7 +230,7 @@ struct Run<'a> {
     /// The copy of the working tree, in which gremlins makes its own copies to mutate.
     tree: &'a Path,
     /// A directory the run makes for the diff it reads and the git that gives it, outside the copy.
-    scratch: &'a Path,
+    scratch: PathBuf,
     /// The change's base, as gremlins' `--diff` names it.
     base: &'a str,
 }
@@ -279,14 +284,22 @@ fn pins_in(help: &[u8]) -> Vec<&'static str> {
 
 /// The findings of gremlins on the module at `module`, a directory from the tree's top, on `functions`, as `run` says,
 /// within `budget`: [`Turn::Stopped`] when the deadline stopped it, or was too near to start it; adds its counts to
-/// `tally`, as [`go_mutants`] says.
-fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, tally: &Tally) -> Turn {
+/// `tally`, as [`go_mutants`] says. Where the run finished and printed no mutant of some of `functions`, and the
+/// module's configuration may be why, adds the module to `excluding`.
+fn run_module<'a>(
+    run: &Run<'a>,
+    module: &'a Path,
+    functions: &[&'a Edited],
+    budget: &Budget,
+    tally: &Tally,
+    excluding: &mut Vec<Excluding<'a>>,
+) -> Turn {
     let (dir, place) = (run.tree.join(module), place_of(module));
     let later_pins = match later_pins(&dir, &place, budget, tally) {
         Ok(pins) => pins,
         Err(turn) => return turn,
     };
-    let path = match git_for_gremlins(run.scratch, &diff_of(module, functions)) {
+    let path = match git_for_gremlins(&run.scratch, &diff_of(module, functions)) {
         Ok(path) => path,
         Err(e) => {
             let problem = format!("could not write the change's diff for gremlins: {e}");
@@ -315,17 +328,21 @@ fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, 
     }
     let printed = printed_mutants(&done.stdout, module);
     let unmutated: Vec<&Edited> = functions.iter().copied().filter(|f| mutants_of(f, &printed).is_empty()).collect();
-    match hidden_functions(&gremlins, run.tree, module, &unmutated, budget) {
-        Turn::Finished(hidden) => {
-            found.extend(hidden);
-            Turn::Finished(found)
-        }
-        Turn::Stopped(hidden) => {
-            tally.add("go", MutantCounts::cut_short());
-            found.extend(hidden);
-            Turn::Stopped(found)
+    if unmutated.is_empty() {
+        return Turn::Finished(found);
+    }
+    match excluding_configuration(&gremlins.dir) {
+        Ok(Some(configuration)) => excluding.push(Excluding { gremlins, module, configuration, unmutated }),
+        Ok(None) => {}
+        Err(e) => {
+            let message = format!(
+                "could not read gremlins' configuration in {place}: {e}; so which changed functions its \
+                 `exclude-files` hides is not known."
+            );
+            found.push(finding(None, None, "not-run", message));
         }
     }
+    Turn::Finished(found)
 }
 
 /// What a run of gremlins is for, as the flags that say it: trying the mutants, whatever a module's `dry-run` says; or
@@ -394,33 +411,45 @@ impl Gremlins<'_> {
     }
 }
 
-/// A `not-mutated` finding, at its `func` line, for each of `unmutated` that `exclude-files` in the configuration of
-/// the module at `module`, a directory from `tree`, keeps from being mutated. `unmutated` are the edited functions the
-/// module's finished run printed no mutant of.
+/// A module whose `exclude-files` may hide some of its edited functions.
+struct Excluding<'a> {
+    /// gremlins on it, which has tried its mutants.
+    gremlins: Gremlins<'a>,
+    /// Its directory from the tree's top.
+    module: &'a Path,
+    /// The name of its configuration that mentions the key ([`excluding_configuration`]).
+    configuration: String,
+    /// Its edited functions gremlins printed no mutant of; never empty.
+    unmutated: Vec<&'a Edited>,
+}
+
+impl Excluding<'_> {
+    /// What the key hides, as findings name it.
+    fn mutants_hidden(&self) -> String {
+        format!("the mutants that `exclude-files` in the `{}` of {} hides", self.configuration, place_of(self.module))
+    }
+
+    /// The `not-run` finding that the budget ran out before this module's turn to have them listed.
+    fn not_reached(&self) -> Finding {
+        let message = format!(
+            "the budget ran out before gremlins listed {}, so which changed functions the key hides is not known.",
+            self.mutants_hidden()
+        );
+        finding(None, None, "not-run", message)
+    }
+}
+
+/// A `not-mutated` finding, at its `func` line, for each of the unmutated functions of `excluding`, a module of `tree`,
+/// that its `exclude-files` keeps from being mutated.
 ///
-/// gremlins does not say what the key hides, so a second run lists the mutants it would try without it: a function
+/// gremlins does not say what the key hides, so another run lists the mutants it would try without it: a function
 /// with one there is hidden by the key, while one without has nothing to mutate, or skips it by a `//nomutant:`
-/// directive. That run costs the module's tests once more, for their coverage, so it is made only where some function
-/// is unmutated and the module's configuration mentions the key.
+/// directive. That run costs the module's tests once more, for their coverage.
 ///
 /// [`Turn::Stopped`] when `budget` ran out before that run ended, with a `budget-reached` finding beside those of the
 /// functions it had listed; a `not-run` finding alone when it could not be made or failed.
-fn hidden_functions(gremlins: &Gremlins, tree: &Path, module: &Path, unmutated: &[&Edited], budget: &Budget) -> Turn {
-    if unmutated.is_empty() {
-        return Turn::Finished(vec![]);
-    }
-    let place = place_of(module);
-    let configuration = match excluding_configuration(&gremlins.dir) {
-        Ok(Some(name)) => name,
-        Ok(None) => return Turn::Finished(vec![]),
-        Err(e) => {
-            let message = format!(
-                "could not read gremlins' configuration in {place}: {e}; so which changed functions its \
-                 `exclude-files` hides is not known."
-            );
-            return Turn::Finished(vec![finding(None, None, "not-run", message)]);
-        }
-    };
+fn hidden_functions(excluding: &Excluding, tree: &Path, budget: &Budget) -> Turn {
+    let Excluding { gremlins, module, configuration, unmutated } = excluding;
     let unknown = |problem: String| {
         let message = format!(
             "{problem}; that was a dry run without the `exclude-files` of its `{configuration}`, so which changed \
@@ -430,7 +459,7 @@ fn hidden_functions(gremlins: &Gremlins, tree: &Path, module: &Path, unmutated: 
     };
     let listed = match budget.before_soft_stop(STOP_GRACE).map(|left| gremlins.unleash(&LISTING_WITH_EXCLUDED, left)) {
         Some(Ok(done)) => Some(done),
-        Some(Err(e)) => return unknown(format!("could not start gremlins in {place}: {e}")),
+        Some(Err(e)) => return unknown(format!("could not start gremlins in {}: {e}", place_of(module))),
         None => None,
     };
     if let Some(problem) = listed.as_ref().and_then(|done| failure(done, tree, module)) {
@@ -451,8 +480,9 @@ fn hidden_functions(gremlins: &Gremlins, tree: &Path, module: &Path, unmutated: 
         return Turn::Finished(out);
     }
     let message = format!(
-        "budget reached before gremlins had listed the mutants that `exclude-files` in the `{configuration}` of \
-         {place} hides: the {} seconds of `--mutation-budget` ran out, so the key may hide more changed functions.",
+        "budget reached before gremlins had listed {}: the {} seconds of `--mutation-budget` ran out, so the key may \
+         hide more changed functions.",
+        excluding.mutants_hidden(),
         budget.seconds()
     );
     out.push(finding(None, None, BUDGET_REACHED, message));

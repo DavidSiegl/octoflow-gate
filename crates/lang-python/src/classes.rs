@@ -256,6 +256,29 @@ mod tests {
     }
 
     #[test]
+    fn a_base_told_by_names_is_found_in_a_package_or_any_submodule_the_name_may_lead_to() {
+        let tree = [
+            ("t/__init__.py", "from .x import C as E\n"),
+            ("t/x.py", "class C: pass\n"),
+            ("t/r.py", "from t.x import C as D\n"),
+            ("t/u/__init__.py", ""),
+            ("t/u/v.py", "from t.x import C as F\n"),
+        ];
+        let c = &["t/x.py:C"][..];
+        assert_bases(
+            &tree,
+            &[
+                // `import t.u` binds t, whose own names and other submodules are reached by it too.
+                ("import t.u\nclass A(t.E): pass\n", c),
+                ("import t.u\nclass A(t.r.D): pass\n", c),
+                ("import t as o\nimport t.r\nclass A(o.r.D): pass\n", c),
+                ("import t as o\nimport t.u.v\nclass A(o.u.v.F): pass\n", c),
+                ("from t import u\nimport t.u.v\nclass A(u.v.F): pass\n", c),
+            ],
+        );
+    }
+
+    #[test]
     fn a_method_is_replaced_only_by_a_def_that_surely_runs_in_its_place() {
         let replaces = |body: &str| of_tree(&[("m.py", &format!("class A(C):\n{body}"))]).remove(0).replaces;
         assert_eq!(replaces("    @mark\n    async def f(self):\n        self.g()\n"), ["f"]);

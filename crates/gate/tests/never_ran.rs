@@ -1148,6 +1148,31 @@ fn a_python_test_ran_in_a_class_whose_base_s_module_can_be_two() {
 }
 
 #[test]
+fn a_python_test_ran_in_a_class_whose_base_is_reached_through_a_package() {
+    let memory = |imports: &str, base: &str| format!("{imports}\n\n\nclass TestMemory({base}):\n    pass\n");
+    let own = memory("import tests.util", "tests.Base");
+    let submodule = memory("import tests as t\nimport tests.registry", "t.registry.Base");
+    assert_ran_in_test_memory(&[
+        (
+            "a name of the package beside an import of its submodule",
+            &[
+                ("tests/__init__.py", "from .other import TestOther as Base\n"),
+                ("tests/util.py", "X = 1\n"),
+                ("tests/test_memory.py", &own),
+            ],
+        ),
+        (
+            "a submodule as an attribute of the package",
+            &[
+                ("tests/__init__.py", ""),
+                ("tests/registry.py", "from tests.other import TestOther as Base\n"),
+                ("tests/test_memory.py", &submodule),
+            ],
+        ),
+    ]);
+}
+
+#[test]
 fn a_python_test_did_not_run_in_a_class_whose_base_is_another_module_s() {
     for (base, plain) in [("TestPlain", "TestPlain"), ("TestOther", "TestOther")] {
         let plain = format!("class {plain}:\n    pass\n");

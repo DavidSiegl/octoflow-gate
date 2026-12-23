@@ -808,14 +808,16 @@ module level, and its base is a name, as `Base` or `o.TestOther`, that imports l
 name is bound once in its file, by an import or an undecorated class, and set from no other, as by
 `o.TestOther = made()`; no file has a `*` import; and each module imported can be only one file of the tree, at its top
 or in `src`. Any other base goes by names: it is every class of the tree that has a name the base is written with, or
-the name that an import or an assignment of the file, or of a file it imports from, gave another, as `TestOther` in
-`from tests.other import TestOther as Base`. So never-ran can be wrong about an inherited test in either direction:
+the name that an import, or an assignment to one name, gave another in the file or in a file it imports from, as
+`TestOther` in `from tests.other import TestOther as Base` and in `Base = o.TestOther`. So never-ran can be wrong
+about an inherited test in either direction:
 
 - It lets a test that never ran pass when a class that inherits a namesake of its class, through a base that goes by
   names, ran a method of the test's name; or when a class with the name of one that does inherit it did, in any file, as
   a case is matched by its class's own name.
-- It reports a test that ran only in a class whose base has another name by other means than those, as a loop's variable,
-  a parameter, or what a function returns.
+- It reports a test that ran only in a class whose base has another name by other means than those: a loop's variable, a
+  parameter, what a function returns, an assignment to several names, as `Base, SIZE = o.TestOther, 1`, or by `:=`, or
+  an attribute of a class or of an assigned name, as `r.Base` after `r = tests.registry`.
 
 And it reports a Python test that ran as `unreported` when the cases of a report known to be pytest's, by its command's
 `pytest` key or its suite's name, open with more than the test's path in the tree: a `--junit-prefix`, or, under a

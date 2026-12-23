@@ -65,9 +65,10 @@ enum Bound {
     Package(ModuleName),
     /// `from m import n`, as (m, n), under n or another name; None for an m above the tree's top.
     From(Option<ModuleName>, String),
-    /// An assignment, by the names on its right side.
+    /// An assignment to the name alone, by the names on its right side.
     Assigned(Vec<Name>),
-    /// Anything else: a def, a decorated class, a loop, a parameter, a `del`.
+    /// Anything else: a def, a decorated class, an assignment to several names or by `:=`, a loop, a parameter, a
+    /// `del`.
     Other,
 }
 
@@ -216,8 +217,9 @@ impl<'f> Tree<'f> {
     }
 
     /// Every name by which a class may go that is one of `mentions`, names in a base list of the module at `file`, or
-    /// that a call on them gives: the parts of each, and of each name that an import or an assignment anywhere in the
-    /// file binds one from, and so on through every file of the tree that an import may read.
+    /// that a call on them gives: the parts of each, and of each name that an import, or an assignment to that name
+    /// alone, anywhere in the file binds one from, and so on through every file of the tree that an import may read.
+    /// An assignment is followed for the whole of a name, not for an attribute of what it binds.
     pub fn names(&self, file: &'f Path, mentions: Vec<Name>) -> HashSet<String> {
         let mut out = HashSet::new();
         let mut todo: Vec<(&Path, Name)> = mentions.into_iter().map(|name| (file, name)).collect();
@@ -229,9 +231,16 @@ impl<'f> Tree<'f> {
             }
             out.extend(name.iter().cloned());
             let (Some(module), Some((first, rest))) = (self.modules.get(file), name.split_first()) else { continue };
+            // Where `name`, read as an attribute of `module`, may lead: to that name there, and, as its first parts may
+            // be submodules, to what is left of it in each of those.
             let leads = |module: &ModuleName, name: &[String]| -> Vec<(&Path, Name)> {
-                let files = self.may_be(module).into_iter().filter(|_| !name.is_empty());
-                files.map(|file| (file, name.to_vec())).collect()
+                let mut module = module.clone();
+                let mut out = vec![];
+                for (k, part) in name.iter().enumerate() {
+                    out.extend(self.may_be(&module).into_iter().map(|file| (file, name[k..].to_vec())));
+                    module = module.within(part);
+                }
+                out
             };
             for star in module.stars.iter().flatten() {
                 todo.extend(leads(star, &name));
@@ -239,15 +248,14 @@ impl<'f> Tree<'f> {
             for binding in module.bindings.get(first).into_iter().flatten() {
                 match &binding.to {
                     Bound::Module(module) => todo.extend(leads(module, rest)),
-                    Bound::Package(module) => {
-                        todo.extend(leads(module, name.strip_prefix(&module.parts[..]).unwrap_or_default()));
+                    Bound::Package(_) => {
+                        todo.extend(leads(&ModuleName { parts: vec![first.clone()], relative: false }, rest));
                     }
                     Bound::From(package, own) => {
                         // Where the tree has no such module, the name is still the one its class goes by.
                         out.insert(own.clone());
                         if let Some(package) = package {
                             todo.extend(leads(package, &[std::slice::from_ref(own), rest].concat()));
-                            todo.extend(leads(&package.within(own), rest));
                         }
                     }
                     Bound::Assigned(names) if rest.is_empty() => {

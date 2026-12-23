@@ -14,6 +14,7 @@ lang-python = { path = "../lang-python" }
 lang-go = { path = "../lang-go" }
 lang-rust = { path = "../lang-rust" }
 model = { path = "../model" }
+granit-parser = { version = "3.1.1", default-features = false, features = ["std"] }
 libc = "0.2.191"
 quick-xml = "0.42.0"
 pulldown-cmark = { version = "0.13.4", default-features = false }

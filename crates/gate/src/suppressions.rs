@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::ops::RangeInclusive;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -12,6 +13,7 @@ use regex::Regex;
 use crate::diff::ChangedLines;
 use crate::linters::Linter;
 use crate::sources::{generated_marker, MARKED_LINES};
+use crate::workflow_scripts::{run_scripts, RunScript};
 use crate::Unjudged;
 
 /// How one kind of file silences something the gate runs, a linter or a coverage or mutation tool, which the quality
@@ -37,17 +39,14 @@ const PYTHON_SUPPRESSION: &str = concat!(
     r"|pragma:\s*no\s*mutate|fmt:\s*(?:off|skip)|yapf:\s*disable)\b"
 );
 
+/// Matches a line with a comment for shellcheck whose `disable=` may follow other directives, as in `shell=sh
+/// disable=SC2086`. What stands between is not read: shellcheck takes more there than its manual says, as
+/// `shell="sh"disable=SC2086`.
+const SHELLCHECK_DISABLE: &str = r"#.*\bshellcheck\b.*\bdisable\s*=";
+
 /// The kinds of file, the first that holds a file deciding; a file of none holds only [`GITLEAKS_ALLOW`].
 static SYNTAXES: [Syntax; 4] = [
-    // A comment for shellcheck, whose `disable=` may follow other directives, as in `shell=sh disable=SC2086`. What
-    // stands between is not read: shellcheck takes more there than its manual says, as `shell="sh"disable=SC2086`.
-    Syntax {
-        holds: |path| {
-            path.ends_with(b".sh")
-                || (path.starts_with(b".github/workflows/") && (path.ends_with(b".yml") || path.ends_with(b".yaml")))
-        },
-        pattern: r"#.*\bshellcheck\b.*\bdisable\s*=",
-    },
+    Syntax { holds: |path| path.ends_with(b".sh") || is_workflow(path), pattern: SHELLCHECK_DISABLE },
     // pymarkdown's pragma, an HTML comment from the line's first column to its end (pymarkdownlnt 0.9.41's
     // PragmaToken.look_for_pragmas).
     Syntax { holds: |path| path.ends_with(b".md"), pattern: r"(?i)^<!---?\s*pyml\s+disable.*-->\s*$" },
@@ -73,6 +72,12 @@ static SYNTAXES: [Syntax; 4] = [
     },
 ];
 
+/// Whether the file at `path`, from the tree's top level, is a workflow, whose run scripts actionlint has shellcheck
+/// read.
+fn is_workflow(path: &[u8]) -> bool {
+    path.starts_with(b".github/workflows/") && (path.ends_with(b".yml") || path.ends_with(b".yaml"))
+}
+
 /// The (path, line, text) of each added line, in the working tree at `root`, that silences something the gate runs,
 /// in path and line order, the text stripped and cut to 160 characters, or only `gitleaks:allow` for a line that holds
 /// [`GITLEAKS_ALLOW`], which may hold a secret. `changed` is the lines the change added, as
@@ -81,16 +86,29 @@ static SYNTAXES: [Syntax; 4] = [
 /// and otherwise those of the first of [`SYNTAXES`] that holds it; in a Python or `.rs` file, also a line among its
 /// first sources::MARKED_LINES that holds the generated-file marker (sources::generated_marker), which takes the whole
 /// file out of the linters but gitleaks, the parser checks and coverage, so that a hand-written file that gains one is
-/// seen; in every file, also a line that holds [`GITLEAKS_ALLOW`]. Errs when a file the change adds lines to cannot be
-/// read.
-pub fn added_suppressions(root: &Path, changed: &ChangedLines) -> Result<Vec<(OsString, u32, String)>, Unjudged> {
+/// seen; in every file, also a line that holds [`GITLEAKS_ALLOW`].
+///
+/// A workflow's are those of its `run:` scripts as YAML decodes them, which the change can bring about without adding
+/// a line, each at the line of its `run:` ([`script_suppressions`]); one that does not parse as YAML is read line by
+/// line, as a shell script. `before` gives the bytes the base holds of the file now at a path, None where it had none.
+///
+/// Errs when a file the change adds lines to, or a workflow it changes, cannot be read.
+pub fn added_suppressions<'b>(
+    root: &Path,
+    changed: &ChangedLines,
+    before: &dyn Fn(&OsStr) -> Option<&'b [u8]>,
+) -> Result<Vec<(OsString, u32, String)>, Unjudged> {
     static PATTERNS: LazyLock<Vec<Regex>> =
         LazyLock::new(|| SYNTAXES.iter().map(|s| Regex::new(s.pattern).expect("a valid regex")).collect());
     let mut out = vec![];
-    for (path, added, lines) in files_with_added_lines(root, changed)? {
+    for (path, added, lines) in files_to_search(root, changed)? {
         let text = |n: u32| lines.get(n as usize - 1).map(|l| String::from_utf8_lossy(l)).unwrap_or_default();
-        let python = lang_python::is_python(path.as_bytes(), || lines[0].clone());
-        let mut suppressing: BTreeSet<u32> = if python {
+        // A workflow is actionlint's to read whatever its first line, a comment to YAML, says.
+        let workflow = is_workflow(path.as_bytes());
+        let scripts = if workflow { scripts_of(&lines.join(&b'\n')) } else { None };
+        let mut suppressing: BTreeSet<u32> = if scripts.is_some() {
+            BTreeSet::new()
+        } else if !workflow && lang_python::is_python(path.as_bytes(), || lines[0].clone()) {
             python_suppressions(&lines).into_iter().filter(|n| added.contains(n)).collect()
         } else if let Some(k) = SYNTAXES.iter().position(|s| (s.holds)(path.as_bytes())) {
             added.iter().copied().filter(|&n| PATTERNS[k].is_match(&text(n))).collect()
@@ -102,21 +120,95 @@ pub fn added_suppressions(root: &Path, changed: &ChangedLines) -> Result<Vec<(Os
         let allowing = |n: &u32| lines.get(*n as usize - 1).is_some_and(|l| contains(l, GITLEAKS_ALLOW));
         let allowed: BTreeSet<u32> = added.iter().copied().filter(allowing).collect();
         suppressing.extend(&allowed);
-        for n in suppressing {
-            let shown = if allowed.contains(&n) {
-                String::from_utf8_lossy(GITLEAKS_ALLOW).into_owned()
-            } else {
-                crate::text::py_strip(&text(n)).chars().take(160).collect()
-            };
-            out.push((path.clone(), n, shown));
+        let shown = |line: &str, allowed: bool| match allowed {
+            true => String::from_utf8_lossy(GITLEAKS_ALLOW).into_owned(),
+            false => crate::text::py_strip(line).chars().take(160).collect(),
+        };
+        let mut found: Vec<(u32, String)> =
+            suppressing.into_iter().map(|n| (n, shown(&text(n), allowed.contains(&n)))).collect();
+        if let Some(scripts) = scripts {
+            let had = before(path).map(workflow_suppressions).unwrap_or_default();
+            for silencing in script_suppressions(&scripts, had, &lines, added) {
+                found.push((silencing.run, shown(silencing.text, silencing.written.clone().any(|n| allowing(&n)))));
+            }
+            // In line order, the same text at one `run:` listed once.
+            found.sort();
+            found.dedup();
         }
+        out.extend(found.into_iter().map(|(n, text)| (path.clone(), n, text)));
     }
     Ok(out)
 }
 
+/// The scripts of a workflow's `run:` keys ([`run_scripts`]), `workflow` being its bytes; None when it does not parse.
+fn scripts_of(workflow: &[u8]) -> Option<Vec<RunScript>> {
+    run_scripts(&String::from_utf8_lossy(workflow))
+}
+
+/// Whether `line`, of a workflow's script, holds a [`SHELLCHECK_DISABLE`].
+fn disables_shellcheck(line: &str) -> bool {
+    static PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(SHELLCHECK_DISABLE).expect("a valid regex"));
+    PATTERN.is_match(line)
+}
+
+/// Each line of a workflow's scripts that [`disables_shellcheck`], stripped, `workflow` being its bytes; of the file
+/// itself when it does not parse.
+fn workflow_suppressions(workflow: &[u8]) -> Vec<String> {
+    let disabling = |text: &str| -> Vec<String> {
+        text.split('\n').filter(|line| disables_shellcheck(line)).map(|line| line.trim().to_string()).collect()
+    };
+    match scripts_of(workflow) {
+        Some(scripts) => scripts.iter().flat_map(|script| disabling(&script.text)).collect(),
+        None => disabling(&String::from_utf8_lossy(workflow)),
+    }
+}
+
+/// A line of a workflow's script that silences shellcheck.
+struct ScriptSuppression<'s> {
+    /// The line of the script's `run:`.
+    run: u32,
+    /// The script's line, as YAML decodes it.
+    text: &'s str,
+    /// The lines of the file that may write it: the one that does, or all the script's where no one line shows it.
+    written: RangeInclusive<u32>,
+}
+
+/// Each line of `scripts`, a workflow's, that [`disables_shellcheck`] and the change added. `had` is the base's
+/// ([`workflow_suppressions`]), `lines` the workflow's lines and `added` those the change added.
+///
+/// A script's line is added when the line of the file that writes it is, as in a shell script. Where no one line shows
+/// it, since YAML escapes or joins it, and where that line is an older one, it is added when the base had it fewer
+/// times: a change can bring it about by removing a line, or by editing another.
+fn script_suppressions<'s>(
+    scripts: &'s [RunScript],
+    mut had: Vec<String>,
+    lines: &[Vec<u8>],
+    added: &BTreeSet<u32>,
+) -> Vec<ScriptSuppression<'s>> {
+    let shows = |n: &u32| lines.get(*n as usize - 1).is_some_and(|l| disables_shellcheck(&String::from_utf8_lossy(l)));
+    let mut out = vec![];
+    for script in scripts {
+        let on_one_line = script.written.start() == script.written.end();
+        // The lines of the file that show a suppression themselves, which write the script's in the same order.
+        let mut showing = script.written.clone().filter(shows);
+        for text in script.text.split('\n').filter(|line| disables_shellcheck(line)) {
+            let written = if on_one_line { Some(*script.written.start()) } else { showing.next() };
+            let on_added_line = written.is_some_and(|n| added.contains(&n));
+            let of_base = if on_added_line { None } else { had.iter().position(|line| line == text.trim()) };
+            if let Some(k) = of_base {
+                had.swap_remove(k);
+                continue;
+            }
+            let written = written.map_or(script.written.clone(), |n| n..=n);
+            out.push(ScriptSuppression { run: script.line, text, written });
+        }
+    }
+    out
+}
+
 /// The numbers, from 1 and in order, of the lines of a Python file that silence something: those where a comment
 /// that [`PYTHON_SUPPRESSION`] matches starts, so that the same words in a string are none. `lines` is the file's
-/// lines as [`files_with_added_lines`] splits them. In a file that crates/lang-python cannot read, each line the
+/// lines as [`files_to_search`] splits them. In a file that crates/lang-python cannot read, each line the
 /// pattern matches, so that a suppression in a file ruff reports as broken is still listed.
 fn python_suppressions(lines: &[Vec<u8>]) -> Vec<u32> {
     static PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(PYTHON_SUPPRESSION).expect("a valid regex"));
@@ -152,7 +244,7 @@ pub fn stray_line_ends(
         .map(|(p, added)| (p.clone(), added.clone()))
         .collect();
     let mut out = vec![];
-    for (path, added, lines) in files_with_added_lines(root, &read)? {
+    for (path, added, lines) in files_to_search(root, &read)? {
         let last = added.last().copied().unwrap_or(0) as usize;
         let ends = &line_ends[path.as_os_str()];
         let first = lines.iter().take(last).enumerate().find_map(|(k, line)| {
@@ -185,19 +277,19 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// One file the change adds lines to: its path, those lines' numbers, and its lines as [`files_with_added_lines`]
-/// splits them.
+/// One file the change adds lines to, or a workflow it changes: its path, the added lines' numbers, and its lines as
+/// [`files_to_search`] splits them.
 type AddedTo<'a> = (&'a OsString, &'a BTreeSet<u32>, Vec<Vec<u8>>);
 
-/// (path, the lines `changed` says the change added to it, its lines) for each file in `changed` with added lines,
-/// in path order, as the working tree at `root` has it.
+/// (path, the lines `changed` says the change added to it, its lines) for each file in `changed` with added lines, and
+/// each workflow in it without, in path order, as the working tree at `root` has it.
 ///
 /// The lines are numbered as git numbers them: split at `\n` alone, each without it, so line n is `lines[n - 1]`.
 /// A symlink's one line is the name it points to, which is what git diffs, not its target's text. A directory, such
 /// as a submodule, whose commit is what changed, is left out. Errs when a file cannot be read.
-fn files_with_added_lines<'a>(root: &Path, changed: &'a ChangedLines) -> Result<Vec<AddedTo<'a>>, Unjudged> {
+fn files_to_search<'a>(root: &Path, changed: &'a ChangedLines) -> Result<Vec<AddedTo<'a>>, Unjudged> {
     let mut out = vec![];
-    for (path, added) in changed.iter().filter(|(_, added)| !added.is_empty()) {
+    for (path, added) in changed.iter().filter(|(path, added)| !added.is_empty() || is_workflow(path.as_bytes())) {
         let full = root.join(path);
         let read = match full.symlink_metadata() {
             Ok(meta) if meta.file_type().is_symlink() => {
@@ -230,6 +322,11 @@ mod tests {
         root
     }
 
+    /// `added_suppressions` of `changed` in `root`, no file of which the base held.
+    fn suppressions(root: &Path, changed: &ChangedLines) -> Vec<(OsString, u32, String)> {
+        added_suppressions(root, changed, &|_| None).unwrap()
+    }
+
     fn lines(entries: &[(&str, &[u32])]) -> ChangedLines {
         entries.iter().map(|(p, ns)| (OsString::from(p), ns.iter().copied().collect())).collect()
     }
@@ -241,7 +338,7 @@ mod tests {
             ("b.md", b"<!-- pyml disable-next-line md013-->\n"),
             ("c.txt", b"# shellcheck disable=SC1\n"),
         ]);
-        let found = added_suppressions(&root, &lines(&[("a.sh", &[1]), ("b.md", &[1]), ("c.txt", &[1])])).unwrap();
+        let found = suppressions(&root, &lines(&[("a.sh", &[1]), ("b.md", &[1]), ("c.txt", &[1])]));
         assert_eq!(
             found,
             [
@@ -287,7 +384,7 @@ x = 1
         ]);
         let added = lines(&[("a.py", &[1, 2]), ("b.rs", &[1, 6]), ("c.rs", &[5]), ("d.txt", &[1])]);
         assert_eq!(
-            added_suppressions(&root, &added).unwrap(),
+            suppressions(&root, &added),
             [
                 ("a.py".into(), 1, "# @generated by hand".into()),
                 ("c.rs".into(), 5, "// This file is @generated by prost-build.".into()),
@@ -301,7 +398,7 @@ x = 1
         // either language's marker takes it out of the checks.
         let root = tree(&[("a.rs", b"#!/usr/bin/env python3\n// @generated\n# @generated\n")]);
         assert_eq!(
-            added_suppressions(&root, &lines(&[("a.rs", &[1, 2, 3])])).unwrap(),
+            suppressions(&root, &lines(&[("a.rs", &[1, 2, 3])])),
             [("a.rs".into(), 2, "// @generated".into()), ("a.rs".into(), 3, "# @generated".into())]
         );
     }
@@ -317,7 +414,7 @@ x = 1
             ("b.py", b"x = [1,2]  # fmt: skip\n# fmt: off\ns = \"# fmt: off\"\n# yapf: disable\n"),
         ]);
         let all = [1, 2, 3, 4, 5, 6, 7, 8];
-        let found = added_suppressions(&root, &lines(&[("a.rs", &all), ("b.py", &all[..4])])).unwrap();
+        let found = suppressions(&root, &lines(&[("a.rs", &all), ("b.py", &all[..4])]));
         let at: Vec<(&str, u32)> = found.iter().map(|(p, n, _)| (p.to_str().unwrap(), *n)).collect();
         let rust = [1, 3, 5, 6, 7].map(|n| ("a.rs", n));
         assert_eq!(at, [&rust[..], &[("b.py", 1), ("b.py", 2), ("b.py", 4)]].concat());
@@ -334,7 +431,7 @@ x = 1
         let all = [1, 2, 3, 4, 5];
         let added = lines(&[("f.py", &all), ("bin/tool", &all[..2]), ("run.sh", &all[..3]), ("form.py", &[2])]);
         assert_eq!(
-            added_suppressions(&root, &added).unwrap(),
+            suppressions(&root, &added),
             [
                 ("bin/tool".into(), 2, "print('# noqa')  # pragma: no cover".into()),
                 ("f.py".into(), 5, "import os  # noqa: F401".into()),
@@ -348,12 +445,91 @@ x = 1
     fn in_python_that_cannot_be_read_each_line_the_pattern_matches_is_a_suppression() {
         let root = tree(&[("f.py", b"import os  # noqa: F401\ns = \"\"\"unterminated # noqa\n")]);
         assert_eq!(
-            added_suppressions(&root, &lines(&[("f.py", &[1, 2])])).unwrap(),
+            suppressions(&root, &lines(&[("f.py", &[1, 2])])),
             [
                 ("f.py".into(), 1, "import os  # noqa: F401".into()),
                 ("f.py".into(), 2, "s = \"\"\"unterminated # noqa".into())
             ]
         );
+    }
+
+    const WORKFLOW: &str = ".github/workflows/w.yml";
+
+    /// The (line, text) of each suppression a change adds to a workflow that is `now`, its lines `added`, and was
+    /// `base`.
+    fn in_workflow(base: &str, now: &str, added: &[u32]) -> Vec<(u32, String)> {
+        let root = tree(&[(WORKFLOW, now.as_bytes())]);
+        let before = |_: &OsStr| Some(base.as_bytes());
+        let found = added_suppressions(&root, &lines(&[(WORKFLOW, added)]), &before).unwrap();
+        found.into_iter().map(|(_, n, text)| (n, text)).collect()
+    }
+
+    #[test]
+    fn a_disable_yaml_escapes_or_folds_is_listed_at_its_run() {
+        let escaped = "steps:\n  - run: \"x=$1\\n# shellcheck dis\\x61ble=SC2086\\necho $x\\n\"\n";
+        assert_eq!(in_workflow("", escaped, &[1, 2]), [(2, "# shellcheck disable=SC2086".into())]);
+        let folded = "- name: x\n  run: >\n    x=$1\n\n    # shellcheck\n    disable=SC2086\n\n    echo $x\n";
+        assert_eq!(in_workflow("", folded, &[1, 2, 3, 4, 5, 6, 7, 8]), [(2, "# shellcheck disable=SC2086".into())]);
+        let aliased = "- name: &s \"# shellcheck dis\\x61ble=SC1\"\n- run: *s\n";
+        assert_eq!(in_workflow("- run: x\n", aliased, &[1, 2]), [(2, "# shellcheck disable=SC1".into())]);
+    }
+
+    #[test]
+    fn a_plain_script_s_added_disable_is_listed_once_and_the_base_s_is_not() {
+        let base = "- run: |\n    # shellcheck disable=SC1\n    a\n";
+        let now = "- run: |\n    # shellcheck disable=SC1\n    a\n    # shellcheck disable=SC2\n    b\n";
+        assert_eq!(in_workflow(base, now, &[4, 5]), [(1, "# shellcheck disable=SC2".into())]);
+        // The same words a second time, and moved to another script, are on added lines.
+        let twice = now.replace("SC2", "SC1");
+        assert_eq!(in_workflow(base, &twice, &[4, 5]), [(1, "# shellcheck disable=SC1".into())]);
+        let moved = "- run: |\n    a\n- run: |\n    # shellcheck disable=SC1\n    b\n";
+        assert_eq!(in_workflow(base, moved, &[3, 4, 5]), [(3, "# shellcheck disable=SC1".into())]);
+    }
+
+    #[test]
+    fn a_disable_the_base_s_script_joins_too_is_not_added() {
+        let base = "- run: >\n    a\n\n    # shellcheck\n    disable=SC1\n";
+        let now = base.replace(" a\n", " b\n");
+        assert_eq!(in_workflow(base, &now, &[2]), []);
+        let broken = format!("{base}- run: |\n    # shellcheck disable=SC2\n    x: [\n  y\n");
+        assert_eq!(run_scripts(&broken), None);
+        let mended = broken.replace("  y\n", "");
+        assert_eq!(in_workflow(&broken, &mended, &[]), [(1, "# shellcheck disable=SC1".into())]);
+    }
+
+    #[test]
+    fn a_disable_no_added_line_holds_is_listed_when_the_change_brings_it_about() {
+        let apart = "- run: >\n    # shellcheck\n\n    disable=SC1\n";
+        let joined = "- run: >\n    # shellcheck\n    disable=SC1\n";
+        assert_eq!(in_workflow(apart, joined, &[]), [(1, "# shellcheck disable=SC1".into())]);
+        let literal = joined.replace('>', "|");
+        assert_eq!(in_workflow(&literal, joined, &[1]), [(1, "# shellcheck disable=SC1".into())]);
+        let named = "- x: |\n    # shellcheck disable=SC1\n";
+        assert_eq!(in_workflow(named, &named.replace('x', "run"), &[1]), [(1, "# shellcheck disable=SC1".into())]);
+    }
+
+    #[test]
+    fn a_workflow_that_does_not_parse_is_searched_line_by_line() {
+        let broken = "- run: |\n    # shellcheck disable=SC1\n    a\nb: [\n";
+        assert_eq!(in_workflow("", broken, &[1, 2, 3, 4]), [(2, "# shellcheck disable=SC1".into())]);
+        assert_eq!(in_workflow("", broken, &[3, 4]), []);
+    }
+
+    #[test]
+    fn in_a_workflow_only_a_script_s_disable_counts_whatever_the_first_line_says() {
+        let workflow = "#!/usr/bin/env python3\n# shellcheck disable=SC1\n- name: '# shellcheck disable=SC2'\n  \
+                        run: a # shellcheck disable=SC3\n- run: 'a # shellcheck disable=SC3'\n";
+        assert_eq!(in_workflow("", workflow, &[1, 2, 3, 4, 5]), [(5, "a # shellcheck disable=SC3".into())]);
+    }
+
+    #[test]
+    fn a_script_s_line_beside_gitleaks_allow_is_not_quoted() {
+        let allowed = "- run: \"a=secret # shellcheck disable=SC1\\n# gitleaks:allow\"\n";
+        assert_eq!(in_workflow("", allowed, &[1]), [(1, "gitleaks:allow".into())]);
+        // An allow elsewhere in the script hides no other line's text.
+        let apart = "- run: |\n    a=secret # gitleaks:allow\n    # shellcheck disable=SC1\n";
+        let listed = [(1, "# shellcheck disable=SC1".into()), (2, "gitleaks:allow".into())];
+        assert_eq!(in_workflow("", apart, &[1, 2, 3]), listed);
     }
 
     #[test]
@@ -437,7 +613,7 @@ x = 1
             ("a.sh", (shell.join("\n") + "\n# shellcheck shell=sh\n# shellcheck cannot disable it\n").as_bytes()),
         ]);
         let added = lines(&[("a.py", &[1, 2, 3, 4, 5, 6]), ("a.sh", &[1, 2, 3, 4, 5, 6, 7, 8])]);
-        let found: Vec<String> = added_suppressions(&root, &added).unwrap().into_iter().map(|(_, _, t)| t).collect();
+        let found: Vec<String> = suppressions(&root, &added).into_iter().map(|(_, _, t)| t).collect();
         assert_eq!(found, [&python[..], &shell].concat());
     }
 }

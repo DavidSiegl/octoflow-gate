@@ -101,6 +101,13 @@ impl<'a> Sources<'a> {
         self.at_base.get(base_path).map(|blob| &blob[..])
     }
 
+    /// The bytes at the base of the file the change has at `path` in the working tree, under the name it had there;
+    /// None where the change adds it, or it was no regular file.
+    pub(crate) fn before(&self, path: &OsStr) -> Option<&[u8]> {
+        let file = self.change.files.iter().find(|file| file.after.as_deref() == Some(path))?;
+        self.bytes_at_base(file.before.as_deref()?)
+    }
+
     /// Whether the file at `path`, from the tree's top, holds Python, Rust or Go source that a tool generated
     /// ([`Language::generated`]), as the gate otherwise reads the language's files ([`Sources::holds_source`]). At the
     /// base when `at_base`, where only the change's files are known, by their base paths, and false for any other;

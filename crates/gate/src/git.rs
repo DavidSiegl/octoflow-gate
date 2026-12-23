@@ -177,9 +177,9 @@ impl UntrackedAdded {
 /// Writes every file git tracks at `commit` in the repository whose working tree's top is `root` to `dest`, an existing
 /// empty directory, as a checkout of it would: with the line ends and filters the commit's own attributes ask for, each
 /// filter started at `root`, a symbolic link as a link, wherever it points, and a submodule as an empty directory.
-/// `export-ignore` and `export-subst`, which are
-/// for archives, change nothing. The repository, its index and its working tree stay as they are, and none of its hooks
-/// runs.
+/// `export-ignore` and `export-subst`, which are for archives, change nothing. git itself writes nothing to the
+/// repository, its index or its working tree, and runs none of its hooks; a filter may write where it starts, in the
+/// working tree.
 ///
 /// Gives back the submodules, each by its path and the commit recorded for it, in git's order. Errs as [`output`]
 /// does, but that writing the files may take [`process::TOOL_TIMEOUT`]; when a file would land outside `dest`, its

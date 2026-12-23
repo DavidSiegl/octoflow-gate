@@ -177,3 +177,8 @@ None.
   the gate before it did the same). `in_copy` (`crates/gate/src/copies.rs`) makes the copy's directory in
   `std::env::temp_dir()` as it is given. Closes with that directory's path made absolute there, and the calls of
   `std::path::absolute` in `check_out` (`crates/gate/src/git.rs`) dropped where they then change nothing.
+- **The base's files are filtered with the change's version of a tracked filter script.** With `filter.f.smudge =
+  ./scripts/sm.sh`, `check_out` (`crates/gate/src/git.rs`) starts the script at the repository's top, so a change that
+  edits it alters the base's copy too, and passes-at-base and linters-at-base judge contents the base never had. `git
+  archive`, used before todo/104, did the same (review 156, round 2, 2026-12-23). Closes with such a filter started
+  where the base's own version of its script is already written.

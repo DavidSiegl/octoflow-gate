@@ -413,7 +413,13 @@ mod tests {
     fn a_pyproject_toml_added_or_deleted_is_compared_against_absent_tables() {
         let rules = "[tool.ruff.lint]\nselect = [\"E\", \"F\"]\nignore = [\"E501\"]\n[tool.mypy]\nstrict = true\n";
         let listed = |found: &[&str]| Loosened::Listed(found.iter().map(|s| s.to_string()).collect());
-        assert_eq!(of_pyproject(None, Some(rules)), listed(&["`tool.ruff.lint.ignore` adds `E501`"]));
+        assert_eq!(
+            of_pyproject(None, Some(rules)),
+            listed(&[
+                "`tool.ruff.lint.select` is set, which replaces ruff's default rules",
+                "`tool.ruff.lint.ignore` adds `E501`"
+            ])
+        );
         assert_eq!(
             of_pyproject(Some(rules), None),
             listed(&[

@@ -397,8 +397,7 @@ fn added_weakenings(file: &ChangedFile, carried: &[&Weakening]) -> Vec<Finding> 
 /// so what decided it lay outside them, as the statements of a Go `if err != nil` block the change emptied. One the
 /// base held under another kind is no new one: a Go build constraint's kind turns on the other constraint lines, so
 /// deleting one makes its kept neighbour `platform-only` where it was a `skip`. None for one the base held, where the
-/// base could not be read, and in a file whose diff shows no line added or removed, whose kept lines cannot be told
-/// from the others: one git diffs as binary, as a `-diff` file, though its text changed.
+/// base could not be read, and in a file whose diff shows no line added or removed, as one only renamed.
 fn made_of_kept(file: &ChangedFile, w: &Weakening) -> Option<u32> {
     let base = file.base()?;
     if file.added.is_empty() && file.removed.is_empty() {

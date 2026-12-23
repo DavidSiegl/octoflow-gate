@@ -945,6 +945,45 @@ fn go_of_a_go_module_gets_each_parser_check_s_findings() {
     );
 }
 
+/// The bytes a PNG file opens with, a NUL among them, by which git takes a file for binary.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\n@@ -1 +1,9 @@\n";
+
+#[test]
+fn a_go_test_file_git_diffs_as_binary_is_judged_by_its_lines() {
+    for attribute in ["-diff", "binary"] {
+        let attributes = format!("*_test.go {attribute}\n");
+        let more = [(".gitattributes", attributes.as_str())];
+        let skip = |path: &str, line: u32| {
+            (Some(path.to_string()), Some(line), "test-integrity skip".to_string(), "error".to_string())
+        };
+        let skip_added = |repo: &Repo, path: &str| {
+            edit(repo, path, "\tif got := Add", "\tt.Skip(\"later\")\n\tif got := Add");
+        };
+
+        let repo = go_module("go.mod", &more);
+        skip_added(&repo, "calc_test.go");
+        repo.put("logo.png", PNG);
+        assert_eq!(found_by(&repo, Settings::default()), [skip("calc_test.go", 6)], "added, {attribute}");
+
+        // The skip is the base's now, and the change edits another line.
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", "skipped"]);
+        edit(&repo, "calc_test.go", "\"got %d\"", "\"Add gave %d\"");
+        assert_eq!(found_by(&repo, Settings::default()), [], "kept, {attribute}");
+
+        // Renamed with a skip added, beside another such file edited: only the added line is new.
+        let repo = go_module("go.mod", &[more[0], ("sum_test.go", &GO_CALC_TEST.replace("TestAdd", "TestSum"))]);
+        repo.git(&["mv", "calc_test.go", "add_test.go"]);
+        skip_added(&repo, "add_test.go");
+        skip_added(&repo, "sum_test.go");
+        let found = found_by(&repo, Settings::default());
+        assert_eq!(found, [skip("add_test.go", 6), skip("sum_test.go", 6)], "renamed, {attribute}");
+        let change = Change::from_tree(&repo.repo, "HEAD", Settings::default(), None).unwrap();
+        let size = Size::of(&Sources::read(&change).unwrap());
+        assert_eq!((size.lines_added, size.lines_removed, size.files), (2, 0, 2), "{attribute}");
+    }
+}
+
 #[test]
 fn a_go_golden_file_under_testdata_changed_with_the_code_is_an_expected_value_changed() {
     let repo = go_module("go.mod", &[("testdata/add.golden", "3\n")]);

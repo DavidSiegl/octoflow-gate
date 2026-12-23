@@ -661,8 +661,7 @@ fn an_error_block_empty_at_the_base_or_left_alone_is_no_finding() {
     // A line above the block edited too, so that its `if` is found at the base past a removed and an added line.
     let reopened = edit(&opening("\t\t// ok\n"), "open()", "reopen()");
     assert_eq!(check(&[edited(TEST_PATH, &commented, &reopened)]), vec![], "a line above edited");
-    // A line added above it in a file whose diff shows no line, as git diffs a `-diff` file, whose kept lines are
-    // unknown.
+    // A line added above it in a file whose diff shows no line, so that its kept lines are unknown.
     let prepared = edit(&commented, "\terr := open()\n", "\tprep()\n\terr := open()\n");
     let mut hunkless = edited(TEST_PATH, &commented, &prepared);
     (hunkless.added, hunkless.removed) = Default::default();

@@ -71,3 +71,9 @@ None.
   pkg/__init__.py, "`app.helper` is among the re-exports, though Python brings only `html`". Closes, the first, by the
   path or the workspace member Cargo.toml gives the dependency; the second, by reading the `__all__` of the module it is
   imported from.
+- **A suppression added to a file that is not Python, Rust or Go and that git diffs as binary is not listed.** The gate
+  diffs source files as text whatever `.gitattributes` says (`change_diff`, `crates/gate/src/diff.rs`), but not a
+  Markdown, shell or workflow file marked `-diff` or `binary`, so it has no added lines: `added_suppressions`
+  (`crates/gate/src/suppressions.rs`) misses a `# shellcheck disable` or `gitleaks:allow` added there, and a linter's
+  finding on such a line counts as one off the added lines. Closes with the files the linters and suppressions read by
+  line diffed with `--text` too (`names_source`, `crates/gate/src/sources.rs`).

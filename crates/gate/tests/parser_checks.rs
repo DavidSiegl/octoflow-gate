@@ -948,6 +948,13 @@ fn go_of_a_go_module_gets_each_parser_check_s_findings() {
 /// The bytes a PNG file opens with, a NUL among them, by which git takes a file for binary.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\n@@ -1 +1,9 @@\n";
 
+/// The lines the change from HEAD to the working tree adds and removes, as quality.json's `size` counts them.
+fn lines_changed(repo: &Repo) -> (usize, usize) {
+    let change = Change::from_tree(&repo.repo, "HEAD", Settings::default(), None).unwrap();
+    let size = Size::of(&Sources::read(&change).unwrap());
+    (size.lines_added, size.lines_removed)
+}
+
 #[test]
 fn a_go_test_file_git_diffs_as_binary_is_judged_by_its_lines() {
     for attribute in ["-diff", "binary"] {
@@ -964,6 +971,8 @@ fn a_go_test_file_git_diffs_as_binary_is_judged_by_its_lines() {
         skip_added(&repo, "calc_test.go");
         repo.put("logo.png", PNG);
         assert_eq!(found_by(&repo, Settings::default()), [skip("calc_test.go", 6)], "added, {attribute}");
+        // The PNG's lines, which a text diff of it would show, count for nothing.
+        assert_eq!(lines_changed(&repo), (1, 0), "added, {attribute}");
 
         // The skip is the base's now, and the change edits another line.
         repo.git(&["add", "-A"]);
@@ -978,10 +987,22 @@ fn a_go_test_file_git_diffs_as_binary_is_judged_by_its_lines() {
         skip_added(&repo, "sum_test.go");
         let found = found_by(&repo, Settings::default());
         assert_eq!(found, [skip("add_test.go", 6), skip("sum_test.go", 6)], "renamed, {attribute}");
-        let change = Change::from_tree(&repo.repo, "HEAD", Settings::default(), None).unwrap();
-        let size = Size::of(&Sources::read(&change).unwrap());
-        assert_eq!((size.lines_added, size.lines_removed, size.files), (2, 0, 2), "{attribute}");
+        assert_eq!(lines_changed(&repo), (2, 0), "renamed, {attribute}");
     }
+}
+
+#[test]
+fn source_of_every_language_that_git_diffs_as_binary_counts_its_lines_and_no_other_file_does() {
+    let script = b"#!/usr/bin/env python3\nx = 1\n";
+    let files = [("a.py", &b"x = 1\n"[..]), ("b.rs", b"fn f() {}\n"), ("c.go", b"package c\n"), ("script", script)];
+    let repo = Repo::with(&[&[(".gitattributes", &b"* -diff\n"[..]), ("notes.md", b"a\n")][..], &files].concat());
+    for (path, contents) in files {
+        repo.put(path, &[contents, b"\n"].concat());
+        assert_eq!(lines_changed(&repo), (1, 0), "{path}");
+        repo.put(path, contents);
+    }
+    repo.put("notes.md", b"a\nb\n");
+    assert_eq!(lines_changed(&repo), (0, 0));
 }
 
 #[test]

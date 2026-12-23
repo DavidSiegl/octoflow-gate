@@ -60,6 +60,16 @@ fn a_disable_only_a_removed_line_brings_about_is_listed() {
 }
 
 #[test]
+fn a_disable_of_the_base_is_not_listed_beside_a_marker_the_change_brings_into_effect() {
+    // A python `#!` line has the gate read the workflow as Python too, whose marker counts in the first five lines
+    // alone.
+    let steps = "      - run: |\n          # shellcheck disable=SC2086\n          echo $1\n";
+    let base = format!("#!/usr/bin/env python\n#\n#\n#\n#\n# @generated\n{}", workflow(steps));
+    let now = base.replacen("#\n#\n", "", 1);
+    assert_eq!(listed(&base, &now), json!([{"path": WORKFLOW, "line": 4, "text": "# @generated"}]));
+}
+
+#[test]
 fn in_a_workflow_that_does_not_parse_a_disable_is_listed_on_its_own_line() {
     let base = workflow("      - run: ls\n");
     let now = format!("{base}      - run: |\n          # shellcheck disable=SC2086\n          echo $1\nenv: [\n");

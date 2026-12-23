@@ -47,12 +47,14 @@ pub struct Sources<'a> {
     pub changed_by_hand: ChangedLines,
 }
 
-/// The base's side of a file the change edits.
+/// The base's side of a file the change edits, and which lines tell it from the working tree's.
 pub struct Before<'a> {
     /// What the base holds of it.
     pub bytes: &'a [u8],
     /// The lines of `bytes`, from 1, that the change removed.
     pub removed: BTreeSet<u32>,
+    /// The lines of the working tree's file, from 1, that the change added.
+    pub added: BTreeSet<u32>,
 }
 
 /// Files' contents by their paths, shared between [`Sources`] and the language changes that read them.
@@ -117,7 +119,8 @@ impl<'a> Sources<'a> {
     pub(crate) fn before(&self, path: &OsStr) -> Option<Before<'_>> {
         let file = self.change.files.iter().find(|file| file.after.as_deref() == Some(path))?;
         let bytes = self.bytes_at_base(file.before.as_deref()?)?;
-        Some(Before { bytes, removed: self.removed.get(path).cloned().unwrap_or_default() })
+        let of_file = |lines: &ChangedLines| lines.get(path).cloned().unwrap_or_default();
+        Some(Before { bytes, removed: of_file(&self.removed), added: of_file(&self.change.changed) })
     }
 
     /// Whether the file at `path`, from the tree's top, holds Python, Rust or Go source that a tool generated

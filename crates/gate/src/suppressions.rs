@@ -132,7 +132,7 @@ pub fn added_suppressions<'b>(
         let mut found: Vec<(u32, String)> =
             suppressing.into_iter().map(|n| (n, shown(&text(n), allowed.contains(&n)))).collect();
         if let Some(scripts) = scripts {
-            for (run, line) in script_suppressions(&scripts, before(path), lines.len(), numbers) {
+            for (run, line) in script_suppressions(&scripts, before(path), lines.len()) {
                 let (first, last) = (line.written.start(), line.written.end());
                 found.push((
                     run,
@@ -168,8 +168,8 @@ fn directive(line: &str) -> String {
 }
 
 /// (line of its `run:`, script line) for each line of `scripts`, a workflow's, that [`disables_shellcheck`] and the
-/// change added. `before` is the base's workflow, None where it had none, `length` the workflow's count of lines and
-/// `added` those the change added.
+/// change added. `before` is the base's workflow, None where it had none, so that the change added them all, and
+/// `length` the workflow's count of lines.
 ///
 /// A script's line is added when a line of the file that writes it is. One that older lines alone write is added when
 /// those lines did not write it at the base as often: a change can bring it about by removing a line between them, or
@@ -179,9 +179,10 @@ fn script_suppressions<'s>(
     scripts: &'s [RunScript],
     before: Option<Before>,
     length: usize,
-    added: &BTreeSet<u32>,
 ) -> Vec<(u32, &'s ScriptLine)> {
-    let Before { bytes, removed } = before.unwrap_or(Before { bytes: b"", removed: BTreeSet::new() });
+    let lines = scripts.iter().flat_map(|script| script.lines.iter().map(|line| (script.line, line)));
+    let disables = lines.filter(|(_, line)| disables_shellcheck(&line.text));
+    let Some(Before { bytes, removed, added }) = before else { return disables.collect() };
     let base_lines: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
     // The lines the change kept are the same ones, in the same order, on both sides.
     let kept_at_base = (1..=base_lines.len() as u32).filter(|n| !removed.contains(n));
@@ -209,8 +210,7 @@ fn script_suppressions<'s>(
         *times -= 1;
         true
     };
-    let lines = scripts.iter().flat_map(|script| script.lines.iter().map(|line| (script.line, line)));
-    lines.filter(|(_, line)| disables_shellcheck(&line.text) && !of_base(line)).collect()
+    disables.filter(|(_, line)| !of_base(line)).collect()
 }
 
 /// The numbers, from 1 and in order, of the lines of a Python file that silence something: those where a comment
@@ -490,7 +490,8 @@ x = 1
         let removed = (1..).zip(base.lines()).filter(|(_, line)| kept.next_if_eq(line).is_none()).map(|(n, _)| n);
         let removed: BTreeSet<u32> = removed.collect();
         assert_eq!(kept.next(), None, "a line neither added nor the base's");
-        let before = |_: &OsStr| Some(Before { bytes: base.as_bytes(), removed: removed.clone() });
+        let new: BTreeSet<u32> = added.iter().copied().collect();
+        let before = |_: &OsStr| Some(Before { bytes: base.as_bytes(), removed: removed.clone(), added: new.clone() });
         let found = added_suppressions(&root, &lines(&[(WORKFLOW, added)]), &before).unwrap();
         found.into_iter().map(|(_, n, text)| (n, text)).collect()
     }

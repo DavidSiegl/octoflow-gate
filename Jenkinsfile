@@ -41,12 +41,12 @@ Map stageMinutes() {
     ]
 }
 
-// The timeout in minutes that stageMinutes() gives the stage called name; every stage reads its own here. Fails the
+// The timeout in minutes that stageMinutes() gives the stage called name; every stage's is read here. Fails the
 // build with an error naming name when stageMinutes() has none for it, as after a renamed stage or a mistyped name,
-// where a bare lookup would hand timeout a null. Jenkins evaluates every stage's options when a build starts, before
-// any stage runs and whatever its when says, so a lookup there fails every build, a pull request's included (main #74,
-// a replay with 'Kept state' left out). Judged at PR reads its own in its steps, which only a build of main runs
-// (issue #267).
+// where a bare lookup would hand timeout a null. Call it only from a stage's options or the pipeline's environment:
+// Jenkins evaluates both when a build starts, before any stage runs and whatever a stage's when says, so a lookup there
+// fails every build, a pull request's included (main #74, a replay with 'Kept state' left out of stageMinutes()). One
+// in the steps of a stage that only main runs would first fail after the merge.
 int minutesOf(String name) {
     Map bounds = stageMinutes()
     if (!bounds.containsKey(name)) {
@@ -84,6 +84,9 @@ pipeline {
         // The GitHub login Jenkins posts pull request statuses as, its GitHub App's "<slug>[bot]", which the agents
         // cannot post as. Empty: no build of main trusts a pull request build, and each judges itself.
         PR_STATUS_CREATOR = 'davidsiegl-jenkins[bot]'
+        // The bound in minutes on Judged at PR's script, which has no stage timeout to read it in (the stage says why).
+        // Read here rather than in the stage's steps so that a pull request's build evaluates it too (minutesOf).
+        JUDGED_AT_PR_MINUTES = "${minutesOf('Judged at PR')}"
     }
 
     stages {
@@ -101,15 +104,15 @@ pipeline {
 
         // A build of main skips Change and Gate when a pull request build already judged its tree
         // (ci/judged-at-pr.sh). Whatever stops the script from saying so, the build judges the tree itself. Package
-        // still runs: Release publishes its tarball. Its bound is a timeout on the script, not the stage's option:
-        // a stage timeout would abort the build where a hung script must leave it to judge itself.
+        // still runs: Release publishes its tarball. Its bound, JUDGED_AT_PR_MINUTES, is a timeout on the script, not
+        // the stage's option: a stage timeout would abort the build where a hung script must leave it to judge itself.
         stage('Judged at PR') {
             when { branch 'main' }
             steps {
                 withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
                     script {
-                        def limit = minutesOf('Judged at PR')
-                        if (sh(returnStatus: true, script: "timeout --kill-after=30s ${limit}m ci/judged-at-pr.sh") == 0) {
+                        if (sh(returnStatus: true,
+                               script: 'timeout --kill-after=30s "${JUDGED_AT_PR_MINUTES}m" ci/judged-at-pr.sh') == 0) {
                             env.JUDGED_AT_PR = 'true'
                         }
                     }

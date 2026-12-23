@@ -1030,35 +1030,41 @@ but gremlins' own; and a timeout for each mutant's tests of ten times what greml
 took, a run the test cache cannot shorten to milliseconds, which would time out every mutant and count it caught. Up to
 gremlins 0.8 that timeout also covers building the mutant; from 0.9 the build has two minutes of its own on top, and the
 60-second floor 0.9 puts under a package's own timeout does not apply, since `--integration` times every mutant by the
-whole run. Which mutators run stays the module's choice. Its `exclude-files` is not pinned either: gremlins makes no
-mutant of a changed function in a file it matches, and no finding says so. gremlins writes its report only when it
-finishes, so the gate reads the line it prints for each mutant, which a run the budget stopped has printed for those it
-tried. A mutant that LIVED survived; a KILLED one, and one TIMED OUT or, from gremlins 0.9, RUN TIMED OUT, did not; a
-FLAKY one (0.9), killed and then passing every test when rerun, which only a `.gremlins.yaml` setting `confirm-kills`
-brings about, survived, since the module asked for kills to be confirmed and this one was not; one NOT COVERED is on a
-line no test runs; a NOT VIABLE one, which does not build, was not tried, nor was an ERRORED one (gremlins 0.8.0), whose
-tests could not run or ended without a verdict. gremlins 0.6.0 and 0.7.0, which have no ERRORED, print every mutant for
-the unknown `e`, and 0.8, which has no FLAKY, for the unknown `f`. A run with no mutant KILLED or LIVED but one at least
-TIMED OUT, RUN TIMED OUT, ERRORED, NOT VIABLE or FLAKY, which gremlins ends with exit status 19 from 0.8, is a finished
-one, its mutants counted the same way, and so is one that ends with 10 or 11, a threshold missed, or 12, a mutant in a
-`fail-on` status: no flag reaches gremlins 0.9's `unleash.threshold.packages` and `unleash.threshold.min-mutants`. Any
-other status but 0, of a run the budget did not stop, is a failure, as where gremlins refuses a key of the
-`.gremlins.yaml`: a package it cannot find in the module, or `mutant`, which only its command line may set. The findings
-are mutmut's kinds:
+whole run. Which mutators run stays the module's choice, and so does its `exclude-files`, but what that key hides is a
+finding: where gremlins printed no mutant of some changed function and the module's `.gremlins.yaml` mentions the key,
+the gate runs it once more, with `--dry-run=true --exclude-files=` in place of `--dry-run=false`, which lists the
+mutants there would be without the key and tries none, at the cost of the module's tests once more. A function with a
+mutant there is `not-mutated`; one that holds nothing to mutate gives no finding, as without the key. gremlins writes
+its report only when it finishes, so the gate reads the line it prints for each mutant, which a run the budget stopped
+has printed for those it tried. A mutant that LIVED survived; a KILLED one, and one TIMED OUT or, from gremlins 0.9, RUN
+TIMED OUT, did not; a FLAKY one (0.9), killed and then passing every test when rerun, which only a `.gremlins.yaml`
+setting `confirm-kills` brings about, survived, since the module asked for kills to be confirmed and this one was not;
+one NOT COVERED is on a line no test runs; a NOT VIABLE one, which does not build, was not tried, nor was an ERRORED one
+(gremlins 0.8.0), whose tests could not run or ended without a verdict. gremlins 0.6.0 and 0.7.0, which have no ERRORED,
+print every mutant for the unknown `e`, and 0.8, which has no FLAKY, for the unknown `f`. A run with no mutant KILLED or
+LIVED but one at least TIMED OUT, RUN TIMED OUT, ERRORED, NOT VIABLE or FLAKY, which gremlins ends with exit status 19
+from 0.8, is a finished one, its mutants counted the same way, and so is one that ends with 10 or 11, a threshold
+missed, or 12, a mutant in a `fail-on` status: no flag reaches gremlins 0.9's `unleash.threshold.packages` and
+`unleash.threshold.min-mutants`. Any other status but 0, of a run the budget did not stop, is a failure, as where
+gremlins refuses a key of the `.gremlins.yaml`: a package it cannot find in the module, or `mutant`, which only its
+command line may set. The findings are mutmut's kinds:
 
 - `survived`: a function with mutants that lived or were FLAKY, at its `func` line, with how many of its tried mutants
   survived and the first three, each by its line, column and gremlins' kind, such as `line 13, column 11:
   CONDITIONALS_BOUNDARY`;
 - `untested`: a function with mutants on lines no test runs, with how many;
 - `budget-reached`: the budget ran out, before gremlins started (it needs the 15 seconds of its stop, as mutmut does)
-  or while it ran, with how many mutants it had tried; the modules after it are `not-run`;
+  or while it ran, with how many mutants it had tried, or before it had listed what `exclude-files` hides; the modules
+  after it are `not-run`;
 - `not-run`: gremlins could not start, or failed, as it does when a test of the module fails or it refuses a key
-  of the module's `.gremlins.yaml`, quoting its `ERROR:` line, which names the key; it could not list its flags;
+  of the module's `.gremlins.yaml`, quoting its `ERROR:` line, which names the key; it could not list its flags,
+  or what `exclude-files` hides;
   a function with ERRORED mutants, whose tests gremlins could not run, at its `func` line, with how many and the first
   three, as for `survived`; a changed file could not be parsed; the copy could not be made; mutmut's state, `mutants/`,
   which gremlins' `./...` would take for more of the module's packages, could not be removed from it; or the module's
   directory in the copy could not be given its `.git` file or rid of its `.jj`;
-- `not-mutated`: a changed function whose file lies under no go.mod in the copy;
+- `not-mutated`: a changed function whose file lies under no go.mod in the copy, or one that `exclude-files` in its
+  module's `.gremlins.yaml` keeps from being mutated, at its `func` line, naming the key and the file;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 
 **Passes at base** runs the tests the change adds or edits, picked as flaky-tests picks them, against the base's code,

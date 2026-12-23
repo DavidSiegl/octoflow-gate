@@ -137,6 +137,108 @@ fn a_gremlins_configuration_in_the_module_changes_neither_what_it_prints_nor_its
     assert_eq!(places, [(Some("calc.go"), Some(14), "survived"), (Some("calc.go"), Some(19), "untested")], "{found:?}");
 }
 
+/// A module's .gremlins.yaml that keeps gremlins from mutating its files whose path from there matches `pattern`.
+fn excluding(pattern: &str) -> String {
+    format!("unleash:\n  exclude-files: [\"{pattern}\"]\n")
+}
+
+/// The message on `name`, a function that `exclude-files` in the module's .gremlins.yaml hides.
+fn hidden(name: &str) -> String {
+    format!("`{name}` was not mutation-tested: `exclude-files` in its module's `.gremlins.yaml` matches its file.")
+}
+
+#[test]
+fn a_function_exclude_files_hides_is_not_mutated_and_one_in_another_file_is_judged() {
+    let repo = repo("calc/");
+    repo.commit(&[("calc/.gremlins.yaml", excluding("^calc").as_bytes())], "gremlins' settings");
+    // Name holds nothing gremlins mutates, so the key keeps it from nothing.
+    let name = "\n// Name names the package.\nfunc Name() string {\n\treturn \"calc\"\n}\n";
+    repo.put("calc/calc.go", format!("{CALC}{ADDED}{name}").as_bytes());
+    repo.put(
+        "calc/other.go",
+        b"package calc\n\n// Big says whether a is big.\nfunc Big(a int) bool {\n\treturn a > 3\n}\n",
+    );
+    let big_test = "\nfunc TestBig(t *testing.T) {\n\tBig(1)\n}\n";
+    repo.put("calc/more_test.go", format!("{ADDED_TEST}{big_test}").as_bytes());
+    let found = findings(&repo, None, &[]);
+    let at = |line, name: &str| (Some("calc/calc.go".into()), Some(line), "not-mutated".into(), hidden(name));
+    assert_eq!(found[..3], [at(9, "Checked"), at(14, "Unchecked"), at(19, "Untested")], "{found:?}");
+    let others: Vec<_> =
+        found[3..].iter().map(|(path, line, rule, _)| (path.as_deref(), *line, rule.as_str())).collect();
+    assert_eq!(others, [(Some("calc/other.go"), Some(4), "survived")], "{found:?}");
+}
+
+#[test]
+fn an_exclude_files_that_matches_no_changed_function_s_file_adds_no_finding() {
+    let found = |settings: &str| {
+        let repo = repo("");
+        repo.commit(&[(".gremlins.yaml", settings.as_bytes())], "gremlins' settings");
+        let name = "\n// Name names the package.\nfunc Name() string {\n\treturn \"calc\"\n}\n";
+        repo.put("calc.go", format!("{CALC}{ADDED}{name}").as_bytes());
+        repo.put("more_test.go", ADDED_TEST.as_bytes());
+        let mut found = findings(&repo, None, &[]);
+        // gremlins tries a function's mutants at once and prints each as it ends, so their order in a message varies.
+        for f in &mut found {
+            f.3 = f.3.split(": ").next().unwrap().to_string();
+        }
+        found
+    };
+    let with_key = found(&excluding("nowhere"));
+    assert_eq!(with_key.len(), 2, "{with_key:?}");
+    assert_eq!(with_key, found("silent: false\n"));
+}
+
+/// The check's findings within `budget` seconds, where a module's `.gremlins.yml` holds `settings`, the run that
+/// mutates prints no mutant, and the dry run without `exclude-files` runs the sh `script`.
+fn findings_of_dry_run(settings: &str, budget: Option<u64>, script: &str) -> Vec<Found> {
+    let repo = repo("");
+    repo.commit(&[(".gremlins.yml", settings.as_bytes())], "gremlins' settings");
+    repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
+    let script = format!("case \" $* \" in *\" --dry-run=true --exclude-files= \"*) ;; *) exit 0;; esac\n{script}");
+    findings(&repo, budget, &[("PATH", gremlins_stub(&repo, &answering_help(HELP_0_9_2, &script)))])
+}
+
+/// A dry run's line for a mutant of Checked, and for one of Unchecked a `//nomutant:` directive skips.
+const DRY_RUN: &str = "echo '    RUNNABLE ARITHMETIC_BASE at calc.go:10:11 [calc.go:Checked:ARITHMETIC_BASE#1]'\n\
+                       echo '     SKIPPED CONDITIONALS_BOUNDARY at calc.go:15:11'\n";
+
+#[test]
+fn only_a_function_with_a_mutant_to_try_without_exclude_files_is_hidden_by_it() {
+    let message = hidden("Checked").replace(".yaml", ".yml");
+    assert_eq!(
+        findings_of_dry_run(&excluding("calc"), None, DRY_RUN),
+        [(Some("calc.go".into()), Some(9), "not-mutated".into(), message)]
+    );
+}
+
+#[test]
+fn a_configuration_without_exclude_files_makes_no_dry_run() {
+    assert_eq!(findings_of_dry_run("silent: true\n", None, DRY_RUN), []);
+}
+
+#[test]
+fn a_dry_run_without_exclude_files_that_fails_is_not_run() {
+    let message = "gremlins failed in the module at `.`, exiting with status 1: oh; that was a dry run without the \
+                   `exclude-files` of its `.gremlins.yml`, so which changed functions the key hides is not known.";
+    let found = findings_of_dry_run(&excluding("calc"), None, "echo 'ERROR: oh' >&2\nexit 1");
+    assert_eq!(found, [(None, None, "not-run".into(), message.into())]);
+}
+
+#[test]
+fn a_dry_run_without_exclude_files_the_budget_stops_is_budget_reached() {
+    // 15 of the 18 seconds are the stop's.
+    let found =
+        findings_of_dry_run(&excluding("calc"), Some(18), &format!("{DRY_RUN}trap 'exit 0' INT\nsleep 30 & wait"));
+    let rules: Vec<&str> = found.iter().map(|f| f.2.as_str()).collect();
+    assert_eq!(rules, ["budget-reached", "not-mutated"], "{found:?}");
+    assert_eq!(
+        found[0].3,
+        "budget reached before gremlins had listed the mutants that `exclude-files` in the `.gremlins.yml` of the \
+         module at `.` hides: the 18 seconds of `--mutation-budget` ran out, so the key may hide more changed \
+         functions."
+    );
+}
+
 #[test]
 fn a_function_whose_edit_only_removes_lines_is_mutated_in_a_module_below_the_top() {
     let repo = repo("calc/");

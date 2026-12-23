@@ -3,8 +3,7 @@
 //! tree's files, and a copy of the base with the change's tests in it), and the shape and order of their findings. The
 //! budget they run within is budget.rs's.
 
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::change::Change;
@@ -52,19 +51,19 @@ pub fn in_base_copy(
     unjudged: &str,
     runs: Vec<OnCopy>,
 ) -> Vec<Finding> {
-    in_copy("base", rule, unjudged, runs, |dir, tree| {
-        let empty = copy_base_with_tests(change, tree, &dir.join("base.tar"), beside)?;
+    in_copy("base", rule, unjudged, runs, |_, tree| {
+        let empty = copy_base_with_tests(change, tree, beside)?;
         Ok(submodules_left_empty(&empty, rule).into_iter().collect())
     })
 }
 
-/// The findings of `runs`, each run in turn on one copy of the base of `change` alone: the files git tracked there,
-/// each submodule's as [`unpack_commit`] writes them, a submodule it cannot fill left empty without a finding. No copy
-/// is made when `runs` is empty. Otherwise as [`in_working_tree_copy`] says.
+/// The findings of `runs`, each run in turn on one copy of the base of `change` alone: every file git tracked there,
+/// each submodule's too, as [`copy_commit`] writes them, a submodule it cannot fill left empty without a finding. No
+/// copy is made when `runs` is empty. Otherwise as [`in_working_tree_copy`] says.
 pub fn in_base_alone_copy(change: &Change, rule: &str, unjudged: &str, runs: Vec<OnCopy>) -> Vec<Finding> {
-    in_copy("base", rule, unjudged, runs, |dir, tree| {
+    in_copy("base", rule, unjudged, runs, |_, tree| {
         std::fs::create_dir(tree).map_err(|e| failed("make", tree, &e))?;
-        unpack_commit(&change.root, &change.base, tree, &dir.join("base.tar"), "").map(|_| vec![])
+        copy_commit(&change.root, &change.base, tree, "").map(|_| vec![])
     })
 }
 
@@ -189,27 +188,26 @@ pub fn failed(what: &str, path: &Path, e: &std::io::Error) -> String {
     format!("cannot {what} {}: {e}", text::shown_path(path.as_os_str()))
 }
 
-/// Writes the files git tracked at `change.base` to `dest`, a directory it makes, through a tar file at `archive`,
-/// then replaces each file of the change's that `beside` accepts, a repository path that belongs with the tests
-/// rather than with the code they test, with the working tree's: removed at its path at the base, and copied, a
-/// symbolic link as a link, to its path in the working tree. A symbolic link is written as it is, wherever it points,
+/// Writes every file git tracked at `change.base` to `dest`, a directory it makes, then replaces each file of the
+/// change's that `beside` accepts, a repository path that belongs with the tests rather than with the code they test,
+/// with the working tree's: removed at its path at the base, and copied, a symbolic link as a link, to its path in
+/// the working tree. A symbolic link is written as it is, wherever it points,
 /// and no file is written or removed through one: a link on the way to a replaced file is replaced by a directory, as
 /// the working tree has one there. A submodule holds the files of the commit the base records for it, as
-/// [`unpack_commit`] writes them, unless `beside` accepts its path: then it holds those of the commit its checkout in
+/// [`copy_commit`] writes them, unless `beside` accepts its path: then it holds those of the commit its checkout in
 /// the working tree is at, without what that checkout holds that git does not track there, and is left empty when the
 /// working tree has no checkout of it.
 ///
-/// Gives back the submodules left empty, as [`unpack_commit`] does, of the base's and of those taken from the working
-/// tree. Errs, a clause, when git cannot list or write a commit, `tar` cannot unpack it, `dest` exists or a file cannot
-/// be written.
+/// Gives back the submodules left empty, as [`copy_commit`] does, of the base's and of those taken from the working
+/// tree. Errs, a clause, when git cannot list or write a commit or refuses it, `dest` exists or a file cannot be
+/// written.
 fn copy_base_with_tests(
     change: &Change,
     dest: &Path,
-    archive: &Path,
     beside: impl Fn(&OsStr) -> bool,
 ) -> Result<Vec<(String, String)>, String> {
     std::fs::create_dir(dest).map_err(|e| failed("make", dest, &e))?;
-    let mut empty = unpack_commit(&change.root, &change.base, dest, archive, "")?;
+    let mut empty = copy_commit(&change.root, &change.base, dest, "")?;
     // A path the base tracks has no link above it there; it is a directory when the base records a submodule there.
     for old in change.files.iter().filter_map(|f| f.before.as_ref()).filter(|p| beside(p)) {
         let gone = dest.join(old);
@@ -230,7 +228,7 @@ fn copy_base_with_tests(
             std::fs::create_dir(&dst).map_err(|e| failed("make", &dst, &e))?;
             let name = text::shown_path(new);
             if src.join(".git").symlink_metadata().is_ok() {
-                empty.extend(unpack_commit(&src, "HEAD", &dst, archive, &format!("{name}/"))?);
+                empty.extend(copy_commit(&src, "HEAD", &dst, &format!("{name}/"))?);
             } else {
                 empty.push((name, NOT_INITIALISED.to_string()));
             }
@@ -254,60 +252,21 @@ pub(crate) fn remove_entry(path: &Path) -> std::io::Result<()> {
 /// Why a submodule is left empty when the working tree has no checkout of it.
 const NOT_INITIALISED: &str = "which is not initialised in the working tree";
 
-/// Writes the files git tracked at `commit` in the repository whose working tree's top is `repo` to `dest`, an
-/// existing directory, through a tar file at `archive`, which it overwrites; then fills each submodule's directory
-/// the same way, from the submodule's own repository in `repo`'s working tree, at the commit that `commit` records for
-/// it, its own submodules too. A submodule that is not initialised there, or whose repository lacks that commit, is
-/// left an empty directory, as git archive leaves it; one that git archive leaves out, as for export-ignore, stays
-/// missing.
+/// Writes every file git tracked at `commit` in the repository whose working tree's top is `repo` to `dest`, an existing
+/// empty directory, as [`git::check_out`] does; then fills each submodule's directory the same way, from the
+/// submodule's own repository in `repo`'s working tree, at the commit that `commit` records for it, its own submodules
+/// too. A submodule that is not initialised there, or whose repository lacks that commit, is left an empty directory.
 ///
-/// The archive is unpacked by the system's `tar`, which, GNU tar and bsdtar alike, refuses by default a member whose
-/// path leads out of `dest`, through a link or otherwise; a tracked link out of the tree is written as the
-/// repository's own.
+/// A commit with a file that would land outside `dest`, its path leading out or through a link of the commit's own, is
+/// refused; a tracked link out of the tree is written as the repository's own.
 ///
-/// Gives back those submodules, each by its path with `prefix` before it, and why, a clause such as "which is not
-/// initialised in the working tree". Errs, a clause, when git cannot list or write a commit, or `tar` cannot unpack
-/// it.
-fn unpack_commit(
-    repo: &Path,
-    commit: &str,
-    dest: &Path,
-    archive: &Path,
-    prefix: &str,
-) -> Result<Vec<(String, String)>, String> {
-    let mut output = OsString::from("--output=");
-    output.push(archive);
-    let args = [OsStr::new("archive"), OsStr::new("--format=tar"), &output, OsStr::new(commit)];
-    git::output(repo, &args).map_err(|Unjudged(e)| e)?;
-    let argv = [
-        OsStr::new("tar"),
-        OsStr::new("-x"),
-        OsStr::new("-f"),
-        archive.as_os_str(),
-        OsStr::new("-C"),
-        dest.as_os_str(),
-    ];
-    let timeout = std::time::Duration::from_secs(crate::process::TOOL_TIMEOUT);
-    match crate::process::run(&argv, Path::new("."), timeout) {
-        Err(e) => return Err(format!("cannot run tar to unpack the base: {e}")),
-        Ok(done) if done.stopped || done.status != 0 => {
-            return Err(format!("tar could not unpack the base: {}", done.said()))
-        }
-        Ok(_) => {}
-    }
-    // Each entry is `<mode> <type> <object>\t<path>`; a submodule's mode is 160000 and its object the commit.
-    let listing = git::output(repo, &["ls-tree", "-r", "-z", commit]).map_err(|Unjudged(e)| e)?;
+/// Gives back the submodules left empty, each by its path with `prefix` before it, and why, a clause such as "which is
+/// not initialised in the working tree". Errs, a clause, when git cannot list or write a commit, or refuses it.
+fn copy_commit(repo: &Path, commit: &str, dest: &Path, prefix: &str) -> Result<Vec<(String, String)>, String> {
     let mut empty = vec![];
-    for entry in listing.split(|&b| b == 0) {
-        let Some(tab) = entry.iter().position(|&b| b == b'\t') else { continue };
-        let (meta, path) = (&entry[..tab], OsStr::from_bytes(&entry[tab + 1..]));
-        // A submodule the commit's .gitattributes marks export-ignore is missing from the archive, as other paths are.
-        if !meta.starts_with(b"160000 ") || !dest.join(path).is_dir() {
-            continue;
-        }
-        let recorded = text::lossless(meta.split(|&b| b == b' ').nth(2).unwrap_or_default());
-        let name = format!("{prefix}{}", text::shown_path(path));
-        let sub = repo.join(path);
+    for (path, recorded) in git::check_out(repo, commit, dest).map_err(|Unjudged(e)| e)? {
+        let name = format!("{prefix}{}", text::shown_path(&path));
+        let sub = repo.join(&path);
         // The submodule's directory is the top of a repository of its own only once it is initialised: before, git
         // finds the superproject above it, and names the directory as a prefix within it.
         let own = git::run(&sub, &["rev-parse", "--show-prefix"]).map_err(|Unjudged(e)| e)?;
@@ -321,7 +280,7 @@ fn unpack_commit(
             let short: String = recorded.chars().take(12).collect();
             empty.push((name, format!("whose repository in the working tree does not have the base's commit {short}")));
         } else {
-            empty.extend(unpack_commit(&sub, &recorded, &dest.join(path), archive, &format!("{name}/"))?);
+            empty.extend(copy_commit(&sub, &recorded, &dest.join(&path), &format!("{name}/"))?);
         }
     }
     Ok(empty)
@@ -484,6 +443,70 @@ mod tests {
             found.message
         );
         assert!(found.message.ends_with(": `lib`, which is not initialised in the working tree; `vendor/x`, why."));
+    }
+
+    /// The id of the object of `kind` git writes in `repo` for `contents`, a malformed tree's too.
+    fn object(repo: &Path, kind: &str, contents: &[u8]) -> String {
+        let file = repo.join(".git/object");
+        std::fs::write(&file, contents).unwrap();
+        let args = ["hash-object", "-w", "--literally", "-t", kind, "--", ".git/object"];
+        String::from_utf8(git::output(repo, &args).unwrap()).unwrap().trim_end().to_string()
+    }
+
+    /// The id of a commit in `repo` whose tree holds `entries`, (mode, name, object id), whatever they are.
+    fn commit_of(repo: &Path, entries: &[(&str, &str, &str)]) -> String {
+        let mut tree = vec![];
+        for (mode, name, id) in entries {
+            tree.extend(format!("{mode} {name}\0").into_bytes());
+            tree.extend((0..id.len()).step_by(2).map(|i| u8::from_str_radix(&id[i..i + 2], 16).unwrap()));
+        }
+        let tree = object(repo, "tree", &tree);
+        let by = "t <t@example.com> 0 +0000";
+        object(repo, "commit", format!("tree {tree}\nauthor {by}\ncommitter {by}\n\nm\n").as_bytes())
+    }
+
+    #[test]
+    fn a_commit_with_a_file_that_would_land_outside_the_copy_is_refused() {
+        let dir = ScratchDir::new();
+        let (repo, outside) = (dir.join("repo"), dir.join("outside"));
+        std::fs::create_dir(&outside).unwrap();
+        git::output(&dir, &["init", "--quiet", "repo"]).unwrap();
+        let file = object(&repo, "blob", b"x\n");
+        let link = object(&repo, "blob", outside.as_os_str().as_encoded_bytes());
+        let mut held = b"100644 escaped\0".to_vec();
+        held.extend((0..file.len()).step_by(2).map(|i| u8::from_str_radix(&file[i..i + 2], 16).unwrap()));
+        let below = object(&repo, "tree", &held);
+        for (what, entries, why) in [
+            ("a directory above", vec![("40000", "..", below.as_str())], "invalid path '../escaped'"),
+            ("a path above", vec![("100644", "../escaped", &file)], "invalid path '../escaped'"),
+            ("an absolute path", vec![("100644", "/escaped", &file)], "invalid path '/escaped'"),
+            (
+                "a path through a link",
+                vec![("120000", "a", &link), ("40000", "a", &below)],
+                "holds `a/escaped` below `a`, which is no directory",
+            ),
+        ] {
+            let dest = dir.join(what);
+            std::fs::create_dir(&dest).unwrap();
+            let copied = copy_commit(&repo, &commit_of(&repo, &entries), &dest, "");
+            assert!(copied.as_ref().is_err_and(|e| e.contains(why)), "{what}: {copied:?}");
+            assert!(std::fs::read_dir(&dest).unwrap().next().is_none(), "{what}");
+        }
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        assert!(!dir.join("escaped").exists());
+    }
+
+    #[test]
+    fn a_tracked_link_out_of_the_tree_is_copied_as_that_link() {
+        let dir = ScratchDir::new();
+        let repo = dir.join("repo");
+        git::output(&dir, &["init", "--quiet", "repo"]).unwrap();
+        let link = object(&repo, "blob", b"../outside");
+        let dest = dir.join("copy");
+        std::fs::create_dir(&dest).unwrap();
+        let copied = copy_commit(&repo, &commit_of(&repo, &[("120000", "a", &link)]), &dest, "");
+        assert_eq!(copied, Ok(vec![]));
+        assert_eq!(std::fs::read_link(dest.join("a")).unwrap(), Path::new("../outside"));
     }
 
     #[test]

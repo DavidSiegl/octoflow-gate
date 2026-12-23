@@ -1,7 +1,7 @@
 //! Python's half of the passes-at-base check over a real git repository, its tests run with the workspace's own
 //! pytest (common::python), through the `gate` binary and its quality.json. Where a test needs pytest or the system
 //! to behave otherwise, it gives the binary a `--python` that is a shell script or a virtual environment's, a
-//! TMPDIR, or a stub `tar` ahead of PATH; whether pytest ran at the base is read from what a `--python` that logs its
+//! TMPDIR, or a stub `git` ahead of PATH; whether pytest ran at the base is read from what a `--python` that logs its
 //! arguments was asked. The gate runs its flaky-tests check on the same change with the same Python, so a test that
 //! must behave differently at the base asks [`AT_BASE`]. An empty pytest configuration that cannot be written has no
 //! such route: pytest.rs's own test holds the error, and none holds the finding this check or flaky-tests makes of
@@ -304,13 +304,14 @@ fn a_base_run_directory_left_behind_is_a_finding_beside_the_results() {
 fn a_base_that_cannot_be_copied_is_a_finding() {
     let repo = calc();
     fix_add(&repo, "");
-    let bin = repo.stub("tar", "echo 'tar: no space' >&2; exit 2");
+    // git, but for the command that writes the copy's files.
+    let git = "for a; do [ \"$a\" != checkout-index ] || { echo 'fatal: no space' >&2; exit 128; }; done";
+    let bin = repo.stub("git", &format!("{git}\nPATH=${{PATH#*:}} exec git \"$@\""));
     let how = Gate { env: vec![("PATH", path_after(&bin))], ..Gate::default() };
-    assert_eq!(
-        whole_not_run(findings(&repo, how)),
-        "could not copy the base: tar could not unpack the base: tar: no space; the changed tests were not run at \
-         the base."
-    );
+    let message = whole_not_run(findings(&repo, how));
+    assert!(message.starts_with("could not copy the base: git -C "), "{message}");
+    let why = " checkout-index --all failed: fatal: no space; the changed tests were not run at the base.";
+    assert!(message.ends_with(why), "{message}");
 }
 
 #[test]
@@ -801,13 +802,13 @@ fn two_submodules_not_initialised_are_one_finding() {
 }
 
 #[test]
-fn a_submodule_marked_export_ignore_stays_out_of_the_copy() {
+fn a_submodule_marked_export_ignore_is_in_the_copy_as_any_other() {
     let repo = calc();
     add_submodule(&repo);
     repo.put(".gitattributes", b"vendor/lib export-ignore\n");
     repo.git(&["add", ".gitattributes"]);
     repo.git(&["commit", "--quiet", "-m", "export-ignore"]);
-    assert_eq!(found(&repo), vec![]);
+    assert_eq!(passing_in(&repo), vec![passes("tests/test_calc.py", "test_mul_again")]);
 }
 
 #[test]

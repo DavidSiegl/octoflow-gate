@@ -107,7 +107,7 @@ struct BaseRuns {
     /// How many findings of each fingerprint those runs had, a path the change renames counted as the new one.
     counts: HashMap<String, usize>,
     /// The paths, as the change gives them, of files the base tracks and a linter that reads no other file reads, but
-    /// which the copy lacks, as one `.gitattributes` marks `export-ignore`: their findings were not compared.
+    /// which the copy lacks, as a link to a file git does not track: their findings were not compared.
     unread: HashSet<OsString>,
 }
 
@@ -119,8 +119,8 @@ struct BaseRuns {
 /// ([`Linter::reads_other_files`]), that linter's comparison is off with a warning, as for a base run that failed (spec
 /// Decision 3, "when in doubt, don't fail"): for ruff and mypy when the working tree may hold a Python module outside
 /// the files git tracks ([`ignored_python`]); for those and actionlint when a submodule of the base's or the working
-/// tree's has files in the working tree, or when a file the base tracks is missing from the copy, as one
-/// `.gitattributes` marks `export-ignore`: for ruff and mypy one they read, for actionlint any
+/// tree's has files in the working tree, or when a file the base tracks is missing from the copy, as a link
+/// to a file git does not track, which leads nowhere there: for ruff and mypy one they read, for actionlint any
 /// ([`Linter::reads_any_file`]). For a linter that reads no other file, such a file's findings alone are not compared
 /// ([`BaseRuns::unread`]).
 fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (BaseRuns, Vec<Finding>) {

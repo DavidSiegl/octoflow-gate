@@ -171,3 +171,9 @@ None.
   (`a_link_into_the_nix_store_is_installed_and_one_elsewhere_is_not`, `crates/gate/src/linters_at_base.rs`). The
   reviewer saw the comparison made in a run with a directory bound at `/nix/store` by `bwrap`. Closes with a test in
   `crates/gate/tests/linters_at_base.rs` that does the same, once the builds have bubblewrap or a store.
+- **Under a relative `TMPDIR` the changed Rust tests are not judged at the base.** With `TMPDIR=tmp`, passes-at-base gives
+  a `not-run` finding, cargo-nextest saying "failed to parse nextest config at `tmp/gate-<pid>-2/scratch/nextest.toml`":
+  the check hands it paths relative to the gate's own directory, and it runs in the copy (seen in todo/104, 2026-12-23;
+  the gate before it did the same). `in_copy` (`crates/gate/src/copies.rs`) makes the copy's directory in
+  `std::env::temp_dir()` as it is given. Closes with that directory's path made absolute there, and the two calls of
+  `std::path::absolute` in `check_out` (`crates/gate/src/git.rs`) dropped where they then change nothing.

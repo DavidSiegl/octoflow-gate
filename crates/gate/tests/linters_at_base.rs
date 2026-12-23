@@ -171,16 +171,32 @@ fn a_finding_in_a_file_renamed_into_the_linter_s_globs_is_only_counted() {
 }
 
 #[test]
-fn a_finding_in_a_file_the_base_s_copy_leaves_out_for_export_ignore_is_only_counted() {
-    let repo = repo(&[
-        (".gitattributes", "tests/** export-ignore\n"),
-        ("tests/test_a.py", "import os\n"),
-        ("b.py", "x = 1\n"),
-    ]);
+fn a_finding_in_a_file_the_base_s_copy_lacks_is_only_counted() {
+    let repo = repo(&[("b.py", "x = 1\n")]);
+    link_to_ignored(&repo, "tests/test_a.py", "import os\n");
     repo.put("b.py", b"x = 1\ny = 2\n");
     let (code, quality) = gate(&repo);
     assert_eq!(code, 0, "{quality:#}");
     assert_eq!(findings(&quality, "ruff F401"), [], "{quality:#}");
+    assert!(base_step(&quality).is_some(), "{quality:#}");
+}
+
+#[test]
+fn a_file_marked_export_ignore_is_compared_as_any_other() {
+    // test_old.py's F401 is the base's. The change breaks the call in test_new.py, which mypy types through lib.py.
+    let repo = repo(&[
+        (".gitattributes", "tests/** export-ignore\nlib.py export-ignore\n"),
+        ("lib.py", "def area(w: int) -> int:\n    return w * w\n"),
+        ("tests/test_old.py", "import os\n"),
+        ("tests/test_new.py", "from lib import area\n\nprint(area(2))\n"),
+    ]);
+    repo.put("lib.py", b"def area(w: int, h: int) -> int:\n    return w * h\n");
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 1, "{quality:#}");
+    assert_eq!(findings(&quality, "ruff F401"), [], "{quality:#}");
+    let message = "Missing positional argument \"h\" in call to \"area\"";
+    assert_eq!(findings(&quality, "mypy"), [("tests/test_new.py", Some(3), message, true)], "{quality:#}");
+    assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
 }
 
 #[test]
@@ -343,6 +359,18 @@ fn an_ignored_build_directory_holding_python_takes_no_report_from_a_base_run() {
     assert!(report.contains("d.py"), "{report}");
 }
 
+/// Commits to `repo` a link at `path` to a file of `contents` at its top that git ignores: the working tree reads the
+/// file through the link, which in the base's copy leads nowhere.
+fn link_to_ignored(repo: &Repo, path: &str, contents: &str) {
+    repo.put(".gitignore", b"/untracked\n");
+    repo.put("untracked", contents.as_bytes());
+    let link = repo.repo.join(path);
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let up = "../".repeat(path.matches('/').count());
+    std::os::unix::fs::symlink(format!("{up}untracked"), link).unwrap();
+    repo.commit(&[], "a link to an ignored file");
+}
+
 /// Asserts that the gate passed `repo`'s change, its mypy findings only counted, with a `linters-at-base not-run`
 /// warning whose message holds `why`.
 fn passes_with_mypy_uncompared(repo: &Repo, why: &str) {
@@ -380,14 +408,10 @@ fn an_ignored_module_in_a_package_the_change_renames_turns_the_comparison_off() 
 }
 
 #[test]
-fn a_tracked_module_the_base_s_copy_leaves_out_turns_the_comparison_off() {
-    // export-ignore keeps gen.py out of the copy, so mypy there would type its uses as Any.
-    let repo = repo(&[
-        (".gitattributes", "gen.py export-ignore\n"),
-        ("gen.py", "class Foo:\n    pass\n"),
-        ("client.py", "import gen\n\ngen.Foo().bar\n"),
-        ("other.py", "x = 1\n"),
-    ]);
+fn a_tracked_module_the_base_s_copy_lacks_turns_the_comparison_off() {
+    // gen.py leads nowhere in the copy, so mypy there would type its uses as Any.
+    let repo = repo(&[("client.py", "import gen\n\ngen.Foo().bar\n"), ("other.py", "x = 1\n")]);
+    link_to_ignored(&repo, "gen.py", "class Foo:\n    pass\n");
     repo.put("other.py", b"x = 1\ny = 2\n");
     passes_with_mypy_uncompared(&repo, "the base's copy lacks `gen.py`, which the base tracks");
 }
@@ -492,19 +516,29 @@ fn a_submodule_the_working_tree_has_not_checked_out_leaves_the_comparison_on() {
 }
 
 #[test]
-fn a_file_the_base_s_copy_leaves_out_keeps_a_linter_that_reads_no_other_file_compared() {
-    // ci/check.sh is export-ignored, so the copy lacks it; shellcheck's other findings are still compared.
-    let repo = repo(&[
-        (".gitattributes", "ci/** export-ignore\n"),
-        ("ci/check.sh", "#!/bin/sh\necho hi\n"),
-        ("a.sh", "#!/bin/sh\nfoo=1\necho \"$foo\"\n"),
-    ]);
+fn a_file_the_base_s_copy_lacks_keeps_a_linter_that_reads_no_other_file_compared() {
+    // ci/check.sh leads nowhere in the copy; shellcheck's other findings are still compared.
+    let repo = repo(&[("a.sh", "#!/bin/sh\nfoo=1\necho \"$foo\"\n")]);
+    link_to_ignored(&repo, "ci/check.sh", "#!/bin/sh\necho hi\n");
     repo.put("a.sh", b"#!/bin/sh\nfoo=1\necho hi\n");
     let (code, quality) = gate(&repo);
     assert_eq!(code, 1, "{quality:#}");
     let failing: Vec<_> = findings(&quality, "shellcheck SC2034").into_iter().map(|(p, l, _, f)| (p, l, f)).collect();
     assert_eq!(failing, [("a.sh", Some(2), true)], "{quality:#}");
     assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
+}
+
+#[test]
+fn a_base_copied_under_a_relative_temporary_directory_is_compared() {
+    let repo = repo(&[(".gitignore", "tmp/\n"), ("a.sh", "#!/bin/sh\nfoo=1\necho \"$foo\"\n")]);
+    std::fs::create_dir(repo.repo.join("tmp")).unwrap();
+    repo.put("a.sh", b"#!/bin/sh\nfoo=1\necho hi\n");
+    let mut command = repo.gate_command("HEAD");
+    command.env("TMPDIR", "tmp");
+    let (code, quality) = gate_run(&repo, command);
+    assert_eq!(code, 1, "{quality:#}");
+    let failing: Vec<_> = findings(&quality, "shellcheck SC2034").into_iter().map(|(p, l, _, f)| (p, l, f)).collect();
+    assert_eq!(failing, [("a.sh", Some(2), true)], "{quality:#}");
 }
 
 #[test]
@@ -536,18 +570,14 @@ fn a_submodule_the_change_moves_turns_the_comparison_off() {
 }
 
 #[test]
-fn a_local_workflow_the_base_s_copy_leaves_out_turns_actionlint_s_comparison_off() {
+fn a_local_workflow_the_base_s_copy_lacks_turns_actionlint_s_comparison_off() {
     // actionlint checks ci.yml's inputs against reusable.yml; without it the base's run says only that it cannot read
     // it, so the undefined input would look new.
     let call = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n    with:\n      nope: x\n";
     let reusable = "on:\n  workflow_call:\n    inputs:\n      x:\n        type: string\njobs:\n  j:\n    runs-on: \
                     ubuntu-latest\n    steps:\n      - run: echo hi\n";
-    let repo = Repo::with(&[
-        RUFF_AND_MYPY,
-        (".gitattributes", b".github/workflows/reusable.yml export-ignore\n"),
-        (".github/workflows/ci.yml", call.as_bytes()),
-        (".github/workflows/reusable.yml", reusable.as_bytes()),
-    ]);
+    let repo = Repo::with(&[RUFF_AND_MYPY, (".github/workflows/ci.yml", call.as_bytes())]);
+    link_to_ignored(&repo, ".github/workflows/reusable.yml", reusable);
     repo.put(".github/workflows/ci.yml", call.replacen("on: push", "on: [push]", 1).as_bytes());
     let (code, quality) = gate(&repo);
     assert_eq!(code, 0, "{quality:#}");
@@ -558,7 +588,7 @@ fn a_local_workflow_the_base_s_copy_leaves_out_turns_actionlint_s_comparison_off
 }
 
 #[test]
-fn a_local_action_the_base_s_copy_leaves_out_turns_actionlint_s_comparison_off() {
+fn a_local_action_the_base_s_copy_lacks_turns_actionlint_s_comparison_off() {
     // actionlint checks the step's inputs against action.yml, which its workflow globs do not take; without it the
     // base's run says nothing of the undefined input.
     let call =
@@ -567,12 +597,8 @@ fn a_local_action_the_base_s_copy_leaves_out_turns_actionlint_s_comparison_off()
     let action =
         "name: a\ndescription: a\ninputs:\n  x:\n    description: x\nruns:\n  using: composite\n  steps:\n    \
                   - run: echo hi\n      shell: bash\n";
-    let repo = Repo::with(&[
-        RUFF_AND_MYPY,
-        (".gitattributes", b".github/actions/** export-ignore\n"),
-        (".github/workflows/ci.yml", call.as_bytes()),
-        (".github/actions/a/action.yml", action.as_bytes()),
-    ]);
+    let repo = Repo::with(&[RUFF_AND_MYPY, (".github/workflows/ci.yml", call.as_bytes())]);
+    link_to_ignored(&repo, ".github/actions/a/action.yml", action);
     repo.put(".github/workflows/ci.yml", call.replacen("on: push", "on: [push]", 1).as_bytes());
     let (code, quality) = gate(&repo);
     assert_eq!(code, 0, "{quality:#}");

@@ -1,6 +1,6 @@
 //! The passes-at-base check over a real git repository's Cargo package, its tests run with cargo-nextest, through the
 //! `gate` binary and its quality.json. Where a test needs cargo-nextest or the copy of the base to go wrong, it puts a
-//! stub `cargo` or `tar` ahead of PATH. A budget spent before anything runs, which the `gate` binary's whole seconds
+//! stub `cargo` or `git` ahead of PATH. A budget spent before anything runs, which the `gate` binary's whole seconds
 //! cannot give, is passes_at_base/rust.rs's own test. cargo runs offline, so it never reaches for the registry, and the
 //! surviving-mutants check, which the gate runs too, has a budget too short to start cargo-mutants.
 
@@ -304,14 +304,12 @@ fn a_test_judged_in_a_target_that_finished_is_found_when_the_budget_stops_a_late
 fn a_cargo_that_cannot_start_is_a_finding_for_each_test() {
     let repo = calc(&[]);
     two_targets(&repo);
-    // PATH holds what the gate itself runs, git and tar, and no cargo.
+    // PATH holds what the gate itself runs, git, and no cargo.
     let bin = repo.outside.join("no-cargo");
     std::fs::create_dir_all(&bin).unwrap();
-    for tool in ["git", "tar"] {
-        let found = Command::new("sh").args(["-c", &format!("command -v {tool}")]).output().unwrap();
-        let at = PathBuf::from(String::from_utf8(found.stdout).unwrap().trim());
-        std::os::unix::fs::symlink(at, bin.join(tool)).unwrap();
-    }
+    let git = Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
+    let git = PathBuf::from(String::from_utf8(git.stdout).unwrap().trim());
+    std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
     let how = Gate { env: vec![("PATH", bin.into())], ..Gate::default() };
     let expected: Vec<Found> = [("calc", "adds"), ("more", "adds_more")]
         .iter()
@@ -383,19 +381,15 @@ fn a_file_under_a_tests_directory_is_the_change_s_in_the_run_at_the_base() {
 fn a_base_that_cannot_be_copied_is_a_finding() {
     let repo = calc(&[]);
     repo.put("tests/calc.rs", ADDS.as_bytes());
-    let bin = repo.stub("tar", "echo 'tar: no space' >&2; exit 2");
+    // git, but for the command that writes the copy's files.
+    let git = "for a; do [ \"$a\" != checkout-index ] || { echo 'fatal: no space' >&2; exit 128; }; done";
+    let bin = repo.stub("git", &format!("{git}\nPATH=${{PATH#*:}} exec git \"$@\""));
     let found = findings(&repo, Gate { env: vec![("PATH", path_after(&bin))], ..Gate::default() });
-    assert_eq!(
-        found,
-        vec![(
-            None,
-            None,
-            "not-run".into(),
-            "could not copy the base: tar could not unpack the base: tar: no space; the changed tests were not run at \
-         the base."
-                .into(),
-        )]
-    );
+    let [(None, None, rule, message)] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!(rule, "not-run");
+    assert!(message.starts_with("could not copy the base: git -C "), "{message}");
+    let why = " checkout-index --all failed: fatal: no space; the changed tests were not run at the base.";
+    assert!(message.ends_with(why), "{message}");
 }
 
 /// Adds a submodule at each of `names` to `repo`, all of one repository outside it whose one file is notes.txt, and
@@ -546,12 +540,26 @@ fn a_submodule_without_the_base_s_commit_is_one_finding() {
 }
 
 #[test]
-fn a_submodule_marked_export_ignore_stays_out_of_the_copy() {
+fn a_submodule_marked_export_ignore_is_in_the_copy_as_any_other() {
     let repo = calc(&[]);
     add_submodules(&repo, &["vendor/lib"], &[(".gitattributes", "vendor/lib export-ignore\n")]);
-    repo.git(&["submodule", "--quiet", "deinit", "--force", "--all"]);
-    repo.put("tests/calc.rs", ADDS.as_bytes());
+    let reads = "#[test]\nfn reads() {\n    assert_eq!(include_str!(\"../vendor/lib/notes.txt\"), \"notes\\n\");\n}\n";
+    repo.put("tests/calc.rs", reads.as_bytes());
     assert_eq!(found(&repo), vec![at("tests/calc.rs", 2, "passes-at-base")]);
+}
+
+#[test]
+fn a_test_whose_helpers_are_marked_export_ignore_is_judged_at_the_base() {
+    let base = [
+        (".gitattributes", "/tests export-ignore\n"),
+        ("tests/common/mod.rs", "pub const THREE: u32 = 3;\n"),
+        ("tests/data.txt", "three\n"),
+    ];
+    let repo = calc(&base);
+    let reads = "mod common;\n\n#[test]\nfn adds() {\n    assert_eq!(calc::add(1, 2), common::THREE);\n    \
+                 assert_eq!(include_str!(\"data.txt\"), \"three\\n\");\n}\n";
+    repo.put("tests/calc.rs", reads.as_bytes());
+    assert_eq!(found(&repo), vec![at("tests/calc.rs", 4, "passes-at-base")]);
 }
 
 #[test]

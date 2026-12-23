@@ -1,5 +1,6 @@
 //! git, as the gate asks it about the tree it judges.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -170,6 +171,58 @@ impl UntrackedAdded {
     }
 }
 
+/// Writes every file git tracks at `commit` in the repository whose working tree's top is `root` to `dest`, an existing
+/// empty directory, as a checkout of it would: with the line ends and filters its attributes ask for, a symbolic link
+/// as a link, wherever it points, and a submodule as an empty directory. `export-ignore` and `export-subst`, which are
+/// for archives, change nothing. The repository, its index and its working tree stay as they are, and none of its hooks
+/// runs.
+///
+/// Gives back the submodules, each by its path and the commit recorded for it, in git's order. Errs as [`output`] does,
+/// but that writing the files may take [`process::TOOL_TIMEOUT`]; when a file would land outside `dest`, its path
+/// leading out of it or through a link of the commit's own; and when no directory for a scratch index can be made in the
+/// system's temporary one. `dest` may then hold part of the files.
+pub fn check_out(root: &Path, commit: &str, dest: &Path) -> Result<Vec<(OsString, String)>, Unjudged> {
+    let listed = output(root, &["ls-tree", "-r", "-z", commit])?;
+    // Each entry is `<mode> <type> <object>\t<path>`; a submodule's mode is 160000 and its object the commit.
+    let entries: Vec<(&[u8], &OsStr)> = listed
+        .split(|&b| b == 0)
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|&b| b == b'\t')?;
+            Some((&entry[..tab], OsStr::from_bytes(&entry[tab + 1..])))
+        })
+        .collect();
+    // A malformed tree may hold a link and, by the same name, a directory: git would keep one of them without a word.
+    let paths: HashSet<&Path> = entries.iter().map(|(_, path)| Path::new(path)).collect();
+    if let Some((below, above)) =
+        paths.iter().find_map(|path| Some((path, path.ancestors().skip(1).find(|a| paths.contains(a))?)))
+    {
+        let (below, above) = (text::shown_path(below.as_os_str()), text::shown_path(above.as_os_str()));
+        return Err(Unjudged(format!("the commit {commit} holds `{below}` below `{above}`, which is no directory")));
+    }
+
+    let failed = |e| Unjudged(format!("could not make a directory for an index of the commit {commit}: {e}"));
+    let dir = ScratchDirectory::new(&std::env::temp_dir()).map_err(failed)?;
+    // git enters `dest` before it opens the index, and takes an index it does not find there, as by a path relative to
+    // the gate's own directory, for an empty one: it would write nothing and succeed.
+    let index = std::path::absolute(dir.path().join("index")).map_err(failed)?;
+    let dest = std::path::absolute(dest).map_err(failed)?;
+    // The repository's own settings would have the index leave out what a sparse checkout does, keep part of itself in
+    // the repository, and call a hook once written.
+    let settings = ["-c", "core.sparseCheckout=false", "-c", "core.splitIndex=false", "-c", "core.hooksPath=/dev/null"];
+    let fed = || Fed { index: Some(index.as_os_str()), seconds: process::TOOL_TIMEOUT, ..Fed::default() };
+    // Refuses a path that leads out of the tree, or into `.git`.
+    output_fed(root, &[&settings[..], &["read-tree", commit]].concat(), &fed())?;
+    let mut work_tree = OsString::from("--work-tree=");
+    work_tree.push(dest);
+    let mut args: Vec<&OsStr> = settings.iter().map(OsStr::new).collect();
+    args.extend([&work_tree, OsStr::new("checkout-index"), OsStr::new("--all")]);
+    output_fed(root, &args, &fed())?;
+
+    let submodules = entries.iter().filter(|(meta, _)| meta.starts_with(b"160000 "));
+    let recorded = |meta: &[u8]| text::lossless(meta.rsplit(|&b| b == b' ').next().unwrap_or_default());
+    Ok(submodules.map(|(meta, path)| (path.to_os_string(), recorded(meta))).collect())
+}
+
 /// Copies the index file at `own` to `copy` with its modification time, by which git tells a file it must read again
 /// from one whose recorded state it may trust (https://git-scm.com/docs/racy-git); none at `own`, as in a repository
 /// with nothing added yet, copies nothing, which git reads as an empty index. Errs when the copy cannot be made.
@@ -306,6 +359,58 @@ mod tests {
         let tree = UntrackedAdded::new(dir).unwrap();
         let diffed = tree.output(&["diff", "--name-status", "HEAD"]).unwrap();
         assert_eq!(String::from_utf8(diffed).unwrap(), "A\tb/new.txt\n");
+    }
+
+    /// A repository at `dir` whose one commit holds `files`, (path, contents).
+    fn committed(dir: &Path, files: &[(&str, &str)]) {
+        output(dir, &["init", "--quiet"]).unwrap();
+        for (path, contents) in files {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), contents).unwrap();
+        }
+        output(dir, &["add", "-A"]).unwrap();
+        output(dir, &[&COMMITTER[..], &["commit", "--quiet", "-m", "base"]].concat()).unwrap();
+    }
+
+    #[test]
+    fn a_checkout_holds_every_file_as_committed_whatever_the_archive_attributes_say() {
+        let (repo, dest) = (ScratchDir::new(), ScratchDir::new());
+        let attributes = "/tests export-ignore\nversion.txt export-subst\n*.bat eol=crlf\n";
+        let version = "$Format:%H$\n";
+        let files =
+            [(".gitattributes", attributes), ("tests/a.txt", "a\n"), ("version.txt", version), ("run.bat", "x\n")];
+        committed(&repo, &files);
+        assert_eq!(check_out(&repo, "HEAD", &dest).unwrap(), []);
+        let read = |path: &str| std::fs::read_to_string(dest.join(path)).unwrap();
+        assert_eq!(read("tests/a.txt"), "a\n");
+        assert_eq!(read("version.txt"), version);
+        assert_eq!(read(".gitattributes"), attributes);
+        // The attributes that are not for archives hold, as in any checkout.
+        assert_eq!(read("run.bat"), "x\r\n");
+    }
+
+    #[test]
+    fn a_checkout_is_whole_and_leaves_the_repository_alone_whatever_its_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let (repo, dest) = (ScratchDir::new(), ScratchDir::new());
+        committed(&repo, &[("a/kept.txt", ""), ("b/out.txt", "")]);
+        output(&repo, &["sparse-checkout", "set", "--cone", "--sparse-index", "a"]).unwrap();
+        output(&repo, &["config", "core.splitIndex", "true"]).unwrap();
+        let hook = repo.join(".git/hooks/post-index-change");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\ntouch \"$(git rev-parse --git-dir)/hook-ran\"\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let held = || {
+            let entries = std::fs::read_dir(repo.join(".git")).unwrap();
+            let mut names: Vec<OsString> = entries.map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            (names, std::fs::read(repo.join(".git/index")).unwrap())
+        };
+        let before = held();
+        check_out(&repo, "HEAD", &dest).unwrap();
+        assert!(dest.join("a/kept.txt").is_file() && dest.join("b/out.txt").is_file());
+        assert!(held() == before, "the checkout wrote to the repository");
+        assert!(!repo.join("b").exists());
     }
 
     #[test]

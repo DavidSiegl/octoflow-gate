@@ -416,18 +416,23 @@ fn first_added(file: &ChangedFile, w: &Weakening) -> Option<u32> {
 
 /// The (before, after) pairs of a test's assertions `was` and `now` that kept their shape but not their literals.
 ///
-/// The two sides are aligned in order, an assertion paired only with one of its own shape: of the alignments that pair
-/// the most assertions, the one that pairs the most left whole. So every expected value of a sequence edited at once is
-/// reported, even where the new values repeat old ones; an assertion added or removed, of any shape, leaves the others
-/// paired with themselves; and where two alignments score the same, the earlier assertions are paired first, so an
-/// edit beside an added assertion of its shape is reported against whichever of the two comes first. An assertion
-/// without literals takes no part: it has none to change, and paired it could only keep others from being paired.
+/// The two sides are first aligned in order, an assertion paired only with one of its own shape: of the alignments that
+/// pair the most assertions, the one that pairs the most left whole. So every expected value of a sequence edited at
+/// once is reported, even where the new values repeat old ones; an assertion added or removed, of any shape, leaves the
+/// others paired with themselves; and where two alignments score the same, the earlier assertions are paired first, so
+/// an edit beside an added assertion of its shape is reported against whichever of the two comes first.
+///
+/// Those the alignment leaves out are then paired whatever their order, as [`changed_out_of_order`] says, so that an
+/// assertion moved past an edited one does not hide the edit. An assertion without literals takes no part: it has none
+/// to change, and paired it could only keep others from being paired.
 fn changed_literals<'a>(was: &'a [Assertion], now: &'a [Assertion]) -> Vec<(&'a Assertion, &'a Assertion)> {
     let with_literals =
         |side: &'a [Assertion]| -> Vec<&'a Assertion> { side.iter().filter(|a| !a.literals.is_empty()).collect() };
     let (was, now) = (with_literals(was), with_literals(now));
     let best = best_alignments(&was, &now);
     let mut out = vec![];
+    // The assertions of each side the alignment pairs with none.
+    let (mut was_left, mut now_left) = (vec![], vec![]);
     let (mut i, mut j) = (0, 0);
     while i < was.len() && j < now.len() {
         if paired_score(was[i], now[j], best[i + 1][j + 1]) == Some(best[i][j]) {
@@ -436,12 +441,29 @@ fn changed_literals<'a>(was: &'a [Assertion], now: &'a [Assertion]) -> Vec<(&'a 
             }
             (i, j) = (i + 1, j + 1);
         } else if best[i][j] == best[i + 1][j] {
+            was_left.push(was[i]);
             i += 1;
         } else {
+            now_left.push(now[j]);
             j += 1;
         }
     }
+    was_left.extend(&was[i..]);
+    now_left.extend(&now[j..]);
+    out.extend(changed_out_of_order(was_left, now_left));
     out
+}
+
+/// The (before, after) pairs of `was` with `now`, assertions whose order tells nothing, that kept their shape but not
+/// their literals: each one left whole is taken for the same assertion moved, and the others of each shape are paired
+/// in turn.
+fn changed_out_of_order<'a>(
+    mut was: Vec<&'a Assertion>,
+    mut now: Vec<&'a Assertion>,
+) -> Vec<(&'a Assertion, &'a Assertion)> {
+    let mut take = |same: &dyn Fn(&Assertion) -> bool| now.iter().position(|b| same(b)).map(|k| now.remove(k));
+    was.retain(|a| take(&|b| a.shape == b.shape && a.literals == b.literals).is_none());
+    was.into_iter().filter_map(|a| Some((a, take(&|b| a.shape == b.shape)?))).collect()
 }
 
 /// The score of the best alignment, as [`changed_literals`] ranks them, of `was[i..]` with `now[j..]`, for every `i`
@@ -462,4 +484,80 @@ fn best_alignments(was: &[&Assertion], now: &[&Assertion]) -> Vec<Vec<(usize, us
 fn paired_score(x: &Assertion, y: &Assertion, after: (usize, usize)) -> Option<(usize, usize)> {
     let (paired, whole) = after;
     (x.shape == y.shape).then_some((paired + 1, whole + usize::from(x.literals == y.literals)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An assertion of `shape` holding the one literal `literal`, or none where that is empty.
+    fn assertion(shape: &str, literal: &str) -> Assertion {
+        Assertion {
+            line: 1,
+            text: format!("{shape} == {literal}"),
+            shape: shape.into(),
+            literals: if literal.is_empty() { vec![] } else { vec![literal.into()] },
+            reads: vec![],
+        }
+    }
+
+    /// The literals before and after of each pair [`changed_literals`] gives for a test's assertions, each side written
+    /// as (shape, literal).
+    fn changes(was: &[(&str, &str)], now: &[(&str, &str)]) -> Vec<(String, String)> {
+        let side = |of: &[(&str, &str)]| of.iter().map(|(s, l)| assertion(s, l)).collect::<Vec<_>>();
+        let (was, now) = (side(was), side(now));
+        let pairs = changed_literals(&was, &now);
+        pairs.iter().map(|(a, b)| (a.literals.concat(), b.literals.concat())).collect()
+    }
+
+    fn change(was: &str, now: &str) -> (String, String) {
+        (was.into(), now.into())
+    }
+
+    #[test]
+    fn an_assertion_moved_past_an_edited_one_of_another_shape_does_not_hide_the_edit() {
+        assert_eq!(changes(&[("add", "3"), ("name", "k")], &[("name", "k"), ("add", "4")]), [change("3", "4")]);
+        assert_eq!(changes(&[("name", "k"), ("add", "3")], &[("add", "4"), ("name", "k")]), [change("3", "4")]);
+        let was = [("add", "3"), ("name", "k"), ("len", "1")];
+        assert_eq!(changes(&was, &[("len", "2"), ("name", "k"), ("add", "4")]), [change("3", "4"), change("1", "2")]);
+    }
+
+    #[test]
+    fn assertions_of_different_shapes_only_moved_are_unchanged() {
+        assert_eq!(changes(&[("add", "3"), ("name", "k")], &[("name", "k"), ("add", "3")]), []);
+        let was = [("add", "3"), ("name", "k"), ("add", "5"), ("len", "1")];
+        assert_eq!(changes(&was, &[("len", "1"), ("add", "3"), ("add", "5"), ("name", "k")]), []);
+    }
+
+    #[test]
+    fn an_assertion_moved_past_one_of_its_shape_and_one_of_another_is_unchanged() {
+        let was = [("f", "1"), ("f", "2"), ("name", "k")];
+        assert_eq!(changes(&was, &[("f", "2"), ("name", "k"), ("f", "1")]), []);
+        let was = [("f", "1"), ("f", "2"), ("name", "k"), ("len", "1"), ("add", "3")];
+        let now = [("name", "k"), ("len", "1"), ("add", "3"), ("f", "2"), ("f", "1")];
+        assert_eq!(changes(&was, &now), [], "both moved, and swapped");
+        let now = [("name", "k"), ("len", "1"), ("add", "3"), ("f", "2"), ("f", "4")];
+        assert_eq!(changes(&was, &now), [change("1", "4")], "both moved, and one edited");
+    }
+
+    #[test]
+    fn an_edited_value_is_found_though_an_assertion_added_later_holds_the_old_one() {
+        let now = [("n", "2"), ("name", "k"), ("n", "1")];
+        assert_eq!(changes(&[("n", "1"), ("name", "k")], &now), [change("1", "2")]);
+    }
+
+    #[test]
+    fn assertions_of_one_shape_are_paired_in_order_leaving_the_most_whole() {
+        let was = [("f", "1"), ("f", "2"), ("f", "3")];
+        let raised = [("f", "2"), ("f", "3"), ("f", "4")];
+        assert_eq!(changes(&was, &raised), [change("1", "2"), change("2", "3"), change("3", "4")]);
+        assert_eq!(changes(&was, &[("f", "0"), ("f", "1"), ("f", "2"), ("f", "3")]), [], "one added");
+        assert_eq!(changes(&was, &[("f", "1"), ("f", "3")]), [], "one removed");
+        assert_eq!(changes(&was[..1], &[("f", "7"), ("f", "8")]), [change("1", "7")], "the first of a tie");
+    }
+
+    #[test]
+    fn an_assertion_without_literals_changes_none() {
+        assert_eq!(changes(&[("ok", ""), ("add", "3")], &[("add", "4"), ("ok", "")]), [change("3", "4")]);
+    }
 }

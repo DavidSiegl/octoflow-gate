@@ -489,6 +489,20 @@ fn an_expected_value_changed_with_the_code_is_found_and_without_it_is_not() {
     );
 }
 
+#[test]
+fn an_assertion_moved_past_an_edited_one_does_not_hide_the_edit_and_is_no_change_itself() {
+    let test = |body: &str| {
+        edit(CALC_TEST, "func BenchmarkAdd", &format!("func TestBoth(t *testing.T) {{\n{body}}}\n\nfunc BenchmarkAdd"))
+    };
+    let (add, name) = ("\trequire.Equal(t, 3, Add(1, 2))\n", "\trequire.Equal(t, \"k\", Name())\n");
+    let base = test(&format!("{add}{name}"));
+    let swapped = test(&format!("{name}{add}"));
+    let calc = edit(CALC, "a + b", "a + b + 1");
+    let found = |test: &str| wheres(&check(&[edited(CALC_PATH, CALC, &calc), edited(TEST_PATH, &base, test)]));
+    assert_eq!(found(&edit(&swapped, "t, 3, Add", "t, 4, Add")), [at(27, "expected-value-changed")]);
+    assert_eq!(found(&swapped), []);
+}
+
 /// A test whose expected values stand outside its assertions: in a case of its table, and in a constant of the file.
 const TABLE_TEST: &str = r#"
 const want = 3

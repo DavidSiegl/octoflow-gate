@@ -298,7 +298,9 @@ change cannot weaken its tests unseen. Each of these is a finding:
   unchanged. So raising every value of a sequence by one is a finding at each, even where the new values repeat old
   ones, and an assertion added or removed, of any shape, as a case appended to a table, leaves the others paired with
   themselves. Where two pairings tie, the earlier assertions are paired first, so an edit beside an added assertion of
-  its shape is reported against whichever of the two comes first. An assertion without literals takes no part in the
+  its shape is reported against whichever of the two comes first. The assertions left unpaired are then paired whatever
+  their order, first each with one left unchanged, then with one of its shape, so an assertion only moved past one of
+  another shape is no finding, and hides no edit of that one. An assertion without literals takes no part in the
   pairing. An expected value held in a constant counts too: when
   a kept test's assertions name a constant of its own file at the base and still name it, bare or as `module.NAME` (the
   module by its dotted name or a module-level import alias of it), and the constant's expression changed other than in

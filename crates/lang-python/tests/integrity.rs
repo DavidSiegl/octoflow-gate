@@ -445,6 +445,16 @@ fn an_assertion_of_another_shape_added_or_removed_hides_no_edit_beside_it() {
 }
 
 #[test]
+fn an_assertion_moved_past_an_edited_one_does_not_hide_the_edit_and_is_no_change_itself() {
+    let path = "tests/test_s.py";
+    let base = "def test_s():\n    assert add(1, 2) == 3\n    assert name() == 'k'\n";
+    let swapped = "def test_s():\n    assert name() == 'k'\n    assert add(1, 2) == 3\n";
+    let found = |new: &str| found(&[code_edit(), edited(path, base, new)]).0;
+    assert_eq!(found(&replaced(swapped, "== 3", "== 4")), [at(path, 3, "expected-value-changed")]);
+    assert_eq!(found(swapped), []);
+}
+
+#[test]
 fn a_string_requoted_is_no_changed_value_and_one_of_another_prefix_or_text_is() {
     let base = "def test_s():\n    assert name() == 'a' \"b\"\n    assert f'{x}-{y}' == b'c'\n";
     let path = "tests/test_s.py";

@@ -581,6 +581,17 @@ fn a_question_mark_moved_past_an_assertion_hides_no_changed_expected_value() {
 }
 
 #[test]
+fn an_assertion_moved_past_an_edited_one_does_not_hide_the_edit_and_is_no_change_itself() {
+    let test = |body: &str| format!("use tiny::{{add, name}};\n\n#[test]\nfn adds() {{\n{body}}}\n");
+    let base = test("    assert_eq!(add(1, 2), 3);\n    assert_eq!(name(), \"k\");\n");
+    let swapped = test("    assert_eq!(name(), \"k\");\n    assert_eq!(add(1, 2), 3);\n");
+    let lib = edit(LIB, "    a + b\n", "    a + b + 1\n");
+    let found = |it: &str| wheres(&check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, &base, it)]));
+    assert_eq!(found(&edit(&swapped, "2), 3)", "2), 4)")), vec![at(IT_PATH, Some(6), "expected-value-changed")]);
+    assert_eq!(found(&swapped), vec![]);
+}
+
+#[test]
 fn a_changed_expected_panic_message_is_found_whichever_way_it_is_spelt() {
     let test = |attribute: &str| {
         format!("use tiny::add;\n\n#[test]\n{attribute}\nfn overflows() {{\n    add(i32::MAX, 1);\n}}\n")

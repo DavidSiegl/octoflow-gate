@@ -1,21 +1,27 @@
 //! The `run:` scripts of a GitHub workflow, as its YAML decodes them: what actionlint gives shellcheck.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use granit_parser::{options, Event, Parser, Span};
+use granit_parser::{options, Event, Parser, ScalarStyle, Span};
 
 /// The script one `run:` of a workflow gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunScript {
     /// The line of the `run:` key, from 1.
     pub line: u32,
-    /// The lines of the file, from 1, that the script's text is written on, without the `|` or `>` that opens a block:
-    /// where `run:` names an alias, those of the text it stands for.
+    /// The script's lines, its escapes decoded and its folded lines joined.
+    pub lines: Rc<[ScriptLine]>,
+}
+
+/// A line of a script, as YAML decodes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptLine {
+    pub text: String,
+    /// The first to the last line of the file, from 1, that writes a character of it other than whitespace: where
+    /// `run:` names an alias, of the text it stands for. For a line of whitespace alone, a line of its script.
     pub written: RangeInclusive<u32>,
-    /// The script, its escapes decoded and its folded lines joined.
-    pub text: Rc<str>,
 }
 
 /// The script of each `run` key in `workflow`, a workflow file's text, in the file's order; None when it does not parse
@@ -25,6 +31,7 @@ pub struct RunScript {
 pub fn run_scripts(workflow: &str) -> Option<Vec<RunScript>> {
     // As libyaml reads these, from which actionlint's parser is ported.
     let as_libyaml = options! { bom_inside_document_as_content: true, block_scalar_indent_at_least_one: true };
+    let source = Source::new(workflow);
     let mut scripts = vec![];
     let mut scalars: HashMap<usize, Scalar> = HashMap::new();
     let mut open: Vec<Collection> = vec![];
@@ -32,8 +39,12 @@ pub fn run_scripts(workflow: &str) -> Option<Vec<RunScript>> {
         let (event, span) = event.ok()?;
         // The node the event completes; an alias stands for its anchor's scalar, or for a collection, None as any is.
         let node = match event {
-            Event::Scalar { value, anchor_id, .. } => {
-                let scalar = Scalar { text: value.into(), written: lines_of(&span, workflow)? };
+            Event::Scalar { value, anchor_id, style, .. } => {
+                // Only a key, or what may be a script, now or through an alias, is looked at.
+                let is_script = matches!(open.last(), Some(Collection::Mapping(Next::ValueOfRun(_))));
+                let lines =
+                    if is_script || anchor_id != 0 { source.script_lines(&value, style, &span)? } else { [].into() };
+                let scalar = Scalar { is_run: value == "run", lines };
                 if anchor_id != 0 {
                     scalars.insert(anchor_id, scalar.clone());
                 }
@@ -57,10 +68,10 @@ pub fn run_scripts(workflow: &str) -> Option<Vec<RunScript>> {
         };
         let Some(Collection::Mapping(next)) = open.last_mut() else { continue };
         *next = match (&*next, node) {
-            (Next::Key, Some(key)) if &*key.text == "run" => Next::ValueOfRun(*lines_of(&span, workflow)?.start()),
+            (Next::Key, Some(key)) if key.is_run => Next::ValueOfRun(source.line_at(span.start.byte_offset()?)?),
             (Next::Key, _) => Next::Value,
-            (Next::ValueOfRun(line), Some(Scalar { text, written })) => {
-                scripts.push(RunScript { line: *line, written, text });
+            (Next::ValueOfRun(line), Some(Scalar { lines, .. })) => {
+                scripts.push(RunScript { line: *line, lines });
                 Next::Key
             }
             (Next::ValueOfRun(_) | Next::Value, _) => Next::Key,
@@ -69,11 +80,13 @@ pub fn run_scripts(workflow: &str) -> Option<Vec<RunScript>> {
     Some(scripts)
 }
 
-/// A scalar as YAML decodes it, and the lines it is written on.
+/// A scalar, as a key or a script.
 #[derive(Clone)]
 struct Scalar {
-    text: Rc<str>,
-    written: RangeInclusive<u32>,
+    /// Whether it is the word `run`.
+    is_run: bool,
+    /// Its lines; none for one that is no script and has no anchor.
+    lines: Rc<[ScriptLine]>,
 }
 
 /// A collection whose end the parser has not reached.
@@ -91,23 +104,156 @@ enum Next {
     Value,
 }
 
-/// The lines of `workflow` that `span` covers, from 1. A block scalar's span ends where the next node starts, on a line
-/// that is none of its own, so a last line the span takes only indentation of is left out. None past `u32::MAX` lines.
-fn lines_of(span: &Span, workflow: &str) -> Option<RangeInclusive<u32>> {
-    let (first, last) = (span.start.line(), span.end.line());
-    let ends_on = workflow[..span.end.byte_offset()?].rsplit('\n').next()?;
-    let last = if ends_on.trim().is_empty() { last - 1 } else { last };
-    Some(u32::try_from(first).ok()?..=u32::try_from(last.max(first)).ok()?)
+/// A workflow's text, its lines numbered as git numbers them, at `\n` alone, where YAML also ends one at a lone `\r`.
+struct Source<'w> {
+    text: &'w str,
+    /// The byte each line starts at.
+    starts: Vec<usize>,
+}
+
+impl<'w> Source<'w> {
+    fn new(text: &'w str) -> Source<'w> {
+        Source { text, starts: std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect() }
+    }
+
+    /// The line, from 1, that holds the byte at `offset`. None past `u32::MAX` lines.
+    fn line_at(&self, offset: usize) -> Option<u32> {
+        u32::try_from(self.starts.partition_point(|&start| start <= offset)).ok()
+    }
+
+    /// The lines of the scalar YAML decodes to `value`, written in `style` at `span`. None past `u32::MAX` lines.
+    ///
+    /// Folding and escapes change only whitespace between the characters, so the scalar's other characters come from
+    /// the file's in order, and counting them on each line of the file says which line writes which.
+    fn script_lines(&self, value: &str, style: ScalarStyle, span: &Span) -> Option<Rc<[ScriptLine]>> {
+        let (start, end) = (span.start.byte_offset()?, span.end.byte_offset()?);
+        let first = self.line_at(start)?;
+        let quote = match style {
+            ScalarStyle::SingleQuoted { .. } => Some('\''),
+            ScalarStyle::DoubleQuoted { .. } => Some('"'),
+            _ => None,
+        };
+        let written = self.text.get(start..end)?;
+        let written = quote.and_then(|q| written.strip_prefix(q)?.strip_suffix(q)).unwrap_or(written);
+        // (line, how many characters it writes that no line of the script has taken yet), in order.
+        let mut left: VecDeque<(u32, usize)> = (first..)
+            .zip(written.split('\n'))
+            .map(|(n, line)| (n, quote.map_or_else(|| solid(line), |q| solid_quoted(line, q))))
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        let last = left.back().map_or(first, |(n, _)| *n);
+        let lines = value.split('\n').map(|text| {
+            let mut wanted = solid(text);
+            let from = left.front().map_or(last, |(n, _)| *n);
+            let mut to = from;
+            while wanted > 0 {
+                let Some((n, count)) = left.front_mut() else { break };
+                to = *n;
+                let taken = wanted.min(*count);
+                wanted -= taken;
+                *count -= taken;
+                if *count == 0 {
+                    left.pop_front();
+                }
+            }
+            ScriptLine { text: text.to_string(), written: from..=to }
+        });
+        Some(lines.collect())
+    }
+}
+
+/// How many characters of `text` are not whitespace.
+fn solid(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// How many characters other than whitespace `line`, a line of the file within a scalar quoted by `quote`, writes,
+/// each escape counted as what it stands for.
+fn solid_quoted(line: &str, quote: char) -> usize {
+    let line = line.trim_end_matches('\r');
+    // A `\` that escapes the line's end would escape the quote put there.
+    let escapes_end = quote == '"' && (line.len() - line.trim_end_matches('\\').len()) % 2 == 1;
+    let line = if escapes_end { &line[..line.len() - 1] } else { line };
+    let alone = format!("{quote}{line}{quote}");
+    let decoded = Parser::new_from_str(&alone).find_map(|event| match event {
+        Ok((Event::Scalar { value, .. }, _)) => Some(solid(&value)),
+        _ => None,
+    });
+    decoded.unwrap_or_else(|| solid(line))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
-    /// (line, written, text) of each script of `workflow`.
+    /// How a style of scalar opens and closes, and what its lines may hold before a word.
+    const STYLES: [(&str, &str, [&str; 6]); 5] = [
+        ("|\n", "\n", ["", "# ", "\\n", "'", "\u{e9}  ", "\u{a0}"]),
+        (">\n", "\n", ["", "# ", "\\n", "'", "\u{e9}  ", "\u{a0}"]),
+        ("", "\n", ["", "a#", "\\n", "a'", "\u{e9}  ", "a\u{a0}"]),
+        ("'", "'\n", ["", "# ", "\\n", "''", "\u{e9}  ", "''''"]),
+        ("\"", "\"\n", ["", "# ", r"\n", r"\\", r#"\""#, r"\x41\u0020\t\_\ud83d\ude00"]),
+    ];
+
+    proptest! {
+        /// Each line of the file writes a word of its own, so a line of the script holds the words of just those lines
+        /// that it says write it.
+        #[test]
+        fn a_script_s_line_names_the_lines_whose_words_it_holds(
+            (open, close, starts) in proptest::sample::select(&STYLES[..]),
+            file in proptest::collection::vec((0..6usize, 1..4usize, any::<bool>()), 1..8),
+        ) {
+            let mut workflow = format!("- run: {open}");
+            let mut words = vec![];
+            for (k, (start, ends, escaped)) in file.iter().enumerate() {
+                words.push((workflow.matches('\n').count() as u32 + 1, format!("w{k}w")));
+                workflow += &format!("    {}w{k}w", starts[*start]);
+                if k + 1 < file.len() {
+                    workflow += if *escaped && open == "\"" { "\\" } else { "" };
+                    workflow += &"\n".repeat(*ends);
+                }
+            }
+            workflow += close;
+            workflow += "- x: 1\n";
+            let scripts = run_scripts(&workflow).unwrap_or_else(|| panic!("not read: {workflow:?}"));
+            for line in scripts[0].lines.iter().filter(|line| line.text.contains('w')) {
+                for (n, word) in &words {
+                    prop_assert_eq!(line.text.contains(word), line.written.contains(n), "{:?} {:?}", workflow, line);
+                }
+            }
+        }
+    }
+
+    /// (line, the lines from the first to the last that write it, text) of each script of `workflow`.
     fn read(workflow: &str) -> Vec<(u32, RangeInclusive<u32>, String)> {
         let scripts = run_scripts(workflow).unwrap_or_else(|| panic!("not read: {workflow:?}"));
-        scripts.into_iter().map(|s| (s.line, s.written, s.text.to_string())).collect()
+        let text = |s: &RunScript| s.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n");
+        let written = |s: &RunScript| *s.lines[0].written.start()..=*s.lines[s.lines.len() - 1].written.end();
+        scripts.iter().map(|s| (s.line, written(s), text(s))).collect()
+    }
+
+    #[test]
+    fn each_line_of_a_script_names_the_lines_of_the_file_that_write_it() {
+        for (workflow, written) in [
+            ("run: |\n  a\n\n  b c\n# d\nx: 1\n", vec![("a", 2..=2), ("b c", 4..=4)]),
+            (
+                "run: >\n  a\n  b\n\n  c\n    d\n  e\n  f\n",
+                vec![("a b", 2..=3), ("c", 5..=5), ("  d", 6..=6), ("e f", 7..=8)],
+            ),
+            ("run: a\n  b\n\n  c # d\n", vec![("a b", 1..=2), ("c", 4..=4)]),
+            ("run: 'it''s\n  b''\n\n  c'\n", vec![("it's b'", 1..=2), ("c", 4..=4)]),
+            (
+                "run: \"a\\x62\\n\\\n  \\\"c\\\\\n  d\\u0020\\t\\ne\\\n  \\ud83d\\ude00f\\ng\"\n",
+                vec![("ab", 1..=1), ("\"c\\ d \t", 2..=3), ("e\u{1f600}f", 3..=4), ("g", 4..=4)],
+            ),
+            ("# x\r# y\nrun: |\r\n  a\r\n  b\r\n", vec![("a", 3..=3), ("b", 4..=4)]),
+        ] {
+            let scripts = run_scripts(workflow).unwrap_or_else(|| panic!("not read: {workflow:?}"));
+            let lines = scripts[0].lines.iter().filter(|line| !line.text.trim().is_empty());
+            let found: Vec<(&str, RangeInclusive<u32>)> = lines.map(|l| (l.text.as_str(), l.written.clone())).collect();
+            assert_eq!(found, written, "{workflow:?}");
+        }
     }
 
     #[test]

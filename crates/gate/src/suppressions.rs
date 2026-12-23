@@ -1,9 +1,8 @@
 //! What the quality file tells a reviewer about the added lines themselves, read from the working tree: the
 //! suppressions they add, and the line ends a linter reads that git does not.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
-use std::ops::RangeInclusive;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -12,8 +11,8 @@ use regex::Regex;
 
 use crate::diff::ChangedLines;
 use crate::linters::Linter;
-use crate::sources::{generated_marker, MARKED_LINES};
-use crate::workflow_scripts::{run_scripts, RunScript};
+use crate::sources::{generated_marker, Before, MARKED_LINES};
+use crate::workflow_scripts::{run_scripts, RunScript, ScriptLine};
 use crate::Unjudged;
 
 /// How one kind of file silences something the gate runs, a linter or a coverage or mutation tool, which the quality
@@ -89,14 +88,15 @@ fn is_workflow(path: &[u8]) -> bool {
 /// seen; in every file, also a line that holds [`GITLEAKS_ALLOW`].
 ///
 /// A workflow's are those of its `run:` scripts as YAML decodes them, which the change can bring about without adding
-/// a line, each at the line of its `run:` ([`script_suppressions`]); one that does not parse as YAML is read line by
-/// line, as a shell script. `before` gives the bytes the base holds of the file now at a path, None where it had none.
+/// a line, each at the line of its `run:` ([`script_suppressions`]) and, where YAML joins it from several lines of the
+/// file, shown as its [`directive`] alone; one that does not parse as YAML is read line by
+/// line, as a shell script. `before` gives the base's side of the file now at a path, None where it had none.
 ///
 /// Errs when a file the change adds lines to, or a workflow it changes, cannot be read.
 pub fn added_suppressions<'b>(
     root: &Path,
     changed: &ChangedLines,
-    before: &dyn Fn(&OsStr) -> Option<&'b [u8]>,
+    before: &dyn Fn(&OsStr) -> Option<Before<'b>>,
 ) -> Result<Vec<(OsString, u32, String)>, Unjudged> {
     static PATTERNS: LazyLock<Vec<Regex>> =
         LazyLock::new(|| SYNTAXES.iter().map(|s| Regex::new(s.pattern).expect("a valid regex")).collect());
@@ -117,9 +117,9 @@ pub fn added_suppressions<'b>(
         };
         let marks = generated_marker(path.as_bytes(), &|| lines[0].clone());
         suppressing.extend(added.iter().filter(|&&n| n as usize <= MARKED_LINES && marks(&lines[n as usize - 1])));
-        let allowing = |n: &u32| lines.get(*n as usize - 1).is_some_and(|l| contains(l, GITLEAKS_ALLOW));
-        let allowed: BTreeSet<u32> = added.iter().copied().filter(allowing).collect();
-        suppressing.extend(&allowed);
+        let allowing = (1..).zip(&lines).filter(|(_, line)| contains(line, GITLEAKS_ALLOW));
+        let allowed: BTreeSet<u32> = allowing.map(|(n, _)| n).collect();
+        suppressing.extend(allowed.intersection(added));
         let shown = |line: &str, allowed: bool| match allowed {
             true => String::from_utf8_lossy(GITLEAKS_ALLOW).into_owned(),
             false => crate::text::py_strip(line).chars().take(160).collect(),
@@ -127,9 +127,12 @@ pub fn added_suppressions<'b>(
         let mut found: Vec<(u32, String)> =
             suppressing.into_iter().map(|n| (n, shown(&text(n), allowed.contains(&n)))).collect();
         if let Some(scripts) = scripts {
-            let had = before(path).map(workflow_suppressions).unwrap_or_default();
-            for silencing in script_suppressions(&scripts, had, &lines, added) {
-                found.push((silencing.run, shown(silencing.text, silencing.written.clone().any(|n| allowing(&n)))));
+            for (run, line) in script_suppressions(&scripts, before(path), lines.len(), added) {
+                let (first, last) = (line.written.start(), line.written.end());
+                found.push((
+                    run,
+                    if first == last { shown(&line.text, allowed.contains(first)) } else { directive(&line.text) },
+                ));
             }
             // In line order, the same text at one `run:` listed once.
             found.sort();
@@ -151,59 +154,58 @@ fn disables_shellcheck(line: &str) -> bool {
     PATTERN.is_match(line)
 }
 
-/// Each line of a workflow's scripts that [`disables_shellcheck`], stripped, `workflow` being its bytes; of the file
-/// itself when it does not parse.
-fn workflow_suppressions(workflow: &[u8]) -> Vec<String> {
-    let disabling = |text: &str| -> Vec<String> {
-        text.split('\n').filter(|line| disables_shellcheck(line)).map(|line| line.trim().to_string()).collect()
-    };
-    match scripts_of(workflow) {
-        Some(scripts) => scripts.iter().flat_map(|script| disabling(&script.text)).collect(),
-        None => disabling(&String::from_utf8_lossy(workflow)),
-    }
+/// What the quality file shows of `line`, a script's line that [`disables_shellcheck`] and YAML joins from several of
+/// the file: the word `shellcheck` and each `disable=` with its codes, since the lines joined to it may hold a secret.
+fn directive(line: &str) -> String {
+    static CODES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bdisable\s*="?[\w,-]*"#).expect("a valid regex"));
+    let disables: Vec<&str> = CODES.find_iter(line).map(|m| m.as_str()).collect();
+    format!("# shellcheck {}", disables.join(" ")).chars().take(160).collect()
 }
 
-/// A line of a workflow's script that silences shellcheck.
-struct ScriptSuppression<'s> {
-    /// The line of the script's `run:`.
-    run: u32,
-    /// The script's line, as YAML decodes it.
-    text: &'s str,
-    /// The lines of the file that may write it: the one that does, or all the script's where no one line shows it.
-    written: RangeInclusive<u32>,
-}
-
-/// Each line of `scripts`, a workflow's, that [`disables_shellcheck`] and the change added. `had` is the base's
-/// ([`workflow_suppressions`]), `lines` the workflow's lines and `added` those the change added.
+/// (line of its `run:`, script line) for each line of `scripts`, a workflow's, that [`disables_shellcheck`] and the
+/// change added. `before` is the base's workflow, None where it had none, `length` the workflow's count of lines and
+/// `added` those the change added.
 ///
-/// A script's line is added when the line of the file that writes it is, as in a shell script. Where no one line shows
-/// it, since YAML escapes or joins it, and where that line is an older one, it is added when the base had it fewer
-/// times: a change can bring it about by removing a line, or by editing another.
+/// A script's line is added when a line of the file that writes it is. One that older lines alone write is added when
+/// those lines did not write it at the base as often: a change can bring it about by removing a line between them, or
+/// by editing the `run:`, or an alias, that makes a script of them. Of a base that does not parse, a line that shows a
+/// `disable` itself counts as having written each it writes now.
 fn script_suppressions<'s>(
     scripts: &'s [RunScript],
-    mut had: Vec<String>,
-    lines: &[Vec<u8>],
+    before: Option<Before>,
+    length: usize,
     added: &BTreeSet<u32>,
-) -> Vec<ScriptSuppression<'s>> {
-    let shows = |n: &u32| lines.get(*n as usize - 1).is_some_and(|l| disables_shellcheck(&String::from_utf8_lossy(l)));
-    let mut out = vec![];
-    for script in scripts {
-        let on_one_line = script.written.start() == script.written.end();
-        // The lines of the file that show a suppression themselves, which write the script's in the same order.
-        let mut showing = script.written.clone().filter(shows);
-        for text in script.text.split('\n').filter(|line| disables_shellcheck(line)) {
-            let written = if on_one_line { Some(*script.written.start()) } else { showing.next() };
-            let on_added_line = written.is_some_and(|n| added.contains(&n));
-            let of_base = if on_added_line { None } else { had.iter().position(|line| line == text.trim()) };
-            if let Some(k) = of_base {
-                had.swap_remove(k);
-                continue;
-            }
-            let written = written.map_or(script.written.clone(), |n| n..=n);
-            out.push(ScriptSuppression { run: script.line, text, written });
+) -> Vec<(u32, &'s ScriptLine)> {
+    let Before { bytes, removed } = before.unwrap_or(Before { bytes: b"", removed: BTreeSet::new() });
+    let base_lines: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
+    // The lines the change kept are the same ones, in the same order, on both sides.
+    let kept_at_base = (1..=base_lines.len() as u32).filter(|n| !removed.contains(n));
+    let at_base: HashMap<u32, u32> = (1..=length as u32).filter(|n| !added.contains(n)).zip(kept_at_base).collect();
+    let base_scripts = scripts_of(bytes);
+    // How often the base's lines from the first to the last write a text.
+    let mut had: HashMap<(u32, u32, &str), usize> = HashMap::new();
+    for line in base_scripts.iter().flatten().flat_map(|script| script.lines.iter()) {
+        if disables_shellcheck(&line.text) {
+            *had.entry((*line.written.start(), *line.written.end(), line.text.trim())).or_default() += 1;
         }
     }
-    out
+    let shows = |n: u32| disables_shellcheck(&String::from_utf8_lossy(base_lines[n as usize - 1]));
+    let mut of_base = |line: &'s ScriptLine| {
+        if added.range(line.written.clone()).next().is_some() {
+            return false;
+        }
+        let (Some(&first), Some(&last)) = (at_base.get(line.written.start()), at_base.get(line.written.end())) else {
+            return false;
+        };
+        if base_scripts.is_none() {
+            return (first..=last).any(shows);
+        }
+        let Some(times @ 1..) = had.get_mut(&(first, last, line.text.trim())) else { return false };
+        *times -= 1;
+        true
+    };
+    let lines = scripts.iter().flat_map(|script| script.lines.iter().map(|line| (script.line, line)));
+    lines.filter(|(_, line)| disables_shellcheck(&line.text) && !of_base(line)).collect()
 }
 
 /// The numbers, from 1 and in order, of the lines of a Python file that silence something: those where a comment
@@ -456,10 +458,14 @@ x = 1
     const WORKFLOW: &str = ".github/workflows/w.yml";
 
     /// The (line, text) of each suppression a change adds to a workflow that is `now`, its lines `added`, and was
-    /// `base`.
+    /// `base`, whose lines other than the kept ones, found in order, the change removed.
     fn in_workflow(base: &str, now: &str, added: &[u32]) -> Vec<(u32, String)> {
         let root = tree(&[(WORKFLOW, now.as_bytes())]);
-        let before = |_: &OsStr| Some(base.as_bytes());
+        let mut kept = (1..).zip(now.lines()).filter(|(n, _)| !added.contains(n)).map(|(_, line)| line).peekable();
+        let removed = (1..).zip(base.lines()).filter(|(_, line)| kept.next_if_eq(line).is_none()).map(|(n, _)| n);
+        let removed: BTreeSet<u32> = removed.collect();
+        assert_eq!(kept.next(), None, "a line neither added nor the base's");
+        let before = |_: &OsStr| Some(Before { bytes: base.as_bytes(), removed: removed.clone() });
         let found = added_suppressions(&root, &lines(&[(WORKFLOW, added)]), &before).unwrap();
         found.into_iter().map(|(_, n, text)| (n, text)).collect()
     }
@@ -498,6 +504,62 @@ x = 1
     }
 
     #[test]
+    fn a_disable_an_added_line_writes_is_listed_whatever_the_base_had() {
+        let old = "- run: |\n    # shellcheck disable=SC1\n    a\n";
+        let folded = "- run: >\n    # shellcheck\n    disable=SC1\n";
+        let escaped = "- run: \"a\\n\\\n    # shellcheck dis\\x61ble=SC1\\n\\\n    b\"\n";
+        for new in [folded, escaped] {
+            // Beside the base's own, and in its place.
+            assert_eq!(in_workflow(old, &format!("{new}{old}"), &[1, 2, 3]), [(1, "# shellcheck disable=SC1".into())]);
+            assert_eq!(in_workflow(old, new, &[1, 2, 3]), [(1, "# shellcheck disable=SC1".into())], "{new}");
+        }
+        // Two older lines that hold one each fold into one, which the added line's is not taken for.
+        let base = format!("- run: >\n    # shellcheck disable=SC2\n    # shellcheck disable=SC2\n\n    b\n{old}");
+        let now = "- run: >\n    # shellcheck disable=SC2\n    # shellcheck disable=SC2\n\n    \
+                   # shellcheck disable=SC1\n\n    b\n";
+        assert_eq!(in_workflow(&base, now, &[5, 6]), [(1, "# shellcheck disable=SC1".into())]);
+        // Joined by a removed line, while the change takes out the same words elsewhere.
+        let apart = format!("- run: >\n    # shellcheck\n\n    disable=SC1\n{old}");
+        assert_eq!(in_workflow(&apart, folded, &[]), [(1, "# shellcheck disable=SC1".into())]);
+    }
+
+    #[test]
+    fn an_edited_disable_beside_an_escaped_one_is_listed_alone() {
+        let base =
+            "- run: \"# shellcheck dis\\x61ble=SC1\\n\\\n    a\\n\\\n    # shellcheck disable=SC2\\n\\\n    b\"\n";
+        let now = base.replace("SC2", "SC2 # why");
+        assert_eq!(in_workflow(base, &now, &[3]), [(1, "# shellcheck disable=SC2 # why".into())]);
+    }
+
+    #[test]
+    fn a_base_that_does_not_parse_had_the_disables_its_lines_show() {
+        let base = "- run: 'echo $1 # shellcheck disable=SC1'\n- env: [\n";
+        assert_eq!(in_workflow(base, &base.replace('[', "{}"), &[2]), []);
+    }
+
+    #[test]
+    fn a_second_step_given_an_anchor_s_script_is_listed() {
+        let base = "- run: &s |\n    # shellcheck disable=SC1\n    a\n";
+        assert_eq!(in_workflow(base, &format!("{base}- run: *s\n"), &[4]), [(4, "# shellcheck disable=SC1".into())]);
+    }
+
+    #[test]
+    fn a_disable_joined_from_several_lines_is_shown_without_the_rest_of_them() {
+        let only = |text: &str| (1, text.to_string());
+        let allowed = "- run: >\n    curl s3cret # gitleaks:allow\n    # shellcheck disable=SC1\n    s3cret\n";
+        let listed = [only("# shellcheck disable=SC1"), (2, "gitleaks:allow".into())];
+        assert_eq!(in_workflow("", allowed, &[1, 2, 3, 4]), listed);
+        let plain = allowed.replace("gitleaks:allow", "x");
+        assert_eq!(in_workflow("", &plain, &[1, 2, 3, 4]), [only("# shellcheck disable=SC1")]);
+        let between = "- run: >\n    # shellcheck shell=sh\n    s3cret disable=SC1,SC2 disable=\n    s3cret\n";
+        assert_eq!(in_workflow("", between, &[1, 2, 3, 4]), [only("# shellcheck disable=SC1,SC2 disable=")]);
+        // An allow the base had, elsewhere in the script, hides nothing.
+        let base = "- run: >\n    x=token # gitleaks:allow\n";
+        let now = format!("{base}\n    # shellcheck\n    disable=SC1\n");
+        assert_eq!(in_workflow(base, &now, &[3, 4, 5]), [only("# shellcheck disable=SC1")]);
+    }
+
+    #[test]
     fn a_disable_no_added_line_holds_is_listed_when_the_change_brings_it_about() {
         let apart = "- run: >\n    # shellcheck\n\n    disable=SC1\n";
         let joined = "- run: >\n    # shellcheck\n    disable=SC1\n";
@@ -512,7 +574,7 @@ x = 1
     fn a_workflow_that_does_not_parse_is_searched_line_by_line() {
         let broken = "- run: |\n    # shellcheck disable=SC1\n    a\nb: [\n";
         assert_eq!(in_workflow("", broken, &[1, 2, 3, 4]), [(2, "# shellcheck disable=SC1".into())]);
-        assert_eq!(in_workflow("", broken, &[3, 4]), []);
+        assert_eq!(in_workflow("- run: |\n    # shellcheck disable=SC1\n", broken, &[3, 4]), []);
     }
 
     #[test]

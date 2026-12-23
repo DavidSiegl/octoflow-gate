@@ -1414,8 +1414,10 @@ numbered as one list, issues first, at most 50 in all, then a count:
   `# pragma no cover`, but in a file that does not parse, where the two cannot be told apart, on any
   line; `# shellcheck disable`, also after other directives, as `# shellcheck shell=sh disable=SC2086`, on one line of a
   `.sh` file, or of a `run:` script of a workflow under `.github/workflows/`, as YAML decodes the script, so also one
-  that only its escapes or folded lines make, listed at the line of the `run:`, but in a workflow that does not parse as
-  YAML on any line, at that line; in Markdown, a `<!-- pyml disable` pragma that is a line of its own, from
+  that only its escapes or folded lines make, listed at the line of the `run:`, as `# shellcheck disable=` with its codes
+  alone where YAML joins it from several lines, since the others may hold a secret; a workflow's scripts are those of its
+  first YAML document, the one GitHub and actionlint read, and one that does not parse as YAML is read line by line; in
+  Markdown, a `<!-- pyml disable` pragma that is a line of its own, from
   its first column, as pymarkdown reads one; the attributes in Rust; in Go, golangci-lint's `//nolint`, with or without
   a space after the `//`, staticcheck's `//lint:ignore` and `//lint:file-ignore`, and the generated-code header `// Code
   generated ... DO NOT EDIT.`, which takes the whole file out of the checks that read Go ([reading the

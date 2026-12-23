@@ -20,7 +20,7 @@ fn listed(base: &str, now: &str) -> Value {
     let json: Value = serde_json::from_slice(&std::fs::read(repo.outside.join("quality.json")).unwrap()).unwrap();
     let suppressions = json["suppressions"].clone();
     let quality = std::fs::read_to_string(&out).unwrap();
-    let items: Vec<&str> = quality.lines().filter(|line| line.contains("disable=")).collect();
+    let items: Vec<&str> = quality.lines().filter(|line| line.starts_with(&format!("- `{WORKFLOW}:"))).collect();
     let expected: Vec<String> = (suppressions.as_array().unwrap().iter())
         .map(|s| format!("- `{WORKFLOW}:{}` `{}`", s["line"], s["text"].as_str().unwrap()))
         .collect();
@@ -39,7 +39,8 @@ fn a_disable_yaml_escapes_or_folds_is_listed_at_the_line_of_its_run() {
     let at_line = |n: u32| json!([{"path": WORKFLOW, "line": n, "text": "# shellcheck disable=SC2086"}]);
     let escaped = "      - run: \"x=$1\\n# shellcheck dis\\x61ble=SC2086\\necho $x\\n\"\n";
     assert_eq!(listed(&base, &format!("{base}{escaped}")), at_line(7));
-    let folded = "      - name: x\n        run: >\n          x=$1\n\n          # shellcheck\n          disable=SC2086\n\n          echo $x\n";
+    let folded = "      - name: x\n        run: >\n          x=$1\n\n          # shellcheck\n          \
+                  disable=SC2086\n\n          echo $x\n";
     assert_eq!(listed(&base, &format!("{base}{folded}")), at_line(8));
 }
 
@@ -63,4 +64,29 @@ fn in_a_workflow_that_does_not_parse_a_disable_is_listed_on_its_own_line() {
     let base = workflow("      - run: ls\n");
     let now = format!("{base}      - run: |\n          # shellcheck disable=SC2086\n          echo $1\nenv: [\n");
     assert_eq!(listed(&base, &now), json!([{"path": WORKFLOW, "line": 8, "text": "# shellcheck disable=SC2086"}]));
+}
+
+#[test]
+fn a_disable_moved_into_a_folded_script_is_listed() {
+    let base = workflow("      - run: |\n          # shellcheck disable=SC2086\n          echo $1\n");
+    let folded = "      - run: >\n          # shellcheck\n          disable=SC2086\n\n          echo $2\n";
+    let now = workflow(&format!("      - run: |\n          echo \"$1\"\n{folded}"));
+    assert_eq!(listed(&base, &now), json!([{"path": WORKFLOW, "line": 8, "text": "# shellcheck disable=SC2086"}]));
+    // Joined by a line the change removes, so that no added line writes it.
+    let apart = folded.replace("shellcheck\n", "shellcheck\n\n");
+    let base = workflow(&format!("{apart}      - run: |\n          # shellcheck disable=SC2086\n          echo $1\n"));
+    let now = workflow(folded);
+    assert_eq!(listed(&base, &now), json!([{"path": WORKFLOW, "line": 6, "text": "# shellcheck disable=SC2086"}]));
+}
+
+#[test]
+fn what_a_folded_script_joins_to_a_disable_is_not_quoted() {
+    let base = workflow("      - run: ls\n");
+    for comment in ["", " # gitleaks:allow"] {
+        let now =
+            format!("{base}      - run: >\n          curl s3cret{comment}\n          # shellcheck disable=SC2086\n");
+        let shown = listed(&base, &now);
+        assert_eq!(shown[0], json!({"path": WORKFLOW, "line": 7, "text": "# shellcheck disable=SC2086"}));
+        assert!(!shown.to_string().contains("s3cret"), "{shown}");
+    }
 }

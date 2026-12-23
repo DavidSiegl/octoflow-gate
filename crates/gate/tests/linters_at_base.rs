@@ -24,9 +24,15 @@ fn gate(repo: &Repo) -> (i32, Value) {
 
 /// As [`gate`], with `args` added to the command line.
 fn gate_by(repo: &Repo, args: &[&str]) -> (i32, Value) {
-    let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
-    command.args(args).arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
+    command.args(args);
+    gate_run(repo, command)
+}
+
+/// The exit status of `command`, a [`Repo::gate_command`] of `repo`, and the quality.json it wrote.
+fn gate_run(repo: &Repo, mut command: std::process::Command) -> (i32, Value) {
+    let json = repo.outside.join("quality.json");
+    command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
     let done = command.output().unwrap();
     let code = done.status.code().unwrap();
     assert!(matches!(code, 0 | 1), "{}", String::from_utf8_lossy(&done.stderr));
@@ -264,7 +270,11 @@ fn mypy_s_config_file_dir_is_the_base_s_copy_in_the_base_run() {
 /// Asserts that the gate failed `repo`'s change, judged with `args` added, on f.py's F401 alone, at line 1 off the
 /// lines the change added, with no `linters-at-base` warning: ruff was compared with the base.
 fn fails_on_the_kept_import(repo: &Repo, args: &[&str]) {
-    let (code, quality) = gate_by(repo, args);
+    fails_on_the_kept_import_alone(gate_by(repo, args));
+}
+
+/// As [`fails_on_the_kept_import`], of a run's exit status and quality.json.
+fn fails_on_the_kept_import_alone((code, quality): (i32, Value)) {
     assert_eq!(code, 1, "{quality:#}");
     assert_eq!(findings(&quality, "ruff F401"), [("f.py", Some(1), "`os` imported but unused", true)], "{quality:#}");
     assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
@@ -401,6 +411,50 @@ fn python_files_in_a_virtual_environment_leave_the_comparison_on() {
     repo.put(".venv/lib/python3/site-packages/dep/__init__.py", b"x = 1\n");
     repo.put("f.py", IMPORT_UNUSED);
     fails_on_the_kept_import(&repo, &[]);
+}
+
+#[test]
+fn python_files_in_other_tools_directories_leave_the_comparison_on() {
+    // Each shape in turn: a conda environment, known by its conda-meta/ whatever its name, then those known by name, the
+    // last beneath an ignored directory.
+    for file in [
+        "env/lib/python3/site-packages/dep.py",
+        ".pixi/envs/default/lib/python3/site-packages/dep.py",
+        "node_modules/node-gyp/gyp/pylib/gyp/common.py",
+        ".direnv/python-3/lib/dep.py",
+        "build/web/node_modules/node-gyp/gyp/gyp_main.py",
+    ] {
+        let repo = Repo::with(&[
+            IMPORT_USED,
+            RUFF_AND_MYPY,
+            (".gitignore", b"env/\n.pixi/\nnode_modules/\n.direnv/\nbuild/\n"),
+        ]);
+        repo.put(file, b"x = 1\n");
+        if file.starts_with("env/") {
+            repo.put("env/conda-meta/history", b"");
+        }
+        repo.put("f.py", IMPORT_UNUSED);
+        eprintln!("{file}");
+        fails_on_the_kept_import(&repo, &[]);
+    }
+}
+
+#[test]
+fn python_files_in_the_cargo_home_leave_the_comparison_on_only_while_it_is_the_cargo_home() {
+    let repo = Repo::with(&[IMPORT_USED, RUFF_AND_MYPY, (".gitignore", b".cargo-home/\n")]);
+    let script = ".cargo-home/registry/src/index/dep-1.0.0/gen.py";
+    repo.put(script, b"x = 1\n");
+    repo.put("f.py", IMPORT_UNUSED);
+    let mut command = repo.gate_command("HEAD");
+    command.env("CARGO_HOME", repo.repo.join(".cargo-home"));
+    fails_on_the_kept_import_alone(gate_run(&repo, command));
+
+    let mut command = repo.gate_command("HEAD");
+    command.env("CARGO_HOME", repo.outside.join("cargo"));
+    let (code, quality) = gate_run(&repo, command);
+    assert_eq!(code, 0, "{quality:#}");
+    let warnings = findings(&quality, "linters-at-base not-run");
+    assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(script)), "{quality:#}");
 }
 
 #[test]
@@ -568,6 +622,21 @@ fn a_link_to_a_virtual_environment_leaves_the_comparison_on() {
     std::os::unix::fs::symlink(&venv, repo.repo.join(".venv")).unwrap();
     repo.put("f.py", IMPORT_UNUSED);
     fails_on_the_kept_import(&repo, &[]);
+}
+
+#[test]
+fn a_link_named_as_a_tool_s_directory_turns_the_comparison_off() {
+    // Only a directory is known by such a name: a link may lead to any other, as this one does to generated modules.
+    let repo = Repo::with(&[IMPORT_USED, RUFF_AND_MYPY, (".gitignore", b"node_modules\n")]);
+    let out = repo.outside.join("gen");
+    std::fs::create_dir_all(&out).unwrap();
+    std::os::unix::fs::symlink(&out, repo.repo.join("node_modules")).unwrap();
+    repo.put("f.py", IMPORT_UNUSED);
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 0, "{quality:#}");
+    let warnings = findings(&quality, "linters-at-base not-run");
+    let why = "`node_modules`, a link to a directory git ignores in the working tree, is not in it";
+    assert!(warnings.iter().any(|(_, _, message, fails)| !fails && message.contains(why)), "{quality:#}");
 }
 
 #[test]

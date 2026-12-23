@@ -74,11 +74,16 @@ impl Platform {
     /// The platform this program was built for, also where it runs on another by emulation; None for one Go has no
     /// name for, or whose name is not mapped here.
     pub fn here() -> Option<Platform> {
-        let os = match std::env::consts::OS {
+        Platform::of_target(std::env::consts::OS, std::env::consts::ARCH, cfg!(target_endian = "big"))
+    }
+
+    /// [`Platform::here`] for a program built for the `target_os` `os` and the `target_arch` `arch`.
+    fn of_target(os: &str, arch: &str, big_endian: bool) -> Option<Platform> {
+        let os = match os {
             "macos" => "darwin",
             os => os,
         };
-        let arch = match (std::env::consts::ARCH, cfg!(target_endian = "big")) {
+        let arch = match (arch, big_endian) {
             ("x86", _) => "386",
             ("x86_64", _) => "amd64",
             ("aarch64", _) => "arm64",
@@ -88,10 +93,13 @@ impl Platform {
             ("mips", false) => "mipsle",
             ("mips64", true) => "mips64",
             ("mips64", false) => "mips64le",
+            ("powerpc", _) => "ppc",
             ("powerpc64", true) => "ppc64",
             ("powerpc64", false) => "ppc64le",
+            ("riscv32", _) => "riscv",
             ("riscv64", _) => "riscv64",
             ("s390x", _) => "s390x",
+            ("sparc", _) => "sparc",
             ("sparc64", _) => "sparc64",
             ("wasm32", _) => "wasm",
             _ => return None,
@@ -150,6 +158,22 @@ mod tests {
         for name in ["", "linux", "linux/", "/386", "386/linux", "linux/x86", "macos/arm64", "linux/386/", " linux/386"]
         {
             assert_eq!(Platform::named(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_rust_target_is_the_platform_go_names_for_it() {
+        for (os, arch, big_endian, name) in [
+            ("macos", "aarch64", false, Some("darwin/arm64")),
+            ("linux", "x86", false, Some("linux/386")),
+            ("linux", "powerpc64", false, Some("linux/ppc64le")),
+            ("linux", "powerpc", true, Some("linux/ppc")),
+            ("linux", "riscv32", false, Some("linux/riscv")),
+            ("linux", "sparc", true, Some("linux/sparc")),
+            ("linux", "m68k", true, None),
+        ] {
+            let platform = Platform::of_target(os, arch, big_endian);
+            assert_eq!(platform.map(|p| p.to_string()).as_deref(), name, "{os} {arch}");
         }
     }
 

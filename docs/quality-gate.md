@@ -779,7 +779,9 @@ pytest's. Where the suites' names tell neither runner, as after pytest's `junit_
 or in gotestsum's reports, which name only packages, a case is Python's when it opens with the module path of a
 `test_*.py` or `*_test.py` file or of a changed test's file, which can leave out a `check_*.py` or take in a
 `calc.adds`. A case is of a Go module when its package lies in the module's directory and in no module nested there; a
-case's package ends at the first dot a `Test`, `Fuzz` or `Example` follows. `TestMain` is a package's entry point, not a
+case's package ends at the first dot a Go test's name follows, `Test`, `Fuzz` or `Example` and more letters, digits or
+`_`. A case without one, as nextest's `calc.tests::adds`, is of no Go module, and one with one, as `calc.TestAdd`, does
+not have a Cargo package `calc` judged. `TestMain` is a package's entry point, not a
 test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests did not build
 has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one an import of
 which could not be found, with `[setup failed]`, under go 1.24 and later. That failure is the finding, and the package's

@@ -144,3 +144,9 @@ None.
   the case, one of the classname `pytest` alone being of an unknown writer, would close it, but was decided against: a
   pytest report under `--junit-prefix=pytest` that holds only modules skipped whole would then judge no Python test,
   without a word. Closes with a mark that tells go-junit-report's suites from pytest's (review 136, F4).
+- **On a host whose architecture Go has no name for, a Rust test that never ran is only a warning.** As cross-review 153
+  put it (R1-2, 2026-12-23), `Platform::here` (`crates/model/src/platform.rs`) "is None when the architecture is
+  unmapped, even where the operating system is known, and then every Rust platform `cfg` turns its test off", so a
+  `#[cfg(target_os = "linux")]` test in a target that is never built is `skipped` where it should be `unreported`. Left
+  are m68k, csky, hexagon, loongarch32 and the MIPS r6 ones, for none of which the gate is released; a command's
+  `platform` key gets past it. Closes with a platform that can hold an operating system alone.

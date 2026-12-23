@@ -717,6 +717,16 @@ fn host_goos() -> &'static str {
     }
 }
 
+#[test]
+fn a_go_test_is_not_judged_by_the_platform_of_a_crate_of_its_module_s_name() {
+    let go_case = r#"<testcase classname="calc/other" name="TestOther"/>"#;
+    let crate_cases = r#"<testcase classname="calc" name="tests::adds"/><testcase classname="calc" name="adds"/>"#;
+    let commands = [(go_case, "platform = \"linux/386\""), (crate_cases, "platform = \"linux/amd64\"")];
+    let repo = go_repo(&commands, &[("sub/calc_amd64_test.go", "", "TestArch")]);
+    repo.put("go.mod", b"module calc\n\ngo 1.22\n");
+    assert_eq!(only_rule(&repo), "skipped");
+}
+
 /// The gate's own `GOARCH`; None on an arch these tests do not map, where the gate may know no platform of its own.
 fn host_goarch() -> Option<&'static str> {
     match std::env::consts::ARCH {
@@ -882,21 +892,27 @@ fn a_rust_platform_cfg_the_gate_s_platform_meets_turns_off_no_test_its_own_comma
 #[test]
 fn a_command_s_platform_key_replaces_the_gate_s_platform_for_a_rust_cfg() {
     let report = r#"<testsuites><testsuite><testcase classname="calc" name="adds"/></testsuite></testsuites>"#;
+    // Of a Go module of the crate's name, whose platform is none of the crate's.
+    let go_report = r#"<testsuites><testsuite><testcase classname="calc" name="TestAdd"/></testsuite></testsuites>"#;
     let gate_toml = |goos: &str| {
         format!(
             "[linters]\nclippy = []\nrustfmt = []\n\n[[test]]\nname = \"nextest\"\n\
              command = [\"sh\", \"-c\", \"printf '{}' > junit.xml\"]\njunit = [\"junit.xml\"]\n\
-             platform = \"{goos}/amd64\"\n",
-            report.replace('"', "\\\"")
+             platform = \"{goos}/amd64\"\n\n[[test]]\nname = \"go\"\n\
+             command = [\"sh\", \"-c\", \"printf '{}' > junit-go.xml\"]\njunit = [\"junit-go.xml\"]\n\
+             platform = \"freebsd/amd64\"\n",
+            report.replace('"', "\\\""),
+            go_report.replace('"', "\\\"")
         )
     };
     let repo = Repo::with(&[
-        (".gitignore", b"junit.xml\ntarget/\n"),
+        (".gitignore", b"junit*.xml\ntarget/\n"),
         ("Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
         ("src/lib.rs", b"pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n"),
     ]);
     let path = "tests/platform.rs";
-    let tests = ["linux", "macos", "windows"].map(|os| {
+    let oses = ["freebsd", "linux", "macos", "windows"];
+    let tests = oses.map(|os| {
         format!("#[cfg(target_os = \"{os}\")]\n#[test]\nfn on_{os}() {{\n    assert_eq!(calc::add(1, 2), 3);\n}}\n")
     });
     repo.put(path, tests.join("\n").as_bytes());
@@ -905,7 +921,7 @@ fn a_command_s_platform_key_replaces_the_gate_s_platform_for_a_rust_cfg() {
         repo.put("gate.toml", gate_toml(goos).as_bytes());
         let (mut found, said) = findings(&repo);
         found.sort();
-        let expected = ["linux", "macos", "windows"].map(|os| {
+        let expected = oses.map(|os| {
             let (rule, severity) = if os == kept { ("unreported", "error") } else { ("skipped", "warning") };
             at(path, line_of(&repo, path, &format!("fn on_{os}")), rule, severity)
         });

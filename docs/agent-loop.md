@@ -53,8 +53,9 @@ Claude Code takes for a block, and the script's limit on blocks would not apply.
 Claude Code runs the hook in the agent's current directory, and the hook judges the repository around it. An agent that
 changed into a submodule, or into another repository inside the project, is judged there: the hook does not see the
 project's own change, and says nothing of it. Where a project holds such repositories, put `cd "$CLAUDE_PROJECT_DIR" &&`
-before the command, with its quotes escaped in the JSON. That variable names the directory the session started in, so
-with it the hook does not follow an agent that enters a worktree during the session.
+before the command and `|| exit 1` after it, with the quotes escaped in the JSON: some shells exit 2 when `cd` fails.
+That variable names the directory the session started in, so with it the hook does not follow an agent that enters a
+worktree during the session.
 
 ## What the agent and you see
 
@@ -69,9 +70,13 @@ with it the hook does not follow an agent that enters a worktree during the sess
 The agent's background work may be midway through an edit, so the hook leaves the judgement to the stop after it ends.
 Other background tasks, such as a development server, do not put it off.
 
-The hook blocks at most 3 times for each prompt you give, so an agent that cannot fix a finding still stops. Your next
-prompt starts the count anew. Claude Code's own cap, 8 continued stops in a row, does not do this, since its count
-starts anew at each tool call. To allow another number of blocks, edit `max_blocks` in your copy of the script.
+The hook blocks a session at most 3 times until a run passes, so an agent that cannot fix a finding still stops. Only a
+run that passes starts the count anew. Your next prompt does not, since the hook cannot tell it from the end of a
+background task, which also sets the agent to work again. Until then, the hook still runs the gate at each stop and tells
+you that the change fails. To have it block again before that, delete the session's directory named below.
+
+Claude Code's own cap, 8 continued stops in a row, does not bound this, since its count starts anew at each tool call. To
+allow another number of blocks, edit `max_blocks` in your copy of the script.
 
 The last run that did not pass leaves `quality.md`, `quality.json` and `gate.log`, which holds what the gate and the
 tests printed, in `gate-stop-hook/<session id>/` of the repository's git directory. The gate does not judge files there,
@@ -101,12 +106,10 @@ cancels a hook that outlasts its timeout, 600 seconds by default, and the agent 
 
 ## From another agent's hook
 
-The script reads a JSON object on standard input and answers with one on standard output. From the input it reads three
-fields, all optional:
+The script reads a JSON object on standard input and answers with one on standard output. From the input it reads two
+fields, both optional:
 
 - `session_id` says whose blocks are counted. Callers that give none share one count.
-- `stop_hook_active` is `false` when the agent stops for the first time since its user's last prompt, which starts the
-  count anew. Without it, the count starts anew only when a run passes.
 - `background_tasks` lists what still runs for the agent. The hook does not judge while an entry's `type` is `subagent`
   or `workflow`.
 
@@ -117,10 +120,8 @@ a block and standard error as the reason. The wrapper needs `jq`; the script doe
 
 ```bash
 #!/bin/sh
-# Run in the repository to judge; $AGENT_SESSION and $FIRST_STOP (true or false) stand for what the agent gives a hook.
-[ "$FIRST_STOP" = true ] && continued=false || continued=true
-answer=$(printf '{"session_id": "%s", "stop_hook_active": %s}' "$AGENT_SESSION" "$continued" |
-    gate-stop-hook.sh origin/main)
+# Run in the repository to judge; $AGENT_SESSION stands for the session id the agent gives a hook.
+answer=$(printf '{"session_id": "%s"}' "$AGENT_SESSION" | gate-stop-hook.sh origin/main)
 printf '%s' "$answer" | jq -r '.reason // .systemMessage // empty' >&2
 [ "$(printf '%s' "$answer" | jq -r '.decision // empty')" != block ] || exit 2
 ```

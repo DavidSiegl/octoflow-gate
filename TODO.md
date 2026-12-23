@@ -50,3 +50,14 @@ None.
   findings, but none the gate could read". It fails closed, and such a line cannot be told from output that is no
   finding. Closes with mypy read from its `--output json`, a finding a line whatever its message or file name holds
   (review 131, F3).
+- **The Stop hook takes upstream's changes for the agent's while a merge is not committed** (the `git merge-base` in
+  `scripts/gate-stop-hook.sh`). As cross-review 139 put it (2026-12-23): "with a merge of the base branch not yet
+  committed, the merge base is still the old fork point, so upstream's changes are judged as the agent's. Reproduced:
+  `git merge --no-commit main` gives a block for `f.py`, which only `main` changed; `gate --base main` passes, and so
+  does the hook once the merge is committed". The blocks are bounded. Closes with the base taken from `MERGE_HEAD` too
+  while a merge is under way, or with such a stop left unjudged.
+- **The Stop hook judges while a teammate may be midway through an edit** (the `background_tasks` check in
+  `scripts/gate-stop-hook.sh`). As cross-review 139 put it (2026-12-23): "the hook documentation also lists `teammate`
+  as a type of background task; a teammate midway through an edit is judged. Not run; whether an idle teammate stays
+  listed is unknown". If one does, waiting for it would leave the session unjudged. Closes with a live session that
+  shows what an idle teammate's entry says, and then `teammate` waited for or the limit named in docs/agent-loop.md.

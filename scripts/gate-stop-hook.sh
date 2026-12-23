@@ -10,10 +10,9 @@
 # The options are the gate's, but for --base, --out and --json, which the script gives it.
 #
 # Run it in the repository to judge, with `gate` and what the gate needs on PATH. Standard input is a JSON object,
-# as Claude Code gives a Stop hook, of which it reads three fields, all optional:
+# as Claude Code gives a Stop hook, of which it reads two fields, both optional:
 #
 #   session_id         whose blocks are counted; every caller without one shares a count
-#   stop_hook_active   false: the agent stops for the first time since its user's last prompt, so the count starts anew
 #   background_tasks   what still runs for the agent; with a subagent or workflow among it, which may be midway through
 #                      an edit and whose end wakes the agent, the stop is neither judged nor counted
 #
@@ -30,8 +29,10 @@
 # repository's git directory, where the gate does not judge them, until a run passes.
 set -u
 
-# How often one count may block. An agent that cannot fix a finding would otherwise never stop: Claude Code's own cap on
-# continued stops starts anew at each tool call.
+# How often a session may be blocked before a run passes, which alone starts the count anew. An agent that cannot fix a
+# finding would otherwise never stop: Claude Code's own cap on continued stops starts anew at each tool call. The user's
+# next prompt does not start it anew, since nothing in the input tells it from a finished background task's waking the
+# agent: stop_hook_active is false after both.
 max_blocks=3
 
 # Prints standard input as a JSON string, in quotes. A control character that is no line break becomes a space, since
@@ -65,9 +66,6 @@ shift
 state=$git_dir/gate-stop-hook/$session
 blocks_file=$state/blocks
 mkdir -p "$state" || let_stop "cannot make $state, so the change was not judged"
-if printf '%s' "$input" | grep -q '"stop_hook_active"[[:space:]]*:[[:space:]]*false'; then
-    rm -f "$blocks_file" || let_stop "cannot remove $blocks_file, so the change was not judged"
-fi
 
 # Not every task: a shell, such as a development server, may run as long as the session, which would then never be
 # judged.

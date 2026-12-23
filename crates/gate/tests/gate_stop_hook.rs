@@ -43,6 +43,13 @@ fn stop(session: &str, continued: bool) -> String {
     .to_string()
 }
 
+/// [`stop`] in the session `s` after a block, with a background task of the type `kind` still running.
+fn waiting_for(kind: &str) -> String {
+    let mut input: Value = serde_json::from_str(&stop("s", true)).unwrap();
+    input["background_tasks"] = json!([{"id": "1", "type": kind, "status": "running", "description": "d"}]);
+    input.to_string()
+}
+
 /// What the hook, run in `repo` as `gate-stop-hook.sh base` with `input` and the environment's PATH `path`,
 /// answers: the JSON it prints, null when it prints nothing. Panics when it exits other than 0, whose output Claude
 /// Code would not read as an answer.
@@ -110,22 +117,37 @@ fn a_failing_change_blocks_the_stop_and_a_mended_one_does_not() {
 }
 
 #[test]
-fn a_finding_that_stays_blocks_three_times_for_each_prompt() {
+fn a_finding_that_stays_blocks_three_times_until_a_run_passes() {
     let repo = project();
     let bin = failing_gate(&repo);
-    assert_blocks(&answer(&bin, &repo, "HEAD", &stop("s", false)));
     // Another session's blocks are its own.
     assert_blocks(&answer(&bin, &repo, "HEAD", &stop("other", false)));
-    assert_blocks(&answer(&bin, &repo, "HEAD", &stop("s", true)));
-    assert_blocks(&answer(&bin, &repo, "HEAD", &stop("s", true)));
+    // Claude Code gives false at the first stop after a prompt, but also at that of a turn a finished background task
+    // starts, so neither may start the count anew.
+    for continued in [false, true, false] {
+        assert_blocks(&answer(&bin, &repo, "HEAD", &stop("s", continued)));
+    }
     let report = repo.repo.join(".git/gate-stop-hook/s/quality.md");
-    for _ in 0..2 {
-        let let_go = answer(&bin, &repo, "HEAD", &stop("s", true));
+    for continued in [true, false] {
+        let let_go = answer(&bin, &repo, "HEAD", &stop("s", continued));
         assert_lets_stop(&let_go, "still GATE: ERROR after the agent was sent back 3 times");
         assert_lets_stop(&let_go, report.canonicalize().unwrap().to_str().unwrap());
     }
-    // The user's next prompt.
-    assert_blocks(&answer(&bin, &repo, "HEAD", &stop("s", false)));
+    let passing = repo.stub("gate", "exit 0");
+    assert_eq!(answer(&passing, &repo, "HEAD", &stop("s", false)), Value::Null);
+    let failing = failing_gate(&repo);
+    assert_blocks(&answer(&failing, &repo, "HEAD", &stop("s", false)));
+}
+
+#[test]
+fn an_agent_that_a_subagent_wakes_after_each_block_is_not_blocked_without_end() {
+    let repo = project();
+    let bin = failing_gate(&repo);
+    for _ in 0..3 {
+        assert_blocks(&answer(&bin, &repo, "HEAD", &stop("s", false)));
+        assert_lets_stop(&answer(&bin, &repo, "HEAD", &waiting_for("subagent")), "still at work");
+    }
+    assert_lets_stop(&answer(&bin, &repo, "HEAD", &stop("s", false)), "still GATE: ERROR");
 }
 
 #[test]
@@ -167,17 +189,12 @@ fn what_the_base_branch_changed_since_the_work_left_it_is_not_the_agent_s() {
 fn a_stop_that_waits_for_a_subagent_is_neither_judged_nor_counted() {
     let repo = project();
     let bin = failing_gate(&repo);
-    let running = |kind: &str| {
-        let mut input: Value = serde_json::from_str(&stop("s", true)).unwrap();
-        input["background_tasks"] = json!([{"id": "1", "type": kind, "status": "running", "description": "d"}]);
-        input.to_string()
-    };
     for kind in ["subagent", "workflow", "subagent"] {
-        assert_lets_stop(&answer(&bin, &repo, "HEAD", &running(kind)), "still at work");
+        assert_lets_stop(&answer(&bin, &repo, "HEAD", &waiting_for(kind)), "still at work");
     }
     // A shell, such as a development server, may run as long as the session, and must not turn the hook off.
     for _ in 0..3 {
-        assert_blocks(&answer(&bin, &repo, "HEAD", &running("shell")));
+        assert_blocks(&answer(&bin, &repo, "HEAD", &waiting_for("shell")));
     }
 }
 
@@ -208,7 +225,7 @@ fn a_message_that_quotes_the_input_s_fields_does_not_pass_for_them() {
     let repo = project();
     let bin = failing_gate(&repo);
     let mut input: Value = serde_json::from_str(&stop("s", true)).unwrap();
-    input["last_assistant_message"] = r#"{"session_id": "other", "stop_hook_active": false}"#.into();
+    input["last_assistant_message"] = r#"{"session_id": "other", "type": "subagent"}"#.into();
     for _ in 0..3 {
         assert_blocks(&answer(&bin, &repo, "HEAD", &input.to_string()));
     }

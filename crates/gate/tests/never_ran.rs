@@ -582,6 +582,133 @@ fn a_pytest_command_s_cases_of_a_rust_or_go_path_are_not_pytest_s() {
     assert_eq!(found, [], "{said}");
 }
 
+/// The findings on the change of a repository of `files` that adds `changed` (path, text), judged by two reports:
+/// pytest's, of the case `pytest_case`, and one of `own_case`, a `<testcase>` or "", of the project's own runner. First
+/// as two `[[test]]` commands write them, pytest's marked `pytest = true`, then as `--tests` names them, pytest's by its
+/// suite's name.
+fn findings_beside_pytest(
+    files: &[(&str, &str)],
+    changed: (&str, &str),
+    pytest_case: &str,
+    own_case: &str,
+) -> [(Vec<Found>, String); 2] {
+    let linters = "[linters]\nclippy = []\ngolangci-lint = []\n";
+    let command = |name: &str, cases: &str| {
+        let report = format!("<testsuites><testsuite>{cases}</testsuite></testsuites>").replace('"', "\\\"");
+        format!(
+            "\n[[test]]\nname = \"{name}\"\ncommand = [\"sh\", \"-c\", \"printf '{report}' > {name}.xml\"]\n\
+             junit = [\"{name}.xml\"]\n"
+        )
+    };
+    let repo_with = |gate_toml: String| {
+        let mut all = vec![("gate.toml", gate_toml.as_bytes()), (".gitignore", &b"*.xml\ntarget/\n"[..])];
+        all.extend(files.iter().map(|(path, text)| (*path, text.as_bytes())));
+        let repo = Repo::with(&all);
+        repo.put(changed.0, changed.1.as_bytes());
+        repo
+    };
+    let by_commands =
+        repo_with(format!("{linters}{}pytest = true\n{}", command("unit", pytest_case), command("own", own_case)));
+    let by_tests = repo_with(linters.into());
+    let [pytest_report, own_report] = [("pytest", pytest_case), ("calc", own_case)].map(|(suite, cases)| {
+        let report = by_tests.outside.join(format!("{suite}.xml"));
+        let suites = format!("<testsuites><testsuite name=\"{suite}\">{cases}</testsuite></testsuites>");
+        std::fs::write(&report, suites).unwrap();
+        report.to_str().unwrap().to_string()
+    });
+    [findings(&by_commands), findings_given(&by_tests, &["--tests", &pytest_report, "--tests", &own_report])]
+}
+
+#[test]
+fn a_pytest_case_named_as_a_go_test_neither_runs_it_nor_has_its_module_judged() {
+    let files = [("go.mod", "module calc\n\ngo 1.22\n"), ("calc.go", "package calc\n")];
+    let test = "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Log(1)\n}\n";
+    let unreported = [at("calc_test.go", 5, "unreported", "error")];
+    let same_name = r#"<testcase classname="calc" name="TestAdd"/>"#;
+    let in_module = r#"<testcase classname="calc.test_x" name="test_y"/>"#;
+    // Of a class of a calc.py, which opens as a Go test of the package `calc` does.
+    let in_class = r#"<testcase classname="calc.TestAdd" name="test_y"/>"#;
+    let other = r#"<testcase classname="calc" name="TestOther"/>"#;
+    let unbuilt = "<testcase classname=\"\" name=\"TestMain\"><failure message=\"Failed\">\
+                   FAIL&#x9;calc [build failed]</failure></testcase>";
+    for (pytest_case, own_case, expected) in [
+        (same_name, other, &unreported[..]),
+        // The module's own runner ran the test.
+        (in_module, same_name, &[]),
+        // No case is of the module's own, so its tests are not judged.
+        (in_module, "", &[]),
+        (in_class, unbuilt, &[]),
+    ] {
+        for (found, said) in findings_beside_pytest(&files, ("calc_test.go", test), pytest_case, own_case) {
+            assert_eq!(found, expected, "{pytest_case} beside {own_case}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_go_module_named_pytest_has_its_tests_judged_by_gotestsum_s_report() {
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\ngolangci-lint = []\n"),
+        (".gitignore", b"junit.xml\n"),
+        ("go.mod", b"module pytest\n\ngo 1.22\n"),
+        ("calc.go", b"package calc\n"),
+    ]);
+    let test = |name: &str| format!("func {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n");
+    let ran = format!("package calc\n\nimport \"testing\"\n\n{}", test("TestAdd"));
+    repo.put("calc_test.go", ran.as_bytes());
+    // gotestsum names the suite of the root package after it, `pytest`.
+    let [flag, report] = report_of(&repo, "gotestsum".as_ref(), &["--junitfile=junit.xml", "./..."], "junit.xml");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+    // Added after the run, so no case is the test.
+    repo.put("calc_test.go", format!("{ran}\n{}", test("TestLost")).as_bytes());
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("calc_test.go", 9, "unreported", "error")], "{said}");
+}
+
+#[test]
+fn a_go_module_named_pytest_has_its_tests_judged_by_go_junit_report_s_report() {
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\ngolangci-lint = []\n"),
+        ("go.mod", b"module pytest\n\ngo 1.22\n"),
+        ("calc.go", b"package calc\n"),
+    ]);
+    let test = |name: &str| format!("func {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n");
+    let tests = format!("package calc\n\nimport \"testing\"\n\n{}\n{}", test("TestAdd"), test("TestLost"));
+    repo.put("calc_test.go", tests.as_bytes());
+    // go-junit-report names the host on its suites, as pytest does, and gives them no `go.version`.
+    let suite = |package: &str, cases: &str| {
+        format!("<testsuite name=\"{package}\" id=\"0\" hostname=\"ci\">{cases}</testsuite>")
+    };
+    let skipped = "<testcase name=\"TestOff\" classname=\"pytest\"><skipped message=\"off\"/></testcase>";
+    let sub = suite("pytest/sub", "<testcase name=\"TestSub\" classname=\"pytest/sub\"/>");
+    let report = repo.outside.join("junit.xml");
+    // A test that failed ran too.
+    for outcome in ["", "<failure message=\"Failed\"/>"] {
+        let ran = format!("<testcase name=\"TestAdd\" classname=\"pytest\">{outcome}</testcase>");
+        let root = suite("pytest", &format!("{skipped}{ran}"));
+        std::fs::write(&report, format!("<testsuites>{root}{sub}</testsuites>")).unwrap();
+        let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+        assert_eq!(found, [at("calc_test.go", 9, "unreported", "error")], "{outcome}: {said}");
+    }
+}
+
+#[test]
+fn a_pytest_case_named_as_a_rust_test_does_not_run_it() {
+    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", "")];
+    let test = "#[cfg(test)]\n#[test]\nfn test_add() {\n    assert_eq!(1 + 2, 3);\n}\n";
+    let unreported = [at("src/lib.rs", 3, "unreported", "error")];
+    let same_name = r#"<testcase classname="calc" name="test_add"/>"#;
+    let other = r#"<testcase classname="calc" name="other"/>"#;
+    // The second is of the crate's own runner having run the test.
+    for (pytest_case, own_case, expected) in [(same_name, other, &unreported[..]), (other, same_name, &[])] {
+        for (found, said) in findings_beside_pytest(&files, ("src/lib.rs", test), pytest_case, own_case) {
+            assert_eq!(found, expected, "{pytest_case} beside {own_case}: {said}");
+        }
+    }
+}
+
 /// The gate's own `GOOS`, as go names the platform the gate was built for.
 fn host_goos() -> &'static str {
     match std::env::consts::OS {
@@ -918,6 +1045,25 @@ fn a_report_whose_suite_is_pytest_s_judges_python_tests_whatever_its_files_are_n
     let [flag, report] = report_of(&repo, &common::python(), &args, "junit.xml");
     let (found, said) = findings_given(&repo, &[&flag, &report]);
     assert_eq!(found, [at("tests/check_new.py", 1, "unreported", "error")], "{said}");
+}
+
+#[test]
+fn a_report_of_pytest_s_under_a_junit_prefix_of_its_suite_s_name_judges_python_tests() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        (".gitignore", b"junit.xml\n__pycache__/\n"),
+        ("tests/test_calc.py", b"def test_add():\n    assert True\n"),
+        ("tests/test_off.py", b"import pytest\n\npytest.skip(\"off\", allow_module_level=True)\n"),
+    ]);
+    // No run below holds test_new. Of a module skipped whole, the case's classname is the prefix alone, `pytest`.
+    repo.put("tests/test_calc.py", b"def test_add():\n    assert True\n\n\ndef test_new():\n    assert True\n");
+    let args = ["-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider", "--junitxml=junit.xml"];
+    for ran in [&["tests/test_off.py", "tests/test_calc.py::test_add"][..], &["tests/test_off.py"]] {
+        let args = [&args[..], &["--junit-prefix=pytest"], ran].concat();
+        let [flag, report] = report_of(&repo, &common::python(), &args, "junit.xml");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert_eq!(found, [at("tests/test_calc.py", 5, "unreported", "error")], "{ran:?}: {said}");
+    }
 }
 
 #[test]

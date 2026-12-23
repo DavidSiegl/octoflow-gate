@@ -39,13 +39,26 @@ pub enum Writer {
     /// Nothing: no command of gate.toml's wrote it, and its suites name no runner the gate knows, as pytest's under a
     /// `junit_suite_name` of the project's own.
     Unknown,
-    /// pytest, by its suite's name; of a report `--tests` names, or one of the gate's own runs.
+    /// pytest, by its suite's name, unless a package of another runner's bears it; of a report `--tests` names, or one
+    /// of the gate's own runs.
     Pytest,
     /// cargo-nextest, by its suites' name; of the same reports as `Pytest`.
     Nextest,
     /// The gate.toml `[[test]]` command that names it, whatever its suites are named; `runs_pytest` is that command's
     /// settings::TestCommand::runs_pytest.
     Command { runs_pytest: bool },
+}
+
+impl Writer {
+    /// Whether the cases of its reports are pytest's; None when the gate cannot tell.
+    pub fn is_pytest(self) -> Option<bool> {
+        match self {
+            Writer::Unknown => None,
+            Writer::Pytest => Some(true),
+            Writer::Nextest => Some(false),
+            Writer::Command { runs_pytest } => Some(runs_pytest),
+        }
+    }
 }
 
 /// Each test case of the JUnit report at `report`, in the report's order, its writer the one the report's
@@ -102,13 +115,29 @@ fn cases_with_writers(doc: &Element) -> Vec<(&Element, Writer)> {
 
 /// The runner whose default name `element`, one of a JUnit report, bears: pytest names its one suite, by its
 /// `junit_suite_name`, and cargo-nextest the element around its suites, by its `report-name`. gotestsum's reports name
-/// packages alone.
+/// packages alone, one of which can be `pytest` ([`is_a_package_s`]).
 fn writer_named_by(element: &Element) -> Writer {
     match (element.name.as_str(), element.get("name")) {
-        ("testsuite", Some("pytest")) => Writer::Pytest,
+        ("testsuite", Some("pytest")) if !is_a_package_s(element) => Writer::Pytest,
         ("testsuites", Some("nextest-run")) => Writer::Nextest,
         _ => Writer::Unknown,
     }
+}
+
+/// Whether `suite`, a `testsuite`, is named after a package, as gotestsum's, go-junit-report's and cargo-nextest's are:
+/// by gotestsum's `go.version` property, which the suite of a package that did not build has too, or by a case whose
+/// classname is the suite's name, as all three give each case of a Go package or a Rust library. pytest gives such a
+/// case, under a `--junit-prefix` of the suite's name, to a module it skipped whole or could not collect. So on a suite
+/// that names its host, as pytest's and go-junit-report's do, a case that was skipped or is an error tells nothing.
+fn is_a_package_s(suite: &Element) -> bool {
+    let properties = suite.child("properties").map_or(&[][..], |p| &p.children[..]);
+    let can_be_pytests = suite.get("hostname").is_some();
+    let tells_a_package = |case: &Element| {
+        let module_s = can_be_pytests && (case.child("skipped").is_some() || case.child("error").is_some());
+        case.name == "testcase" && case.get("classname") == suite.get("name") && !module_s
+    };
+    properties.iter().any(|property| property.get("name") == Some("go.version"))
+        || suite.children.iter().any(tells_a_package)
 }
 
 /// (binary id, the test's path in its target) of `case`, a test case of cargo-nextest's JUnit report as
@@ -246,6 +275,21 @@ mod tests {
         let crate_named_pytest = r#"<testsuites name="nextest-run"><testsuite name="pytest"><testcase name="a"/>
             </testsuite></testsuites>"#;
         assert_eq!(writers(crate_named_pytest), [("a".into(), Writer::Nextest)]);
+        // The packages named pytest of a nextest report under a report-name of the project's own, and of gotestsum's, one
+        // that ran and one that did not build, whose case names no package.
+        let package_named_pytest = r#"<testsuites name="ci"><testsuite name="pytest">
+            <testcase classname="pytest" name="a"/></testsuite></testsuites>"#;
+        assert_eq!(writers(package_named_pytest), [("pytest.a".into(), Writer::Unknown)]);
+        let gotestsum_s = |cases: &str| {
+            format!(
+                r#"<testsuites><testsuite name="pytest"><properties><property name="go.version" value="go1.27.4"/>
+                </properties>{cases}</testsuite></testsuites>"#
+            )
+        };
+        let ran = gotestsum_s(r#"<testcase classname="pytest" name="TestA"/>"#);
+        assert_eq!(writers(&ran), [("pytest.TestA".into(), Writer::Unknown)]);
+        let unbuilt = gotestsum_s(r#"<testcase classname="" name="TestMain"/>"#);
+        assert_eq!(writers(&unbuilt), [("TestMain".into(), Writer::Unknown)]);
         // A report may have a suite as its root, as older pytests wrote it.
         assert_eq!(
             writers(r#"<testsuite name="pytest"><testcase name="a"/></testsuite>"#),

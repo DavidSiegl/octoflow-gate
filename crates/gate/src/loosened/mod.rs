@@ -180,7 +180,8 @@ fn linters_loosened(base: &Settings, head: &Settings) -> Vec<String> {
     out
 }
 
-/// `[[test]]` commands, matched by name, removed, dropping a report path, or no longer marked pytest's.
+/// `[[test]]` commands, matched by name, removed, dropping a report path, or whose `pytest` key changed: either way some
+/// language's changed tests lose the command's cases (settings::TestCommand::runs_pytest).
 fn tests_loosened(base: &Settings, head: &Settings) -> Vec<String> {
     let mut out = vec![];
     for test in &base.test_commands {
@@ -191,8 +192,12 @@ fn tests_loosened(base: &Settings, head: &Settings) -> Vec<String> {
         };
         out.extend(missing(&test.junit, &now.junit).map(|p| format!("{named} drops `{p}` from `junit`")));
         out.extend(missing(&test.coverage, &now.coverage).map(|p| format!("{named} drops `{p}` from `coverage`")));
-        if test.runs_pytest && !now.runs_pytest {
-            out.push(format!("{named} sets `pytest` from true to false"));
+        match (test.runs_pytest, now.runs_pytest) {
+            (true, false) => out.push(format!("{named} sets `pytest` from true to false")),
+            (false, true) => {
+                out.push(format!("{named} sets `pytest` from false to true, so its cases judge no Rust or Go test"))
+            }
+            _ => {}
         }
     }
     out
@@ -358,7 +363,11 @@ mod tests {
                 "`[[test]]` named `rs` is removed",
             ]
         );
-        assert!(listed(head, base).is_empty());
+        // The key takes a command's cases from Python's tests when unset, and from Rust's and Go's when set.
+        assert_eq!(
+            listed(head, base),
+            ["`[[test]]` named `py` sets `pytest` from false to true, so its cases judge no Rust or Go test"]
+        );
     }
 
     #[test]

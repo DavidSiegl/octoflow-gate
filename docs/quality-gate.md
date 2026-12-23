@@ -65,13 +65,18 @@ finding of that fingerprint fails, none being guessed to be the new one, and its
 base had. When in doubt the gate does not fail: a base run that cannot be made, as when the copy fails, the rules cannot
 be copied into it or the linter fails over the base, is a `linters-at-base not-run` finding to weigh naming the linter,
 whose older findings are then only counted. So, for ruff, mypy and actionlint, whose findings in a file depend on what
-other files hold (modules, or the local workflows and actions a workflow uses), is a copy that may lack a file the
-working tree has: a submodule, at the base or the working tree, whose checkout in the working tree has files, or a file
-the base tracks and they lint that the copy lacks, as a link to a file git does not track. For actionlint so is any
-other link the base tracks that leads nowhere in the copy and, followed in the working tree, to what a `uses:` can
-reach: a `.yml` or `.yaml` file, or a directory holding, at any depth, one or a link to a directory. For ruff and mypy
-so is, at any depth outside the directories below, a Python file git ignores in the working tree, such as a generated
-module, an ignored link to a directory, or an ignored directory that cannot be read.
+other files hold (modules, or the local workflows, actions and sourced scripts a workflow uses), is a copy that may lack
+a file the working tree has: a submodule, at the base or the working tree, whose checkout in the working tree has files,
+or a file the base tracks and they lint that the copy lacks, as a link to a file git does not track. For actionlint so
+is any other link the base tracks that leads nowhere in the copy, though the working tree has something at its path,
+when the base's link, followed in the working tree, leads to a file a workflow may use, to a directory holding, at any
+depth, one or a link to a directory, or to a file or directory that cannot be read. A workflow may use a `.yml` or
+`.yaml` file by a `uses:`, and a shell script, which shellcheck follows where a `run:` step sources it: a file with the
+extension `sh`, `bash`, `dash` or `ksh`, or a `#!` line naming one of these shells, or with neither an extension nor a
+`#!` line, unless it is empty or binary. A sourced file with another extension and no such line, as `lib.env`, is not
+taken for one, so an older finding that rests on one behind such a link can fail a change that did not cause it. For
+ruff and mypy so is, at any depth outside the directories below, a Python file git ignores in the working tree, such as
+a generated module, an ignored link to a directory, or an ignored directory that cannot be read.
 For pymarkdown and shellcheck only the findings on a file the copy lacks are counted. `timings` gives the base runs as
 the step `linters-at-base`. clippy and golangci-lint are not compared, as their base run would be
 a second build, nor gitleaks and the formatters.

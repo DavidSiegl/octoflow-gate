@@ -190,3 +190,9 @@ None.
   Both give a `linters-at-base not-run` warning, so a finding the change causes in an untouched workflow is counted and
   does not fail (seen in todo/111, 2026-12-23). Closes with the first held to `lacks_used` too, and a target git tracks
   in the working tree taken for the change's own there.
+- **shellcheck's comparison with the base does not see that a sourced script is missing from the copy.** shellcheck
+  follows a file a script sources when it is given that file too, but `OtherFiles::None` (`crates/gate/src/linters.rs`)
+  says it reads no other file. So where `a.sh` sources `scripts/lib.sh`, a tracked link to a script git ignores,
+  `BaseRuns::unread` leaves out the findings on the link alone, and one on `a.sh` that rests on the sourced script looks
+  new: a change that adds only a text file fails with SC2119 on the untouched `a.sh` (seen in todo/111, 2026-12-23).
+  Closes with shellcheck's comparison turned off, as actionlint's is, when the copy lacks a script it is given.

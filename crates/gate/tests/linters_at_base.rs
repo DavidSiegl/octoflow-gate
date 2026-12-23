@@ -820,6 +820,10 @@ fn links_into_built_output_that_is_no_action_keep_actionlint_compared() {
         breaks_a_call_beside(&[], &[("docs/api", "../built/doc"), ("compile_commands.json", "built/commands.json")]);
     repo.put("built/doc/gate/index.html", b"<html></html>\n");
     repo.put("built/commands.json", b"[]\n");
+    // As rustdoc leaves its lock, and a build its programs.
+    repo.put("built/doc/.lock", b"");
+    repo.put("built/doc/tool", b"\x7fELF\x02\x01\x01\0\0");
+    repo.put("built/doc/serve", b"#!/usr/bin/env python3\n");
     fails_on_the_untouched_workflow(&repo);
 }
 
@@ -837,5 +841,54 @@ fn a_link_to_a_directory_with_an_action_or_a_workflow_beneath_turns_actionlint_s
         let repo = breaks_a_call_beside(&[], &[("shared", "built/shared")]);
         repo.put(format!("built/shared/{beneath}"), action_taking("x").as_bytes());
         passes_uncompared(gate(&repo), "the base's copy lacks `shared`, which the base tracks");
+    }
+}
+
+#[test]
+fn a_link_that_leads_nowhere_at_the_head_keeps_actionlint_compared() {
+    // The base's link led to an action the working tree still has, but no path through the link leads there now.
+    for re_pointed in [None, Some("gone")] {
+        let repo = breaks_a_call_beside(&[], &[("shared", "built/shared")]);
+        repo.put("built/shared/ci/a/action.yml", action_taking("x").as_bytes());
+        match re_pointed {
+            Some(target) => link(&repo, "shared", target),
+            None => std::fs::remove_file(repo.repo.join("shared")).unwrap(),
+        }
+        fails_on_the_untouched_workflow(&repo);
+    }
+}
+
+/// Runs the gate on a change that adds only a text file, where the untouched workflow's `run:` step sources `sourced`,
+/// a path through the tracked link `linked`, a path and its target, to `script`, a path git ignores and its contents.
+/// The script's function `greet` takes an argument that the step does not give, which shellcheck says only when it
+/// reads the script.
+fn gate_beside_a_sourced_script(linked: (&str, &str), script: (&str, &[u8]), sourced: &str) -> (i32, Value) {
+    let workflow = format!(
+        "on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      \
+         - run: |\n          . {sourced}\n          greet\n"
+    );
+    let repo =
+        Repo::with(&[RUFF_AND_MYPY, (".gitignore", b"/built/\n"), (".github/workflows/ci.yml", workflow.as_bytes())]);
+    link(&repo, linked.0, linked.1);
+    repo.commit(&[], "a link to a script");
+    repo.put(script.0, script.1);
+    repo.put("notes.txt", b"notes\n");
+    gate(&repo)
+}
+
+#[test]
+fn a_link_to_a_script_a_run_step_sources_turns_actionlint_s_comparison_off() {
+    const GREET: &[u8] = b"greet() { echo \"hi $1\"; }\n";
+    const GREET_AFTER_A_SHEBANG: &[u8] = b"#!/usr/bin/env bash\ngreet() { echo \"hi $1\"; }\n";
+    for (linked, script, sourced) in [
+        (("scripts/lib.sh", "../built/lib.sh"), ("built/lib.sh", GREET), "scripts/lib.sh"),
+        (("shared", "built"), ("built/ci/lib.bash", GREET), "shared/ci/lib.bash"),
+        (("shared", "built"), ("built/lib.inc", GREET_AFTER_A_SHEBANG), "shared/lib.inc"),
+        // Nothing tells what this one is.
+        (("scripts/lib", "../built/lib"), ("built/lib", GREET), "scripts/lib"),
+    ] {
+        let run = gate_beside_a_sourced_script(linked, script, sourced);
+        assert_eq!(findings(&run.1, "actionlint").iter().filter(|f| f.3).count(), 0, "{:#}", run.1);
+        passes_uncompared(run, &format!("the base's copy lacks `{}`, which the base tracks", linked.0));
     }
 }

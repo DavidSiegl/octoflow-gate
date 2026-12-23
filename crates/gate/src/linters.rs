@@ -74,9 +74,9 @@ enum OtherFiles {
     None,
     /// The Python modules its files import: mypy's types, ruff's first-party imports.
     PythonModules,
-    /// The local reusable workflows and actions its workflows use, wherever in the tree they lie, as actionlint
-    /// checks a call against them.
-    LocalWorkflows,
+    /// The local reusable workflows and actions its workflows use, as actionlint checks a call against them, and the
+    /// scripts their `run:` steps source, as the shellcheck it runs on a step follows them; wherever in the tree.
+    UsedByWorkflows,
 }
 
 /// The linters, in the order the gate runs them.
@@ -190,7 +190,7 @@ pub static LINTERS: [Linter; 11] = [
             command: |_, files| argv(&["actionlint", "-config-file", "/dev/null"], None, &[], files),
             apart: false,
             detail: r"(?P<message>.+) \[(?P<rule>[\w-]+)\]",
-            reads_other: OtherFiles::LocalWorkflows,
+            reads_other: OtherFiles::UsedByWorkflows,
             cures: &[],
         },
     },
@@ -291,10 +291,10 @@ impl Linter {
         matches!(self.kind, Kind::Lines { reads_other, .. } if reads_other != OtherFiles::None)
     }
 
-    /// Whether what it finds can depend on any file of the tree, not only on those its globs take: actionlint, which
-    /// follows a job's or a step's `uses: ./<path>` to a local workflow or action wherever it lies.
+    /// Whether what it finds can depend on files anywhere in the tree, not only on those its globs take: actionlint,
+    /// which follows a `uses: ./<path>` to a local workflow or action, and a `run:` script to the files it sources.
     pub fn reads_any_file(&self) -> bool {
-        matches!(self.kind, Kind::Lines { reads_other: OtherFiles::LocalWorkflows, .. })
+        matches!(self.kind, Kind::Lines { reads_other: OtherFiles::UsedByWorkflows, .. })
     }
 
     /// Whether it prints a finding a line and reads the Python modules its files import: ruff and mypy.

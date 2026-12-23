@@ -73,6 +73,9 @@ Linux x86_64 or aarch64, build it from this repository at the release's tag with
 `cargo build --release --locked --package gate`. [Using octoflow-gate](docs/usage.md#running-the-gate-in-a-project)
 has the details: every tool it needs, the files it writes, and `gate init`.
 
+To have a coding agent answer the quality file before it stops, install the Claude Code Stop hook each release ships.
+[Running the gate in a coding agent's loop](docs/agent-loop.md) says how, and how another agent's hook uses it.
+
 ### The release image
 
 Each release also publishes `ghcr.io/davidsiegl/octoflow-gate:v<version>`, a Linux x86_64 image with `gate` and the

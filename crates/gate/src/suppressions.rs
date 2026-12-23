@@ -1,5 +1,5 @@
-//! What the quality file tells a reviewer about the added lines themselves, read from the working tree: the
-//! suppressions they add, and the line ends a linter reads that git does not.
+//! What the quality file tells a reviewer about the change's lines themselves, read from the working tree: the
+//! suppressions it adds or brings into effect, and the line ends a linter reads that git does not.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -11,7 +11,7 @@ use regex::Regex;
 
 use crate::diff::ChangedLines;
 use crate::linters::Linter;
-use crate::sources::{generated_marker, Before, MARKED_LINES};
+use crate::sources::{generated_markers, Before};
 use crate::workflow_scripts::{run_scripts, RunScript, ScriptLine};
 use crate::Unjudged;
 
@@ -63,11 +63,17 @@ static SYNTAXES: [Syntax; 4] = [
         ),
     },
     // A directive for golangci-lint, `//nolint` or `//nolint:linter,...`, and `// nolint`, which its 1.x releases also
-    // took; one for staticcheck, `//lint:ignore` or `//lint:file-ignore`; and the generated-code header
-    // (https://go.dev/s/generatedcode), which takes the whole file out of the parser checks (lang_go::generated).
+    // took; one for staticcheck, `//lint:ignore` or `//lint:file-ignore`; and a line that has staticcheck, as
+    // golangci-lint 2.15.0 runs it, take the file for a generated one and report nothing on it, wherever the line
+    // stands, below the `package` clause and in a raw string too: the generated-code header
+    // (https://go.dev/s/generatedcode), also with nothing between its two halves, and the one older cgo releases wrote.
+    // The gate itself reads only a header that marks the file (lang_go::generated_markers).
     Syntax {
         holds: |path| path.ends_with(b".go"),
-        pattern: r"//\s*nolint\b|//lint:(?:file-)?ignore\b|^// Code generated .* DO NOT EDIT\.\r?$",
+        pattern: concat!(
+            r"//\s*nolint\b|//lint:(?:file-)?ignore\b",
+            r"|^// Code generated (?:.* )?DO NOT EDIT\.\r?$|^// Created by cgo - DO NOT EDIT\r?$"
+        ),
     },
 ];
 
@@ -77,31 +83,31 @@ fn is_workflow(path: &[u8]) -> bool {
     path.starts_with(b".github/workflows/") && (path.ends_with(b".yml") || path.ends_with(b".yaml"))
 }
 
-/// The (path, line, text) of each added line, in the working tree at `root`, that silences something the gate runs,
-/// in path and line order, the text stripped and cut to 160 characters, or only `gitleaks:allow` for a line that holds
-/// [`GITLEAKS_ALLOW`], which may hold a secret. `changed` is the lines the change added, as
-/// diff::changed_lines gives them. A file's suppressions are those of its kind: Python's
-/// ([`python_suppressions`]) for a `.py` file or a script whose `#!` line names python, whatever else its name says,
-/// and otherwise those of the first of [`SYNTAXES`] that holds it; in a Python or `.rs` file, also a line among its
-/// first sources::MARKED_LINES that holds the generated-file marker (sources::generated_marker), which takes the whole
-/// file out of the linters but gitleaks, the parser checks and coverage, so that a hand-written file that gains one is
-/// seen; in every file, also a line that holds [`GITLEAKS_ALLOW`].
+/// The (path, line, text) of each line of `candidates`, in the working tree at `root`, that silences something the gate
+/// runs, in path and line order, the text stripped and cut to 160 characters, or only `gitleaks:allow` for a line that
+/// holds [`GITLEAKS_ALLOW`], which may hold a secret. `candidates` is what Sources::added_or_brought_into_effect gives,
+/// not the added lines alone (Change::changed), which lack a marker of the base that the change makes count. A file's
+/// suppressions are those of its kind: Python's ([`python_suppressions`]) for a `.py` file or a script whose `#!` line
+/// names python, whatever else its name says, and otherwise those of the first of [`SYNTAXES`] that holds it; in a file
+/// of Python, Rust or Go, also a line that holds its language's generated-file marker (sources::generated_markers),
+/// which takes the whole file out of the linters but gitleaks, the parser checks and coverage, so that a hand-written
+/// file that gains one is seen; in every file, also a line that holds [`GITLEAKS_ALLOW`].
 ///
 /// A workflow's are those of its `run:` scripts as YAML decodes them, which the change can bring about without adding
 /// a line, each at the line of its `run:` ([`script_suppressions`]) and, where YAML joins it from several lines of the
-/// file, shown as its [`directive`] alone; one that does not parse as YAML is read line by
-/// line, as a shell script. `before` gives the base's side of the file now at a path, None where it had none.
+/// file, shown as its [`directive`] alone; one that does not parse as YAML is read line by line, as a shell script.
+/// `before` gives the base's side of the file now at a path, None where it had none.
 ///
-/// Errs when a file the change adds lines to, or a workflow it changes, cannot be read.
+/// Errs when a file with a line in `candidates`, or a workflow the change edits, cannot be read.
 pub fn added_suppressions<'b>(
     root: &Path,
-    changed: &ChangedLines,
+    candidates: &ChangedLines,
     before: &dyn Fn(&OsStr) -> Option<Before<'b>>,
 ) -> Result<Vec<(OsString, u32, String)>, Unjudged> {
     static PATTERNS: LazyLock<Vec<Regex>> =
         LazyLock::new(|| SYNTAXES.iter().map(|s| Regex::new(s.pattern).expect("a valid regex")).collect());
     let mut out = vec![];
-    for (path, added, lines) in files_to_search(root, changed)? {
+    for (path, numbers, lines) in files_to_search(root, candidates)? {
         let text = |n: u32| lines.get(n as usize - 1).map(|l| String::from_utf8_lossy(l)).unwrap_or_default();
         // A workflow is actionlint's to read whatever its first line, a comment to YAML, says.
         let workflow = is_workflow(path.as_bytes());
@@ -109,17 +115,16 @@ pub fn added_suppressions<'b>(
         let mut suppressing: BTreeSet<u32> = if scripts.is_some() {
             BTreeSet::new()
         } else if !workflow && lang_python::is_python(path.as_bytes(), || lines[0].clone()) {
-            python_suppressions(&lines).into_iter().filter(|n| added.contains(n)).collect()
+            python_suppressions(&lines).into_iter().filter(|n| numbers.contains(n)).collect()
         } else if let Some(k) = SYNTAXES.iter().position(|s| (s.holds)(path.as_bytes())) {
-            added.iter().copied().filter(|&n| PATTERNS[k].is_match(&text(n))).collect()
+            numbers.iter().copied().filter(|&n| PATTERNS[k].is_match(&text(n))).collect()
         } else {
             BTreeSet::new()
         };
-        let marks = generated_marker(path.as_bytes(), &|| lines[0].clone());
-        suppressing.extend(added.iter().filter(|&&n| n as usize <= MARKED_LINES && marks(&lines[n as usize - 1])));
+        suppressing.extend(generated_markers(path.as_bytes(), &lines.join(&b'\n')).intersection(numbers));
         let allowing = (1..).zip(&lines).filter(|(_, line)| contains(line, GITLEAKS_ALLOW));
         let allowed: BTreeSet<u32> = allowing.map(|(n, _)| n).collect();
-        suppressing.extend(allowed.intersection(added));
+        suppressing.extend(allowed.intersection(numbers));
         let shown = |line: &str, allowed: bool| match allowed {
             true => String::from_utf8_lossy(GITLEAKS_ALLOW).into_owned(),
             false => crate::text::py_strip(line).chars().take(160).collect(),
@@ -127,7 +132,7 @@ pub fn added_suppressions<'b>(
         let mut found: Vec<(u32, String)> =
             suppressing.into_iter().map(|n| (n, shown(&text(n), allowed.contains(&n)))).collect();
         if let Some(scripts) = scripts {
-            for (run, line) in script_suppressions(&scripts, before(path), lines.len(), added) {
+            for (run, line) in script_suppressions(&scripts, before(path), lines.len(), numbers) {
                 let (first, last) = (line.written.start(), line.written.end());
                 found.push((
                     run,
@@ -279,19 +284,18 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// One file the change adds lines to, or a workflow it changes: its path, the added lines' numbers, and its lines as
-/// [`files_to_search`] splits them.
-type AddedTo<'a> = (&'a OsString, &'a BTreeSet<u32>, Vec<Vec<u8>>);
+/// One file to search: its path, the numbers given for it, and all its lines as [`files_to_search`] splits them.
+type FileLines<'a> = (&'a OsString, &'a BTreeSet<u32>, Vec<Vec<u8>>);
 
-/// (path, the lines `changed` says the change added to it, its lines) for each file in `changed` with added lines, and
-/// each workflow in it without, in path order, as the working tree at `root` has it.
+/// (path, the numbers `wanted` gives for it, its lines) for each file in `wanted` with a number, and each workflow in it
+/// without, in path order, as the working tree at `root` has it.
 ///
 /// The lines are numbered as git numbers them: split at `\n` alone, each without it, so line n is `lines[n - 1]`.
 /// A symlink's one line is the name it points to, which is what git diffs, not its target's text. A directory, such
 /// as a submodule, whose commit is what changed, is left out. Errs when a file cannot be read.
-fn files_to_search<'a>(root: &Path, changed: &'a ChangedLines) -> Result<Vec<AddedTo<'a>>, Unjudged> {
+fn files_to_search<'a>(root: &Path, wanted: &'a ChangedLines) -> Result<Vec<FileLines<'a>>, Unjudged> {
     let mut out = vec![];
-    for (path, added) in changed.iter().filter(|(path, added)| !added.is_empty() || is_workflow(path.as_bytes())) {
+    for (path, numbers) in wanted.iter().filter(|(path, numbers)| !numbers.is_empty() || is_workflow(path.as_bytes())) {
         let full = root.join(path);
         let read = match full.symlink_metadata() {
             Ok(meta) if meta.file_type().is_symlink() => {
@@ -303,7 +307,7 @@ fn files_to_search<'a>(root: &Path, changed: &'a ChangedLines) -> Result<Vec<Add
         let bytes = read.map_err(|e| {
             Unjudged(format!("cannot read {}, which the change edits: {e}", crate::text::shown_path(path)))
         })?;
-        out.push((path, added, bytes.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect()));
+        out.push((path, numbers, bytes.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect()));
     }
     Ok(out)
 }
@@ -391,6 +395,27 @@ x = 1
                 ("a.py".into(), 1, "# @generated by hand".into()),
                 ("c.rs".into(), 5, "// This file is @generated by prost-build.".into()),
             ]
+        );
+    }
+
+    #[test]
+    fn an_added_generated_header_in_go_is_a_suppression_wherever_staticcheck_reads_it() {
+        let header = "// Code generated by hand. DO NOT EDIT.";
+        let root = tree(&[
+            ("a.go", format!("{header}\r\n\npackage a\n").as_bytes()),
+            ("below.go", format!("package a\n\n{header}\n").as_bytes()),
+            ("raw.go", format!("package a\n\nconst header = `\n{header}\n`\n").as_bytes()),
+            ("testdata/b.go", format!("{header}\npackage b\n").as_bytes()),
+            ("within.go", format!("package a\n\nconst header = \"{header}\"\n").as_bytes()),
+        ]);
+        let added: Vec<(&str, &[u32])> = ["a.go", "below.go", "raw.go", "testdata/b.go", "within.go"]
+            .iter()
+            .map(|p| (*p, &[1, 2, 3, 4, 5][..]))
+            .collect();
+        let at = |path: &str, n: u32| (OsString::from(path), n, header.to_string());
+        assert_eq!(
+            suppressions(&root, &lines(&added)),
+            [at("a.go", 1), at("below.go", 3), at("raw.go", 4), at("testdata/b.go", 1)]
         );
     }
 
@@ -625,6 +650,9 @@ x = 1
             "//lint:file-ignore U1000 generated",
             "// Code generated by hand. DO NOT EDIT.",
             "// Code generated by protoc-gen-go. DO NOT EDIT.\r",
+            "// Code generated DO NOT EDIT.",
+            "// Created by cgo - DO NOT EDIT",
+            "// Created by cgo - DO NOT EDIT\r",
         ] {
             assert!(go.is_match(line), "{line}");
         }
@@ -634,6 +662,10 @@ x = 1
             "//lint:check SA1019",
             "// Code generated by hand. Edit freely.",
             "\t// Code generated x DO NOT EDIT.",
+            "// Code generated xDO NOT EDIT.",
+            "// Code generated x DO NOT EDIT",
+            "// Created by cgo - DO NOT EDIT.",
+            " // Created by cgo - DO NOT EDIT",
         ] {
             assert!(!go.is_match(line), "{line}");
         }

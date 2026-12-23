@@ -1,5 +1,5 @@
-//! What a Rust file holds that docs name and are: its definitions and re-exports, by their qualified names, and its
-//! doc comments.
+//! What a Rust file holds that docs name and are: its definitions and re-exports, by their qualified names, its doc
+//! comments, and the comments that say a tool generated it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -440,6 +440,12 @@ fn doc_marker(kind: &str, written: &str) -> Option<&'static str> {
         _ => return None,
     };
     markers.into_iter().find(|m| written.starts_with(m) && !written.starts_with(not))
+}
+
+/// The lines, from 1 and in order, that say a tool generated the Rust source `source`, by a `//`, `///` or `//!`
+/// comment ([`parse_tree::generated_markers`]).
+pub fn generated_markers(source: &[u8]) -> Vec<u32> {
+    parse_tree::generated_markers(source, "line_comment", &["//!", "///", "//"], |text| parse(text.as_bytes()))
 }
 
 /// `source` parsed as Rust; None where it is not UTF-8.

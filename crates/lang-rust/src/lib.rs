@@ -16,7 +16,7 @@ mod skips;
 mod syntax;
 
 pub use code_tokens::code_tokens;
-pub use docs::{definitions, doc_comments, re_exports};
+pub use docs::{definitions, doc_comments, generated_markers, re_exports};
 pub use imports::{could_import, imports, modules, test_fns, test_modules};
 
 use syntax::{Fn, Holder, Items, Text};

@@ -132,7 +132,7 @@ impl<'a> Sources<'a> {
             return LANGUAGES.iter().any(|language| {
                 (language.holds)(path.as_bytes(), &head)
                     && in_its_project(self.change, &self.gone, path, language)
-                    && (language.generated)(blob)
+                    && language.generated(blob)
             });
         }
         let held: Vec<&Language> = LANGUAGES.into_iter().filter(|language| self.holds_source(path, language)).collect();
@@ -141,7 +141,25 @@ impl<'a> Sources<'a> {
             return false;
         }
         let Ok(source) = std::fs::read(&full) else { return false };
-        held.iter().any(|language| (language.generated)(&source))
+        held.iter().any(|language| language.generated(&source))
+    }
+
+    /// The lines the change added (Change::changed) and, of each of its files that a tool generated in the working tree
+    /// and not at the base ([`Sources::generated`]), each line that marks it ([`generated_markers`]), added or not: a
+    /// marker the base holds takes effect too when the change takes it out of a string, or moves it up among the lines
+    /// where it counts. Errs when such a file cannot be read.
+    pub(crate) fn added_or_brought_into_effect(&self) -> Result<ChangedLines, Unjudged> {
+        let mut out = self.change.changed.clone();
+        for file in &self.change.files {
+            let Some(after) = file.after.as_deref().filter(|path| self.generated(path, false)) else { continue };
+            if file.before.as_deref().is_some_and(|path| self.generated(path, true)) {
+                continue;
+            }
+            let unread = |e| Unjudged(format!("{} could not be read: {e}", text::shown_path(after)));
+            let source = std::fs::read(self.change.root.join(after)).map_err(unread)?;
+            out.entry(after.to_os_string()).or_default().extend(generated_markers(after.as_bytes(), &source));
+        }
+        Ok(out)
     }
 
     /// (path, bytes) of each of the working tree's judged regular files (Change::judged) outside mutmut's state that
@@ -507,10 +525,9 @@ pub(crate) struct Language {
     /// a file of the language outside every such directory ([`in_project`]) is not read as the language's. None for a
     /// language whose files are read wherever they are.
     project: Option<&'static str>,
-    /// Whether a file that holds the language's source, `source` being all its bytes, is generated, as its generator
-    /// marks it: a generator's output, not code written to be judged. What a check reads of such a file is the
-    /// check's to say.
-    pub(crate) generated: fn(source: &[u8]) -> bool,
+    /// The lines, from 1, of a file that holds the language's source, `source` being all its bytes, that say a tool
+    /// generated it, as the language's generators mark their output in its comments.
+    generated_markers: fn(source: &[u8]) -> Vec<u32>,
     /// Whether a file that holds the language's source in the working tree has its base read as the language's too,
     /// whatever the base's name and first line say, so that a file is compared with its base under any name.
     base_of_any_name: bool,
@@ -518,11 +535,19 @@ pub(crate) struct Language {
     read: fn(source: &[u8], path: &OsStr, among_tests: bool) -> Result<SourceFile, Unreadable>,
 }
 
+impl Language {
+    /// Whether a file that holds the language's source, `source` being all its bytes, is marked generated: a
+    /// generator's output, not code written to be judged. What a check reads of such a file is the check's to say.
+    pub(crate) fn generated(&self, source: &[u8]) -> bool {
+        !(self.generated_markers)(source).is_empty()
+    }
+}
+
 pub(crate) const PYTHON: Language = Language {
     holds: |path, head| lang_python::is_python(path, head),
     base_of_any_name: true,
     project: None,
-    generated: |source| marked_generated(source, PYTHON_COMMENTS),
+    generated_markers: lang_python::generated_markers,
     read: |source, path, among_tests| lang_python::read(source, Path::new(path), among_tests),
 };
 
@@ -531,7 +556,7 @@ pub(crate) const RUST: Language = Language {
     base_of_any_name: false,
     // Rust outside a Cargo package is still read, though it is no code under test ([`RustChange::is_code`]).
     project: None,
-    generated: |source| marked_generated(source, RUST_COMMENTS),
+    generated_markers: lang_rust::generated_markers,
     read: |source, _, among_tests| lang_rust::read(source, among_tests),
 };
 
@@ -539,65 +564,21 @@ pub(crate) const GO: Language = Language {
     holds: |path, _| lang_go::is_go(path),
     base_of_any_name: false,
     project: Some(GO_MANIFEST),
-    generated: lang_go::generated,
+    generated_markers: lang_go::generated_markers,
     read: |source, _, among_tests| lang_go::read(source, among_tests),
 };
 
 /// Every language the gate reads the source of.
 const LANGUAGES: [&Language; 3] = [&PYTHON, &RUST, &GO];
 
-/// The lines at the top of a Python or Rust file, counted from 1, among which [`marked_generated`] looks for
-/// [`marks_generated`].
-pub(crate) const MARKED_LINES: usize = 5;
-
-/// The openers of a line comment in Python and in Rust, for [`marks_generated`]: the bare opener last, every other
-/// one starting with it and listed before any it starts with.
-const PYTHON_COMMENTS: &[&[u8]] = &[b"#"];
-const RUST_COMMENTS: &[&[u8]] = &[b"//!", b"///", b"//"];
-
-/// The languages whose files are marked generated by `@generated` ([`marked_generated`]), each with its comments.
-const MARKED: [(&Language, &[&[u8]]); 2] = [(&PYTHON, PYTHON_COMMENTS), (&RUST, RUST_COMMENTS)];
-
-/// Whether a line of the file at `path`, from the tree's top level, holds the generated-file marker
-/// ([`marks_generated`]) of any language that holds the file, as [`Sources::generated`] asks each of them: a `.rs`
-/// file with a python `#!` line is Python's and Rust's both. `head` gives the file's first [`FIRST_LINE_BYTES`] bytes
-/// and is called at most once per language, before this returns. The predicate is always false for a file no such
-/// language holds; it says nothing of whether the line is among the first [`MARKED_LINES`].
-pub(crate) fn generated_marker(path: &[u8], head: &dyn Fn() -> Vec<u8>) -> impl Fn(&[u8]) -> bool {
-    let held: Vec<&[&[u8]]> =
-        MARKED.into_iter().filter(|(language, _)| (language.holds)(path, head)).map(|(_, comments)| comments).collect();
-    move |line| held.iter().any(|comments| marks_generated(line, comments))
-}
-
-/// Whether `source`, a Python or Rust file's bytes, says a tool generated it: one of its first [`MARKED_LINES`] lines
-/// [`marks_generated`], `comments` being its language's. Go's marker is [`lang_go::generated`]'s.
-fn marked_generated(source: &[u8], comments: &[&[u8]]) -> bool {
-    source.split(|&b| b == b'\n').take(MARKED_LINES).any(|line| marks_generated(line, comments))
-}
-
-/// Whether `line`, a line of a file in the language whose line-comment openers are `comments` ([`PYTHON_COMMENTS`] or
-/// [`RUST_COMMENTS`]), holds the generated-file marker: the line's first comment opens, after any whitespace, with
-/// `@generated` or `This file is @generated`, the word followed by neither letter, digit nor `_`. Those are the forms
-/// Meta's tools and prost-build write, as `# @generated by x`, `# @generated SignedSource<<…>>` and
-/// `// This file is @generated by prost-build.`, so that prose naming the marker, in a docstring, a `//!` line or a
-/// Markdown heading inside one (`//! # @generated files`), is none, and so is the other language's comment. The line
-/// is read without telling a string from a comment: a string literal holding `# @generated` in Python counts too, and
-/// a `#` inside one before a real comment hides that comment's marker.
-fn marks_generated(line: &[u8], comments: &[&[u8]]) -> bool {
-    let Some(&bare) = comments.last() else {
-        return false;
-    };
-    let Some(start) = (0..line.len()).find(|&i| line[i..].starts_with(bare)) else {
-        return false;
-    };
-    let comment = &line[start..];
-    let Some(text) = comments.iter().find_map(|opener| comment.strip_prefix(*opener)) else {
-        return false;
-    };
-    let text = text.trim_ascii_start();
-    let text = text.strip_prefix(b"This file is ").unwrap_or(text);
-    text.strip_prefix(b"@generated")
-        .is_some_and(|rest| !rest.first().is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_'))
+/// The lines, from 1, of `source`, the bytes of the file at `path` from the tree's top level, that hold the
+/// generated-file marker ([`Language::generated_markers`]) of any language that holds the file, as
+/// [`Sources::generated`] asks each of them: a `.rs` file with a python `#!` line is Python's and Rust's both. None for
+/// a file no language holds.
+pub(crate) fn generated_markers(path: &[u8], source: &[u8]) -> BTreeSet<u32> {
+    let head = || source[..source.len().min(FIRST_LINE_BYTES)].to_vec();
+    let held = LANGUAGES.into_iter().filter(|language| (language.holds)(path, &head));
+    held.flat_map(|language| (language.generated_markers)(source)).collect()
 }
 
 /// The files whose directory, and those below it, are a Rust package and a Go module.
@@ -699,7 +680,7 @@ impl<'a> Stored<'a> {
         if (!whatever_it_holds && !holds) || !in_its_project(self.change, &self.gone, path, language) {
             return None;
         }
-        Some((blob, holds)).filter(|(blob, _)| !(language.generated)(blob))
+        Some((blob, holds)).filter(|(blob, _)| !language.generated(blob))
     }
 
     /// The bytes of the working tree's regular file at `path`, when it holds `language`'s source in one of its
@@ -712,7 +693,7 @@ impl<'a> Stored<'a> {
         let read = std::fs::read(&full);
         let unread = |e| Unjudged(format!("{} could not be read: {e}", text::shown_path(full.as_os_str())));
         let bytes = read.map_err(unread)?;
-        Ok(Some(bytes).filter(|bytes| !(language.generated)(bytes)))
+        Ok(Some(bytes).filter(|bytes| !language.generated(bytes)))
     }
 }
 
@@ -832,12 +813,16 @@ mod tests {
             ("# (@generated)\n", false),
             ("# see http://@generated\n", false),
             ("#! @generated\n", false),
-            ("x = \"#\"  # @generated\n", false),
+            ("x = \"#\"  # @generated\n", true),
             ("// @generated\n", false),
             ("\n\n\n\n\n# @generated\n", false),
             ("# @generated_by x\n", false),
             ("# x@generated.dev\n", false),
             ("# @Generated\n", false),
+            ("\"\"\"\n# @generated\n\"\"\"\n", false),
+            ("x = \"# @generated\"\n", false),
+            ("# @generated by x\ndef broken(:\n", true),
+            ("# @generated by x\nname = '\u{e9}'\n", true),
             ("", false),
         ];
         let rust = [
@@ -851,12 +836,19 @@ mod tests {
             ("/// # @generated\n", false),
             ("# @generated\n", false),
             ("//// @generated\n", false),
+            ("const X: &str = \"//\"; // @generated\n", true),
+            ("const X: &str = \"// @generated\";\n", false),
+            ("const X: &str = r#\"\n// @generated\n\"#;\n", false),
+            ("/* // @generated */\n", false),
+            ("// @generated\nfn broken( {\n", true),
         ];
-        for (comments, cases) in [(PYTHON_COMMENTS, &python[..]), (RUST_COMMENTS, &rust[..])] {
+        for (language, cases) in [(&PYTHON, &python[..]), (&RUST, &rust[..])] {
             for &(source, generated) in cases {
-                assert_eq!(marked_generated(source.as_bytes(), comments), generated, "{source:?}");
+                assert_eq!(language.generated(source.as_bytes()), generated, "{source:?}");
             }
         }
+        // A file in an encoding other than UTF-8 is marked as any other.
+        assert!(PYTHON.generated(b"# -*- coding: latin-1 -*-\n# @generated\nname = '\xe9'\n"));
     }
 
     #[test]

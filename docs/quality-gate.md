@@ -861,14 +861,25 @@ tells nothing, nor does a decorated one or one inside a class or a function. The
 `def` of a class's body alone, not by an assignment as `test_get = slow`, an import or a `def` under an `if`; no file
 assigns to an attribute of that name, whatever it is an attribute of, as `TestMemory.test_get = slow` or `cls.test_get =
 slow`; and where two of the classes define it, the one inherits from the other. The run's case is told to be such a
-class's only where the tree's Python files leave one reading of the whole of its name: a case
-`b.test_calc.TestMemory.test_get` may be of an `a/b/test_calc.py`, as where pytest ran in `a`, of a `b/test_calc.py`, or
-of a `test_calc.py`, as where it ran above the tree in a directory holding the tree as `b`, so with two of these files
-in the tree it judges no inherited test, whichever holds the class; nor does the case of a class inside another. A name
-set by a call, as `setattr(TestMemory, "test_get", slow)`, is not seen. A Rust test of a package whose name another
-Cargo project of the tree gives its own, which the gate takes for one package, can take the time of the other's test of
-the same path and target. A test the change leaves alone is not judged however slow; with no report of the base's run,
-the gate cannot tell a test the change made slower.
+class's only where the whole of its name has one reading: a Python file of the tree and a split of the name into that
+file's module and the names after it, the first of which the file may bind. The module can be the last parts of the
+file's path, as where pytest ran below the tree's top, or can have directories above the tree before it, so a case
+`b.test_calc.TestMemory.test_get` may be of an `a/b/test_calc.py`, a `b/test_calc.py` or a `test_calc.py`; where two of
+those may bind `TestMemory`, it judges no inherited test, whichever holds the class. A file may bind a name when
+anything in its module's own scope does, an import or an assignment under an `if` included, or a function that declares
+it `global`; when it has a `*` import; or when it cannot be read or parsed. The tree's files are here all git lists
+outside `mutants/`, those it ignores and a checked-out submodule's included. So an `app/tests.py` that binds no
+`test_calc` is no reading of `tests.test_calc.TestMemory.test_get`. A symlinked file is one of the tree's, as is each
+file of a symlinked directory by its path through the link, but neither is ever told to have run the inherited test; one
+whose target is no such file of the tree may bind any name. A symlink to a directory whose files the tree does not tell,
+as one outside it, one with no file git lists or one that holds such a link again, or a symlink that leads nowhere, may
+hold any test, and with one in the tree no inherited test is judged. A symlink to a directory that git itself ignores is
+not seen, nor is a repository in the tree that is no submodule, so a case of a test there can be taken for another's.
+The case of a class inside another judges no inherited test. A name set by a call, as `setattr(TestMemory, "test_get",
+slow)` or `globals()["TestMemory"] = made()`, is not seen. A Rust test of a package whose name another Cargo project of
+the tree gives its own, which the gate takes for one package, can take the time of the other's test of the same path and
+target. A test the change leaves alone is not judged however slow; with no report of the base's run, the gate cannot
+tell a test the change made slower.
 
 ### Flaky tests
 

@@ -10,9 +10,10 @@ use tree_sitter::Node;
 
 use crate::binds::{binds, declared, deleted, How, SCOPES};
 use crate::syntax::{
-    children, decorated, digest, digest_of, end_line, fields, line, named, of_kind, tokens, undecorated,
+    below, children, decorated, digest, digest_of, end_line, fields, line, named, of_kind, tokens, undecorated,
     unparenthesized, Text, Token,
 };
+use crate::{decode, parse};
 
 /// The last part of a name that skips a test, in unittest and pytest.
 const SKIP_NAMES: [&str; 6] = ["skip", "skipIf", "skipUnless", "skipif", "skipTest", "SkipTest"];
@@ -541,6 +542,26 @@ fn scope_bindings<'t>(nodes: Vec<Node>, text: Text<'t>) -> HashMap<&'t str, usiz
         }
     }
     out
+}
+
+/// Every name the module of the bytes `source` may bind in its own scope as it runs, one under an `if` included; None
+/// where that cannot be told: it has a `*` import, or cannot be decoded or parsed. Not seen: a name set by a call, as
+/// `globals()["C"] = made()`, or by another module, as `m.C = made()`.
+pub fn module_names(source: &[u8]) -> Option<HashSet<String>> {
+    let decoded = decode::decode(source).ok()?;
+    let tree = parse(&decoded).ok()?;
+    let (root, text) = (tree.root_node(), Text(&decoded));
+    let mut out: HashSet<&str> = scope_bindings(named(root), text).into_keys().collect();
+    for node in below(root) {
+        match node.kind() {
+            "import_from_statement" if fields(node, "name").is_empty() => return None,
+            // What a function binds in the module's scope, and a `:=` in a comprehension there.
+            "global_statement" => out.extend(declared(node, text)),
+            "named_expression" => out.extend(binds(node, text).into_iter().map(|bound| bound.name)),
+            _ => {}
+        }
+    }
+    Some(out.into_iter().map(str::to_string).collect())
 }
 
 /// The constants of the module `root`: each name that one module-level assignment, annotated or not, binds to an

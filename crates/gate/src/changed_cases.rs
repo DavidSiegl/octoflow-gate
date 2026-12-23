@@ -15,6 +15,7 @@ use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
 use crate::junit::{nextest_case, Case, Outcome, Writer};
 use crate::pytest;
+use crate::python_tree::{ends, PythonTree};
 use crate::rust_test::RustTest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
 use crate::Unjudged;
@@ -218,7 +219,7 @@ fn python_cases<'s, 'c>(
         if let (true, Some((classes, method))) = (of_it.is_empty(), name.rsplit_once('.')) {
             let tree = match &mut python_tree {
                 Some(read) => read,
-                none => none.insert(PythonTree::of(&sources.tree_now(b".py")?)),
+                none => none.insert(PythonTree::read(sources)?),
             };
             let class = classes.rsplit('.').next().unwrap_or(classes);
             let inherited: Vec<String> =
@@ -232,51 +233,6 @@ fn python_cases<'s, 'c>(
         out.push(TestCases { test, cases, own, platforms: platforms.clone(), model });
     }
     Ok(out)
-}
-
-/// Whether the dotted name `whole` is `part` or ends with it, whole parts of it.
-fn ends(whole: &str, part: &str) -> bool {
-    whole == part || whole.ends_with(&format!(".{part}"))
-}
-
-/// The Python files of a tree, by what a pytest case can be told to have run.
-struct PythonTree {
-    /// Each file's path from the tree's top, and its dotted module path from there.
-    files: Vec<(OsString, String)>,
-    classes: Vec<lang_python::Class>,
-}
-
-impl PythonTree {
-    /// The tree of `files`, every Python file of one as (path from its top, bytes).
-    fn of(files: &[(OsString, Vec<u8>)]) -> PythonTree {
-        let classes = lang_python::classes(files);
-        PythonTree { files: files.iter().map(|(path, _)| (path.clone(), pytest::junit_case(path))).collect(), classes }
-    }
-
-    /// Whether what ran in the pytest case of the dotted name `case` is surely a def in the class `class`, by its
-    /// qualified name, of the file at `path`: whether the one reading of the case the tree leaves
-    /// ([`PythonTree::sole_reading`]) is a class of the module itself that runs that def ([`lang_python::Class::runs`]).
-    fn surely_ran(&self, case: &str, path: &OsStr, class: &str) -> bool {
-        let Some((file, named)) = self.sole_reading(case) else { return false };
-        let Some((sub, method)) = named.split_once('.') else { return false };
-        let is_it = |def: &usize| self.classes[*def].file == path && self.classes[*def].name == class;
-        let mut named_so = self.classes.iter().filter(|c| c.file == file && c.name == sub);
-        named_so.any(|c| c.runs.get(method).is_some_and(is_it))
-    }
-
-    /// The file `case`, the dotted name of a pytest case, is of, and what it names there, dotted; None when that can be
-    /// no file of the tree, or can be told in more than one way. The case may open with the last parts of a file's
-    /// module path, as where pytest ran below the tree's top, or with the whole of it after directories above that
-    /// top, so that `b.test_x.TestA.test_f` may be of `a/b/test_x.py`, `b/test_x.py` or `test_x.py`.
-    fn sole_reading<'a>(&'a self, case: &'a str) -> Option<(&'a OsStr, &'a str)> {
-        let mut readings = self.files.iter().flat_map(|(file, module)| {
-            let splits = case.match_indices('.').map(|(k, _)| (&case[..k], &case[k + 1..]));
-            let fits = splits.filter(|(start, _)| ends(module, start) || ends(start, module));
-            fits.map(|(_, named)| (file.as_os_str(), named))
-        });
-        let first = readings.next()?;
-        readings.next().is_none().then_some(first)
-    }
 }
 
 /// The names of those of `classes`, a tree's Python classes, that may run the `method` of the class named `class` in

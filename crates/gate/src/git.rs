@@ -121,6 +121,16 @@ pub fn untracked_files(root: &Path) -> Result<Vec<OsString>, Unjudged> {
     Ok(names(&output(root, &["ls-files", "-z", "--others", "--exclude-standard"])?))
 }
 
+/// The files named `*.py` of the working tree at `root`, a repository's top level, that [`judged_files`] leaves out, by
+/// their paths from `root`, in no set order, one perhaps twice: those git ignores, and those a checked-out submodule
+/// tracks. A repository in the tree that is no submodule gives none. Errs as [`output`] does.
+pub fn unjudged_python_files(root: &Path) -> Result<Vec<OsString>, Unjudged> {
+    let ignored = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", "*.py"];
+    let mut out = names(&output(root, &ignored)?);
+    out.extend(names(&output(root, &["ls-files", "-z", "--cached", "--recurse-submodules", "--", "*.py"])?));
+    Ok(out)
+}
+
 /// The paths of a `git ls-files -z`'s output, `listed`, in its order.
 fn names(listed: &[u8]) -> Vec<OsString> {
     listed.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| OsString::from_vec(n.to_vec())).collect()
@@ -363,6 +373,28 @@ mod tests {
         assert_eq!(read.unwrap(), [&b"two\nlines\n"[..], b"one\n", b"", b"two\nlines\n"]);
         let Err(Unjudged(said)) = missing else { panic!("a missing object was read") };
         assert!(said.ends_with(&format!("cat-file --batch: printed `{0} missing` for {0}", "0".repeat(40))), "{said}");
+    }
+
+    #[test]
+    fn python_files_git_ignores_and_those_of_a_submodule_are_listed_apart_from_the_judged() {
+        let dir = ScratchDir::new();
+        let (root, library) = (dir.join("root"), dir.join("library"));
+        let git = |cwd: &Path, args: &[&str]| output(cwd, args).unwrap();
+        for repository in [&root, &library] {
+            std::fs::create_dir_all(repository.join("made")).unwrap();
+            git(repository, &["init", "--quiet"]);
+        }
+        std::fs::write(library.join("a.py"), "").unwrap();
+        git(&library, &["add", "-A"]);
+        git(&library, &[&COMMITTER[..], &["commit", "--quiet", "-m", "base"]].concat());
+        let from = library.to_str().unwrap();
+        git(&root, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from, "vendor"]);
+        std::fs::write(root.join(".gitignore"), "made/\n").unwrap();
+        std::fs::write(root.join("made/b.py"), "").unwrap();
+        std::fs::write(root.join("made/b.txt"), "").unwrap();
+        assert_eq!(unjudged_python_files(&root).unwrap(), ["made/b.py", "vendor/a.py"]);
+        let judged = judged_files(&root).unwrap();
+        assert_eq!(judged, [".gitignore", ".gitmodules", "vendor"]);
     }
 
     #[test]

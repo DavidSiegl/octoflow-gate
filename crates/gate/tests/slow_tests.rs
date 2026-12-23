@@ -12,6 +12,11 @@ type Found = (String, u32, String);
 /// JUnit report holding `cases`, (`classname.name`, time) each, in the order quality.json lists them; and their
 /// messages joined, for a failed assertion to show.
 fn findings(repo: &Repo, cases: &[(&str, Option<&str>)]) -> (Vec<Found>, String) {
+    findings_of_suite("", repo, cases)
+}
+
+/// [`findings`] by a report whose one suite is named `suite`, as pytest's is `pytest`.
+fn findings_of_suite(suite: &str, repo: &Repo, cases: &[(&str, Option<&str>)]) -> (Vec<Found>, String) {
     let cases: String = cases
         .iter()
         .map(|(case, time)| {
@@ -21,7 +26,8 @@ fn findings(repo: &Repo, cases: &[(&str, Option<&str>)]) -> (Vec<Found>, String)
         })
         .collect();
     let report = repo.outside.join("junit.xml");
-    std::fs::write(&report, format!("<testsuites><testsuite>{cases}</testsuite></testsuites>")).unwrap();
+    std::fs::write(&report, format!("<testsuites><testsuite name=\"{suite}\">{cases}</testsuite></testsuites>"))
+        .unwrap();
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
@@ -173,15 +179,25 @@ fn a_test_a_subclass_runs_is_not_judged_by_the_time_of_the_subclass_s_override()
 }
 
 /// The findings on a change that adds tests/contract.py, whose `TestContract` has a `test_get` at line 2, and
-/// `files`, by a report whose cases, `classname.name` each, all ran 10 seconds.
+/// `files`, by a report of pytest's whose cases, `classname.name` each, all ran 10 seconds.
 fn contract_findings(files: &[(&str, &str)], cases: &[&str]) -> (Vec<Found>, String) {
+    linked_contract_findings(files, &[], cases)
+}
+
+/// [`contract_findings`] where the change adds the symlinks `links` too, (path, target) each.
+fn linked_contract_findings(files: &[(&str, &str)], links: &[(&str, &str)], cases: &[&str]) -> (Vec<Found>, String) {
     let repo = Repo::with(&[("gate.toml", &b"[linters]\nruff = []\nmypy = []\n"[..]), ("calc.py", b"")]);
     repo.put("tests/contract.py", b"class TestContract:\n    def test_get(self):\n        assert self.get()\n");
     for (path, source) in files {
         repo.put(path, source.as_bytes());
     }
+    for (path, target) in links {
+        let link = repo.repo.join(path);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
     let cases: Vec<_> = cases.iter().map(|case| (*case, Some("10"))).collect();
-    findings(&repo, &cases)
+    findings_of_suite("pytest", &repo, &cases)
 }
 
 /// Whether `found` blames a test of tests/contract.py.
@@ -253,8 +269,8 @@ const MEMORY: &str = "from tests.contract import TestContract\n\n\nclass TestMem
 
 #[test]
 fn a_case_that_only_one_file_fits_is_read_as_that_file_s_wherever_pytest_ran() {
-    // From the tree's top and from tests/.
-    for module in ["tests.test_memory", "test_memory"] {
+    // From the tree's top, from tests/, and from the directory above the tree.
+    for module in ["tests.test_memory", "test_memory", "project.tests.test_memory"] {
         let files = [("tests/test_memory.py", MEMORY), ("tests/test_other.py", "")];
         let (found, said) = contract_findings(&files, &[&format!("{module}.TestMemory.test_get")]);
         assert_eq!(found, contract_blamed(), "{module}: {said}");
@@ -300,5 +316,109 @@ fn a_test_a_helper_replaces_on_the_class_it_is_given_is_not_blamed() {
         let files = [("tests/helper.py", &helper[..]), ("tests/test_memory.py", &memory)];
         let (found, said) = contract_findings(&files, &["tests.test_memory.TestMemory.test_get"]);
         assert!(!blames_contract(&found), "{receiver}: {said}");
+    }
+}
+
+/// A module whose `TestMemory` has a `test_get` of its own.
+const UNRELATED: &str = "class TestMemory:\n    def test_get(self):\n        assert 1\n";
+
+#[test]
+fn a_case_a_symlinked_test_file_may_have_given_blames_no_inherited_test() {
+    let below = "test_memory.TestMemory.test_get";
+    let at_top = "tests.test_memory.TestMemory.test_get";
+    let cases = ("impl/memory_cases.py", UNRELATED);
+    let module = ("impl/test_memory.py", UNRELATED);
+    for (shape, files, link, case) in [
+        (
+            "a file linked beside",
+            [("a/test_memory.py", MEMORY), cases],
+            ("b/test_memory.py", "../impl/memory_cases.py"),
+            below,
+        ),
+        (
+            "a file linked below",
+            [("test_memory.py", MEMORY), cases],
+            ("tests/test_memory.py", "../impl/memory_cases.py"),
+            at_top,
+        ),
+        (
+            "a directory linked",
+            [("test_memory.py", MEMORY), module],
+            ("suite", "impl"),
+            "suite.test_memory.TestMemory.test_get",
+        ),
+        (
+            "a file whose target is gone",
+            [("a/test_memory.py", MEMORY), cases],
+            ("b/test_memory.py", "../gone.py"),
+            below,
+        ),
+        ("a directory outside the tree", [("a/test_memory.py", MEMORY), cases], ("b", "/usr"), below),
+        ("a link into its own directory", [("a/test_memory.py", MEMORY), cases], ("b/again", "."), below),
+    ] {
+        let (found, said) = linked_contract_findings(&files, &[link], &[case]);
+        assert!(!blames_contract(&found), "{shape}: {said}");
+    }
+}
+
+#[test]
+fn a_case_a_file_git_ignores_may_have_given_blames_no_inherited_test() {
+    let ignored = |source| [("test_memory.py", MEMORY), (".gitignore", "made/\n"), ("made/test_memory.py", source)];
+    let case = "made.test_memory.TestMemory.test_get";
+    let (found, said) = contract_findings(&ignored(UNRELATED), &[case]);
+    assert!(!blames_contract(&found), "{said}");
+    // One that binds no such name, as a library's in a virtual environment.
+    let (found, said) = contract_findings(&ignored("x = 1\n"), &["test_memory.TestMemory.test_get"]);
+    assert_eq!(found, contract_blamed(), "{said}");
+}
+
+#[test]
+fn a_link_that_can_hold_no_test_of_the_case_s_name_leaves_the_inherited_test_judged() {
+    let files = [("tests/test_memory.py", MEMORY), ("docs/index.py", "x = 1\n"), ("README.md", "")];
+    let links = [("docs/latest", "../docs"), ("guides", "docs"), ("AGENTS.md", "README.md")];
+    for links in [&links[1..], &[("tests/test_disk.py", "test_memory.py")]] {
+        let (found, said) = linked_contract_findings(&files, links, &["tests.test_memory.TestMemory.test_get"]);
+        assert_eq!(found, contract_blamed(), "{links:?}: {said}");
+    }
+}
+
+#[test]
+fn a_file_that_binds_no_name_the_case_gives_it_leaves_the_inherited_test_judged() {
+    let of_tests = "tests.test_memory.TestMemory.test_get";
+    let method = "class TestApp:\n    def test_memory(self):\n        test_memory = 1\n        assert test_memory\n";
+    for (shape, files, case) in [
+        ("an app/tests.py", vec![("tests/test_memory.py", MEMORY), ("app/tests.py", "x = 1\n")], of_tests),
+        ("a method of the name", vec![("tests/test_memory.py", MEMORY), ("app/tests.py", method)], of_tests),
+        ("tests/tests.py", vec![("tests/tests.py", MEMORY)], "tests.tests.TestMemory.test_get"),
+        (
+            "test_memory/test_memory.py",
+            vec![("test_memory/test_memory.py", MEMORY)],
+            "test_memory.test_memory.TestMemory.test_get",
+        ),
+        (
+            "a namesake with no such class",
+            vec![("a/test_memory.py", MEMORY), ("b/test_memory.py", "x = 1\n")],
+            "test_memory.TestMemory.test_get",
+        ),
+        ("a conftest.py", vec![("tests/conftest.py", MEMORY)], "tests.conftest.TestMemory.test_get"),
+        ("an __init__.py", vec![("tests/__init__.py", MEMORY)], "tests.__init__.TestMemory.test_get"),
+    ] {
+        let (found, said) = contract_findings(&files, &[case]);
+        assert_eq!(found, contract_blamed(), "{shape}: {said}");
+    }
+}
+
+#[test]
+fn a_file_that_may_bind_the_name_the_case_gives_it_blames_no_inherited_test() {
+    for other in [
+        "if FAST:\n    from impl import TestMemory\n",
+        "from impl import *\n",
+        "TestMemory = made()\n",
+        "def install():\n    global TestMemory\n    TestMemory = made()\n",
+        "x = = 1\n",
+    ] {
+        let files = [("a/test_memory.py", MEMORY), ("b/test_memory.py", other)];
+        let (found, said) = contract_findings(&files, &["test_memory.TestMemory.test_get"]);
+        assert!(!blames_contract(&found), "{other}: {said}");
     }
 }

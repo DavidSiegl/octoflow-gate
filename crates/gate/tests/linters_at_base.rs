@@ -963,3 +963,52 @@ fn a_link_that_only_the_base_s_or_the_working_tree_s_script_names_turns_actionli
         passes_uncompared(gate(&repo), "the base's copy lacks `scripts/lib.inc`, which the base tracks");
     }
 }
+
+#[test]
+fn a_target_with_a_file_where_its_directory_was_keeps_actionlint_compared() {
+    let repo = breaks_a_call_beside_a_use_of("./.github/actions/a", &[(".github/actions/a", "../../gone/a")]);
+    link(&repo, ".github/actions/a", "../../used");
+    repo.put("gone", b"notes\n");
+    fails_on_the_untouched_workflow(&repo);
+}
+
+#[test]
+fn a_link_with_a_file_where_its_directory_was_keeps_actionlint_compared() {
+    let repo = breaks_a_call_beside_a_use_of("./shared/a", &[("shared/a", "../built/a")]);
+    repo.put("built/a/action.yml", action_taking("x").as_bytes());
+    std::fs::remove_dir_all(repo.repo.join("shared")).unwrap();
+    repo.put("shared", b"notes\n");
+    fails_on_the_untouched_workflow(&repo);
+}
+
+#[test]
+fn a_link_that_only_another_link_s_path_names_turns_actionlint_s_comparison_off() {
+    // The step's `scripts/a` led through `current` at the base. The change re-points both, `current` to a directory
+    // without `a`, so that `scripts/a` itself hides nothing.
+    let workflow = "on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          \
+                    . scripts/a/lib.inc\n          greet\n";
+    let repo =
+        Repo::with(&[RUFF_AND_MYPY, (".gitignore", b"/built/\n"), (".github/workflows/ci.yml", workflow.as_bytes())]);
+    link(&repo, "scripts/a", "../current/a");
+    link(&repo, "current", "built");
+    repo.commit(&[("other/notes.txt", b"notes\n")], "links");
+    repo.put("built/a/lib.inc", GREET);
+    link(&repo, "scripts/a", "../built/a");
+    link(&repo, "current", "other");
+    passes_uncompared(gate(&repo), "the base's copy lacks `current`, which the base tracks");
+}
+
+#[test]
+fn a_file_is_searched_for_the_names_of_links_in_its_first_mebibyte_alone() {
+    let filler = vec![b'\n'; 1 << 20];
+    let workflow = format!("{}      - run: cat words.txt\n", passes_nope_to("./used"));
+    let words = [b"early\n", &filler[..], b"late\n"].concat();
+    let files = [(".github/workflows/ci.yml", workflow.as_bytes()), ("words.txt", &words[..])];
+    let beside = |name| {
+        let repo = breaks_a_call_beside(&files, &[(name, "built")]);
+        repo.put("built/notes.txt", b"notes\n");
+        repo
+    };
+    passes_uncompared(gate(&beside("early")), "the base's copy lacks `early`, which the base tracks");
+    fails_on_the_untouched_workflow(&beside("late"));
+}

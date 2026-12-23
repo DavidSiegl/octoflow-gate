@@ -237,7 +237,8 @@ actionlint takes, for which all of this holds:
 - it leads nowhere in the copy, and the working tree has something at its path;
 - the working tree has something where the base's link leads, taken from the link's place there, whatever that is;
 - a searched file names it. Searched are the workflows, then every tracked file whose own name a searched file holds,
-  whatever its extension, in the copy and in the working tree, a link being read as what it leads to.
+  whatever its extension, in the copy and in the working tree: the first mebibyte of each, and of a link both the path
+  it holds and what it leads to.
 
 A file names a link when the last component of the link's path stands in it between characters other than ASCII letters,
 digits, `.`, `_`, `-`, `+` and `@`, wherever that is and whatever it means there, so a common name, as `docs`, can turn
@@ -245,8 +246,9 @@ the comparison off for nothing. A file or link whose name holds any other charac
 and so does a link named `action.yml` or `action.yaml`, which a `uses:` reads by its directory's path.
 
 Nothing is parsed, so two ways to write a name are missed: in pieces, by a shell's quotes, as `lib'.inc'`, and with a
-YAML escape in it or right before it, as `"source\tshared/lib.inc"`. Where a workflow leads to a link by such a name
-alone, an older finding that rests on what is behind it can fail a change that did not cause it.
+YAML escape in it or right before it, as `"source\tshared/lib.inc"`. So is a name past a file's first mebibyte. Where a
+workflow leads to a link by such a name alone, an older finding that rests on what is behind it can fail a change that
+did not cause it.
 
 ### The checks
 

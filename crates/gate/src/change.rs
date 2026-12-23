@@ -1,6 +1,7 @@
 //! The change the gate judges, from a base commit to the working tree, as every check is given it.
 
 use std::ffi::{OsStr, OsString};
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -96,10 +97,10 @@ fn program(named: &Path, start: &Path) -> PathBuf {
 }
 
 /// Whether the working tree at `root` still holds `path`, one of [`Change::judged`], which also lists a tracked file
-/// deleted or moved away from without staging; true where that cannot be told, as below a directory the gate may not
-/// search, for whatever reads the file to say it cannot.
+/// deleted or moved away from without staging, its directory replaced by a file or not; true where that cannot be told,
+/// as below a directory the gate may not search, for whatever reads the file to say it cannot.
 pub fn still_held(root: &Path, path: &OsStr) -> bool {
-    root.join(path).try_exists().unwrap_or(true)
+    root.join(path).try_exists().unwrap_or_else(|e| e.kind() != ErrorKind::NotADirectory)
 }
 
 /// Whether `path`, relative to the tree's top, is [`MUTMUT_STATE`] or under it.
@@ -111,6 +112,17 @@ pub fn under_mutmut_state(path: &OsStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDir;
+
+    #[test]
+    fn a_path_below_a_file_is_not_held_and_one_that_cannot_be_told_is() {
+        let root = ScratchDir::new();
+        std::fs::write(root.join("pkg"), "a file\n").unwrap();
+        std::os::unix::fs::symlink("circle", root.join("circle")).unwrap();
+        for (path, held) in [("pkg", true), ("pkg/a.py", false), ("gone", false), ("circle", true)] {
+            assert_eq!(still_held(&root, OsStr::new(path)), held, "{path}");
+        }
+    }
 
     #[test]
     fn a_program_is_a_name_for_path_to_find_or_a_path_from_the_start() {

@@ -5,6 +5,8 @@
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Read};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -300,8 +302,8 @@ impl InCopy<'_> {
 
     /// The names ([`names_in`]) in every text `linter` may be led to: the files it takes, and each file of the base or
     /// of the working tree's judged ones that such a text may name ([`may_be_named`]), in the copy and in the working
-    /// tree. A link is read as what it leads to. A name counts wherever it stands, as in a comment, so the linter need
-    /// not be led to each.
+    /// tree. A link is read as the path it holds and as what it leads to, and a file by its start ([`start_of`]). A
+    /// name counts wherever it stands, as in a comment, so the linter need not be led to each.
     fn names_led_to(&self, linter: &Linter) -> HashSet<Vec<u8>> {
         let settings = &self.change.settings;
         let at_base =
@@ -318,10 +320,10 @@ impl InCopy<'_> {
             }
         }
         while let Some(path) = to_read.pop() {
-            // Opening a named pipe would block. A file that cannot be read leads the linter nowhere either.
-            let text = path.metadata().is_ok_and(|meta| meta.is_file()).then(|| std::fs::read(&path));
-            let Some(Ok(text)) = text else { continue };
-            for name in names_in(&text) {
+            // Nothing for what is no link, or cannot be read, which leads the linter nowhere either.
+            let link = path.read_link().map(|to| to.into_os_string().into_vec()).unwrap_or_default();
+            let text = start_of(&path).unwrap_or_default();
+            for name in names_in(&link).chain(names_in(&text)) {
                 if names.insert(name.to_vec()) {
                     to_read.extend(unnamed.remove(name).unwrap_or_default());
                 }
@@ -329,6 +331,20 @@ impl InCopy<'_> {
         }
         names
     }
+}
+
+/// How much of a file [`start_of`] reads, in bytes: far more than scripts and workflows are long, and little enough to
+/// hold where a workflow names a file of gigabytes, or one without an end.
+const SEARCHED_BYTES: u64 = 1 << 20;
+
+/// The first [`SEARCHED_BYTES`] of the regular file at `path`, or that a link there leads to; nothing for anything
+/// else, as opening a named pipe would block.
+fn start_of(path: &Path) -> io::Result<Vec<u8>> {
+    let mut start = vec![];
+    if path.metadata()?.is_file() {
+        File::open(path)?.take(SEARCHED_BYTES).read_to_end(&mut start)?;
+    }
+    Ok(start)
 }
 
 /// The last component of `path`, a repository path.

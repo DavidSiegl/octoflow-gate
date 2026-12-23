@@ -717,45 +717,101 @@ fn host_goos() -> &'static str {
     }
 }
 
-/// A Go module whose `[[test]]` command writes a report of a test of its package `other` alone, changed by four tests
-/// of `sub/` that never ran: one in a file named for the gate's own `GOOS`, one in a file named for windows, and one
-/// in a file of each of them by a `//go:build` line. Returns the repository and those files, in that order.
-fn go_repo_of_platform_tests() -> (Repo, [String; 4]) {
-    let host = host_goos();
-    let report = concat!(
-        r#"<testsuites><testsuite><testcase classname=\"example.com/calc/other\" name=\"TestOther\"/>"#,
-        "</testsuite></testsuites>"
-    );
-    let gate_toml = format!(
-        "[linters]\ngolangci-lint = []\n\n[[test]]\nname = \"go\"\n\
-         command = [\"sh\", \"-c\", \"printf '{report}' > junit.xml\"]\njunit = [\"junit.xml\"]\n"
-    );
+/// The gate's own `GOARCH`; None on an arch these tests do not map, where the gate may know no platform of its own.
+fn host_goarch() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("amd64"),
+        "aarch64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// The case of a test of the package `other` of [`go_repo`]'s module, by which the module's other tests are judged.
+const OTHER_GO_CASE: &str = r#"<testcase classname="example.com/calc/other" name="TestOther"/>"#;
+
+/// A Go module `example.com/calc` changed by the test files `tests`, each its path, the lines above its `package`
+/// clause and the name of the one test it holds. Each of `commands`, the cases of the report it writes and its further
+/// gate.toml lines, is a `[[test]]` command.
+fn go_repo(commands: &[(&str, &str)], tests: &[(&str, &str, &str)]) -> Repo {
+    let mut gate_toml = "[linters]\ngolangci-lint = []\nclippy = []\nrustfmt = []\n".to_string();
+    for (k, (cases, keys)) in commands.iter().enumerate() {
+        let report = format!("<testsuites><testsuite>{cases}</testsuite></testsuites>").replace('"', "\\\"");
+        gate_toml.push_str(&format!(
+            "\n[[test]]\nname = \"go{k}\"\ncommand = [\"sh\", \"-c\", \"printf '{report}' > junit{k}.xml\"]\n\
+             junit = [\"junit{k}.xml\"]\n{keys}\n"
+        ));
+    }
     let repo = Repo::with(&[
         ("gate.toml", gate_toml.as_bytes()),
-        (".gitignore", b"junit.xml\n"),
+        (".gitignore", b"junit*.xml\n"),
         ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
         ("sub/calc.go", b"package calc\n"),
         ("other/other.go", b"package other\n"),
     ]);
-    let test = |header: &str, name: &str| {
-        format!("{header}package calc\n\nimport \"testing\"\n\nfunc {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n")
-    };
-    let files = [
-        (format!("sub/calc_{host}_test.go"), test("", "TestHere")),
-        ("sub/calc_windows_test.go".to_string(), test("", "TestThere")),
-        ("sub/tagged_here_test.go".to_string(), test(&format!("//go:build {host}\n\n"), "TestTaggedHere")),
-        ("sub/tagged_there_test.go".to_string(), test("//go:build windows\n\n", "TestTaggedThere")),
-    ];
-    for (path, text) in &files {
-        repo.put(path, text.as_bytes());
+    for (path, header, name) in tests {
+        let body = "(t *testing.T) {\n\tt.Log(1)\n}\n";
+        repo.put(path, format!("{header}package calc\n\nimport \"testing\"\n\nfunc {name}{body}").as_bytes());
     }
-    (repo, files.map(|(path, _)| path))
+    repo
+}
+
+/// [`go_repo`] of one command without further keys, whose report has [`OTHER_GO_CASE`] alone, changed by four tests of
+/// `sub/` that never ran: one in a file named for the gate's own `GOOS`, one in a file named for windows, and one in a
+/// file of each of them by a `//go:build` line. Returns the repository and those files, in that order.
+fn go_repo_of_platform_tests() -> (Repo, [String; 4]) {
+    let host = host_goos();
+    let (named_here, tag_here) = (format!("sub/calc_{host}_test.go"), format!("//go:build {host}\n\n"));
+    let files = [
+        (&named_here[..], "", "TestHere"),
+        ("sub/calc_windows_test.go", "", "TestThere"),
+        ("sub/tagged_here_test.go", &tag_here[..], "TestTaggedHere"),
+        ("sub/tagged_there_test.go", "//go:build windows\n\n", "TestTaggedThere"),
+    ];
+    (go_repo(&[(OTHER_GO_CASE, "")], &files), files.map(|(path, _, _)| path.to_string()))
+}
+
+/// The rule of the check's one finding on the change of `repo`, a [`go_repo`].
+fn only_rule(repo: &Repo) -> String {
+    let (found, said) = findings(repo);
+    let [(_, _, rule, _)] = &found[..] else { panic!("{found:?}: {said}") };
+    rule.clone()
+}
+
+#[test]
+fn a_command_s_platform_key_replaces_the_gate_s_platform_for_a_go_constraint() {
+    let Some(arch) = host_goarch() else { return };
+    let named = format!("sub/calc_{arch}_test.go");
+    let tagged = format!("//go:build {arch}\n\n");
+    let own = format!("platform = \"{}/{arch}\"", host_goos());
+    for test in [(&named[..], "", "TestArch"), ("sub/tagged_test.go", &tagged[..], "TestArch")] {
+        for (keys, rule) in [("", "unreported"), ("platform = \"linux/386\"", "skipped"), (&own[..], "unreported")] {
+            assert_eq!(only_rule(&go_repo(&[(OTHER_GO_CASE, keys)], &[test])), rule, "{test:?} under {keys:?}");
+        }
+    }
+}
+
+#[test]
+fn a_go_test_is_turned_off_only_where_no_command_of_its_module_has_a_platform_it_is_kept_on() {
+    let (on_386, on_amd64) = ("platform = \"linux/386\"", "platform = \"linux/amd64\"");
+    let on_darwin = "platform = \"darwin/amd64\"";
+    let nextest_case = r#"<testcase classname="calc" name="tests::adds"/>"#;
+    let amd64 = ("sub/calc_amd64_test.go", "", "TestArch");
+    // Its name leaves it out on darwin and its constraint on 386: no one platform keeps it on.
+    let linux_amd64 = ("sub/calc_linux_test.go", "//go:build amd64\n\n", "TestArch");
+    for (commands, test, rule) in [
+        ([(OTHER_GO_CASE, on_386), (OTHER_GO_CASE, on_amd64)], amd64, "unreported"),
+        ([(OTHER_GO_CASE, on_386), (nextest_case, on_amd64)], amd64, "skipped"),
+        ([(OTHER_GO_CASE, on_386), (OTHER_GO_CASE, on_darwin)], linux_amd64, "skipped"),
+        ([(OTHER_GO_CASE, on_386), (OTHER_GO_CASE, on_amd64)], linux_amd64, "unreported"),
+    ] {
+        assert_eq!(only_rule(&go_repo(&commands, &[test])), rule, "{test:?} under {commands:?}");
+    }
 }
 
 #[test]
 fn a_go_platform_constraint_the_gate_s_platform_meets_turns_off_no_test_its_own_commands_run() {
-    // On an arch lang-go does not map to a GOARCH, nothing holds here, which its own unit tests check.
-    if !matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+    // Where the gate knows no platform of its own, no constraint is met.
+    if host_goarch().is_none() {
         return;
     }
     let (repo, [name_here, name_there, tag_here, tag_there]) = go_repo_of_platform_tests();
@@ -777,8 +833,7 @@ fn a_go_platform_constraint_the_gate_s_platform_meets_turns_off_no_test_its_own_
 #[test]
 fn under_tests_any_go_platform_constraint_turns_a_test_off() {
     let (repo, files) = go_repo_of_platform_tests();
-    let report = "<testsuites><testsuite><testcase classname=\"example.com/calc/other\" name=\"TestOther\"/>\
-                  </testsuite></testsuites>";
+    let report = format!("<testsuites><testsuite>{OTHER_GO_CASE}</testsuite></testsuites>");
     let path = repo.outside.join("junit.xml");
     std::fs::write(&path, report).unwrap();
     let (found, said) = findings_given(&repo, &["--tests", path.to_str().unwrap()]);
@@ -822,6 +877,40 @@ fn a_rust_platform_cfg_the_gate_s_platform_meets_turns_off_no_test_its_own_comma
     std::fs::write(&given, report).unwrap();
     let (found, said) = findings_given(&repo, &["--tests", given.to_str().unwrap()]);
     assert_eq!(found, [at(path, here, "skipped", "warning"), at(path, there, "skipped", "warning")], "{said}");
+}
+
+#[test]
+fn a_command_s_platform_key_replaces_the_gate_s_platform_for_a_rust_cfg() {
+    let report = r#"<testsuites><testsuite><testcase classname="calc" name="adds"/></testsuite></testsuites>"#;
+    let gate_toml = |goos: &str| {
+        format!(
+            "[linters]\nclippy = []\nrustfmt = []\n\n[[test]]\nname = \"nextest\"\n\
+             command = [\"sh\", \"-c\", \"printf '{}' > junit.xml\"]\njunit = [\"junit.xml\"]\n\
+             platform = \"{goos}/amd64\"\n",
+            report.replace('"', "\\\"")
+        )
+    };
+    let repo = Repo::with(&[
+        (".gitignore", b"junit.xml\ntarget/\n"),
+        ("Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", b"pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n"),
+    ]);
+    let path = "tests/platform.rs";
+    let tests = ["linux", "macos", "windows"].map(|os| {
+        format!("#[cfg(target_os = \"{os}\")]\n#[test]\nfn on_{os}() {{\n    assert_eq!(calc::add(1, 2), 3);\n}}\n")
+    });
+    repo.put(path, tests.join("\n").as_bytes());
+    // GOOS values, each with the target_os of the one test it keeps on.
+    for (goos, kept) in [("linux", "linux"), ("darwin", "macos"), ("windows", "windows")] {
+        repo.put("gate.toml", gate_toml(goos).as_bytes());
+        let (mut found, said) = findings(&repo);
+        found.sort();
+        let expected = ["linux", "macos", "windows"].map(|os| {
+            let (rule, severity) = if os == kept { ("unreported", "error") } else { ("skipped", "warning") };
+            at(path, line_of(&repo, path, &format!("fn on_{os}")), rule, severity)
+        });
+        assert_eq!(found, expected, "{goos}: {said}");
+    }
 }
 
 #[test]

@@ -303,7 +303,7 @@ fn judge_checks(
     // A command whose tests could not be judged left its cases out: its tests would be found unreported.
     if let Some(cases) = tests.cases.as_deref().filter(|_| tests.problems.is_empty()) {
         // Matching the cases to the changed tests, which slow-tests shares, counts in never-ran's step.
-        let changed = changed_cases(sources, cases, tests.ran_here)?;
+        let changed = changed_cases(sources, cases, tests.by_commands)?;
         ran("never-ran", never_ran(sources, &changed), None);
         ran("slow-tests", slow_tests(&changed, sources.change.settings.changed_test_budget), None);
     }

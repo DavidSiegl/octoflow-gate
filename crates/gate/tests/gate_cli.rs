@@ -482,6 +482,18 @@ fn an_unjudged_report_goes_where_a_judged_one_would() {
     assert_eq!(std::fs::read_dir(&repo.outside).unwrap().count(), 1, "only.json alone is written");
 }
 
+/// A gate.toml whose test command names a platform the gate does not know is refused, by the key's name.
+#[test]
+fn a_test_command_s_unknown_platform_is_refused_and_exits_2() {
+    let repo = repo();
+    let gate_toml = "[[test]]\nname = \"go\"\ncommand = [\"true\"]\nplatform = \"linux/x86\"\n";
+    repo.put("gate.toml", gate_toml.as_bytes());
+    let done = repo.gate("HEAD", &[]);
+    assert_eq!(done.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&done.stderr);
+    assert!(err.contains("`test[0].platform` must be a GOOS and a GOARCH the gate knows"), "{err}");
+}
+
 /// Bad arguments, and a report that cannot be written, judged or unjudged, leave no report: neither file, nothing
 /// on standard output.
 #[test]

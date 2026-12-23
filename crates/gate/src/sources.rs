@@ -727,7 +727,7 @@ pub(crate) fn names_source(root: &Path, path: &OsStr) -> bool {
 
 /// The first [`FIRST_LINE_BYTES`] bytes of the file at `full`, none for one that is not a regular file or cannot be
 /// read: opening a FIFO, or a symlink to one, would block ([`Sources`]).
-pub(crate) fn head(full: &Path) -> Vec<u8> {
+fn head(full: &Path) -> Vec<u8> {
     let mut head = vec![];
     let first = |file: std::fs::File| file.take(FIRST_LINE_BYTES as u64).read_to_end(&mut head);
     let read = regular_file(full).then(|| std::fs::File::open(full).and_then(first));

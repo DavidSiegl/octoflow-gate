@@ -186,10 +186,10 @@ None.
   link among actionlint's own files (`.github/workflows/r.yml`) that dangles at the base and that the change re-points:
   `InCopy::reading` (`crates/gate/src/linters_at_base.rs`) counts a file the linter takes as lacked whenever the copy
   has none, whatever the working tree has where the base's link leads. And a tracked link that dangles at the base and
-  whose target the change itself adds as a tracked file: `InCopy::lacks_used` sees the target in the working tree alone.
-  Both give a `linters-at-base not-run` warning, so a finding the change causes in an untouched workflow is counted and
-  does not fail (seen in todo/111, 2026-12-23). Closes with the first held to `lacks_used` too, and a target git tracks
-  in the working tree taken for the change's own there.
+  whose target the change itself adds as a tracked file: `InCopy::lacks_target` sees the target in the working tree
+  alone. Both give a `linters-at-base not-run` warning, so a finding the change causes in an untouched workflow is
+  counted and does not fail (seen in todo/111, 2026-12-23). Closes with the first held to `lacks_target` too, and a
+  target git tracks in the working tree taken for the change's own there.
 - **shellcheck's comparison with the base does not see that a sourced script is missing from the copy.** shellcheck
   follows a file a script sources when it is given that file too, but `OtherFiles::None` (`crates/gate/src/linters.rs`)
   says it reads no other file. So where `a.sh` sources `scripts/lib.sh`, a tracked link to a script git ignores,

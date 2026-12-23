@@ -2,9 +2,10 @@
 //! the change caused, told by running those linters over a copy of the base and comparing their findings by
 //! fingerprint (docs/quality-gate.md, "The gate").
 
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, ErrorKind};
+use std::ops::ControlFlow;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -16,7 +17,6 @@ use crate::diff::ChangedLines;
 use crate::linters::{Linter, LINTERS};
 use crate::process::tool_env;
 use crate::report::{finding_fingerprint, with_base_had, Finding};
-use crate::sources::head;
 use crate::text::{self, series};
 use crate::timings::Step;
 use crate::tool::JudgedFiles;
@@ -121,9 +121,9 @@ struct BaseRuns {
 /// Decision 3, "when in doubt, don't fail"): for ruff and mypy when the working tree may hold a Python module outside
 /// the files git tracks ([`ignored_python`]); for those and actionlint when a submodule of the base's or the working
 /// tree's has files in the working tree, or when a file the base tracks that they take is missing from the copy, as a
-/// link to a file git does not track, which leads nowhere there; for actionlint also when any other the base tracks is,
-/// and hides a workflow, an action or a shell script the working tree has ([`InCopy::lacks_used`]). For a linter that
-/// reads no other file, the findings of a file missing from the copy alone are not compared ([`BaseRuns::unread`]).
+/// link to a file git does not track, which leads nowhere there; for actionlint also when any other the base tracks
+/// is, and a workflow may lead to it by name ([`InCopy::reading`]). For a linter that reads no other file, the findings
+/// of a file missing from the copy alone are not compared ([`BaseRuns::unread`]).
 fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (BaseRuns, Vec<Finding>) {
     let names: Vec<String> = linters.iter().map(|l| format!("`{}`", l.name)).collect();
     let unjudged = format!(
@@ -252,11 +252,14 @@ impl InCopy<'_> {
 
     /// The files of the base `linter` takes, as the change gives their paths, split into those the copy holds, by
     /// their path at the base, and those it lacks, by their path at the head. A file the linter does not take but may
-    /// read beside those ([`Linter::reads_any_file`]) is never among the first, and among the second only when
-    /// [`InCopy::lacks_used`] says so.
+    /// read beside those ([`Linter::reads_any_file`]) is never among the first, and among the second only when the copy
+    /// lacks what it leads to ([`InCopy::lacks_target`]) and the linter may be led to it, by its name at the base or at
+    /// the head ([`InCopy::names_led_to`]) or, for an action's own file, by its directory's.
     fn reading(&self, linter: &Linter) -> (Vec<OsString>, Vec<OsString>) {
         let mut files = vec![];
         let mut unread = vec![];
+        // Searched for only once a file asks, as few changes have one that does.
+        let led_to = LazyCell::new(|| self.names_led_to(linter));
         for p in &self.judged.listed {
             let now = at_head(self.renamed, p);
             if under_mutmut_state(&now) {
@@ -267,19 +270,21 @@ impl InCopy<'_> {
                     true => files.push(p.clone()),
                     false => unread.push(now),
                 }
-            } else if linter.reads_any_file() && self.lacks_used(p, &now) {
+            } else if linter.reads_any_file()
+                && self.lacks_target(p, &now)
+                && (action_file(p) || [p, &now].into_iter().any(|at| may_be_named(at, &led_to)))
+            {
                 unread.push(now);
             }
         }
         (files, unread)
     }
 
-    /// Whether the copy lacks a file that a workflow naming `p`, a file the base tracks, or a path through it can use
-    /// in the working tree ([`may_be_used`]), where `p` is `now`. A link counts by where the base's own link leads,
-    /// taken from `now`'s place in the working tree, not by where the change has it lead: what neither tree has there,
-    /// the base did not have either. It hides nothing where the working tree has nothing at `now`, since a workflow
-    /// then finds no file through it in either tree. True where the working tree cannot be read.
-    fn lacks_used(&self, p: &OsStr, now: &OsStr) -> bool {
+    /// Whether the copy lacks what `p`, a file the base tracks, leads to in the working tree, where `p` is `now`. A
+    /// link counts by where the base's own link leads, taken from `now`'s place in the working tree, not by where the
+    /// change has it lead: what neither tree has there, the base did not have either. It hides nothing where the
+    /// working tree has nothing at `now`, since no path through it leads anywhere in either tree then.
+    fn lacks_target(&self, p: &OsStr, now: &OsStr) -> bool {
         if still_held(self.tree, p) || !still_held(&self.change.root, now) {
             return false;
         }
@@ -290,38 +295,70 @@ impl InCopy<'_> {
             in_copy = in_copy.with_file_name(&target);
             in_tree = in_tree.with_file_name(&target);
         }
-        match in_tree.canonicalize() {
-            Ok(dir) if dir.is_dir() => {
-                may_hold(&dir, Path::new(""), |at| may_be_used(at, &dir.join(at)), |_| false).is_some()
+        still_held(&self.change.root, in_tree.as_os_str())
+    }
+
+    /// The names ([`names_in`]) in every text `linter` may be led to: the files it takes, and each file of the base or
+    /// of the working tree's judged ones that such a text may name ([`may_be_named`]), in the copy and in the working
+    /// tree. A link is read as what it leads to. A name counts wherever it stands, as in a comment, so the linter need
+    /// not be led to each.
+    fn names_led_to(&self, linter: &Linter) -> HashSet<Vec<u8>> {
+        let settings = &self.change.settings;
+        let at_base =
+            self.judged.listed.iter().map(|p| (self.tree, p, linter.reads(settings, &at_head(self.renamed, p))));
+        let at_head = self.change.judged.iter().map(|p| (self.change.root.as_path(), p, linter.reads(settings, p)));
+        let mut names = HashSet::new();
+        let mut to_read: Vec<PathBuf> = vec![];
+        // The files no text read so far names, by their own name.
+        let mut unnamed: HashMap<&[u8], Vec<PathBuf>> = HashMap::new();
+        for (top, p, taken) in at_base.chain(at_head).filter(|(_, p, _)| !under_mutmut_state(p)) {
+            match taken || may_be_named(p, &names) {
+                true => to_read.push(top.join(p)),
+                false => unnamed.entry(own_name(p)).or_default().push(top.join(p)),
             }
-            Ok(file) => may_be_used(Path::new(now), &file),
-            Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
         }
+        while let Some(path) = to_read.pop() {
+            // Opening a named pipe would block. A file that cannot be read leads the linter nowhere either.
+            let text = path.metadata().is_ok_and(|meta| meta.is_file()).then(|| std::fs::read(&path));
+            let Some(Ok(text)) = text else { continue };
+            for name in names_in(&text) {
+                if names.insert(name.to_vec()) {
+                    to_read.extend(unnamed.remove(name).unwrap_or_default());
+                }
+            }
+        }
+        names
     }
 }
 
-/// The shells whose scripts shellcheck reads, as a script's extension or `#!` line names them.
-const SHELLS: [&str; 4] = ["sh", "bash", "dash", "ksh"];
+/// The last component of `path`, a repository path.
+fn own_name(path: &OsStr) -> &[u8] {
+    Path::new(path).file_name().unwrap_or(path).as_bytes()
+}
 
-/// Whether a workflow that names the file at `full` by the path `named` may use it: a workflow or an action, which
-/// GitHub takes by the extensions `yml` and `yaml` alone, or a shell script, which a `run:` step can source. A script
-/// is told by its extension or its `#!` line. A file with neither may be one too, unless it is empty or binary.
-///
-/// shellcheck follows a sourced file whatever its name, so a script with another extension and no `#!` line, as
-/// `lib.env`, is missed: taking every such file for one would take most built output for scripts.
-fn may_be_used(named: &Path, full: &Path) -> bool {
-    let extension = named.extension();
-    if extension.is_some_and(|e| e == "yml" || e == "yaml" || SHELLS.iter().any(|shell| e == *shell)) {
-        return true;
-    }
-    let head = head(full);
-    if let Some(rest) = head.strip_prefix(b"#!") {
-        let line = rest.split(|&b| b == b'\n').next().unwrap_or_default();
-        return line.split(|b| !b.is_ascii_alphanumeric()).any(|word| SHELLS.iter().any(|s| word == s.as_bytes()));
-    }
-    // By its length, not by `head`, which is empty for a file that cannot be read too.
-    let holds_bytes = || full.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0);
-    extension.is_none() && !head.contains(&0) && holds_bytes()
+/// Whether `b` can stand in a name that [`names_in`] finds.
+fn in_name(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"._-+@".contains(&b)
+}
+
+/// The names in `text` that a component of a path may be: its longest runs of ASCII letters, digits, `.`, `_`, `-`, `+`
+/// and `@`. Nothing is parsed, so a name written in pieces by a shell's quotes, or with an escape of YAML's in it or
+/// right before it, is missed (docs/quality-gate.md, "Links a workflow leads to").
+fn names_in(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    text.split(|&b| !in_name(b)).filter(|name| !name.is_empty())
+}
+
+/// Whether a text whose names are `names` ([`names_in`]) may name the file at `path`, a repository path: its own name
+/// is among them, or could not be, as it holds another character.
+fn may_be_named(path: &OsStr, names: &HashSet<Vec<u8>>) -> bool {
+    let name = own_name(path);
+    names.contains(name) || !name.iter().all(|&b| in_name(b))
+}
+
+/// Whether the file at `path`, a repository path, may be an action's, which a `uses:` reads by its directory's path,
+/// so that no text need name it.
+fn action_file(path: &OsStr) -> bool {
+    [&b"action.yml"[..], b"action.yaml"].contains(&own_name(path))
 }
 
 /// What in `change`'s working tree the base's copy may lack, which a linter that reads other files may read
@@ -374,17 +411,16 @@ fn ignored_python(change: &Change) -> Option<String> {
         if within.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && left_out(a)) {
             continue;
         }
-        let Some((at, why)) = may_hold(&change.root, within, python_file, left_out) else { continue };
-        let shown = text::shown_path(at.as_os_str());
-        return Some(match why {
-            MayHold::Wanted => format!("`{shown}`, a Python file git ignores in the working tree, is not in it"),
-            MayHold::LinkedDirectory => {
-                format!("`{shown}`, a link to a directory git ignores in the working tree, is not in it")
+        let mut stack = vec![within.to_path_buf()];
+        while let Some(at) = stack.pop() {
+            if left_out(&at) {
+                continue;
             }
-            MayHold::Unreadable(e) => {
-                format!("`{shown}`, which git ignores in the working tree, cannot be read ({e})")
+            match entries_to_search(&change.root, &at) {
+                ControlFlow::Continue(beneath) => stack.extend(beneath),
+                ControlFlow::Break(why) => return Some(why),
             }
-        });
+        }
     }
     None
 }
@@ -420,52 +456,43 @@ fn python_file(at: &Path) -> bool {
     at.extension().is_some_and(|e| e == "py" || e == "pyi")
 }
 
-/// Why a file that [`may_hold`] looks for may lie at a path.
-enum MayHold {
-    /// It is taken for one.
-    Wanted,
-    /// It is a link to a directory, which is not followed.
-    LinkedDirectory,
-    /// It cannot be read, for this reason.
-    Unreadable(io::Error),
-}
-
-/// An entry at `at`, a path from `root`, or at any depth beneath it, by which a file `wanted` accepts by its path from
-/// `root` may lie there, as such a path, and why; None when no such file lies there. What `left_out` accepts, a path
-/// from `root` too, is not looked at, nor anything beneath it.
-fn may_hold(
-    root: &Path,
-    at: &Path,
-    wanted: impl Fn(&Path) -> bool,
-    left_out: impl Fn(&Path) -> bool,
-) -> Option<(PathBuf, MayHold)> {
-    let names_in = |dir: &Path| -> io::Result<Vec<OsString>> {
-        std::fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.file_name())).collect()
+/// What `at`, a path from `root`, the working tree's top, to an entry git ignores or one beneath it, says about a
+/// Python module missing from the base's copy, as [`ignored_python`] reads it: Break with the clause when it may hide
+/// one, a `.py` or `.pyi` file, a link to a directory or an entry that cannot be read; else Continue with the entries
+/// of a directory to search in turn, paths from `root`, none for a file.
+fn entries_to_search(root: &Path, at: &Path) -> ControlFlow<String, Vec<PathBuf>> {
+    let full = root.join(at);
+    let shown = text::shown_path(at.as_os_str());
+    let unreadable = |e: std::io::Error| {
+        ControlFlow::Break(format!("`{shown}`, which git ignores in the working tree, cannot be read ({e})"))
     };
-    let mut stack = vec![at.to_path_buf()];
-    while let Some(at) = stack.pop() {
-        if left_out(&at) {
-            continue;
-        }
-        let full = root.join(&at);
-        let meta = match full.symlink_metadata() {
-            Ok(meta) => meta,
-            Err(e) => return Some((at, MayHold::Unreadable(e))),
-        };
-        if wanted(&at) {
-            return Some((at, MayHold::Wanted));
-        }
-        if meta.file_type().is_symlink() && full.is_dir() {
-            return Some((at, MayHold::LinkedDirectory));
-        }
-        if meta.is_dir() {
-            match names_in(&full) {
-                Ok(names) => stack.extend(names.iter().map(|name| at.join(name))),
-                Err(e) => return Some((at, MayHold::Unreadable(e))),
-            }
+    let meta = match full.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) => return unreadable(e),
+    };
+    if python_file(at) {
+        return ControlFlow::Break(format!("`{shown}`, a Python file git ignores in the working tree, is not in it"));
+    }
+    if meta.file_type().is_symlink() && full.is_dir() {
+        return ControlFlow::Break(format!(
+            "`{shown}`, a link to a directory git ignores in the working tree, is not in it"
+        ));
+    }
+    if !meta.is_dir() {
+        return ControlFlow::Continue(vec![]);
+    }
+    let entries = match std::fs::read_dir(&full) {
+        Ok(entries) => entries,
+        Err(e) => return unreadable(e),
+    };
+    let mut beneath = vec![];
+    for entry in entries {
+        match entry {
+            Ok(entry) => beneath.push(at.join(entry.file_name())),
+            Err(e) => return unreadable(e),
         }
     }
-    None
+    ControlFlow::Continue(beneath)
 }
 
 /// A clause for each submodule of `change`'s base, `at_base`, or of its working tree's index that has files in the

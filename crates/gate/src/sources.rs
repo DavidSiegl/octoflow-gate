@@ -38,11 +38,21 @@ pub struct Sources<'a> {
     pub go: GoChange<'a>,
     /// The contents at the base of each of the change's files that is a regular file there, by its base path.
     at_base: Blobs,
+    /// The lines of its base the change removed from each file, by the file's path in the working tree.
+    removed: ChangedLines,
     /// The base paths the change deletes or renames, where a project's file ([`Language::project`]) may have stood.
     gone: HashSet<PathBuf>,
     /// The lines the change added (Change::changed), but for those of the files a tool generated in the working tree
     /// ([`Sources::generated`]): the lines the checks that judge what a change adds hold against its author.
     pub changed_by_hand: ChangedLines,
+}
+
+/// The base's side of a file the change edits.
+pub struct Before<'a> {
+    /// What the base holds of it.
+    pub bytes: &'a [u8],
+    /// The lines of `bytes`, from 1, that the change removed.
+    pub removed: BTreeSet<u32>,
 }
 
 /// Files' contents by their paths, shared between [`Sources`] and the language changes that read them.
@@ -62,8 +72,9 @@ impl<'a> Sources<'a> {
         let python = PythonChange::of(change, stored.files(&PYTHON, &python_tests)?);
         let rust = RustChange::of(change, &stored)?;
         let go = GoChange::of(change, stored.files(&GO, &|path, _, _| lang_go::among_tests(path.as_bytes()))?, &stored);
-        let (at_base, gone) = (stored.at_base, stored.gone);
-        let mut sources = Sources { change, python, rust, go, at_base, gone, changed_by_hand: ChangedLines::new() };
+        let Stored { at_base, removed, gone, .. } = stored;
+        let changed_by_hand = ChangedLines::new();
+        let mut sources = Sources { change, python, rust, go, at_base, removed, gone, changed_by_hand };
         let mut by_hand = change.changed.clone();
         by_hand.retain(|path, _| !sources.generated(path, false));
         sources.changed_by_hand = by_hand;
@@ -99,6 +110,14 @@ impl<'a> Sources<'a> {
     /// regular file there, or no file of the change is.
     pub(crate) fn bytes_at_base(&self, base_path: &OsStr) -> Option<&[u8]> {
         self.at_base.get(base_path).map(|blob| &blob[..])
+    }
+
+    /// The base's side of the file the change has at `path` in the working tree, under the name it had there; None
+    /// where the change adds it, or it was no regular file.
+    pub(crate) fn before(&self, path: &OsStr) -> Option<Before<'_>> {
+        let file = self.change.files.iter().find(|file| file.after.as_deref() == Some(path))?;
+        let bytes = self.bytes_at_base(file.before.as_deref()?)?;
+        Some(Before { bytes, removed: self.removed.get(path).cloned().unwrap_or_default() })
     }
 
     /// Whether the file at `path`, from the tree's top, holds Python, Rust or Go source that a tool generated

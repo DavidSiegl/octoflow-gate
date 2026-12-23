@@ -11,6 +11,18 @@ None.
 
 ## Open issues
 
+- **A shellcheck `disable` that a `${{ }}` expression joins from two lines of a workflow's script is not listed as a
+  suppression.** actionlint 1.7.12 writes `_` over an expression, a line end inside it included, before shellcheck reads
+  the script, so `# shellcheck source=${{ github.sha` on one line and `}} disable=SC2086` on the next silence the
+  finding. `script_suppressions` (`crates/gate/src/suppressions.rs`) reads the script as YAML decodes it, the two lines
+  apart (seen in todo/107, 2026-12-23). Closes with each expression of a script overwritten the same way before its
+  lines are searched.
+- **A workflow actionlint parses and the gate's YAML parser does not is searched for suppressions line by line.** So a
+  `disable` that YAML escapes or folds is missed there. `run_scripts` (`crates/gate/src/workflow_scripts.rs`) reads with
+  granit-parser 3.1.1, which refuses some YAML that actionlint 1.7.12's go-yaml takes: a comment right after a block's
+  `|` (`run: |#c`) or a quoted scalar, and a plain scalar ending in `:` inside `{ }` (`{run: a:}`), among 3,167 written
+  and mutated samples compared in todo/107 (2026-12-23). Closes with a parser that takes them, or with a changed
+  workflow the gate cannot parse named in the quality file.
 - **`//nomutant:all` keeps a Go function from being mutated, and neither surviving-mutants nor suppressions reports it**
   (`SYNTAXES`, `crates/gate/src/suppressions.rs`). As cross-review 129 put it (R1-3, 2026-12-22): "with `return a * 2
   //nomutant:all` in the added function, 0.9.2 prints its mutant as SKIPPED and exits 0. The gate gives no

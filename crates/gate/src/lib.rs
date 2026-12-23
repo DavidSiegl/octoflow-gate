@@ -79,6 +79,7 @@ mod text;
 mod timings;
 mod tool;
 mod untested_edit;
+mod workflow_scripts;
 mod xml;
 
 pub use change::Change;

@@ -127,7 +127,7 @@ fn a_go_mod_above_nothing_but_a_changed_test_is_a_failed_condition_and_never_ran
     let repo = go_repo();
     repo.put("m/calc_test.go", GO_TEST.as_bytes());
     loop_at(&repo, "m/go.mod");
-    let args = junit(&repo, "example.com/calc", "example.com/calc.TestAdd");
+    let args = junit(&repo, "example.com/calc", "TestAdd");
     let judged = judge(&repo, &args.each_ref().map(|a| a.as_os_str()), false);
     let said = format!("cannot stat `m/go.mod`: {LOOP}, so the changed tests of its project were not judged.");
     assert_eq!(judged.said("never-ran not-run", "m/go.mod", "error"), [said]);
@@ -226,4 +226,21 @@ fn a_cargo_toml_only_the_base_cannot_stat_fails_nothing_and_passes_at_base_names
          the gate cannot stat `Cargo.toml`: {LOOP}."
     );
     assert_eq!(judged.said("passes-at-base not-run", "tests/t.rs", "warning"), [said]);
+}
+
+#[test]
+fn a_go_mod_above_no_changed_test_is_no_finding_of_never_ran() {
+    let repo = go_repo();
+    repo.put("m/sub/one_test.go", GO_TEST.replace("TestAdd", "TestOne").replace("Add(1, 2)", "1+2").as_bytes());
+    loop_at(&repo, "m/sub/go.mod");
+    repo.commit(&[], "a loop above another test");
+    repo.put("m/calc_test.go", GO_TEST.as_bytes());
+    let args = junit(&repo, "example.com/calc", "TestAdd");
+    let case = "<testcase classname=\"example.com/calc/sub\" name=\"TestOne\" time=\"0.1\"/>";
+    let report = std::fs::read_to_string(&args[1]).unwrap().replace("</testsuite>", &format!("{case}</testsuite>"));
+    std::fs::write(&args[1], report).unwrap();
+    let judged = judge(&repo, &args.each_ref().map(|a| a.as_os_str()), false);
+    let of_never_ran: Vec<_> = judged.findings.iter().filter(|f| f.0.starts_with("never-ran")).collect();
+    assert_eq!(of_never_ran, Vec::<&(String, String, String, String)>::new());
+    assert_eq!((judged.exit_code, judged.conditions), (0, vec![]));
 }

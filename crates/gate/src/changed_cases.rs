@@ -517,21 +517,16 @@ fn go_cases<'s, 'c>(
         };
         let Some(module) = project(&mut modules, dir, GO_MANIFEST, read, unread) else { continue };
         // gotestsum names a case by its package's import path, a dot and the test's name, `/` and a subtest's after.
-        // A package below the module's directory is the module's unless a go.mod nearer it makes it another's.
-        let mut of_module_dir = |within: &str| {
+        // A package below the module's directory is the module's unless a go.mod nearer it makes it another's, one that
+        // cannot be stat'ed included. That one is not `unread`: above a changed test, it is met on that test's own turn.
+        let of_module_dir = |within: &str| {
             let file = dir.join(within).join("x_test.go");
-            match project_dir(root, file.as_os_str(), GO_MANIFEST) {
-                Ok(found) => found == Some(dir),
-                Err(unstatable) => {
-                    note_unstatable(unread, unstatable);
-                    false
-                }
-            }
+            project_dir(root, file.as_os_str(), GO_MANIFEST) == Ok(Some(dir))
         };
         // Another runner's case can open with the module's path too, as nextest's of a crate of the module's name.
-        let mut is_of_module = |case: &Case| {
+        let is_of_module = |case: &Case| {
             let package = case.name.strip_prefix(&module).and_then(go_test_case_package);
-            package.is_some_and(|p| p.is_empty() || p.strip_prefix('/').is_some_and(&mut of_module_dir))
+            package.is_some_and(|p| p.is_empty() || p.strip_prefix('/').is_some_and(of_module_dir))
         };
         let of_module: Vec<&Case> = cases.iter().copied().filter(|case| is_of_module(case)).collect();
         if of_module.is_empty() {

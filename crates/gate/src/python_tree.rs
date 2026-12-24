@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::change::{under_mutmut_state, Change};
 use crate::pytest;
@@ -110,27 +110,32 @@ fn collectable(change: &Change, known: &[OsString]) -> Result<Option<Vec<OsStrin
         match kind(change, path) {
             Kind::File if is_python(path) => out.push(path.clone()),
             Kind::File | Kind::Directory | Kind::Other => {}
-            Kind::LinkToDirectory => {
-                let Some(target) = target_in_tree(change, path) else { return Ok(None) };
-                let below: Vec<(&OsString, PathBuf)> = known
-                    .iter()
-                    .filter_map(|file| Some((file, Path::new(file).strip_prefix(&target).ok()?.to_path_buf())))
-                    .collect();
-                if below.is_empty() {
-                    return Ok(None);
-                }
-                for (file, within) in below {
-                    match kind(change, file) {
-                        Kind::File if is_python(file) => out.push(Path::new(path).join(within).into_os_string()),
-                        // One not checked out is empty, and holds no test.
-                        Kind::Directory if !is_empty(change, file) && !git::enters(&change.root, file)? => {
-                            return Ok(None);
-                        }
-                        Kind::File | Kind::Directory | Kind::Other => {}
-                        Kind::LinkToDirectory => return Ok(None),
-                    }
-                }
-            }
+            Kind::LinkToDirectory => match collectable_through(change, known, path)? {
+                Some(files) => out.extend(files),
+                None => return Ok(None),
+            },
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The part of [`collectable`] below `link`, a symlink to a directory: the path through the link of each Python file
+/// there. None and an error as [`collectable`] says.
+fn collectable_through(change: &Change, known: &[OsString], link: &OsStr) -> Result<Option<Vec<OsString>>, Unjudged> {
+    let Some(target) = target_in_tree(change, link) else { return Ok(None) };
+    let within = |file| Some((file, Path::new(file).strip_prefix(&target).ok()?));
+    let below: Vec<(&OsString, &Path)> = known.iter().filter_map(within).collect();
+    if below.is_empty() {
+        return Ok(None);
+    }
+    let mut out = vec![];
+    for (file, within) in below {
+        match kind(change, file) {
+            Kind::File if is_python(file) => out.push(Path::new(link).join(within).into_os_string()),
+            // One not checked out is empty, and holds no test.
+            Kind::Directory if !is_empty(change, file) && !git::enters(&change.root, file)? => return Ok(None),
+            Kind::File | Kind::Directory | Kind::Other => {}
+            Kind::LinkToDirectory => return Ok(None),
         }
     }
     Ok(Some(out))

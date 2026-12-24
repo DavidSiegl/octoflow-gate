@@ -103,11 +103,45 @@ pub fn tool_env() -> Vec<(OsString, OsString)> {
 
 /// [`tool_env`] made from `vars`, an environment as `std::env::vars_os` gives one, in its order.
 fn tool_env_from(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    let vars: Vec<(OsString, OsString)> = vars.collect();
+    let set_to = |wanted: &str| vars.iter().find(|(name, _)| name == wanted).map(|(_, set_to)| set_to.clone());
+    let under_coverage = set_to("CARGO_LLVM_COV").is_some();
+    let through_wrapper = under_coverage && set_to("__CARGO_LLVM_COV_RUSTC_WRAPPER").is_some();
+    let under_nextest = set_to("NEXTEST").is_some();
+    let set_aside = set_to("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING").filter(|wrapper| !wrapper.is_empty());
+    let left_out = |name: &str| {
+        never_passed_on(name)
+            || (under_nextest && set_by_nextest(name))
+            || (under_coverage && set_by_cargo_llvm_cov(name))
+    };
+    let mut out = vec![];
+    for (name, set_to) in vars.iter().filter(|(name, _)| !left_out(&name.to_string_lossy())).cloned() {
+        if name == "RUSTC_WRAPPER" && through_wrapper {
+            out.extend(set_aside.clone().map(|wrapper| (name, wrapper)));
+        } else {
+            out.push((name, set_to));
+        }
+    }
+    out
+}
+
+/// Whether no process the gate starts gets the variable `name`, whoever set it: one that may hold a credential, or
+/// that changes what a golden test or git does.
+fn never_passed_on(name: &str) -> bool {
     const LEFT_OUT: [&str; 5] =
         ["UPDATE_GOLDEN", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
     const CREDENTIAL_NAME_ENDINGS: [&str; 4] = ["_TOKEN", "_PASSWORD", "_SECRET", "_API_KEY"];
-    // What cargo-llvm-cov 0.9.1 sets for what it runs; its variables a caller sets to configure it, as
-    // CARGO_LLVM_COV_FLAGS, stay.
+    LEFT_OUT.contains(&name) || CREDENTIAL_NAME_ENDINGS.iter().any(|end| name.ends_with(end))
+}
+
+/// Whether the variable `name` may be one a nextest sets for the tests it runs.
+fn set_by_nextest(name: &str) -> bool {
+    name == "NEXTEST" || name.starts_with("NEXTEST_")
+}
+
+/// Whether the variable `name` is one cargo-llvm-cov 0.9.1 sets for what it runs, but for RUSTC_WRAPPER, which a
+/// caller sets too; not one a caller sets to configure it, as CARGO_LLVM_COV_FLAGS.
+fn set_by_cargo_llvm_cov(name: &str) -> bool {
     const COVERAGE_RUN: [&str; 5] = [
         "CARGO_LLVM_COV",
         "CARGO_LLVM_COV_TARGET_DIR",
@@ -115,33 +149,7 @@ fn tool_env_from(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsStr
         "CARGO_LLVM_COV_SHOW_ENV",
         "LLVM_PROFILE_FILE",
     ];
-    let vars: Vec<(OsString, OsString)> = vars.collect();
-    let value = |wanted: &str| vars.iter().find(|(name, _)| name == wanted).map(|(_, value)| value.clone());
-    let under_coverage = value("CARGO_LLVM_COV").is_some();
-    let through_wrapper = value("__CARGO_LLVM_COV_RUSTC_WRAPPER").is_some();
-    let under_nextest = value("NEXTEST").is_some();
-    let set_aside = value("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING").filter(|wrapper| !wrapper.is_empty());
-    let mut out = vec![];
-    for (name, value) in vars.iter().cloned() {
-        let shown = name.to_string_lossy();
-        if LEFT_OUT.contains(&shown.as_ref()) || CREDENTIAL_NAME_ENDINGS.iter().any(|end| shown.ends_with(end)) {
-            continue;
-        }
-        if under_nextest && (shown == "NEXTEST" || shown.starts_with("NEXTEST_")) {
-            continue;
-        }
-        if under_coverage {
-            if COVERAGE_RUN.contains(&shown.as_ref()) || shown.starts_with("__CARGO_LLVM_COV_") {
-                continue;
-            }
-            if shown == "RUSTC_WRAPPER" && through_wrapper {
-                out.extend(set_aside.clone().map(|wrapper| (name, wrapper)));
-                continue;
-            }
-        }
-        out.push((name, value));
-    }
-    out
+    COVERAGE_RUN.contains(&name) || name.starts_with("__CARGO_LLVM_COV_")
 }
 
 /// `argv` run in `cwd` with [`tool_env`] as its whole environment and no input, in a process group of its own,
@@ -528,7 +536,7 @@ mod tests {
 
     /// `pairs`, (name, value), as `std::env::vars_os` gives an environment.
     fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
-        pairs.iter().map(|(name, value)| (name.into(), value.into())).collect()
+        pairs.iter().map(|(name, set_to)| (name.into(), set_to.into())).collect()
     }
 
     #[test]

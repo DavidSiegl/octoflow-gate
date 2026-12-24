@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::iter::Peekable;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::LazyLock;
 
@@ -77,44 +78,55 @@ struct BinaryRename {
 fn binary_files(tree: &UntrackedAdded, base: &str, pathspecs: &[&str]) -> Result<BinaryFiles, Unjudged> {
     let listed = diff_output(tree, &["--raw", "--no-abbrev", "--numstat", "-z", "-M"], base, pathspecs)?;
     let name = |field: &[u8]| OsString::from_vec(field.to_vec());
-    let mut fields = listed.split(|&b| b == 0);
+    // git gives every file first as --raw words it, then every one as --numstat does.
+    let mut fields = listed.split(|&b| b == 0).peekable();
+    let objects = renamed_objects(&mut fields);
     let mut out = BinaryFiles::default();
-    // The contents at the base of each file renamed, by its new path.
-    let mut objects: BTreeMap<&[u8], &[u8]> = BTreeMap::new();
-    // -z gives every file first as `:<mode> <mode> <object> <object> <status>` and, in the next field, its path, two
-    // fields for a rename's old and new ones. Then it gives each as `<added>\t<removed>\t<path>`, both counts `-` for a
-    // binary one; a rename's path is empty there, its old and new ones the next two fields. A path can itself hold a
-    // tab. The list ends with an empty field.
-    while let Some(entry) = fields.next() {
-        if entry.starts_with(b":") {
-            let mut words = entry.split(|&b| b == b' ').skip(2);
-            let (object, status) = (words.next(), words.nth(1));
-            // The path, a rename's old one.
-            fields.next();
-            if status.is_some_and(|status| status.starts_with(b"R")) {
-                if let (Some(after), Some(object)) = (fields.next(), object) {
-                    objects.insert(after, object);
-                }
-            }
+    for (before, after) in binary_in_numstat(fields) {
+        let Some(before) = before else {
+            out.in_place.push(name(after));
             continue;
-        }
-        let Some(path) = entry.splitn(3, |&b| b == b'\t').nth(2) else { continue };
-        let binary = entry.starts_with(b"-\t-\t");
-        if !path.is_empty() {
-            if binary {
-                out.in_place.push(name(path));
-            }
-        } else if let (Some(before), Some(after)) = (fields.next(), fields.next()) {
-            if binary {
-                let (before, after, object) = (name(before), name(after), objects.get(after).map(|id| name(id)));
-                let Some(object) = object else {
-                    return Err(Unjudged(format!("git diff --raw lists no rename to {}", text::shown_path(&after))));
-                };
-                out.renamed.push(BinaryRename { before, after, object });
-            }
-        }
+        };
+        let Some(object) = objects.get(after) else {
+            let after = text::shown_path(OsStr::from_bytes(after));
+            return Err(Unjudged(format!("git diff --raw lists no rename to {after}")));
+        };
+        out.renamed.push(BinaryRename { before: name(before), after: name(after), object: name(object) });
     }
     Ok(out)
+}
+
+/// The full id of the contents at the base of each file renamed, by its new path. `fields` are the NUL-ended fields of
+/// a `git diff --raw --no-abbrev -z -M`; this takes that list off their front and leaves what follows it.
+fn renamed_objects<'l>(fields: &mut Peekable<impl Iterator<Item = &'l [u8]>>) -> BTreeMap<&'l [u8], &'l [u8]> {
+    let mut objects = BTreeMap::new();
+    // Each file is `:<mode> <mode> <object> <object> <letter>` and, in the next field, its path, two fields for a
+    // rename's old and new ones; a rename's letter is `R`, with how alike the two are after it.
+    while let Some(entry) = fields.next_if(|field| field.starts_with(b":")) {
+        let mut words = entry.split(|&b| b == b' ').skip(2);
+        let (object, letter) = (words.next(), words.nth(1));
+        // The path, a rename's old one.
+        fields.next();
+        if letter.is_some_and(|letter| letter.starts_with(b"R")) {
+            objects.extend(fields.next().zip(object));
+        }
+    }
+    objects
+}
+
+/// The paths of each file that `fields`, the NUL-ended fields of a `git diff --numstat -z -M`, count as binary, in
+/// git's order: its path at the base, None unless the change renames it, and its path in the working tree, or its one
+/// path where it is only on one side.
+fn binary_in_numstat<'l>(mut fields: impl Iterator<Item = &'l [u8]>) -> Vec<(Option<&'l [u8]>, &'l [u8])> {
+    let mut out = vec![];
+    // Each file is `<added>\t<removed>\t<path>`, both counts `-` for a binary one; a rename's path is empty there, its
+    // old and new ones the next two fields. A path can itself hold a tab. The list ends with an empty field.
+    while let Some(entry) = fields.next() {
+        let Some(path) = entry.splitn(3, |&b| b == b'\t').nth(2) else { continue };
+        let paths = if path.is_empty() { fields.next().map(Some).zip(fields.next()) } else { Some((None, path)) };
+        out.extend(paths.filter(|_| entry.starts_with(b"-\t-\t")));
+    }
+    out
 }
 
 /// The entries of `diff`, a `git diff -U0 --no-renames`, for the files at `paths` alone.

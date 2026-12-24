@@ -42,6 +42,11 @@ pub(super) fn loosened(base: &Table, head: &Table) -> Vec<String> {
 /// the key and else `[tool.ruff]`, and named at the placement the working tree sets them in, else the base's; ruff
 /// applies the excluded globs of both placements, so each placement's are compared on their own.
 fn ruff_loosened(base: &Table, head: &Table) -> Vec<String> {
+    [ruff_rules_loosened(base, head), ruff_excludes_loosened(base, head)].concat()
+}
+
+/// The part of [`ruff_loosened`] about the keys that pick rules, key by key.
+fn ruff_rules_loosened(base: &Table, head: &Table) -> Vec<String> {
     let mut out = vec![];
     for key in ["select", "extend-select", "ignore", "extend-ignore", "per-file-ignores", "extend-per-file-ignores"] {
         let ((base_at, was), (head_at, now)) = (ruff_rule_key(base, key), ruff_rule_key(head, key));
@@ -67,6 +72,12 @@ fn ruff_loosened(base: &Table, head: &Table) -> Vec<String> {
             }
         }
     }
+    out
+}
+
+/// The part of [`ruff_loosened`] about the globs of files ruff leaves out, placement by placement.
+fn ruff_excludes_loosened(base: &Table, head: &Table) -> Vec<String> {
+    let mut out = vec![];
     for at in ["tool.ruff", "tool.ruff.lint"] {
         let (was, now) = (table_at(base, at), table_at(head, at));
         for key in ["exclude", "extend-exclude"] {

@@ -108,6 +108,23 @@ struct Args {
     sarif: Option<PathBuf>,
 }
 
+impl Args {
+    /// Errs, with the message for after "error: ", when two of the reports would go to one file, under whatever names.
+    fn check_reports_apart(&self) -> Result<(), String> {
+        let same = |a: &Option<PathBuf>, b: &Option<PathBuf>| {
+            a.as_ref().zip(b.as_ref()).is_some_and(|(a, b)| real_path(a) == real_path(b))
+        };
+        if same(&self.json, &self.out) {
+            return Err("--json names the file --out writes".into());
+        }
+        let others = [(&self.out, "the quality file"), (&self.json, "quality.json")];
+        match others.into_iter().find(|(path, _)| same(path, &self.sarif)) {
+            Some((_, report)) => Err(format!("--sarif names the file {report} goes to")),
+            None => Ok(()),
+        }
+    }
+}
+
 /// What a command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
@@ -217,13 +234,14 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::from(EXIT_UNJUDGED)
 }
 
-/// The command line `argv`, without the program's name: `init` alone, as its first and only argument, or each option as `--name value` or `--name=value`, a
-/// single-valued one given twice taking the last; `--help` or `-h`, or `--version`, as an option asks for help or the
-/// version, the first of them winning over unknown options and those after it, unless an option before it failed or
-/// took it for its value. Errs, with the message for after "error: ", on an unknown or incomplete option, a missing
-/// --base, a budget that is not a whole number of seconds of at least 1, --config naming a pyproject.toml, which up to
-/// 0.6.0 it took for the rules, --json or --sarif naming a file another of the reports goes to, or `init` followed by
-/// anything. It takes no abbreviation of an option's name, and `init` anywhere but first is an unrecognized argument.
+/// The command line `argv`, without the program's name: `init` alone, as its first and only argument, or each option
+/// as `--name value` or `--name=value`, a single-valued one given twice taking the last; `--help` or `-h`, or
+/// `--version`, as an option asks for help or the version, the first of them winning over unknown options and those
+/// after it, unless an option before it failed or took it for its value. Errs, with the message for after "error: ",
+/// on an unknown or incomplete option, a missing --base, a budget that is not a whole number of seconds of at least 1,
+/// --config naming a pyproject.toml, which up to 0.6.0 it took for the rules, --json or --sarif naming a file another
+/// of the reports goes to, or `init` followed by anything. It takes no abbreviation of an option's name, and `init`
+/// anywhere but first is an unrecognized argument.
 fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String> {
     let mut argv = argv.into_iter().peekable();
     if argv.next_if(|arg| arg == "init").is_some() {
@@ -285,20 +303,10 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
     if !unrecognized.is_empty() {
         return Err(format!("unrecognized arguments: {}", unrecognized.join(" ")));
     }
-    if let Some(out) = &out {
-        let json = json.get_or_insert_with(|| json_path_for(out));
-        if real_path(json) == real_path(out) {
-            return Err("--json names the file --out writes".into());
-        }
-    }
-    if let Some(sarif) = &sarif {
-        let others = [(&out, "the quality file"), (&json, "quality.json")];
-        let goes_there = |path: &Option<PathBuf>| path.as_ref().is_some_and(|p| real_path(p) == real_path(sarif));
-        if let Some((_, report)) = others.into_iter().find(|(path, _)| goes_there(path)) {
-            return Err(format!("--sarif names the file {report} goes to"));
-        }
-    }
-    Ok(Asked::Run(Box::new(Args { base, given, out, json, sarif })))
+    let json = json.or_else(|| out.as_deref().map(json_path_for));
+    let args = Args { base, given, out, json, sarif };
+    args.check_reports_apart()?;
+    Ok(Asked::Run(Box::new(args)))
 }
 
 /// `arg` as an option's name and the value it carries after `=`, as in `--name=value`; the whole of `arg` and None

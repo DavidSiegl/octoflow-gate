@@ -152,27 +152,15 @@ impl Grouping {
 /// that pytest, given it with `-c`, looks for none above the copy, where another account may write. Errs, a clause,
 /// when that file cannot be written, or `tmp` has one already.
 pub fn groups(python: &Path, tree: &Path, tmp: &Path, paths: &BTreeSet<OsString>) -> Result<Grouping, String> {
-    // Each directory read, by its path in the tree, and the configuration it holds.
-    let mut seen: HashMap<PathBuf, Result<Option<PathBuf>, Unstatable>> = HashMap::new();
+    let mut read = HashMap::new();
     // The paths under each configuration, by its directory's path in the tree; those with none under "".
     let mut found: BTreeMap<OsString, (Option<PathBuf>, BTreeSet<OsString>)> = BTreeMap::new();
     let mut unplaced: BTreeMap<Unstatable, BTreeSet<OsString>> = BTreeMap::new();
     for path in paths {
-        let mut place = Path::new(path);
-        if !tree.join(place).is_dir() {
-            place = place.parent().unwrap_or(Path::new(""));
-        }
-        let own = loop {
-            let own = seen.entry(place.to_path_buf()).or_insert_with(|| inifile(tree, place)).clone();
-            match place.parent() {
-                Some(above) if own == Ok(None) => place = above,
-                _ => break own,
-            }
-        };
-        match own {
-            Ok(own) => {
-                let key = if own.is_some() { place.as_os_str().to_os_string() } else { OsString::new() };
-                found.entry(key).or_insert_with(|| (own, BTreeSet::new())).1.insert(path.clone());
+        match nearest_inifile(tree, Path::new(path), &mut read) {
+            Ok(nearest) => {
+                let (place, own) = nearest.map(|(dir, own)| (dir.into(), Some(own))).unwrap_or_default();
+                found.entry(place).or_insert_with(|| (own, BTreeSet::new())).1.insert(path.clone());
             }
             Err(unstatable) => {
                 unplaced.entry(unstatable).or_default().insert(path.clone());
@@ -191,6 +179,24 @@ pub fn groups(python: &Path, tree: &Path, tmp: &Path, paths: &BTreeSet<OsString>
     let why = |unstatable: Unstatable| format!("cannot stat pytest's configuration {unstatable}");
     out.unplaced = unplaced.into_iter().map(|(file, paths)| Unplaced { why: why(file), paths }).collect();
     Ok(out)
+}
+
+/// The configuration [`groups`] says pytest takes for `path`, a test file or directory of `tree`, with the directory
+/// that holds it, by its path in the tree; None when no directory up to the tree's top has one. `read` keeps what
+/// [`inifile`] gave for each directory asked about, by its path in the tree, from one call to the next. Errs, as
+/// [`inifile`] does, for a candidate that cannot be stat'ed and is nearer than any configuration.
+fn nearest_inifile<'p>(
+    tree: &Path,
+    path: &'p Path,
+    read: &mut HashMap<&'p Path, Result<Option<PathBuf>, Unstatable>>,
+) -> Result<Option<(&'p Path, PathBuf)>, Unstatable> {
+    let above_a_file = usize::from(!tree.join(path).is_dir());
+    for dir in path.ancestors().skip(above_a_file) {
+        if let Some(own) = read.entry(dir).or_insert_with(|| inifile(tree, dir)).clone()? {
+            return Ok(Some((dir, own)));
+        }
+    }
+    Ok(None)
 }
 
 /// The PYTHONPATH of a pytest run in the copy whose top is `tree`: the copy's import roots, its top and its src/ when

@@ -105,41 +105,23 @@ pub fn added_suppressions<'b>(
     candidates: &ChangedLines,
     before: &dyn Fn(&OsStr) -> Option<Before<'b>>,
 ) -> Result<Vec<(OsString, u32, String)>, Unjudged> {
-    static PATTERNS: LazyLock<Vec<Regex>> =
-        LazyLock::new(|| SYNTAXES.iter().map(|s| Regex::new(s.pattern).expect("a valid regex")).collect());
     let mut out = vec![];
     for (path, numbers, lines) in files_to_search(root, candidates)? {
         let text = |n: u32| lines.get(n as usize - 1).map(|l| String::from_utf8_lossy(l)).unwrap_or_default();
-        // A workflow is actionlint's to read whatever its first line, a comment to YAML, says.
-        let workflow = is_workflow(path.as_bytes());
-        let scripts = if workflow { scripts_of(&lines.join(&b'\n')) } else { None };
-        let mut suppressing: BTreeSet<u32> = if scripts.is_some() {
-            BTreeSet::new()
-        } else if !workflow && lang_python::is_python(path.as_bytes(), || lines[0].clone()) {
-            python_suppressions(&lines).into_iter().filter(|n| numbers.contains(n)).collect()
-        } else if let Some(k) = SYNTAXES.iter().position(|s| (s.holds)(path.as_bytes())) {
-            numbers.iter().copied().filter(|&n| PATTERNS[k].is_match(&text(n))).collect()
-        } else {
-            BTreeSet::new()
+        let source = lines.join(&b'\n');
+        let scripts = if is_workflow(path.as_bytes()) { scripts_of(&source) } else { None };
+        let mut suppressing = match scripts {
+            Some(_) => BTreeSet::new(),
+            None => suppressing_as_its_kind(path, &lines),
         };
-        suppressing.extend(generated_markers(path, &lines.join(&b'\n')).intersection(numbers));
+        suppressing.extend(generated_markers(path, &source));
         let allowing = (1..).zip(&lines).filter(|(_, line)| contains(line, GITLEAKS_ALLOW));
         let allowed: BTreeSet<u32> = allowing.map(|(n, _)| n).collect();
-        suppressing.extend(allowed.intersection(numbers));
-        let shown = |line: &str, allowed: bool| match allowed {
-            true => String::from_utf8_lossy(GITLEAKS_ALLOW).into_owned(),
-            false => crate::text::py_strip(line).chars().take(160).collect(),
-        };
-        let mut found: Vec<(u32, String)> =
-            suppressing.into_iter().map(|n| (n, shown(&text(n), allowed.contains(&n)))).collect();
+        suppressing.extend(&allowed);
+        let given = suppressing.intersection(numbers);
+        let mut found: Vec<(u32, String)> = given.map(|&n| (n, shown(&text(n), allowed.contains(&n)))).collect();
         if let Some(scripts) = scripts {
-            for (run, line) in script_suppressions(&scripts, before(path), lines.len()) {
-                let (first, last) = (line.written.start(), line.written.end());
-                found.push((
-                    run,
-                    if first == last { shown(&line.text, allowed.contains(first)) } else { directive(&line.text) },
-                ));
-            }
+            found.extend(suppressing_in_scripts(&scripts, before(path), lines.len(), &allowed));
             // In line order, the same text at one `run:` listed once.
             found.sort();
             found.dedup();
@@ -149,9 +131,49 @@ pub fn added_suppressions<'b>(
     Ok(out)
 }
 
+/// The numbers, from 1, of the lines of the file at `path` that suppress something in the way of the file's kind, as
+/// [`added_suppressions`] tells it, a workflow's as a shell script's. `lines` is the file's lines, never none.
+fn suppressing_as_its_kind(path: &OsStr, lines: &[Vec<u8>]) -> BTreeSet<u32> {
+    static PATTERNS: LazyLock<Vec<Regex>> =
+        LazyLock::new(|| SYNTAXES.iter().map(|s| Regex::new(s.pattern).expect("a valid regex")).collect());
+    let path = path.as_bytes();
+    // A workflow is actionlint's to read whatever its first line, a comment to YAML, says.
+    if !is_workflow(path) && lang_python::is_python(path, || lines[0].clone()) {
+        return python_suppressions(lines).into_iter().collect();
+    }
+    let Some(k) = SYNTAXES.iter().position(|s| (s.holds)(path)) else { return BTreeSet::new() };
+    let matching = (1..).zip(lines).filter(|(_, line)| PATTERNS[k].is_match(&String::from_utf8_lossy(line)));
+    matching.map(|(n, _)| n).collect()
+}
+
+/// What the quality file shows of `line`, one that suppresses something: `gitleaks:allow` alone where it `allows` with
+/// that, as it may hold a secret, else its text stripped and cut to 160 characters.
+fn shown(line: &str, allows: bool) -> String {
+    match allows {
+        true => String::from_utf8_lossy(GITLEAKS_ALLOW).into_owned(),
+        false => crate::text::py_strip(line).chars().take(160).collect(),
+    }
+}
+
 /// The scripts of a workflow's `run:` keys ([`run_scripts`]), `workflow` being its bytes; None when it does not parse.
 fn scripts_of(workflow: &[u8]) -> Option<Vec<RunScript>> {
     run_scripts(&String::from_utf8_lossy(workflow))
+}
+
+/// (line of its `run:`, what the quality file shows of it) for each line [`script_suppressions`] gives for the same
+/// `scripts`, `before` and `length`: its [`directive`] alone where YAML joins it from several lines of the file, else as
+/// [`shown`], `allowed` being the numbers of the file's lines that hold [`GITLEAKS_ALLOW`].
+fn suppressing_in_scripts(
+    scripts: &[RunScript],
+    before: Option<Before>,
+    length: usize,
+    allowed: &BTreeSet<u32>,
+) -> Vec<(u32, String)> {
+    let shown_of = |line: &ScriptLine| match (line.written.start(), line.written.end()) {
+        (first, last) if first == last => shown(&line.text, allowed.contains(first)),
+        _ => directive(&line.text),
+    };
+    script_suppressions(scripts, before, length).into_iter().map(|(run, line)| (run, shown_of(line))).collect()
 }
 
 /// Whether `line`, of a workflow's script, holds a [`SHELLCHECK_DISABLE`].

@@ -1,7 +1,7 @@
 //! The classes of a tree's Python files, by what a test method one inherits can be told from.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use tree_sitter::Node;
@@ -57,24 +57,12 @@ pub fn classes(files: &[(OsString, Vec<u8>)]) -> Vec<Class> {
         let decoded = decoded.unwrap_or_else(|_| String::from_utf8_lossy(source));
         let Ok(parsed) = tree_of(&decoded) else { continue };
         let (root, text) = (parsed.root_node(), Text(&decoded));
-        let at_top: HashSet<usize> = module_statements(root, text).iter().map(Node::id).collect();
         let mut numbers = HashMap::new();
-        for node in below(root) {
-            let Some(name) = node.child_by_field_name("name").filter(|_| node.kind() == "class_definition") else {
-                continue;
-            };
-            numbers.insert(node.id(), out.len());
-            let bases = fields(node, "superclasses").into_iter().flat_map(named);
-            let of_module = at_top.contains(&node.id());
-            let base = |base: Node| Base {
-                name: dotted_name(base, text).filter(|_| of_module),
-                mentions: mentioned(base, text),
-            };
-            written.push(bases.map(base).collect());
-            bound.push(bound_in(node, text));
-            let name = text.of(name).to_string();
-            let replaces = replaced(node, text);
-            out.push(Class { file: path.clone(), name, bases: vec![], replaces, runs: HashMap::new() });
+        for definition in definitions(path, root, text) {
+            numbers.insert(definition.node, out.len());
+            out.push(definition.class);
+            written.push(definition.bases);
+            bound.push(definition.bound);
         }
         tree.add(Path::new(path), root, text, decodes && !root.has_error(), &numbers);
     }
@@ -86,20 +74,9 @@ pub fn classes(files: &[(OsString, Vec<u8>)]) -> Vec<Class> {
     let mut settled = vec![];
     for (k, (class, written)) in out.iter_mut().zip(written).enumerate() {
         let file = Path::new(&class.file);
-        let mut all_told = tree.told(file, std::slice::from_ref(&class.name)) == Some(k);
-        for base in written {
-            match base.name.and_then(|name| tree.told(file, &name)) {
-                Some(told) => class.bases.push(told),
-                None => {
-                    all_told = false;
-                    let names = tree.names(file, base.mentions);
-                    class.bases.extend(names.iter().filter_map(|name| by_name.get(name)).flatten());
-                }
-            }
-        }
-        class.bases.sort_unstable();
-        class.bases.dedup();
-        settled.push(all_told);
+        let (bases, all_told) = resolved(&tree, file, written, &by_name);
+        class.bases = bases;
+        settled.push(all_told && tree.told(file, std::slice::from_ref(&class.name)) == Some(k));
     }
     for k in 0..out.len() {
         let line = line_of(&out, k);
@@ -109,6 +86,57 @@ pub fn classes(files: &[(OsString, Vec<u8>)]) -> Vec<Class> {
         }
     }
     out
+}
+
+/// A class definition of one file, before its bases are resolved.
+struct Definition {
+    /// The id of its node.
+    node: usize,
+    /// The class, its `bases` and `runs` still empty.
+    class: Class,
+    /// Its bases as written.
+    bases: Vec<Base>,
+    /// What its body binds, as [`bound_in`] gives it.
+    bound: HashMap<String, Binding>,
+}
+
+/// The class definitions of the file at `path`, whose tree is `root`, at any depth, in the order they are written.
+fn definitions(path: &OsStr, root: Node, text: Text) -> Vec<Definition> {
+    let at_top: HashSet<usize> = module_statements(root, text).iter().map(Node::id).collect();
+    let definition = |node: Node| {
+        let name = node.child_by_field_name("name").filter(|_| node.kind() == "class_definition")?;
+        let name = text.of(name).to_string();
+        let of_module = at_top.contains(&node.id());
+        let base =
+            |base: Node| Base { name: dotted_name(base, text).filter(|_| of_module), mentions: mentioned(base, text) };
+        let replaces = replaced(node, text);
+        Some(Definition {
+            node: node.id(),
+            class: Class { file: path.to_os_string(), name, bases: vec![], replaces, runs: HashMap::new() },
+            bases: fields(node, "superclasses").into_iter().flat_map(named).map(base).collect(),
+            bound: bound_in(node, text),
+        })
+    };
+    below(root).into_iter().filter_map(definition).collect()
+}
+
+/// [`Class::bases`] of a class of the file at `file` whose base list is `written`, and whether `tree`, every module of
+/// it read, leaves no doubt of any of them. `by_name` gives the places of the classes of each name.
+fn resolved(tree: &Tree, file: &Path, written: Vec<Base>, by_name: &HashMap<String, Vec<usize>>) -> (Vec<usize>, bool) {
+    let (mut bases, mut all_told) = (vec![], true);
+    for base in written {
+        match base.name.and_then(|name| tree.told(file, &name)) {
+            Some(told) => bases.push(told),
+            None => {
+                all_told = false;
+                let names = tree.names(file, base.mentions);
+                bases.extend(names.iter().filter_map(|name| by_name.get(name)).flatten());
+            }
+        }
+    }
+    bases.sort_unstable();
+    bases.dedup();
+    (bases, all_told)
 }
 
 /// The class of `classes` at `class` and every one it may inherit from, at any depth, by their places.

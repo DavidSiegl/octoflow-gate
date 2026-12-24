@@ -129,64 +129,30 @@ impl<'f> Tree<'f> {
     pub fn add(&mut self, file: &'f Path, root: Node, text: Text, whole: bool, classes: &HashMap<usize, usize>) {
         let at_top: HashSet<usize> = module_statements(root, text).iter().map(Node::id).collect();
         let mut module = Module { bindings: HashMap::new(), stars: vec![], whole };
-        let mut bind = |name: &str, to: Bound, statement: Node| {
-            let binding = Binding { to, at_top: at_top.contains(&statement.id()) };
-            module.bindings.entry(name.to_string()).or_default().push(binding);
-        };
         for node in below(root) {
-            for target in stored(node).into_iter().filter(|target| target.kind() == "attribute") {
-                let part = |field: &str| target.child_by_field_name(field).map_or("", |part| text.of(part));
-                let set = match part("object") {
-                    "self" | "cls" => &mut self.set_on_classes,
-                    _ => &mut self.set_as_attributes,
-                };
-                set.insert(part("attribute").to_string());
+            self.note_set_attributes(node, text);
+            let at_top = at_top.contains(&node.id());
+            let deleted = deleted(node, text).into_iter().map(|name| (name.to_string(), Bound::Other));
+            for (name, to) in deleted.chain(bindings(node, file, text, classes)) {
+                module.bindings.entry(name).or_default().push(Binding { to, at_top });
             }
-            for name in deleted(node, text) {
-                bind(name, Bound::Other, node);
-            }
-            let alias = |name: Node| name.child_by_field_name("alias").map(|alias| text.of(alias));
-            match node.kind() {
-                "import_statement" => {
-                    for name in fields(node, "name") {
-                        let parts: Name = imported_name(name, text).split('.').map(|p| p.trim().to_string()).collect();
-                        let first = parts[0].clone();
-                        let module = ModuleName { parts, relative: false };
-                        match alias(name) {
-                            Some(alias) => bind(alias, Bound::Module(module), node),
-                            None => bind(&first, Bound::Package(module), node),
-                        }
-                    }
-                }
-                "import_from_statement" => {
-                    let names = fields(node, "name");
-                    for name in &names {
-                        let module = ModuleName::of_from_import(node, file, text);
-                        let written = imported_name(*name, text);
-                        bind(alias(*name).unwrap_or(written), Bound::From(module, written.to_string()), node);
-                    }
-                    if names.is_empty() {
-                        module.stars.push(ModuleName::of_from_import(node, file, text));
-                    }
-                }
-                _ => {
-                    // What a plain `name = …` assigns; of `a, b = …` nobody can tell which name gets what.
-                    let right = assigned(node).filter(|(left, _)| left.kind() == "identifier").map(|(_, right)| right);
-                    for bound in binds(node, text).into_iter().filter(|bound| bound.how != How::SelfAttribute) {
-                        // A decorator may give the name something else than the class.
-                        let class =
-                            classes.get(&node.id()).filter(|_| bound.how == How::Name && decorated(node) == node);
-                        let to = match (class, right) {
-                            (Some(class), _) => Bound::Class(*class),
-                            (None, Some(right)) => Bound::Assigned(mentioned(right, text)),
-                            (None, None) => Bound::Other,
-                        };
-                        bind(bound.name, to, node);
-                    }
-                }
+            if node.kind() == "import_from_statement" && fields(node, "name").is_empty() {
+                module.stars.push(ModuleName::of_from_import(node, file, text));
             }
         }
         self.modules.insert(file, module);
+    }
+
+    /// Adds each attribute that `node` itself assigns to or deletes to those the tree sets.
+    fn note_set_attributes(&mut self, node: Node, text: Text) {
+        for target in stored(node).into_iter().filter(|target| target.kind() == "attribute") {
+            let part = |field: &str| target.child_by_field_name(field).map_or("", |part| text.of(part));
+            let set = match part("object") {
+                "self" | "cls" => &mut self.set_on_classes,
+                _ => &mut self.set_as_attributes,
+            };
+            set.insert(part("attribute").to_string());
+        }
     }
 
     /// The class that `name` is in the statements of the module at `file` itself, where the tree leaves no doubt of
@@ -246,39 +212,41 @@ impl<'f> Tree<'f> {
             }
             out.extend(name.iter().cloned());
             let (Some(module), Some((first, rest))) = (self.modules.get(file), name.split_first()) else { continue };
-            // Where `name`, read as an attribute of `module`, may lead: to that name there, and, as its first parts may
-            // be submodules, to what is left of it in each of those.
-            let leads = |module: &ModuleName, name: &[String]| -> Vec<(&Path, Name)> {
-                let mut module = module.clone();
-                let mut out = vec![];
-                for (k, part) in name.iter().enumerate() {
-                    out.extend(self.may_be(&module).into_iter().map(|file| (file, name[k..].to_vec())));
-                    module = module.within(part);
-                }
-                out
-            };
             for star in module.stars.iter().flatten() {
-                todo.extend(leads(star, &name));
+                todo.extend(self.leads(star, &name));
             }
-            for binding in module.bindings.get(first).into_iter().flatten() {
-                match &binding.to {
-                    Bound::Module(module) => todo.extend(leads(module, rest)),
-                    Bound::Package(_) => {
-                        todo.extend(leads(&ModuleName { parts: vec![first.clone()], relative: false }, rest));
-                    }
-                    Bound::From(package, own) => {
-                        // Where the tree has no such module, the name is still the one its class goes by.
-                        out.insert(own.clone());
-                        if let Some(package) = package {
-                            todo.extend(leads(package, &[std::slice::from_ref(own), rest].concat()));
-                        }
-                    }
-                    Bound::Assigned(names) if rest.is_empty() => {
-                        todo.extend(names.iter().map(|name| (file, name.clone())));
-                    }
-                    Bound::Class(_) | Bound::Assigned(_) | Bound::Other => {}
+            for Binding { to, .. } in module.bindings.get(first).into_iter().flatten() {
+                if let Bound::From(_, own) = to {
+                    // Where the tree has no such module, the name is still the one its class goes by.
+                    out.insert(own.clone());
                 }
+                todo.extend(self.leads_of_binding(to, file, first, rest));
             }
+        }
+        out
+    }
+
+    /// Where the name `first`, bound by `to` in the module at `file`, may lead when `rest`, the parts after it, are
+    /// read of it: files of the tree, each with the name to look up in it.
+    fn leads_of_binding(&self, to: &Bound, file: &'f Path, first: &str, rest: &[String]) -> Vec<(&'f Path, Name)> {
+        match to {
+            Bound::Module(module) => self.leads(module, rest),
+            Bound::Package(_) => self.leads(&ModuleName { parts: vec![first.to_string()], relative: false }, rest),
+            Bound::From(Some(package), own) => self.leads(package, &[std::slice::from_ref(own), rest].concat()),
+            Bound::Assigned(names) if rest.is_empty() => names.iter().map(|name| (file, name.clone())).collect(),
+            Bound::From(None, _) | Bound::Class(_) | Bound::Assigned(_) | Bound::Other => vec![],
+        }
+    }
+
+    /// Where `name`, read as an attribute of `module`, may lead: to that name there, and, as its first parts may be
+    /// submodules, to what is left of it in each of those. Each lead is a file of the tree and the name to look up in
+    /// it.
+    fn leads(&self, module: &ModuleName, name: &[String]) -> Vec<(&'f Path, Name)> {
+        let mut module = module.clone();
+        let mut out = vec![];
+        for (k, part) in name.iter().enumerate() {
+            out.extend(self.may_be(&module).into_iter().map(|file| (file, name[k..].to_vec())));
+            module = module.within(part);
         }
         out
     }
@@ -317,4 +285,49 @@ impl<'f> Tree<'f> {
             module.is_some_and(|m| m.whole && m.stars.is_empty() && !m.bindings.contains_key(name))
         }) && !self.set_as_attributes.contains(name)
     }
+}
+
+/// The names `node` itself binds in the module at `file`, each with what it is bound to, in the order they are written:
+/// none for a `from … import *`, nor for what a `del` deletes. `classes` is as [`Tree::add`] takes it.
+fn bindings(node: Node, file: &Path, text: Text, classes: &HashMap<usize, usize>) -> Vec<(String, Bound)> {
+    match node.kind() {
+        "import_statement" => fields(node, "name").into_iter().map(|name| bound_by_import(name, text)).collect(),
+        "import_from_statement" => {
+            let bound = |name: Node| {
+                let own = imported_name(name, text);
+                let to = Bound::From(ModuleName::of_from_import(node, file, text), own.to_string());
+                (alias(name, text).unwrap_or(own).to_string(), to)
+            };
+            fields(node, "name").into_iter().map(bound).collect()
+        }
+        _ => {
+            let class = classes.get(&node.id()).copied();
+            // What a plain `name = …` assigns; of `a, b = …` nobody can tell which name gets what.
+            let right = assigned(node).filter(|(left, _)| left.kind() == "identifier").map(|(_, right)| right);
+            let to = |how: How| match (class, right) {
+                // A decorator may give the name something else than the class.
+                (Some(class), _) if how == How::Name && decorated(node) == node => Bound::Class(class),
+                (_, Some(right)) => Bound::Assigned(mentioned(right, text)),
+                (_, None) => Bound::Other,
+            };
+            let names = binds(node, text).into_iter().filter(|bound| bound.how != How::SelfAttribute);
+            names.map(|bound| (bound.name.to_string(), to(bound.how))).collect()
+        }
+    }
+}
+
+/// The name that `name`, one of an `import` statement's, binds, and what to.
+fn bound_by_import(name: Node, text: Text) -> (String, Bound) {
+    let parts: Name = imported_name(name, text).split('.').map(|p| p.trim().to_string()).collect();
+    let first = parts[0].clone();
+    let module = ModuleName { parts, relative: false };
+    match alias(name, text) {
+        Some(alias) => (alias.to_string(), Bound::Module(module)),
+        None => (first, Bound::Package(module)),
+    }
+}
+
+/// The name after `as` in `name`, one of an import's; None without one.
+fn alias<'t>(name: Node, text: Text<'t>) -> Option<&'t str> {
+    name.child_by_field_name("alias").map(|alias| text.of(alias))
 }

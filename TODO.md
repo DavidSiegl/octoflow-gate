@@ -23,6 +23,19 @@ None.
   `|` (`run: |#c`) or a quoted scalar, and a plain scalar ending in `:` inside `{ }` (`{run: a:}`), among 3,167 written
   and mutated samples compared in todo/107 (2026-12-23). Closes with a parser that takes them, or with a changed
   workflow the gate cannot parse named in the quality file.
+- **A `disable=<word>` that is not shellcheck's is shown beside one that is, where YAML joins them on one line.**
+  `directive` (`crates/gate/src/suppressions.rs`) keeps every `disable=<word>` of the joined line, so a folded
+  `# curl --disable=hunter2 x` above `# shellcheck disable=SC2086` is listed as
+  `# shellcheck disable=hunter2 disable=SC2086`, though docs/quality-gate.md says the codes alone are shown, since the
+  other lines may hold a secret (review 152, 2026-12-23). Closes with only the `disable=` after the word `shellcheck`
+  kept.
+- **A shellcheck `disable` that a change brings about while it mends a workflow that did not parse can go unlisted.** Of
+  a base that does not parse, `script_suppressions` (`crates/gate/src/suppressions.rs`) takes an older line that shows a
+  `disable` as having written every script line it writes now. So a change that mends such a workflow and adds
+  `- run: *s`, an alias of a script that holds a `disable`, lists nothing, nor does one that also removes the blank line
+  between `# shellcheck disable=SC1090` and `disable=SC2086` in a folded script; with a base that parses, both are
+  listed (review 152, 2026-12-23). Closes with each such line of a base that does not parse counted once, or all of the
+  mended workflow's listed.
 - **`//nomutant:all` keeps a Go function from being mutated, and neither surviving-mutants nor suppressions reports it**
   (`SYNTAXES`, `crates/gate/src/suppressions.rs`). As cross-review 129 put it (R1-3, 2026-12-22): "with `return a * 2
   //nomutant:all` in the added function, 0.9.2 prints its mutant as SKIPPED and exits 0. The gate gives no
@@ -48,6 +61,12 @@ None.
   ("Slow tests") names it; the user left it open on 2026-12-24. Closes with `unjudged_python_files`
   (`crates/gate/src/git.rs`) listing each submodule as the tree itself is listed, its symlinks and its untracked and
   ignored files included.
+- **An unstaged directory in a tracked file's place, below a directory a symlink leads to, keeps inherited Python tests
+  from slow-tests.** With `suite` a link to `impl`, and `impl/data`, which git tracks as a file, replaced in the working
+  tree by a directory `impl/data/` that holds an `a.py`, git still lists `impl/data`, and `collectable`
+  (`crates/gate/src/python_tree.rs`) takes the directory for a repository git does not enter. So no inherited test of
+  the tree is judged, and the warning on a slow one is lost (review 158, round 4, 2026-12-24). No checkout of a commit
+  is in that state, so a CI does not meet it. Closes with `collectable` asking whether the directory holds a `.git`.
 - **golangci-lint findings only in files git ignores fail the gate as output it cannot read.** golangci-lint lints
   every Go file of a module, an ignored one included, and `lint_module` (`crates/gate/src/golangci.rs`) keeps findings
   in judged files alone, so it is left with none and says golangci-lint "reported findings, but none the gate could
@@ -69,8 +88,11 @@ None.
   `crates/lang-python/src/docs.rs`), so after `Calc` moves to ops.rs a doc's `calc::Calc::add` is reported, though
   `Calc::add` is not and a glob of ops would keep both; so is one of a module, as `pub use ops::deeper;` or `from .
   import render`. Nor is it known whether a Rust `use` binds a type or a function, so a private `fn Calc` hides a type
-  `Calc` that a glob brings from a module that has it by a `use`. Closes with an import of one name of a tree's module
-  taking what that name holds, as a glob and a Python assignment do.
+  `Calc` that a glob brings from a module that has it by a `use`, and a private `struct` with braces, `enum`, `trait` or
+  `type` alias of its name hides a function that a glob brings through a `use`, which Rust keeps: with ops.rs's `pub use
+  super::deep::button;`, a b.rs of `pub use super::ops::*;` and `enum button { A }`, and `pub use b::*;` in lib.rs,
+  `calc::button` is reported (review 141). Closes with an import of one name of a tree's module taking what that name
+  holds, as a glob and a Python assignment do.
 - **doc-names does not find the module some globs and assignments read, and reports the names they keep.** In Rust, a
   `pub use m::*` where only another `use` names `m`, as after `use crate::ops as m;`, or where `m` is a crate whose name
   is not its directory's (`modules_read`, `crates/lang-rust/src/docs.rs`), and the names of a module that a glob brings
@@ -130,6 +152,15 @@ None.
   listed", but a finding on an older line is listed when the base did not have it, so one report can list such a finding
   and say this of the rest (todo/112). Closes with the sentence saying that the base had them too, or could not be
   compared, and the golden files regenerated.
+- **expected-value-changed reports a value that did not change where several assertions of a test move at once.**
+  `changed_literals` (`crates/checks/src/integrity.rs`) first pairs the assertions in order, and `changed_out_of_order`
+  then pairs those left over whatever their order. With `g() == 1`, `f() == 1`, `h() == 1`, `f() == 2` reordered to
+  `f() == 1`, `g() == 1`, `f() == 2`, `h() == 1`, no value edited, it reports `f() == 1` as become `f() == 2` and the
+  reverse; before todo/101 it reported the first alone. One assertion moved past one of another shape is no finding, as
+  docs/quality-gate.md says. By the same pairing, a sequence both raised and moved is reported in part: `f() == 1`,
+  `f() == 2` made `f() == 2`, `f() == 3` and moved to the front is one finding, 1 to 3 (review 150, round 2,
+  2026-12-23). Closes with each assertion that is the same on both sides paired first, where that costs no edited
+  sequence its findings.
 - **A file that is not Python, Rust or Go and that git diffs as binary has no added lines, so a suppression added to it
   or an edit to a golden file is not listed.** The gate diffs source files as text whatever `.gitattributes` says
   (`change_diff`, `crates/gate/src/diff.rs`), but not a Markdown, shell, workflow or golden file marked `-diff` or
@@ -148,11 +179,13 @@ None.
 - **A Go package named exactly `pytest` whose every test was skipped is taken for pytest's in go-junit-report's
   report.** `is_a_package_s` (`crates/gate/src/junit.rs`) tells such a package's suite from pytest's, both of which name
   their host, by a case that has the suite's name as its classname and was neither skipped nor an error, and this one
-  has none. So where a `--tests` report also holds other packages of the module, a changed test of it that was skipped
-  fails the gate as `unreported`, where it is one to weigh, `skipped`; a `[[test]]` command is not affected. Judging by
-  the case, one of the classname `pytest` alone being of an unknown writer, would close it, but was decided against: a
-  pytest report under `--junit-prefix=pytest` that holds only modules skipped whole would then judge no Python test,
-  without a word. Closes with a mark that tells go-junit-report's suites from pytest's (review 136, F4).
+  has none. So where a `--tests` report also holds other packages of the module, a changed test of it that a helper
+  skipped, by a `t.Skip` of its own, fails the gate as `unreported`; one whose own body calls `t.Skip` is given the
+  warning `skipped`, as it should be. Where the report holds no other package, the module goes unjudged, with nothing
+  said. A `[[test]]` command is not affected. Judging by the case, one of the classname `pytest` alone being of an
+  unknown writer, would close it, but was decided against: a pytest report under `--junit-prefix=pytest` that holds only
+  modules skipped whole would then judge no Python test, without a word. Closes with a mark that tells go-junit-report's
+  suites from pytest's (review 136, F4).
 - **On a host whose architecture Go has no name for, a Rust test that never ran is only a warning.** As cross-review 153
   put it (R1-2, 2026-12-23), `Platform::here` (`crates/model/src/platform.rs`) "is None when the architecture is
   unmapped, even where the operating system is known, and then every Rust platform `cfg` turns its test off", so a
@@ -264,9 +297,28 @@ None.
   to `z`, and `TMPDIR` at `<checkout>/tmp`: exit 0 with no warning, the finding only counted, where a `TMPDIR` outside
   the checkout gives exit 1 (review 161, R3-F2, 2026-12-24). No worse than the gate of 785c284, which exits 0 there too.
   Closes with the second run made where no project lies around the copy, or with no run without the `.git` at all.
+- **A change can turn actionlint's comparison with the base off by renaming to a workflow a base file that fails the
+  base's run.** The base's version of the renamed file is linted with the base's workflows (`InCopy::reading`,
+  `crates/gate/src/linters_at_base.rs`). Seen with a tracked link that leads to a directory at the base and to a
+  workflow at the head, which actionlint cannot read, and with a `docs/a:b.yml` whose finding is the base's only one and
+  cannot be placed. What the change breaks elsewhere, as an input a `./act` no longer defines, is then only counted,
+  with exit 0 and the `linters-at-base not-run` warning, where the same change without the rename gives exit 1 (review
+  161, audit round 3, 2026-12-24). The gate did the same before todo/116. Closes with a renamed file that fails the run
+  left out of it, and its findings alone not compared.
 - **shellcheck's comparison with the base does not see that a sourced script is missing from the copy.** shellcheck
   follows a file a script sources when it is given that file too, but `OtherFiles::None` (`crates/gate/src/linters.rs`)
   says it reads no other file. So where `a.sh` sources `scripts/lib.sh`, a tracked link to a script git ignores,
   `BaseRuns::unread` leaves out the findings on the link alone, and one on `a.sh` that rests on the sourced script looks
   new: a change that adds only a text file fails with SC2119 on the untouched `a.sh` (seen in todo/111, 2026-12-23).
   Closes with shellcheck's comparison turned off, as actionlint's is, when the copy lacks a script it is given.
+- **Four of the gate's own unit tests fail where `CARGO_TARGET_DIR` is exported.** Three in `cargo_targets::tests`
+  (`crates/gate/src/cargo_targets.rs`) and one in `passes_at_base::rust::tests`
+  (`crates/gate/src/passes_at_base/rust.rs`) expect a scratch workspace's build directory to be its own `target`, and
+  cargo gives them the exported one (seen under `cargo test`, 2026-12-23 and 2026-12-24). CI exports none. Closes with
+  cargo's metadata run without the variable in those tests.
+- **Two tests can run out of time on a busy machine.** `sigterm_ends_a_gate_whose_json_pipe_has_no_reader`
+  (`crates/gate/tests/gate_cli.rs`) gives the gate 30 seconds to write its quality file, and failed at a load of about
+  14 to 30 on 10 cores, where alone it took 6 to 14 seconds.
+  `a_changed_test_with_a_decorator_too_deep_or_too_long_to_write_is_still_rerun` (`crates/gate/tests/python_files.rs`)
+  gives each gate 300 seconds, and was once stopped at that, where alone it took 48 (reviews 129 and 151, 2026-12-22 and
+  2026-12-23). Closes with both waits set by what a hung gate needs, not by a quiet machine's time.

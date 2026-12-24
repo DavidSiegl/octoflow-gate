@@ -5,8 +5,8 @@ From 0.7.0 it is `gate`, one binary written in Rust (`crates/gate`), called the 
 record of where the two judge or word a change differently, for a project that raises its pin across 0.7.0: each
 difference that is deliberate, or that comes of reading a language with another parser, with its reason. What is
 not listed here the Rust gate does as gate.py did, as far as the gate's tests and the two gates' runs side by side
-over this repository's changes showed (gate-standalone/17); a difference found later is a bug, or an open issue in
-`TODO.md`. gate.py is at the tag `v0.6.0`.
+over this repository's changes showed (gate-standalone/17); a difference found later is a bug, or an open issue, in
+`TODO.md` or among the repository's GitHub issues. gate.py is at the tag `v0.6.0`.
 
 ## Arguments, rules and reports (gate-standalone/12 and 18)
 

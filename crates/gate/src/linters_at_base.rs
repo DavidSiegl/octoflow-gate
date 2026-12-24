@@ -265,8 +265,8 @@ impl InCopy<'_> {
     /// Where that run fails, as actionlint's does on a configuration of the base's that it cannot parse, though the
     /// change may have repaired it, what `run` gives without the `.git` is taken instead. So what the linter finds in
     /// the files alone is still compared, but its old findings on a local action's or workflow's use are the change's.
-    /// Not so where the copy lies in the working tree, as with a `TMPDIR` there: actionlint then takes that tree for the
-    /// project, and checks the base's uses against the head's actions and workflows. TODO.md has both limits.
+    /// Not so where the copy lies in the working tree, as with a `TMPDIR` there: actionlint then takes that tree for
+    /// the project, and checks the base's uses against the head's actions and workflows. TODO.md has both limits.
     ///
     /// Errs, a clause, when the copy's path cannot be resolved or the `.git` cannot be made or removed.
     fn as_checkout(

@@ -247,6 +247,23 @@ None.
   reusable workflow's use, and such an old finding looks new (review 161, S1 and R2-F2, 2026-12-24). The gate before
   the change fails on any workflow there, as the head's actionlint cannot run either. Closes with that file kept from
   actionlint's sight in the copy, but for the run that lints it.
+- **Any failure of actionlint's base run beside the `.git`, not only a broken configuration, makes old findings fail an
+  unrelated change.** `InCopy::as_checkout` (`crates/gate/src/linters_at_base.rs`) takes the run without the `.git`
+  whenever the one beside it fails, after a killed or timed-out actionlint too. If that second run succeeds, it counts
+  as a whole comparison, though it cannot see a finding on a local `uses:`, and no `linters-at-base not-run` warning is
+  given. Seen with a `ci.yml` that passes `x` to a `./act` defining only `y`, a change that adds only `notes.txt`, and a
+  stub that kills actionlint where an empty `.git` stands: exit 1 on the untouched `ci.yml` (review 161, R3-F1,
+  2026-12-24). By reading, a run that times out is also given its whole time limit again. No worse than the gate of
+  785c284, whose one base run had no `.git`, so that such a finding failed every change. Closes with the second run
+  taken only where the configuration is what failed the first, any other failure being the `not-run` warning.
+- **With `TMPDIR` inside the checkout, actionlint's base run without the `.git` checks the base's workflows against the
+  head's actions, and a break passes.** It happens where the run beside the `.git` fails, as on a malformed
+  configuration of the base's: the copy, made in `TMPDIR`, then has no `.git` of its own, and actionlint takes the
+  working tree around it for the project. Seen with a base of a malformed `.github/actionlint.yaml`, a `ci.yml` passing
+  `x` to a `./act` that defines `x`, and `/tmp/` in `.gitignore`, a change that repairs the file and renames the input
+  to `z`, and `TMPDIR` at `<checkout>/tmp`: exit 0 with no warning, the finding only counted, where a `TMPDIR` outside
+  the checkout gives exit 1 (review 161, R3-F2, 2026-12-24). No worse than the gate of 785c284, which exits 0 there too.
+  Closes with the second run made where no project lies around the copy, or with no run without the `.git` at all.
 - **shellcheck's comparison with the base does not see that a sourced script is missing from the copy.** shellcheck
   follows a file a script sources when it is given that file too, but `OtherFiles::None` (`crates/gate/src/linters.rs`)
   says it reads no other file. So where `a.sh` sources `scripts/lib.sh`, a tracked link to a script git ignores,

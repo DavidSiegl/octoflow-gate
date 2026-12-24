@@ -910,10 +910,11 @@ such a link again, or a symlink that leads nowhere, may hold any test, and with 
 judged. Not seen are a symlink to a directory that git itself ignores, a symlink to a directory inside a submodule, a
 file a submodule does not track, and a repository in the tree that is no submodule, by its own path: a case of a test
 there can be taken for the inherited test's, which is then blamed for its time. The case of a class inside another
-judges no inherited test. A name set by a call, as `setattr(TestMemory, "test_get", slow)` or `globals()["TestMemory"] =
-made()`, is not seen. A Rust test of a package whose name another Cargo project of the tree gives its own, which the
-gate takes for one package, can take the time of the other's test of the same path and target. A test the change leaves
-alone is not judged however slow; with no report of the base's run, the gate cannot tell a test the change made slower.
+judges no inherited test. A name set by a call, as `setattr(TestMemory, "test_get", slow)`, or
+through `globals()`, as `globals().update(TestMemory=made())`, is not seen. A Rust test of a package whose name another
+Cargo project of the tree gives its own, which the gate takes for one package, can take the time of the other's test of
+the same path and target. A test the change leaves alone is not judged however slow; with no report of the base's run,
+the gate cannot tell a test the change made slower.
 
 ### Flaky tests
 

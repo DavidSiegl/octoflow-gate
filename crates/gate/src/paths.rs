@@ -25,7 +25,7 @@ impl std::fmt::Display for Unstatable {
 /// link and a path below a file included, or something other than a file is. Errs when its stat fails otherwise, as for
 /// a loop of links (ELOOP), an I/O error, or a directory above it without search permission.
 ///
-/// Every lookup of a configuration or a manifest asks this rather than `Path::is_file`, which takes a file that cannot
+/// A lookup of a configuration or a manifest asks this rather than `Path::is_file`, which takes a file that cannot
 /// be stat'ed for one that is not there, so that another, or none, decides unseen.
 pub(crate) fn file_at(root: &Path, path: &Path) -> Result<bool, Unstatable> {
     use std::io::ErrorKind::{NotADirectory, NotFound};

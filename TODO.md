@@ -182,3 +182,13 @@ None.
   edits it alters the base's copy too, and passes-at-base and linters-at-base judge contents the base never had. `git
   archive`, used before todo/104, did the same (review 156, round 2, 2026-12-23). Closes with such a filter started
   where the base's own version of its script is already written.
+- **A `.gitleaks.toml` that is a link to a file is passed over, and gitleaks' default rules decide without a word.**
+  `copy_file` (`crates/gate/src/gitleaks.rs`) copies regular files alone, so `scan` finds no configuration in its copy:
+  an allowlist that applies as a regular file does not as a link to the same file (seen in todo/96, 2026-12-24). A
+  `.gitleaksignore` that is a link is left out by the same line (by reading). Closes with the bytes such a link leads to
+  copied for both, or a failed condition that names the link.
+- **clippy and cargo pass over a configuration whose stat fails, and the gate does not say so.** With `clippy.toml`,
+  `.cargo/config.toml` or `rust-toolchain.toml` a link to itself, `cargo clippy` (clippy 0.1.99) exits 0 with nothing
+  said, on its defaults (seen in todo/96, 2026-12-24); the change that makes such a link is only noted as an edited
+  configuration. The lookup is the tools' own. Closes with a failed condition from `crates/gate/src/clippy.rs` for a
+  judged file of `CLIPPY_CONFIG_NAMES` that `paths::file_at` cannot stat.

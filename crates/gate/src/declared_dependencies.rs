@@ -14,7 +14,7 @@ use toml::Spanned;
 
 use crate::change::Change;
 use crate::copies::{finding, in_working_tree_copy, sort_by_place, OnCopy, ScratchCopy};
-use crate::paths::normpath;
+use crate::paths::{file_at, normpath};
 use crate::report::Finding;
 use crate::sources::Sources;
 use crate::text;
@@ -40,8 +40,8 @@ const DEPTRY: &str = "deptry";
 ///   a package the project's `pyproject.toml` does not declare, as deptry says: one not installed in the change's
 ///   Python, or installed only as another package's dependency. An import of a dev dependency is none.
 /// - `not-run`, on a manifest whose project or crate could not be judged, saying why: the change adds or edits it and
-///   its working tree's side does not read as a manifest, or deptry or cargo-machete is missing, fails or gives no
-///   report the check can read; or, on no file, a copy of the working tree that could not be made.
+///   its working tree's side cannot be stat'ed or does not read as a manifest, or deptry or cargo-machete is missing,
+///   fails or gives no report the check can read; or, on no file, a copy of the working tree that could not be made.
 ///
 /// A Python project is the directory of a `pyproject.toml` with a `[project]` table, judged when the change adds a
 /// dependency to it or a line to its Python code, each file belonging to the nearest such project above it; a crate is
@@ -164,8 +164,8 @@ type Declared = dyn Fn(&[u8]) -> Result<Option<Vec<(String, usize)>>, String>;
 struct ManifestsRead {
     /// Each that declares a project or a crate, with the dependencies the change adds to it, in path order.
     manifests: Vec<Manifest>,
-    /// The path of each whose working tree's side does not read as a manifest, in path order: whatever it declares,
-    /// the files below it are its own, not a project's around it.
+    /// The path of each whose working tree's side cannot be stat'ed or does not read as a manifest: whatever it
+    /// declares, the files below it are its own, not a project's around it.
     unreadable: Vec<OsString>,
     /// The `not-run` finding on each of `unreadable` the change adds or edits.
     not_run: Vec<Finding>,
@@ -185,17 +185,25 @@ fn judged_manifests(sources: &Sources, name: &[u8], declared: &Declared) -> Resu
     let before: HashMap<&OsStr, Option<&OsStr>> =
         change.files.iter().filter_map(|f| Some((f.after.as_deref()?, f.before.as_deref()))).collect();
     let mut read = ManifestsRead { manifests: vec![], unreadable: vec![], not_run: vec![] };
+    let mut unread = |path: &OsString, why: &str| {
+        read.unreadable.push(path.clone());
+        // One the change leaves alone is no more the change's to fix than any other file the tree holds.
+        if before.contains_key(path.as_os_str()) {
+            read.not_run.push(not_run(path, why));
+        }
+    };
+    // `now` holds only regular files, so not a link that cannot be followed.
+    for path in change.judged.iter().filter(|path| named(path)) {
+        if let Err(unstatable) = file_at(&change.root, Path::new(path)) {
+            unread(path, &format!("cannot stat {unstatable}"));
+        }
+    }
     for (path, bytes) in now.iter().filter(|(path, _)| named(path)) {
         let head = match declared(bytes) {
             Ok(Some(head)) => head,
             Ok(None) => continue,
             Err(why) => {
-                read.unreadable.push(path.clone());
-                // One the change leaves alone is no more the change's to fix than any other file the tree holds.
-                if before.contains_key(path.as_os_str()) {
-                    let why = format!("it does not read as a manifest: {}", text::one_line(&why));
-                    read.not_run.push(not_run(path, &why));
-                }
+                unread(path, &format!("it does not read as a manifest: {}", text::one_line(&why)));
                 continue;
             }
         };

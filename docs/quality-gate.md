@@ -153,7 +153,8 @@ own under the system's temporary directory (`crates/gate/src/gitleaks.rs`), of h
 filesystem and a full copy otherwise; a symbolic link is not followed, as gitleaks does not follow one. Which secrets it
 looks for is the project's own choice, as clippy's lints are the workspace's: `--config` names the `.gitleaks.toml` at
 the tree's top, else a configuration of gitleaks' default rules, so that a `GITLEAKS_CONFIG` the gate inherits, which no
-change shows, cannot change the findings. The fingerprints the `.gitleaksignore` at the top lists are left out, and an
+change shows, cannot change the findings. A `.gitleaks.toml` or `.gitleaksignore` that cannot be stat'ed, as a link to
+itself, is a failed condition naming it, and gitleaks does not run. The fingerprints the `.gitleaksignore` at the top lists are left out, and an
 edit to either file is noted under build configuration. Each finding is an `error` named by its rule, as `gitleaks
 aws-access-token`, its message the rule's description and then the finding's fingerprint, as ``(fingerprint
 `notes.txt:aws-access-token:2`)``, the line a `.gitleaksignore` takes to leave it out: the secret is redacted, and no
@@ -1725,7 +1726,7 @@ failed condition reports.
 A Python project is the directory of a `pyproject.toml` with a `[project]` table, and its code each Python file
 outside the tests (`test-files.python` and `test-files.support`) of which it is the nearest such project above, so a
 `pyproject.toml` that holds a tool's settings alone takes no file from the project around it, and one that does not
-read as TOML keeps its files from it, though it judges none of them; deptry leaves a nested project's files out of the
+read as TOML, or cannot be stat'ed, keeps its files from it, though it judges none of them; deptry leaves a nested project's files out of the
 project around it. A crate is the directory of a `Cargo.toml` with a `[package]`, and cargo-machete judges it alone,
 not the crates below it. A manifest that `test-files.support` matches, as a test's fixture
 project, is neither. Findings, each one to weigh:
@@ -1741,7 +1742,7 @@ project, is neither. Findings, each one to weigh:
   not declare among its dependencies, optional ones included: one not installed in the project's Python, or installed
   only as another package's dependency. An import of a dev dependency is none, nor is an import in the tests.
 - `not-run`: deptry or cargo-machete missing, failing or printing no report the gate can read, or a manifest the change
-  adds or edits that does not read as one, on that manifest; a copy of the working tree that cannot be made, on none.
+  adds or edits that cannot be stat'ed or does not read as one, on that manifest; a copy of the working tree that cannot be made, on none.
 
 deptry runs as `python -m deptry` in the project's Python (`--python`, [the settings](#the-gates-settings)' `python`),
 which must have it installed, as it has pytest and mutmut: a distribution's import names, `yaml` for `PyYAML`, come

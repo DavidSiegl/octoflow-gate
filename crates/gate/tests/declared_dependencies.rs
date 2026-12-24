@@ -388,3 +388,23 @@ fn a_project_s_own_excludes_still_apply_beside_its_nested_projects() {
     let found = found(&repo, &python_with(&repo, &site));
     assert_eq!(places(&found), [("app.py", Some(1), "undeclared")]);
 }
+
+#[test]
+fn a_manifest_that_cannot_be_stat_ed_is_a_not_run_finding_and_keeps_its_files_from_the_project_around_it() {
+    let repo = Repo::with(&[
+        ("pyproject.toml", pyproject(&[], "").as_bytes()),
+        ("app.py", b"X = 1\n"),
+        ("sub/pyproject.toml", pyproject(&[], "").as_bytes()),
+        ("sub/sub.py", b"X = 1\n"),
+    ]);
+    std::fs::remove_file(repo.repo.join("sub/pyproject.toml")).unwrap();
+    std::os::unix::fs::symlink("pyproject.toml", repo.repo.join("sub/pyproject.toml")).unwrap();
+    repo.put("sub/sub.py", b"import os\n\nX = 1\n");
+    let found = found(&repo, &fake_python(&repo, "exit 3"));
+    assert_eq!(places(&found), [("sub/pyproject.toml", None, "not-run")]);
+    assert_eq!(
+        found[0].3,
+        "cannot stat `sub/pyproject.toml`: Too many levels of symbolic links (os error 40); the dependencies it \
+         declares were not judged."
+    );
+}

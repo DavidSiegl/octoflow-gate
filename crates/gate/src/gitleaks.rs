@@ -20,6 +20,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::config_edits::GITLEAKS_CONFIG_NAMES;
+use crate::paths::file_at;
 use crate::report::Finding;
 use crate::scratch_directory::ScratchDirectory;
 use crate::tool::{tool_process, JudgedFiles};
@@ -47,8 +48,9 @@ struct Leak {
 /// `gitleaks <rule>`, whose message is the rule's description and the finding's fingerprint. The judged
 /// [`GITLEAKS_CONFIG_NAMES`] apply whether or not they are among `files`. A file that is not a regular file, such as a
 /// symbolic link, is not scanned, as gitleaks does not follow one; the file it names is scanned when it is among
-/// `files`; nor is one the working tree no longer holds. A file that cannot be copied to be scanned, or a directory to
-/// copy them into that cannot be made or removed, is a failed condition.
+/// `files`; nor is one the working tree no longer holds. A judged configuration that cannot be stat'ed, a file that
+/// cannot be copied to be scanned, or a directory to copy them into that cannot be made or removed, is a failed
+/// condition.
 pub fn run(name: &str, root: &Path, files: &[OsString], judged: &JudgedFiles) -> (Vec<Finding>, Vec<String>) {
     let dir = match ScratchDirectory::new(&std::env::temp_dir()) {
         Ok(dir) => dir,
@@ -76,16 +78,21 @@ fn scan(
     judged: &JudgedFiles,
     scratch: &Path,
 ) -> Result<Vec<Finding>, String> {
+    let configs: Vec<OsString> =
+        GITLEAKS_CONFIG_NAMES.iter().map(OsString::from).filter(|c| judged.listed.contains(c)).collect();
+    // Before the copy, which leaves out what is no regular file, a link that cannot be followed too.
+    for config in &configs {
+        file_at(root, Path::new(config))
+            .map_err(|unstatable| format!("`{name}` did not run: could not stat its configuration {unstatable}."))?;
+    }
     let copy = scratch.join("tree");
     std::fs::create_dir(&copy)
         .map_err(|e| format!("`{name}` did not run: could not make the directory to scan: {e}."))?;
     // The configuration is the project's whatever files gate.toml narrows gitleaks to, though a file it extends is
     // copied only when among `files`; a finding in it is reported only when gitleaks reads it.
-    let config_files =
-        GITLEAKS_CONFIG_NAMES.iter().map(OsString::from).filter(|c| judged.listed.contains(c) && !files.contains(c));
-    for f in files.iter().cloned().chain(config_files) {
-        copy_file(&root.join(&f), &copy.join(&f)).map_err(|e| {
-            format!("`{name}` did not run: could not copy `{}` to scan it: {e}.", crate::text::shown_path(&f))
+    for f in files.iter().chain(configs.iter().filter(|c| !files.contains(c))) {
+        copy_file(&root.join(f), &copy.join(f)).map_err(|e| {
+            format!("`{name}` did not run: could not copy `{}` to scan it: {e}.", crate::text::shown_path(f))
         })?;
     }
     let own = copy.join(GITLEAKS_CONFIG_NAMES[0]);

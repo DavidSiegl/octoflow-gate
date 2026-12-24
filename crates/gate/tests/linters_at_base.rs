@@ -798,7 +798,7 @@ fn fails_on_the_untouched_workflow(repo: &Repo) {
 
 #[test]
 fn a_link_to_an_action_the_change_re_points_keeps_actionlint_compared() {
-    // The working tree has no `gone` either, so the base's copy lacks nothing the base had.
+    // The working tree has no `gone` either, so nothing shows that the base's copy lacks what the base had.
     let repo = breaks_a_call_beside_a_use_of("./.github/actions/a", &[(".github/actions/a", "../../gone/a")]);
     link(&repo, ".github/actions/a", "../../used");
     fails_on_the_untouched_workflow(&repo);
@@ -984,7 +984,7 @@ fn a_link_with_a_file_where_its_directory_was_keeps_actionlint_compared() {
 #[test]
 fn a_link_that_only_another_link_s_path_names_turns_actionlint_s_comparison_off() {
     // The step's `scripts/a` led through `current` at the base. The change re-points both, `current` to a directory
-    // without `a`, so that `scripts/a` itself hides nothing.
+    // without `a`, so that `scripts/a` itself does not count.
     let workflow = "on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          \
                     . scripts/a/lib.inc\n          greet\n";
     let repo =

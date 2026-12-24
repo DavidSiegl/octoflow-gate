@@ -250,6 +250,10 @@ YAML escape in it or right before it, as `"source\tshared/lib.inc"`. So is a nam
 workflow leads to a link by such a name alone, an older finding that rests on what is behind it can fail a change that
 did not cause it.
 
+It can too where a change re-points a link whose old target went through another tracked link, and deletes that other
+link or replaces it, or a directory above it, by something else. The old target is then found at neither link's path, so
+neither counts, though the file itself may still be in the working tree and the workflow reach it by the new path.
+
 ### The checks
 
 After the linters come the checks in the table below, in its order, which judge what the change did rather than how

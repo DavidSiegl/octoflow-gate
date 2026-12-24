@@ -284,8 +284,11 @@ impl InCopy<'_> {
 
     /// Whether the copy lacks what `p`, a file the base tracks, leads to in the working tree, where `p` is `now`. A
     /// link counts by where the base's own link leads, taken from `now`'s place in the working tree, not by where the
-    /// change has it lead: what neither tree has there, the base did not have either. It hides nothing where the
-    /// working tree has nothing at `now`, since no path through it leads anywhere in either tree then.
+    /// change has it lead, and not at all where the working tree has nothing at `now`.
+    ///
+    /// The base may have had a target that neither tree has at that path now. So a re-pointed link whose old target
+    /// went through another tracked link, which the same change deletes or replaces, is missed, though the target
+    /// itself is still in the working tree (docs/quality-gate.md, "Links a workflow leads to").
     fn lacks_target(&self, p: &OsStr, now: &OsStr) -> bool {
         if still_held(self.tree, p) || !still_held(&self.change.root, now) {
             return false;

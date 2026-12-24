@@ -231,6 +231,21 @@ fn a_configuration_golangci_lint_cannot_read_fails_naming_it() {
     assert!(out.contains("can't load config"), "{out}");
 }
 
+/// A configuration golangci-lint would be given, but which no one can read, is not passed over for the one above it.
+#[test]
+fn a_golangci_configuration_that_is_a_loop_of_links_fails_the_gate_and_the_one_above_decides_nothing() {
+    let repo = module_repo();
+    repo.commit(&[(".golangci.yml", b"version: \"2\"\nlinters:\n  default: none\n")], "no linter above");
+    std::os::unix::fs::symlink(".golangci.yml", repo.repo.join("calc/.golangci.yml")).unwrap();
+    repo.put("calc/calc.go", format!("{CALC}{CLEAN}").as_bytes());
+    let (exit_code, out) = gate(&repo, None);
+    assert_eq!(exit_code, 1, "{out}");
+    let said =
+        "- `golangci-lint` cannot be run on the module of `calc/go.mod`, since its settings may depend on a file \
+                it cannot stat: `calc/.golangci.yml`: Too many levels of symbolic links";
+    assert!(out.contains(said), "{out}");
+}
+
 #[test]
 fn a_repository_without_go_files_runs_no_golangci_lint() {
     let repo = module_repo();

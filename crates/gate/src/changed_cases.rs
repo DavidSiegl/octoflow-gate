@@ -14,6 +14,7 @@ use crate::cargo_manifest::PackageManifest;
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
 use crate::junit::{nextest_case, Case, Outcome, Writer};
+use crate::paths::Unstatable;
 use crate::pytest;
 use crate::rust_test::RustTest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
@@ -31,10 +32,27 @@ pub struct ChangedCases<'s, 'c> {
     pub rust: Vec<TestCases<'s, 'c>>,
     /// The changed Go tests, `TestX` and `FuzzX`, ordered as `rust`.
     pub go: Vec<TestCases<'s, 'c>>,
-    /// Each Cargo.toml or go.mod of a changed Rust or Go test's project that could not be read, or a Cargo.toml
-    /// parsed, by its path from the tree's top, with why, a clause such as "cannot read …": the tests of its project
-    /// are left out.
-    pub unread_manifests: Vec<(PathBuf, String)>,
+    /// Each Cargo.toml or go.mod that a changed Rust or Go test's project was looked for by and that could not be read,
+    /// once: the tests of that project are left out.
+    pub unread_manifests: Vec<UnreadManifest>,
+}
+
+/// A Cargo.toml or go.mod that could not be stat'ed or read, or a Cargo.toml parsed.
+pub struct UnreadManifest {
+    /// Its path from the tree's top.
+    pub path: PathBuf,
+    /// Why, a clause such as "cannot read …".
+    pub why: String,
+    /// Whether it is the stat that failed, so that not even whether a file is there is known.
+    pub unstatable: bool,
+}
+
+/// Notes in `unread` the manifest that `unstatable` says could not be stat'ed, once.
+fn note_unstatable(unread: &mut Vec<UnreadManifest>, unstatable: Unstatable) {
+    if !unread.iter().any(|manifest| manifest.path == unstatable.path) {
+        let why = format!("cannot stat {unstatable}");
+        unread.push(UnreadManifest { path: unstatable.path, why, unstatable: true });
+    }
 }
 
 /// One changed test and the cases that ran it.
@@ -127,13 +145,13 @@ fn project<T: Clone>(
     dir: &Path,
     manifest: &str,
     read: impl FnOnce() -> Result<Option<T>, String>,
-    unread: &mut Vec<(PathBuf, String)>,
+    unread: &mut Vec<UnreadManifest>,
 ) -> Option<T> {
     if let Some(project) = read_in.get(dir) {
         return project.clone();
     }
     let project = read().unwrap_or_else(|e| {
-        unread.push((dir.join(manifest), e));
+        unread.push(UnreadManifest { path: dir.join(manifest), why: e, unstatable: false });
         None
     });
     read_in.insert(dir.to_path_buf(), project.clone());
@@ -341,11 +359,11 @@ fn module_ends(sources: &Sources, changed_files: &HashSet<&OsStr>) -> HashMap<St
 }
 
 /// [`changed_cases`]'s Rust tests by `cases`, those not known to be pytest's, pushing to `unread` each Cargo.toml that
-/// cannot be read or parsed. Errs when one of the working tree's `.rs` files cannot be read.
+/// cannot be stat'ed, read or parsed. Errs when one of the working tree's `.rs` files cannot be read.
 fn rust_cases<'s, 'c>(
     sources: &'s Sources,
     cases: &[&'c Case],
-    unread: &mut Vec<(PathBuf, String)>,
+    unread: &mut Vec<UnreadManifest>,
 ) -> Result<Vec<TestCases<'s, 'c>>, Unjudged> {
     let (tests, _) = changed_tests(sources.change, &sources.rust.files, |_| true);
     if tests.is_empty() {
@@ -426,7 +444,7 @@ fn rust_case_names(
     t: &ChangedTest,
     places: &[(OsString, Vec<String>)],
     packages: &mut Packages,
-    unread: &mut Vec<(PathBuf, String)>,
+    unread: &mut Vec<UnreadManifest>,
 ) -> Option<HashSet<String>> {
     let mut out = HashSet::new();
     let mut looked_for = false;
@@ -454,29 +472,28 @@ struct Packages<'r> {
 
 impl Packages<'_> {
     /// The package of the file at `file`, from the tree's top, with its directory: the nearest Cargo.toml above the
-    /// file's. None when no Cargo.toml lies above it, or the nearest names no package or cannot be read or parsed,
-    /// which is pushed to `unread`, once, as [`project`] says.
-    fn of<'f>(
-        &mut self,
-        file: &'f OsStr,
-        unread: &mut Vec<(PathBuf, String)>,
-    ) -> Option<(&'f Path, Rc<PackageManifest>)> {
+    /// file's. None when no Cargo.toml lies above it, or the nearest names no package or cannot be stat'ed, read or
+    /// parsed, which is pushed to `unread`, once, as [`project`] and [`note_unstatable`] say.
+    fn of<'f>(&mut self, file: &'f OsStr, unread: &mut Vec<UnreadManifest>) -> Option<(&'f Path, Rc<PackageManifest>)> {
         let root = self.root;
-        let dir = project_dir(file, "Cargo.toml", |manifest| root.join(manifest).is_file())?;
+        let found = project_dir(root, file, "Cargo.toml");
+        let dir = found.unwrap_or_else(|unstatable| {
+            note_unstatable(unread, unstatable);
+            None
+        })?;
         let read = || Ok(PackageManifest::read(root, dir)?.map(Rc::new));
         Some((dir, project(&mut self.read_in, dir, "Cargo.toml", read, unread)?))
     }
 }
 
 /// [`changed_cases`]'s Go tests by `cases`, those not known to be pytest's or nextest's, pushing to `unread` each go.mod that cannot
-/// be read.
+/// be stat'ed or read.
 fn go_cases<'s, 'c>(
     sources: &'s Sources,
     cases: &[&'c Case],
-    unread: &mut Vec<(PathBuf, String)>,
+    unread: &mut Vec<UnreadManifest>,
 ) -> Vec<TestCases<'s, 'c>> {
     let root = &sources.change.root;
-    let holds_go_mod = |manifest: &Path| root.join(manifest).is_file();
     let mut modules: HashMap<PathBuf, Option<String>> = HashMap::new();
     let (tests, _) = changed_tests(sources.change, &sources.go.files, |t| {
         !t.name.contains('/') && ["Test", "Fuzz"].iter().any(|prefix| t.name.starts_with(prefix))
@@ -484,7 +501,14 @@ fn go_cases<'s, 'c>(
     let unbuilt = unbuilt_packages(cases);
     let mut out = vec![];
     for t in tests.into_iter().filter(|t| lang_go::among_tests(t.path.as_bytes())) {
-        let Some(dir) = project_dir(&t.path, GO_MANIFEST, holds_go_mod) else { continue };
+        let dir = match project_dir(root, &t.path, GO_MANIFEST) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => continue,
+            Err(unstatable) => {
+                note_unstatable(unread, unstatable);
+                continue;
+            }
+        };
         let read = || {
             let go_mod = dir.join(GO_MANIFEST);
             let read = std::fs::read(root.join(&go_mod))
@@ -494,14 +518,20 @@ fn go_cases<'s, 'c>(
         let Some(module) = project(&mut modules, dir, GO_MANIFEST, read, unread) else { continue };
         // gotestsum names a case by its package's import path, a dot and the test's name, `/` and a subtest's after.
         // A package below the module's directory is the module's unless a go.mod nearer it makes it another's.
-        let of_module_dir = |within: &str| {
+        let mut of_module_dir = |within: &str| {
             let file = dir.join(within).join("x_test.go");
-            project_dir(file.as_os_str(), GO_MANIFEST, holds_go_mod) == Some(dir)
+            match project_dir(root, file.as_os_str(), GO_MANIFEST) {
+                Ok(found) => found == Some(dir),
+                Err(unstatable) => {
+                    note_unstatable(unread, unstatable);
+                    false
+                }
+            }
         };
         // Another runner's case can open with the module's path too, as nextest's of a crate of the module's name.
-        let is_of_module = |case: &Case| {
+        let mut is_of_module = |case: &Case| {
             let package = case.name.strip_prefix(&module).and_then(go_test_case_package);
-            package.is_some_and(|p| p.is_empty() || p.strip_prefix('/').is_some_and(of_module_dir))
+            package.is_some_and(|p| p.is_empty() || p.strip_prefix('/').is_some_and(&mut of_module_dir))
         };
         let of_module: Vec<&Case> = cases.iter().copied().filter(|case| is_of_module(case)).collect();
         if of_module.is_empty() {

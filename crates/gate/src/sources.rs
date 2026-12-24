@@ -18,6 +18,7 @@ use model::{SourceFile, Unreadable};
 
 use crate::change::{under_mutmut_state, Change};
 use crate::diff::{removed_lines, ChangedLines};
+use crate::paths::{file_at, Unstatable};
 use crate::settings::Settings;
 use crate::{git, text, Unjudged};
 
@@ -163,6 +164,20 @@ impl<'a> Sources<'a> {
             out.entry(after.to_os_string()).or_default().extend(generated_markers(after.as_bytes(), &source));
         }
         Ok(out)
+    }
+
+    /// Each Cargo.toml above a file of the change that is Rust code under test ([`RustChange::is_code`]), and each
+    /// go.mod above one that is Go code under test ([`GoChange::is_code`]) or source the gate reads ([`GO`]), on either
+    /// side, that cannot be stat'ed in the working tree, in path order: whose project the file lies in cannot be told.
+    pub(crate) fn unstatable_manifests(&self) -> BTreeSet<Unstatable> {
+        let manifest_of = |path: &OsStr| {
+            if self.rust.is_code(path) {
+                return Some(CARGO_MANIFEST);
+            }
+            (self.go.is_code(path) || lang_go::is_go(path.as_bytes())).then_some(GO_MANIFEST)
+        };
+        let paths = self.change.files.iter().flat_map(|f| [&f.before, &f.after]).flatten();
+        paths.filter_map(|path| project_dir(&self.change.root, path, manifest_of(path)?).err()).collect()
     }
 
     /// (path, bytes) of each of the working tree's judged regular files (Change::judged) outside mutmut's state that
@@ -782,20 +797,23 @@ pub(crate) fn regular_file(path: &Path) -> bool {
 /// Whether a file named `manifest`, as a Cargo.toml or a go.mod, lies in the directory of `path`, from the tree's top,
 /// or one above it up to the top: in the working tree, or at the base where the change deletes or renames it, as
 /// `gone`, the base paths the change deletes or renames, says. One test serves both sides of a file, so a manifest
-/// the change adds also places the file's base in a project.
+/// the change adds also places the file's base in a project. True too when one it looks for cannot be stat'ed, so that
+/// no file goes unread for it; [`Sources::unstatable_manifests`] names it.
 fn in_project(change: &Change, gone: &HashSet<PathBuf>, path: &OsStr, manifest: &str) -> bool {
-    project_dir(path, manifest, |m| gone.contains(m) || change.root.join(m).is_file()).is_some()
+    let now = project_dir(&change.root, path, manifest);
+    !matches!(now, Ok(None)) || Path::new(path).ancestors().skip(1).any(|dir| gone.contains(&dir.join(manifest)))
 }
 
-/// The directory, from the tree's top, empty for the top, of the project `path`, a path from the tree's top, lies in:
-/// the nearest one above it, its own included, that holds a file named `manifest`, as a go.mod, by `holds_manifest`,
-/// asked of that file's path from the top. None when no directory up to the top holds one.
-pub(crate) fn project_dir<'p>(
-    path: &'p OsStr,
-    manifest: &str,
-    holds_manifest: impl Fn(&Path) -> bool,
-) -> Option<&'p Path> {
-    Path::new(path).ancestors().skip(1).find(|dir| holds_manifest(&dir.join(manifest)))
+/// The directory, from the top of the tree at `root`, empty for the top, of the project `path`, a path from there, lies
+/// in: the nearest one above it, its own included, that holds a file named `manifest`, as a go.mod. None when no
+/// directory up to the top holds one. Errs, as [`file_at`] does, when a nearer one than that cannot be stat'ed.
+pub(crate) fn project_dir<'p>(root: &Path, path: &'p OsStr, manifest: &str) -> Result<Option<&'p Path>, Unstatable> {
+    for dir in Path::new(path).ancestors().skip(1) {
+        if file_at(root, &dir.join(manifest))? {
+            return Ok(Some(dir));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

@@ -140,9 +140,11 @@ whatever the configuration says, and each is an `error` named by its linter, as 
 not compile is a failed condition naming the type checker's first error, as clippy's is, since golangci-lint places it
 at the package clause, on no line the change added. A module with no Go file of its own, its code all in modules nested
 in it, has nothing to lint (exit status 5). A run that exits with any other status but 0 or 1, or prints no JSON report,
-as for a configuration it cannot read, is a failed condition quoting what it said. Another golangci-lint running with
-the same `TMPDIR`, where golangci-lint keeps its lock, as another gate's on a CI agent whose executors share one, makes
-it wait for that one to finish, within its timeout, rather than fail with "parallel golangci-lint is running".
+as for a configuration it cannot read, is a failed condition quoting what it said. A configuration it looks for, from
+the module's directory up, that cannot be stat'ed, as a link to itself, is one naming the file and the error, and
+golangci-lint is then not run on that module: the one above would decide in its place. Another golangci-lint running
+with the same `TMPDIR`, where golangci-lint keeps its lock, as another gate's on a CI agent whose executors share one,
+makes it wait for that one to finish, within its timeout, rather than fail with "parallel golangci-lint is running".
 
 gitleaks looks for secrets, such as an API key or a private key, in the files as the working tree holds them, not in
 git's history. It scans a directory rather than a list of files, so it runs as `gitleaks dir . --config FILE --redact
@@ -837,10 +839,12 @@ And it reports a Python test that ran as `unreported` when the cases of a report
 rootdir above the tree, the directories from there down to it (issue #276).
 
 A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that project's
-tests unjudged, and is a `not-run` finding to weigh at the manifest. So are Python tests the change adds or edits, the
-finding on no file but naming theirs, when the reports are of `[[test]]` commands none of which says `pytest = true` and
-names a `junit` report: no case is then known to be pytest's. The finding says which of the two is missing. Reports
-`--tests` names give no such finding, as the key says nothing of them.
+tests unjudged, and is a `not-run` finding to weigh at the manifest. One that cannot be stat'ed, for a reason other than
+not being there, leaves them unjudged too, but its `not-run` finding is an `error`, which fails the gate: whose project
+the tests are in cannot be told. To weigh are also Python tests the change adds or edits, the finding on no file but
+naming theirs, when the reports are of `[[test]]` commands none of which says `pytest = true` and names a `junit`
+report: no case is then known to be pytest's. The finding says which of the two is missing. Reports `--tests` names give
+no such finding, as the key says nothing of them.
 
 ### Slow tests
 
@@ -889,12 +893,13 @@ cannot run is a finding about its tests alone:
   flaky. If the build failed it too, the failing tests list it; if the build passed it, it needs something the copy
   lacks, such as git's metadata, a file git ignores or a build product, and the reruns could not judge it.
   The gate does not compare the two, so the finding says both;
-- `not-rerun`: the reruns could not judge the tests: pytest could not start, took longer than 30 seconds, ended in a
-  usage or collection error, or collected tests without listing their ids; a changed test file could not be read or
-  parsed; or the temporary copy could not be made. After a run that went wrong, the finding says which earlier runs
-  were judged, and the reruns stop there. A test that is not mixed and that fewer than two runs passed or failed is
-  one of these too, at its `def`, once any run has told something. pytest runs at `--verbosity=-1`, which a `-v`
-  or `-q` in the project's `addopts` or `PYTEST_ADDOPTS` does not change, nor its `verbosity_test_cases`;
+- `not-rerun`: the reruns could not judge the tests: a file that may be pytest's configuration could not be stat'ed,
+  which the finding names, pytest could not start, took longer than 30 seconds, ended in a usage or collection error, or
+  collected tests without listing their ids; a changed test file could not be read or parsed; or the temporary copy
+  could not be made. After a run that went wrong, the finding says which earlier runs were judged, and the reruns stop
+  there. A test that is not mixed and that fewer than two runs passed or failed is one of these too, at its `def`, once
+  any run has told something. pytest runs at `--verbosity=-1`, which a `-v` or `-q` in the project's `addopts` or
+  `PYTEST_ADDOPTS` does not change, nor its `verbosity_test_cases`;
 - `not-removed`: the copy could not be removed afterwards; the reruns' results stand.
 
 A change to a helper or fixture outside the tests' `def`s reruns nothing. The check adds at most six pytest runs of
@@ -951,10 +956,11 @@ call the function:
   them out, or the gate could not read mutmut's names for its mutants. A block pragma on a line of its own above the
   `def` or atop its body, one on its class, and a `start`/`end` pair around it keep a function out too, and get that
   list;
-- `not-run`: mutmut could not start, failed, as it does when a test fails, or left results the gate could not read; the
-  rules name no `source_paths`, or give a key the gate reads a value that is no list of strings; there are no rules,
-  no `pyproject.toml` beside the settings ([whose rules judge a change](#whose-rules-judge-a-change)); the directory
-  to copy the tree into could not be made; or a changed file could not be read or parsed;
+- `not-run`: mutmut could not start, as where a file that may be pytest's configuration cannot be stat'ed, failed, as it
+  does when a test fails, or left results the gate could not read; the rules name no `source_paths`, or give a key the
+  gate reads a value that is no list of strings; there are no rules, no `pyproject.toml` beside the settings ([whose
+  rules judge a change](#whose-rules-judge-a-change)); the directory to copy the tree into could not be made; or a
+  changed file could not be read or parsed;
 - `not-removed`: the copy mutmut ran in could not be removed afterwards, named so that it can be; the findings stand;
 - `not-narrowed`: `--test-contexts` was given, but its file could not tell which tests reach the changed functions, so
   mutmut was given its whole test selection, with the reason (see below). The other findings stand.
@@ -1074,8 +1080,9 @@ such as to a `use` or a `const`, gives nothing. The findings are mutmut's kinds:
   test's panic, cut as a failing test's detail is, or the first compiler or cargo error with its location, whichever
   comes first, else the log's last line, since the log goes with the gate's copy; the copy could not be made; or a
   changed `.rs` file could not be parsed;
-- `not-mutated`: a changed `.rs` file with no `Cargo.toml` above it, one whose workspace cargo cannot tell, or one
-  whose workspace's directory is not above it, as a `package.workspace` can name;
+- `not-mutated`: a changed `.rs` file with no `Cargo.toml` above it, one below a `Cargo.toml` that cannot be stat'ed,
+  naming it, one whose workspace cargo cannot tell, or one whose workspace's directory is not above it, as a
+  `package.workspace` can name;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 
 cargo-mutants' own skip attribute, `#[mutants::skip]`, also inside a `cfg_attr`, wrapped or not, is a suppression: the
@@ -1139,15 +1146,17 @@ or `mutant`, which only its command line may set. The findings are mutmut's kind
 - `budget-reached`: the budget ran out, before gremlins started (it needs the 15 seconds of its stop, as mutmut does)
   or while it ran, with how many mutants it had tried, or before it had listed what `exclude-files` hides; the modules
   after it, whose mutants were not tried or whose hidden ones were not listed, are `not-run`;
-- `not-run`: gremlins could not start, or failed, as it does when a test of the module fails or it refuses a key
-  of the module's `.gremlins.yaml`, quoting its `ERROR:` line, which names the key; it could not list its flags,
-  or what `exclude-files` hides;
-  a function with ERRORED mutants, whose tests gremlins could not run, at its `func` line, with how many and the first
-  three, as for `survived`; a changed file could not be parsed; the copy could not be made; mutmut's state, `mutants/`,
-  which gremlins' `./...` would take for more of the module's packages, could not be removed from it; or the module's
+- `not-run`: gremlins could not start, or failed, as it does when a test of the module fails or it refuses a key of the
+  module's `.gremlins.yaml`, quoting its `ERROR:` line, which names the key; it could not list its flags, or what
+  `exclude-files` hides; the module's `.gremlins.yaml`, or a `.gremlins` of another extension, cannot be stat'ed, which
+  the finding names, gremlins then not being run, since it may pass over such a file without a word; a function with
+  ERRORED mutants, whose tests gremlins could not run, at its `func` line, with how many and the first three, as for
+  `survived`; a changed file could not be parsed; the copy could not be made; mutmut's state, `mutants/`, which
+  gremlins' `./...` would take for more of the module's packages, could not be removed from it; or the module's
   directory in the copy could not be given its `.git` file or rid of its `.jj`;
-- `not-mutated`: a changed function whose file lies under no go.mod in the copy, or one that `exclude-files` in its
-  module's `.gremlins.yaml` keeps from being mutated, at its `func` line, naming the key and the file;
+- `not-mutated`: a changed function whose file lies under no go.mod in the copy, or under one that cannot be stat'ed,
+  naming it, or one that `exclude-files` in its module's `.gremlins.yaml` keeps from being mutated, at its `func` line,
+  naming the key and the file;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 
 ### Passes at base
@@ -1183,8 +1192,8 @@ in the base, once for each, and the copy's own `TMPDIR`, first collects the chan
 - `not-run`: pytest could not start, stopped before it collected (as for a plugin a `conftest.py` names that cannot be
   imported), failed to load a `conftest.py` through no file the change edits, as the base itself fails there, stopped
   with another usage error, or wrote no readable report; the run imported the project's code from the working tree
-  (below); a submodule was left empty (above); a changed test file could not be read or parsed; or the copy could not
-  be made;
+  (below); a submodule was left empty (above); a changed test file could not be read or parsed; a file that may be
+  pytest's configuration could not be stat'ed, which the finding names; or the copy could not be made;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 
 The base's code is what the copy's import roots, its top and its `src/` when it has one, and its configuration, such
@@ -1213,15 +1222,16 @@ their own target. A test in a module several targets share, as a `tests/common/m
 run in each, and passes at the base only if it passes in every one. A build script's crate root, as one that `#[path]`s
 a module of the library, adds no target. A test no target builds is a `not-run` finding, and so is one reached from a
 crate root whose target cannot be told, since that target may build it too: one whose package `cargo metadata` cannot
-read, or that the package nearest above it lists as no target's root. A target whose tests do not compile at the base
-(rustc's `could not compile`) counts as failing there, which is what the check expects of a test that needs the change,
-and gives no finding: so a change that adds a function and a test file calling it is judged as one whose tests fail at
-the base. Any other cargo error, as a lock file `--locked` refuses, is a `not-run` finding. The findings are those
-above, `cargo nextest` in place of pytest; a test passes when every case nextest reports under its name passed, and a
-test it did not report, as one a `cfg` leaves out at the base, gives nothing. A test edited by removing its first
-attribute, as an `#[ignore]`, counts as edited. The target directory is new for every run, so each run compiles the
-package's dependencies anew, within the budget. That rebuild is accepted: no build read on 2026-12-12 (octoflow-ai
-`main`'s, gates 0.21.0 to 0.25.0) showed this check's budget reached, though none of them gave the check a test to run.
+read, one below a `Cargo.toml` that cannot be stat'ed, which the finding names, or that the package nearest above it
+lists as no target's root. A target whose tests do not compile at the base (rustc's `could not compile`) counts as
+failing there, which is what the check expects of a test that needs the change, and gives no finding: so a change that
+adds a function and a test file calling it is judged as one whose tests fail at the base. Any other cargo error, as a
+lock file `--locked` refuses, is a `not-run` finding. The findings are those above, `cargo nextest` in place of pytest;
+a test passes when every case nextest reports under its name passed, and a test it did not report, as one a `cfg` leaves
+out at the base, gives nothing. A test edited by removing its first attribute, as an `#[ignore]`, counts as edited. The
+target directory is new for every run, so each run compiles the package's dependencies anew, within the budget. That
+rebuild is accepted: no build read on 2026-12-12 (octoflow-ai `main`'s, gates 0.21.0 to 0.25.0) showed this check's
+budget reached, though none of them gave the check a test to run.
 
 Go's tests are judged after Rust's, with what is left of the same `--base-run-budget`, when the change edits Go code
 outside the tests: a `.go` file of a Go module that is not a `_test.go` file and lies in no `testdata` directory. The
@@ -1284,10 +1294,11 @@ lines, and is judged. The findings:
 - `not-run`, each at its test: a test the budget left unrun; a Python test pytest does not collect; a test its run
   skipped or did not report, or that `--test-contexts` records no context of; a test whose coverage could not be
   collected or read: the tool could not start or failed, as on a compile error or a package whose tests do not build,
-  its report or data file did not parse, or its Cargo target cannot be told; `--test-contexts` that cannot tell the
-  tests' reach, for the reasons surviving-mutants gives; a test whose coverage data measured none of its language's
-  changed files, as when the project's coverage settings omit them all. A changed test file that could not be read or
-  parsed is one on the file, and a copy that could not be made one with no place. Never a `misses-change` in its place;
+  its report or data file did not parse, its Cargo target cannot be told, or a go.mod, a Cargo.toml or a file that may
+  be pytest's configuration cannot be stat'ed, which the finding names; `--test-contexts` that cannot tell the tests'
+  reach, for the reasons surviving-mutants gives; a test whose coverage data measured none of its language's changed
+  files, as when the project's coverage settings omit them all. A changed test file that could not be read or parsed is
+  one on the file, and a copy that could not be made one with no place. Never a `misses-change` in its place;
 - `not-removed`: the copy could not be removed afterwards; the findings stand.
 
 The files the data measured decide: a changed file it did not measure, beside one it did, counts as run by none of
@@ -1848,7 +1859,13 @@ file not read can still be the code a change edits (`GoChange::is_code`). Each i
 it is a regular file: at the base as git stores it, and in the working tree. A side that is a symbolic link, a
 submodule, a directory or a special file is not read: a link's change is the name it points to, a submodule's object is
 a commit, and reading a FIFO or a device could block. A file of the working tree that cannot be read, and a base file
-git cannot show, leave the change unjudged (exit 2). Lines are numbered from 1, at `\n` alone, as git numbers them.
+git cannot show, leave the change unjudged (exit 2). A `Cargo.toml` above changed Rust code under test, or a `go.mod`
+above changed Go source, that cannot be stat'ed in the working tree, for a reason other than not being there (a loop of
+links, an I/O error, a directory without search permission), is a failed condition naming it and the error
+(`Sources::unstatable_manifests`): whose project the file is in cannot be told. The gate reads the file as in one, and
+judges the rest. A check that needs such a manifest, or a tool's configuration, and cannot stat it never takes it for
+one that is not there: it names the file, a failing check as an `error` and a reporting one as a finding to weigh. Lines
+are numbered from 1, at `\n` alone, as git numbers them.
 
 **What cannot be read as its language.** Rust and Go source is UTF-8. Python source is decoded as its byte order mark or
 its coding cookie ([PEP 263](https://peps.python.org/pep-0263/)) says, else as UTF-8; the gate decodes UTF-8, ASCII

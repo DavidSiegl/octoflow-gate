@@ -101,12 +101,7 @@ fn base_run_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests, b
     let files: BTreeSet<OsString> = tests.keys().map(|(path, _)| path.clone()).collect();
     let groups = match pytest::groups(&change.python, tree, tmp, &files) {
         Ok(groups) => groups,
-        Err(e) => {
-            return whole(format!(
-                "could not write an empty pytest configuration for the run at the base: {e}; the changed tests were \
-                 not run there."
-            ));
-        }
+        Err(why) => return whole(format!("{why}; the changed tests were not run at the base.")),
     };
     let python_path = pytest::copy_python_path(tree, &[plugins.as_os_str()]);
     // No bytecode: a test that imports through a tracked link out of the tree would write it there.

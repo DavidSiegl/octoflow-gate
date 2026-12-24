@@ -144,10 +144,7 @@ fn run_findings(
     let files: BTreeSet<OsString> = tests.keys().map(|(path, _)| path.clone()).collect();
     let groups = match pytest::groups(&python.change.python, tree, tmp, &files) {
         Ok(groups) => groups,
-        Err(e) => {
-            let why = format!("could not write an empty pytest configuration for the runs under coverage: {e}");
-            return each_unjudged(tests, &why);
-        }
+        Err(why) => return each_unjudged(tests, &why),
     };
     let python_path = pytest::copy_python_path(tree, &[]);
     // No bytecode: a test that imports through a tracked link out of the tree would write it there.

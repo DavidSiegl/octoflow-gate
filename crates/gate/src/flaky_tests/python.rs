@@ -52,11 +52,7 @@ fn rerun_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests) -> V
     let files: BTreeSet<OsString> = tests.keys().map(|(path, _)| path.clone()).collect();
     let groups = match pytest::groups(&change.python, tree, tmp, &files) {
         Ok(groups) => groups,
-        Err(e) => {
-            return whole(format!(
-                "could not write an empty pytest configuration for the reruns: {e}; the changed tests were not rerun."
-            ));
-        }
+        Err(why) => return whole(format!("{why}; the changed tests were not rerun.")),
     };
     let mut out = vec![];
     for (n, (group, label)) in groups.iter().zip(labels(&groups)).enumerate() {

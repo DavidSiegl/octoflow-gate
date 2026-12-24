@@ -84,8 +84,8 @@ pub enum Unplaced {
     /// `cargo metadata` was stopped at the budget's deadline; where it ran, in prose, as "the top level" or
     /// "`engine`".
     Stopped(String),
-    /// Why no target is known to build it, a clause: no Cargo.toml lies above a crate root of it, `cargo metadata`
-    /// failed there, or no target is built from that root.
+    /// Why no target is known to build it, a clause: no Cargo.toml lies above a crate root of it, or one that may be
+    /// the nearest cannot be stat'ed, `cargo metadata` failed there, or no target is built from that root.
     Unbuilt(String),
 }
 
@@ -234,7 +234,11 @@ impl CrateLayout {
     /// it as a build script's; or why it has no target that can be told, as [`CrateLayout::roots`] says.
     fn target_of_root(&mut self, root: &OsStr) -> Result<Option<Target>, Unplaced> {
         let (shown, at) = (text::shown_path(root), self.copy_of.at());
-        let dir = project_dir(root, "Cargo.toml", |manifest| self.tree.join(manifest).is_file())
+        let dir = project_dir(&self.tree, root, "Cargo.toml")
+            .map_err(|unstatable| {
+                let why = format!("the package of its crate root `{shown}` cannot be told {at}");
+                Unplaced::Unbuilt(format!("{why}, since the gate cannot stat {unstatable}"))
+            })?
             .ok_or_else(|| Unplaced::Unbuilt(format!("no Cargo.toml lies above its crate root `{shown}` {at}")))?
             .to_path_buf();
         // A workspace's `cargo metadata` lists every member, so a run that read another member serves this one, ahead

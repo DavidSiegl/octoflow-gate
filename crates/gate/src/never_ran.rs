@@ -30,9 +30,10 @@ use crate::text::{series, shown_path};
 ///   network. Constraints and a suffix turn nothing off when one of the platforms that ran the test's project
 ///   (changed_cases::TestCases::platforms) meets them all, so the test is `unreported`; where that platform is
 ///   unknown, as for the reports `--tests` names, any of them turns it off.
-/// - `not-run`, "warning": at each manifest of `changed`'s `unread_manifests`, whose project's tests are not judged;
-///   and one of no path that names the files of `changed`'s `unjudged_python`, whose tests are not judged either, and
-///   what gate.toml lacks to have them judged: the `pytest` key, or the `junit` report of a command that has the key.
+/// - `not-run`: at each manifest of `changed`'s `unread_manifests`, whose project's tests are not judged, an "error"
+///   for one that cannot be stat'ed and else a "warning"; and a "warning" of no path that names the files of
+///   `changed`'s `unjudged_python`, whose tests are not judged either, and what gate.toml lacks to have them judged:
+///   the `pytest` key, or the `junit` report of a command that has the key.
 ///
 /// Matching by names alone can take one test for another, which lets a test pass unreported, and can fail one that
 /// ran: docs/quality-gate.md, "Never ran", says when.
@@ -56,10 +57,11 @@ pub fn never_ran(sources: &Sources, changed: &ChangedCases) -> Vec<Finding> {
             out.extend(judge(&t.path, t.line, &t.name, of_it, off.as_deref(), why));
         }
     }
-    for (manifest, e) in &changed.unread_manifests {
-        let message = format!("{e}, so the changed tests of its project were not judged.");
-        let path = Some(manifest.clone().into_os_string());
-        out.push(Finding { path, line: None, severity: "warning".into(), rule: "never-ran not-run".into(), message });
+    for manifest in &changed.unread_manifests {
+        let message = format!("{}, so the changed tests of its project were not judged.", manifest.why);
+        let path = Some(manifest.path.clone().into_os_string());
+        let severity = if manifest.unstatable { "error" } else { "warning" };
+        out.push(Finding { path, line: None, severity: severity.into(), rule: "never-ran not-run".into(), message });
     }
     if !changed.unjudged_python.is_empty() {
         let files: Vec<String> = changed.unjudged_python.iter().map(|p| format!("`{}`", shown_path(p))).collect();

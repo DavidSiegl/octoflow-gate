@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 
 use crate::diff::ChangedLines;
+use crate::paths::file_at;
 use crate::settings::{Settings, BUILD_CONFIG_FILES, SETTINGS_FILE};
 
 /// The files clippy takes its rules or its toolchain from by name, wherever they are, and the names of cargo's
@@ -47,13 +48,13 @@ pub struct ToolConfig {
 /// [`GITLEAKS_CONFIG_NAMES`] at the tree's top, the only place it reads them. Go's are the files
 /// [`GO_CONFIG_NAMES`] names, and each file under the `vendor` directory of a Go module, a dependency's code the go
 /// tool builds in place of the module's download, which go does not check against go.sum. A Go module is a directory
-/// with a go.mod in the working tree at `root`, the tree's top, or with one among `touched`, as a go.mod the change
-/// deletes is.
+/// with a go.mod in the working tree at `root`, the tree's top, one that cannot be stat'ed included, or with one among
+/// `touched`, as a go.mod the change deletes is.
 pub fn tool_config(root: &Path, touched: &BTreeSet<OsString>, cargo_home: Option<&Path>) -> Vec<ToolConfig> {
     let named = |names: &[&str], path: &Path| names.iter().any(|n| path.file_name() == Some(OsStr::new(n)));
     let module = |dir: &Path| {
         let manifest = dir.join("go.mod");
-        root.join(&manifest).is_file() || touched.contains(manifest.as_os_str())
+        file_at(root, &manifest).unwrap_or(true) || touched.contains(manifest.as_os_str())
     };
     let vendored = |path: &Path| {
         let mut vendor_dirs = path.ancestors().skip(1).filter(|d| d.file_name() == Some(OsStr::new("vendor")));
@@ -197,6 +198,11 @@ mod tests {
             files,
             ["go.mod", "svc/vendor/example.com/dep/x.go", "svc/vendor/modules.txt", "vendor/example.com/old/y.s"]
         );
+        // One that cannot be stat'ed may be a module's.
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::os::unix::fs::symlink("go.mod", root.join("web/go.mod")).unwrap();
+        let found = tool_config(&root, &touched_paths(diff, &Default::default()), None);
+        assert!(found[0].files.contains(&"web/vendor/lib.php".into()));
     }
 
     #[test]

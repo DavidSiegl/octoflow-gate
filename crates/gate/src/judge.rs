@@ -85,7 +85,8 @@ pub struct Given {
 /// The gate is ERROR when the change adds or edits files under [`MUTMUT_STATE`], which is always mutmut's scratch
 /// state committed by accident; when there is such a linter finding; when a linter is missing, fails or prints
 /// nothing readable; when a file a linter reads and the change adds lines to holds a line end git does not count
-/// (suppressions::stray_line_ends); when the change leaves a lock file out of step with what it locks, or it cannot be
+/// (suppressions::stray_line_ends); when a Cargo.toml or go.mod above code the change edits cannot be stat'ed
+/// (Sources::unstatable_manifests); when the change leaves a lock file out of step with what it locks, or it cannot be
 /// checked (lock_files::stale_lock_files, checked before the tests run); when a check beside the linters
 /// ([`judge_checks`]) has a finding of severity "error", each of which is listed beside the linters' while the others
 /// are listed to weigh; when a test fails, or a test command's tests could not be judged; when the settings turn the
@@ -129,7 +130,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 
     let sources = Sources::read(&change)?;
     let judged = JudgedFiles::new(change.judged.clone());
-    let mut conditions = mutmut_state_condition(&change.mutmut_state);
+    let mut conditions = [mutmut_state_condition(&change.mutmut_state), unstatable_conditions(&sources)].concat();
     let mut findings = vec![];
     let mut reads: Vec<(&Linter, Vec<OsString>)> = vec![];
     let mut steps = std::mem::take(&mut tests.steps);
@@ -438,6 +439,15 @@ fn mutmut_state_condition(committed: &[OsString]) -> Vec<String> {
          part of a change; the gate judged none of them. Remove them from the change.",
         series(&named, Some(5))
     )]
+}
+
+/// A failed condition for each manifest above code the change edits that cannot be stat'ed
+/// ([`Sources::unstatable_manifests`]), naming it and the error.
+fn unstatable_conditions(sources: &Sources) -> Vec<String> {
+    let condition = |unstatable| {
+        format!("The project of code the change edits cannot be told, since the gate cannot stat {unstatable}.")
+    };
+    sources.unstatable_manifests().iter().map(condition).collect()
 }
 
 /// The linter `findings` on lines the change added, and the lineless ones on files it touched, `changed` being its

@@ -15,6 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::diff::ChangedLines;
+use crate::paths::{file_at, Unstatable};
 use crate::report::Finding;
 use crate::tool::{tool_process, JudgedFiles};
 
@@ -193,7 +194,12 @@ impl Formatter {
     /// it is given: rustfmt one for each pair of edition ([`edition`]) and configuration ([`rustfmt_config`]) among
     /// the files, the others one for all. Err with each file, once, that may decide a file's edition or configuration
     /// and cannot be stat'ed, as those functions say.
-    fn runs<'a>(self, root: &Path, rules: Option<&Path>, files: &'a [OsString]) -> Result<Runs<'a>, BTreeSet<String>> {
+    fn runs<'a>(
+        self,
+        root: &Path,
+        rules: Option<&Path>,
+        files: &'a [OsString],
+    ) -> Result<Runs<'a>, BTreeSet<Unstatable>> {
         let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
         match self {
             Formatter::Rustfmt => {
@@ -253,7 +259,7 @@ impl Formatter {
 /// `rustfmt.toml` nearest above it within the tree, as rustfmt looks for one, the first where a directory holds both;
 /// `/dev/null`, none at all, when the tree holds neither there, so that one outside the tree is not read. Err as
 /// [`file_at`] says for the first of those names, nearest first, whose stat fails other than for not being there.
-fn rustfmt_config(root: &Path, file: &Path) -> Result<OsString, String> {
+fn rustfmt_config(root: &Path, file: &Path) -> Result<OsString, Unstatable> {
     for dir in file.ancestors().skip(1) {
         for name in [".rustfmt.toml", "rustfmt.toml"] {
             if file_at(root, &dir.join(name))? {
@@ -269,10 +275,10 @@ fn rustfmt_config(root: &Path, file: &Path) -> Result<OsString, String> {
 /// `edition.workspace = true`; "2015", Cargo's own default, when there is none, or when the nearest Cargo.toml cannot
 /// be read, which clippy then reports. Err as [`file_at`] says for a Cargo.toml it looks for whose stat fails other
 /// than for not being there.
-fn edition(root: &Path, file: &Path) -> Result<String, String> {
+fn edition(root: &Path, file: &Path) -> Result<String, Unstatable> {
     // Ok(None) for a directory with no file named Cargo.toml (a dangling link or a directory by that name counting as
     // none), Ok(Some(None)) for one whose Cargo.toml cannot be read or parsed, Err for one whose stat fails otherwise.
-    let manifest = |dir: &Path| -> Result<Option<Option<toml::Table>>, String> {
+    let manifest = |dir: &Path| -> Result<Option<Option<toml::Table>>, Unstatable> {
         let at = file_at(root, &dir.join("Cargo.toml"))?;
         Ok(at.then(|| std::fs::read_to_string(root.join(dir).join("Cargo.toml")).ok()?.parse().ok()))
     };
@@ -304,18 +310,6 @@ fn edition(root: &Path, file: &Path) -> Result<String, String> {
         }
     }
     Ok("2015".into())
-}
-
-/// Whether a file is at `path`, relative to `root`, following symbolic links: false when nothing is there, a dangling
-/// link included, or something other than a file is. Err "`path`: error", the path as the report shows it, when its
-/// stat fails otherwise, as for a loop of links (ELOOP), an I/O error, or a directory above it without search
-/// permission.
-fn file_at(root: &Path, path: &Path) -> Result<bool, String> {
-    match std::fs::metadata(root.join(path)) {
-        Ok(found) => Ok(found.is_file()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("`{}`: {e}", crate::text::shown_path(path.as_os_str()))),
-    }
 }
 
 /// The hunks of a unified diff, as `ruff format --diff` and `gofmt -d` print one: each file's opens with `--- old` and

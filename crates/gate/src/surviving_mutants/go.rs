@@ -17,7 +17,7 @@ use crate::change::MUTMUT_STATE;
 use crate::copies::{finding, remove_entry, ScratchCopy};
 use crate::git::shell_quote_bytes;
 use crate::metrics::MutantCounts;
-use crate::paths::rel_path;
+use crate::paths::{file_at, rel_path};
 use crate::process::{run, run_with, Extras, Finished};
 use crate::sources::{project_dir, GoChange, GO_MANIFEST};
 use crate::text;
@@ -149,9 +149,9 @@ fn unchanged_declarations(go: &GoChange, file: &ChangedFile) -> Vec<bool> {
 /// the first [`SURVIVOR_EXAMPLES`] of them. One the module's configuration keeps from being mutated by its
 /// `exclude-files` is a `not-mutated` one ([`hidden_functions`]); any other gremlins makes no mutant of gives nothing.
 /// The budget running out is a `budget-reached` finding; a function whose file lies under no go.mod in the copy, as
-/// where the change deletes it, a `not-mutated` one; a run that cannot be made or fails, and mutmut's state that cannot
-/// be removed, a `not-run` one saying why. A run the deadline stops is a `budget-reached` finding beside what the
-/// mutants it had tried showed, and each module after it a `not-run` one.
+/// where the change deletes it, or under one that cannot be stat'ed, a `not-mutated` one; a run that cannot be made or
+/// fails, and mutmut's state that cannot be removed, a `not-run` one saying why. A run the deadline stops is a
+/// `budget-reached` finding beside what the mutants it had tried showed, and each module after it a `not-run` one.
 ///
 /// What `exclude-files` hides is asked once every module's mutants were tried, so that it costs only the budget they
 /// left. Those runs try no mutant and count nothing.
@@ -169,15 +169,16 @@ pub(super) fn go_mutants(
     let mut out = vec![];
     let mut modules: BTreeMap<PathBuf, Vec<&Edited>> = BTreeMap::new();
     for f in functions {
-        match project_dir(&f.path, GO_MANIFEST, |manifest| tree.join(manifest).is_file()) {
-            Some(module) => modules.entry(module.to_path_buf()).or_default().push(f),
-            None => out.push(finding(
-                Some(&f.path),
-                Some(f.line),
-                "not-mutated",
-                format!("`{}` was not mutation-tested: no go.mod lies above its file.", f.name),
-            )),
-        }
+        let why = match project_dir(tree, &f.path, GO_MANIFEST) {
+            Ok(Some(module)) => {
+                modules.entry(module.to_path_buf()).or_default().push(f);
+                continue;
+            }
+            Ok(None) => "no go.mod lies above its file".to_string(),
+            Err(unstatable) => format!("its module cannot be told, since the gate cannot stat {unstatable}"),
+        };
+        let message = format!("`{}` was not mutation-tested: {why}.", f.name);
+        out.push(finding(Some(&f.path), Some(f.line), "not-mutated", message));
     }
     // mutmut, run in the copy before gremlins, leaves its state there: copies of its source paths and tests, which
     // gremlins' `./...` would take for more of a module's packages, whose tests may fail there.
@@ -285,7 +286,8 @@ fn pins_in(help: &[u8]) -> Vec<&'static str> {
 /// The findings of gremlins on the module at `module`, a directory from the tree's top, on `functions`, as `run` says,
 /// within `budget`: [`Turn::Stopped`] when the deadline stopped it, or was too near to start it; adds its counts to
 /// `tally`, as [`go_mutants`] says. Where the run finished and printed no mutant of some of `functions`, and the
-/// module's configuration may be why, adds the module to `excluding`.
+/// module's configuration may be why, adds the module to `excluding`. gremlins is not run, a `not-run` finding, where a
+/// configuration it may take cannot be told ([`configurations`]), since it may pass over that file without a word.
 fn run_module<'a>(
     run: &Run<'a>,
     module: &'a Path,
@@ -295,6 +297,12 @@ fn run_module<'a>(
     excluding: &mut Vec<Excluding<'a>>,
 ) -> Turn {
     let (dir, place) = (run.tree.join(module), place_of(module));
+    let configurations = match configurations(run.tree, module) {
+        Ok(configurations) => configurations,
+        Err(why) => {
+            return Turn::Finished(vec![not_run(&format!("could not run gremlins in {place}: {why}"), LANGUAGE)])
+        }
+    };
     let later_pins = match later_pins(&dir, &place, budget, tally) {
         Ok(pins) => pins,
         Err(turn) => return turn,
@@ -331,7 +339,7 @@ fn run_module<'a>(
     if unmutated.is_empty() {
         return Turn::Finished(found);
     }
-    match excluding_configuration(&gremlins.dir) {
+    match excluding_configuration(&gremlins.dir, &configurations) {
         Ok(Some(configuration)) => excluding.push(Excluding { gremlins, module, configuration, unmutated }),
         Ok(None) => {}
         Err(e) => {
@@ -489,19 +497,32 @@ fn hidden_functions(excluding: &Excluding, tree: &Path, budget: &Budget) -> Turn
     Turn::Stopped(out)
 }
 
-/// The name, as findings give it, of the gremlins configuration in `dir`, a module's directory, that mentions
-/// `exclude-files`: `.gremlins.yaml`, or `.gremlins` with any other extension or none, which gremlins reads too; the
-/// first by name of several, None when there is none. Any mention counts, in either case as gremlins reads its keys, a
-/// comment's too: it costs a run that finds nothing hidden. A key spelled with escapes is missed. Errs when `dir` or a
-/// configuration in it cannot be read.
-fn excluding_configuration(dir: &Path) -> std::io::Result<Option<String>> {
+/// The names of the files in `module`, a directory from the top of `tree`, that gremlins may take its configuration
+/// from: `.gremlins.yaml`, or `.gremlins` with any other extension or none, which it reads too. Errs, a clause, when
+/// the directory cannot be listed or such a file cannot be stat'ed, naming it by its path in `tree`.
+fn configurations(tree: &Path, module: &Path) -> Result<Vec<OsString>, String> {
+    let unlisted = |e: std::io::Error| format!("cannot list its directory: {e}");
+    let mut names = vec![];
+    for entry in std::fs::read_dir(tree.join(module)).map_err(unlisted)? {
+        let name = entry.map_err(unlisted)?.file_name();
+        let named = Path::new(&name).file_stem() == Some(OsStr::new(".gremlins"));
+        if named && file_at(tree, &module.join(&name)).map_err(|unstatable| format!("cannot stat {unstatable}"))? {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// The name, as findings give it, of the one of `configurations`, a module's [`configurations`], whose directory is
+/// `dir`, that mentions `exclude-files`; the first by name of several, None when there is none. Any mention counts, in
+/// either case as gremlins reads its keys, a comment's too: it costs a run that finds nothing hidden. A key spelled
+/// with escapes is missed. Errs when one cannot be read.
+fn excluding_configuration(dir: &Path, configurations: &[OsString]) -> std::io::Result<Option<String>> {
     static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i-u)exclude-files").expect("a valid regex"));
     let mut names = vec![];
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        let is_configuration = path.file_stem() == Some(OsStr::new(".gremlins")) && path.is_file();
-        if is_configuration && KEY.is_match(&std::fs::read(&path)?) {
-            names.extend(path.file_name().map(text::shown_path));
+    for name in configurations {
+        if KEY.is_match(&std::fs::read(dir.join(name))?) {
+            names.push(text::shown_path(name));
         }
     }
     Ok(names.into_iter().min())

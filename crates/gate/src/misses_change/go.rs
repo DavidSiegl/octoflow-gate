@@ -75,9 +75,12 @@ fn test_findings(
     let place = Some((t.path.as_os_str(), t.line));
     let not_run = |why: &str| Turn::Finished(vec![unjudged(&t.path, t.line, &t.name, why)]);
     let left = budget.left();
-    let module = project_dir(t.path.as_os_str(), GO_MANIFEST, |go_mod| tree.join(go_mod).is_file());
-    let Some(module) = module else {
-        return not_run("no go.mod lies above its file");
+    let module = match project_dir(tree, &t.path, GO_MANIFEST) {
+        Ok(Some(module)) => module,
+        Ok(None) => return not_run("no go.mod lies above its file"),
+        Err(unstatable) => {
+            return not_run(&format!("its module cannot be told, since the gate cannot stat {unstatable}"))
+        }
     };
     let up = dir.strip_prefix(module).map_or(0, |below| below.components().count());
     let packages = if up == 0 { "./...".to_string() } else { format!("{}...", "../".repeat(up)) };

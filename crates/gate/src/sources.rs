@@ -687,12 +687,11 @@ pub(crate) fn regular_files_at_base(
     // touches, more than the system allows (E2BIG) for a change to a large vendored tree.
     let listed = git::output(&change.root, &["ls-tree", "-r", "-z", "--full-tree", &change.base])?;
     let wanted: HashSet<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
-    // Each entry is `<mode> <type> <object>\t<path>`, NUL-ended; a regular file's mode is 100644 or 100755.
-    let regular = listed.split(|&b| b == 0).filter(|entry| entry.starts_with(b"100"));
+    // Each entry is `<mode> <type> <object>\t<path>`; a regular file's mode is 100644 or 100755.
+    let regular = git::entries_split_at(&listed, b'\t').filter(|(meta, _)| meta.starts_with(b"100"));
     let (mut found, mut objects) = (vec![], vec![]);
-    for entry in regular {
-        let Some(tab) = entry.iter().position(|&b| b == b'\t') else { continue };
-        let (path, object) = (&entry[tab + 1..], entry[..tab].rsplit(|&b| b == b' ').next().unwrap_or_default());
+    for (meta, path) in regular {
+        let object = meta.rsplit(|&b| b == b' ').next().unwrap_or_default();
         if wanted.contains(path) {
             found.push(OsStr::from_bytes(path).to_os_string());
             objects.push(object);

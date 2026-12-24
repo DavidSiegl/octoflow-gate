@@ -34,9 +34,7 @@ use crate::syntax::{
 ///
 /// A file that is not UTF-8, or does not parse as Rust, makes no imports, and declares no modules.
 pub fn imports(files: &[(OsString, Vec<u8>)]) -> ImportGraph {
-    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
-    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
-    let tree = ModuleTree::of(&paths, &parsed);
+    let (parsed, tree) = module_tree(files);
     let mut out = ImportGraph::new();
     for (i, (path, _)) in files.iter().enumerate() {
         out.insert(path.clone(), tree.imports(i, parsed[i].as_ref(), files));
@@ -51,9 +49,7 @@ pub fn imports(files: &[(OsString, Vec<u8>)]) -> ImportGraph {
 /// `cfg` that needs `test`), or its file opens with `#![cfg(test)]`. A file that does not parse is one when only test
 /// code declares it, though it declares no modules of its own.
 pub fn test_modules(files: &[(OsString, Vec<u8>)]) -> HashSet<OsString> {
-    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
-    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
-    let tree = ModuleTree::of(&paths, &parsed);
+    let (parsed, tree) = module_tree(files);
     let only_tests =
         |i: &usize| parsed[*i].as_ref().is_some_and(|p| p.test_only) || tree.of_file[*i].iter().all(|(_, test)| *test);
     (0..files.len()).filter(only_tests).map(|i| files[i].0.clone()).collect()
@@ -66,9 +62,7 @@ pub fn test_modules(files: &[(OsString, Vec<u8>)]) -> HashSet<OsString> {
 /// whole (it opens with `#![cfg(test)]`, or only test code declares it) or does not parse. A path not among `files`
 /// neither imports nor is imported.
 pub fn could_import(files: &[(OsString, Vec<u8>)]) -> impl Fn(&OsStr, &OsStr) -> bool {
-    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
-    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
-    let tree = ModuleTree::of(&paths, &parsed);
+    let (parsed, tree) = module_tree(files);
     let readable: Vec<bool> = parsed.iter().map(|p| p.as_ref().is_some_and(|p| !p.test_only)).collect();
     let index: HashMap<OsString, usize> = files.iter().enumerate().map(|(i, (path, _))| (path.clone(), i)).collect();
     move |from: &OsStr, to: &OsStr| {
@@ -88,9 +82,7 @@ pub fn could_import(files: &[(OsString, Vec<u8>)]) -> impl Fn(&OsStr, &OsStr) ->
 /// declared only by test code is a module all the same, as a test build has it, and a file reached by two paths from
 /// one root is placed by one of them.
 pub fn modules(files: &[(OsString, Vec<u8>)]) -> HashMap<OsString, Vec<(OsString, Vec<String>)>> {
-    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
-    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
-    let tree = ModuleTree::of(&paths, &parsed);
+    let (_, tree) = module_tree(files);
     let root_file = |root: usize| &files[tree.files[&(root, vec![])]].0;
     let places = |i: usize| tree.of_file[i].iter().map(|((root, path), _)| (root_file(*root).clone(), path.clone()));
     (0..files.len()).map(|i| (files[i].0.clone(), places(i).collect())).collect()
@@ -129,9 +121,7 @@ pub(crate) type FileModule = (usize, Vec<String>);
 pub(crate) fn named_modules(
     files: &[(OsString, Vec<u8>)],
 ) -> impl Fn(usize, &[String], &[String]) -> BTreeSet<FileModule> {
-    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
-    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
-    let tree = ModuleTree::of(&paths, &parsed);
+    let (parsed, tree) = module_tree(files);
     // Each module path's modules: several where a `cfg` picks one of several files declared by one name.
     let mut at: HashMap<Module, BTreeSet<FileModule>> = HashMap::new();
     for (file, places) in tree.of_file.iter().enumerate() {
@@ -146,6 +136,15 @@ pub(crate) fn named_modules(
         let named = |(root, own): &Module| at.get(&(*root, from_root(own, scope, segments)?.0));
         tree.of_file[file].iter().filter_map(|(module, _)| named(module)).flatten().cloned().collect()
     }
+}
+
+/// Each of `files`, each Rust file of one tree as [`imports`] takes them, as [`parse`] reads it, in their order, and the
+/// modules they make.
+fn module_tree(files: &[(OsString, Vec<u8>)]) -> (Vec<Option<Parsed>>, ModuleTree) {
+    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
+    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| normal(Path::new(path))).collect();
+    let tree = ModuleTree::of(&paths, &parsed);
+    (parsed, tree)
 }
 
 /// What [`imports`] reads of one file.

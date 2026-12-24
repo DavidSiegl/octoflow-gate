@@ -207,13 +207,8 @@ impl UntrackedAdded {
 pub fn check_out(root: &Path, commit: &str, dest: &Path) -> Result<Vec<(OsString, String)>, Unjudged> {
     let listed = output(root, &["ls-tree", "-r", "-z", commit])?;
     // Each entry is `<mode> <type> <object>\t<path>`; a submodule's mode is 160000 and its object the commit.
-    let entries: Vec<(&[u8], &OsStr)> = listed
-        .split(|&b| b == 0)
-        .filter_map(|entry| {
-            let tab = entry.iter().position(|&b| b == b'\t')?;
-            Some((&entry[..tab], OsStr::from_bytes(&entry[tab + 1..])))
-        })
-        .collect();
+    let entries: Vec<(&[u8], &OsStr)> =
+        entries_split_at(&listed, b'\t').map(|(meta, path)| (meta, OsStr::from_bytes(path))).collect();
     // A malformed tree may hold a link and, by the same name, a directory: git would keep one of them without a word.
     let paths: HashSet<&Path> = entries.iter().map(|(_, path)| Path::new(path)).collect();
     if let Some((below, above)) =
@@ -275,19 +270,13 @@ struct Filter {
 fn filters_started_at_top(root: &Path) -> Result<Vec<Filter>, Unjudged> {
     let listed = output(root, &["config", "-z", "--list"])?;
     // Each entry is `<key>\n<value>`; of a key set more than once the last counts.
-    let configured: BTreeMap<&[u8], &[u8]> = listed
-        .split(|&b| b == 0)
-        .filter_map(|entry| {
-            let end = entry.iter().position(|&b| b == b'\n')?;
-            Some((&entry[..end], &entry[end + 1..]))
-        })
-        .collect();
+    let configured: BTreeMap<&[u8], &[u8]> = entries_split_at(&listed, b'\n').collect();
     let writes = |key: &[u8]| key.starts_with(b"filter.") && (key.ends_with(b".smudge") || key.ends_with(b".process"));
-    let on = configured.into_iter().filter(|(key, value)| writes(key) && !value.is_empty());
-    let started_at_top = |(n, (key, value)): (usize, (&[u8], &[u8]))| {
+    let on = configured.into_iter().filter(|(key, command)| writes(key) && !command.is_empty());
+    let started_at_top = |(n, (key, configured)): (usize, (&[u8], &[u8]))| {
         let variable = format!("GATE_FILTER_{n}");
         let mut command = OsString::from(format!("cd \"${FILTERS_TOP}\" || exit\n"));
-        command.push(OsStr::from_bytes(value));
+        command.push(OsStr::from_bytes(configured));
         // Not `-c <key>=<value>`, which ends the key at the first `=`, one in the filter's name included.
         let mut option = OsString::from("--config-env=");
         option.push(OsStr::from_bytes(key));
@@ -310,6 +299,15 @@ fn copy_index(own: &Path, copy: &Path) -> Result<(), Unjudged> {
     std::fs::copy(own, copy).map_err(failed)?;
     let file = std::fs::File::options().write(true).open(copy).map_err(failed)?;
     file.set_modified(modified).map_err(failed)
+}
+
+/// The two parts of each entry of `listed`, a list git printed with `-z`, each entry ended by a NUL: what stands before
+/// the entry's first `separator` and what stands after it. An entry without one is left out.
+pub(crate) fn entries_split_at(listed: &[u8], separator: u8) -> impl Iterator<Item = (&[u8], &[u8])> {
+    listed.split(|&b| b == 0).filter_map(move |entry| {
+        let at = entry.iter().position(|&b| b == separator)?;
+        Some((&entry[..at], &entry[at + 1..]))
+    })
 }
 
 /// What git printed, `printed`, up to the newline that ends its one line.

@@ -1499,10 +1499,11 @@ numbered as one list, issues first, at most 50 in all, then a count:
   and cargo's `config.toml` in the `CARGO_HOME` clippy runs with when that lies inside the tree, as `scripts/gate`'s
   `.cargo-home` does in a Jenkins build; and, anywhere in the tree, a `go.mod` or a `go.work`, which the go tool builds
   a module by, its `replace` directives swapping a dependency for other code, a file under the `vendor` directory of a
-  Go module (one beside a go.mod), which the go tool builds in place of the dependency's download without checking it
-  against go.sum, or golangci-lint's `.golangci.yml`, `.yaml`, `.toml` or `.json` (`GO_CONFIG_NAMES` and `tool_config`,
-  beside clippy's); a `rustfmt.toml` or `.rustfmt.toml` anywhere in the tree (`RUSTFMT_CONFIG_NAMES`); and gitleaks'
-  `.gitleaks.toml` and `.gitleaksignore` at the top level, the only place it reads them.
+  Go module (one beside a go.mod, or beside one that cannot be stat'ed), which the go tool builds in place of the
+  dependency's download without checking it against go.sum, or golangci-lint's `.golangci.yml`, `.yaml`, `.toml` or
+  `.json` (`GO_CONFIG_NAMES` and `tool_config`, beside clippy's); a `rustfmt.toml` or `.rustfmt.toml` anywhere in the
+  tree (`RUSTFMT_CONFIG_NAMES`); and gitleaks' `.gitleaks.toml` and `.gitleaksignore` at the top level, the only place it
+  reads them.
   For each `Cargo.lock`, `uv.lock` or `go.mod` the change edits, adds or deletes, anywhere in the tree, it lists the
   packages whose locked versions the change alters, each added, removed or moved from one version to another, the
   quality file naming the first ten and quality.json's `packages` all of them (`crates/gate/src/lock_edits.rs`). Only a

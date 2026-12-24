@@ -209,3 +209,26 @@ None.
   `internal/configuration/configuration.go`; by reading, in todo/96, 2026-12-24). An `exclude-files` there hides changed
   functions with no finding, as `configuration` (`crates/gate/src/surviving_mutants/go.rs`) looks in the module alone.
   Closes with gremlins run with a `HOME` and `XDG_CONFIG_HOME` that hold none, which leaves `/etc/gremlins`.
+- **actionlint's comparison with the base is still turned off by two links that hide nothing the base had.** A tracked
+  link among actionlint's own files (`.github/workflows/r.yml`) that dangles at the base and that the change re-points:
+  `InCopy::reading` (`crates/gate/src/linters_at_base.rs`) counts a file the linter takes as lacked whenever the copy
+  has none, whatever the working tree has where the base's link leads. And a tracked link that dangles at the base and
+  whose target the change itself adds as a tracked file: `InCopy::lacks_target` sees the target in the working tree
+  alone. Both give a `linters-at-base not-run` warning, so a finding the change causes in an untouched workflow is
+  counted and does not fail (seen in todo/111, 2026-12-23). Closes with the first held to `lacks_target` too, and a
+  target git tracks in the working tree taken for the change's own there.
+- **A re-pointed link that led through another one the change removes does not turn actionlint's comparison off.** An
+  old finding on an untouched workflow then fails a change that did not cause it, here SC2119 on a `ci.yml` that sources
+  `scripts/a/lib.inc`, a script git ignores at `built/a/lib.inc`, which stays in the working tree. Two shapes (review
+  157, F11, 2026-12-23): the base tracks `scripts/a -> ../current/a` and `current -> built`, and the change deletes
+  `current` and re-points `scripts/a` to `../built/a`; or it tracks `scripts/a -> ../shared/cur/a` and `shared/cur ->
+  ../built`, and the change replaces the directory `shared` by a file and re-points `scripts/a` the same.
+  `InCopy::lacks_target` (`crates/gate/src/linters_at_base.rs`) takes the link in the middle for gone, and looks for the
+  old target of `scripts/a` through it. A limit by the user's decision of 2026-12-24, named in docs/quality-gate.md.
+  Closes with the base's links followed at every component of the path, not at its last alone.
+- **shellcheck's comparison with the base does not see that a sourced script is missing from the copy.** shellcheck
+  follows a file a script sources when it is given that file too, but `OtherFiles::None` (`crates/gate/src/linters.rs`)
+  says it reads no other file. So where `a.sh` sources `scripts/lib.sh`, a tracked link to a script git ignores,
+  `BaseRuns::unread` leaves out the findings on the link alone, and one on `a.sh` that rests on the sourced script looks
+  new: a change that adds only a text file fails with SC2119 on the untouched `a.sh` (seen in todo/111, 2026-12-23).
+  Closes with shellcheck's comparison turned off, as actionlint's is, when the copy lacks a script it is given.

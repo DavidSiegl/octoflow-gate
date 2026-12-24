@@ -2,8 +2,11 @@
 //! the change caused, told by running those linters over a copy of the base and comparing their findings by
 //! fingerprint (docs/quality-gate.md, "The gate").
 
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Read};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -119,10 +122,10 @@ struct BaseRuns {
 /// ([`Linter::reads_other_files`]), that linter's comparison is off with a warning, as for a base run that failed (spec
 /// Decision 3, "when in doubt, don't fail"): for ruff and mypy when the working tree may hold a Python module outside
 /// the files git tracks ([`ignored_python`]); for those and actionlint when a submodule of the base's or the working
-/// tree's has files in the working tree, or when a file the base tracks is missing from the copy, as a link
-/// to a file git does not track, which leads nowhere there: for ruff and mypy one they read, for actionlint any
-/// ([`Linter::reads_any_file`]). For a linter that reads no other file, such a file's findings alone are not compared
-/// ([`BaseRuns::unread`]).
+/// tree's has files in the working tree, or when a file the base tracks that they take is missing from the copy, as a
+/// link to a file git does not track, which leads nowhere there; for actionlint also when any other the base tracks
+/// is, and a workflow may lead to it by name ([`InCopy::reading`]). For a linter that reads no other file, the findings
+/// of a file missing from the copy alone are not compared ([`BaseRuns::unread`]).
 fn base_runs(change: &Change, rules: Option<&Path>, linters: &[&Linter]) -> (BaseRuns, Vec<Finding>) {
     let names: Vec<String> = linters.iter().map(|l| format!("`{}`", l.name)).collect();
     let unjudged = format!(
@@ -250,34 +253,131 @@ impl InCopy<'_> {
     }
 
     /// The files of the base `linter` takes, as the change gives their paths, split into those the copy holds, by
-    /// their path at the base, and those it lacks, by their path at the head. A file the linter takes only because it
-    /// reads any file ([`Linter::reads_any_file`]) is never given it, but counts as lacked when missing.
+    /// their path at the base, and those it lacks, by their path at the head. A file the linter does not take but may
+    /// read beside those ([`Linter::reads_any_file`]) is never among the first, and among the second only when the copy
+    /// lacks what it leads to ([`InCopy::lacks_target`]) and the linter may be led to it, by its name at the base or at
+    /// the head ([`InCopy::names_led_to`]) or, for an action's own file, by its directory's.
     fn reading(&self, linter: &Linter) -> (Vec<OsString>, Vec<OsString>) {
         let mut files = vec![];
         let mut unread = vec![];
+        // Searched for only once a file asks, as few changes have one that does.
+        let led_to = LazyCell::new(|| self.names_led_to(linter));
         for p in &self.judged.listed {
             let now = at_head(self.renamed, p);
-            let reads = linter.reads(&self.change.settings, &now);
-            if under_mutmut_state(&now) || !(reads || linter.reads_any_file()) {
+            if under_mutmut_state(&now) {
                 continue;
             }
-            // A file only `reads_any_file` brings in is held when the copy has an entry there that leads where the
-            // working tree's does: a link the base tracks is kept as that link, which may lead nowhere in both.
-            let held = match reads {
-                true => still_held(self.tree, p),
-                false => {
-                    self.tree.join(p).symlink_metadata().is_ok()
-                        && (still_held(self.tree, p) || !still_held(&self.change.root, &now))
+            if linter.reads(&self.change.settings, &now) {
+                match still_held(self.tree, p) {
+                    true => files.push(p.clone()),
+                    false => unread.push(now),
                 }
-            };
-            match held {
-                true if reads => files.push(p.clone()),
-                true => {}
-                false => unread.push(now),
+            } else if linter.reads_any_file()
+                && self.lacks_target(p, &now)
+                && (action_file(p) || [p, &now].into_iter().any(|at| may_be_named(at, &led_to)))
+            {
+                unread.push(now);
             }
         }
         (files, unread)
     }
+
+    /// Whether the copy lacks what `p`, a file the base tracks, leads to in the working tree, where `p` is `now`. A
+    /// link counts by where the base's own link leads, taken from `now`'s place in the working tree, not by where the
+    /// change has it lead, and not at all where the working tree has nothing at `now`.
+    ///
+    /// The base may have had a target that neither tree has at that path now. So a re-pointed link whose old target
+    /// went through another tracked link is missed where the same change leaves nothing at that other link's path,
+    /// though the target itself is still in the working tree (docs/quality-gate.md, "Links a workflow leads to").
+    fn lacks_target(&self, p: &OsStr, now: &OsStr) -> bool {
+        if still_held(self.tree, p) || !still_held(&self.change.root, now) {
+            return false;
+        }
+        // The links the copy has from `p` on, each followed in both trees. They end, as `still_held` takes a circle of
+        // links for held.
+        let (mut in_copy, mut in_tree) = (self.tree.join(p), self.change.root.join(now));
+        while let Ok(target) = in_copy.read_link() {
+            in_copy = in_copy.with_file_name(&target);
+            in_tree = in_tree.with_file_name(&target);
+        }
+        still_held(&self.change.root, in_tree.as_os_str())
+    }
+
+    /// The names ([`names_in`]) in every text `linter` may be led to: the files it takes, and each file of the base or
+    /// of the working tree's judged ones that such a text may name ([`may_be_named`]), in the copy and in the working
+    /// tree. A link is read as the path it holds and as what it leads to, and a file by its start ([`start_of`]). A
+    /// name counts wherever it stands, as in a comment, so the linter need not be led to each.
+    fn names_led_to(&self, linter: &Linter) -> HashSet<Vec<u8>> {
+        let settings = &self.change.settings;
+        let at_base =
+            self.judged.listed.iter().map(|p| (self.tree, p, linter.reads(settings, &at_head(self.renamed, p))));
+        let at_head = self.change.judged.iter().map(|p| (self.change.root.as_path(), p, linter.reads(settings, p)));
+        let mut names = HashSet::new();
+        let mut to_read: Vec<PathBuf> = vec![];
+        // The files no text read so far names, by their own name.
+        let mut unnamed: HashMap<&[u8], Vec<PathBuf>> = HashMap::new();
+        for (top, p, taken) in at_base.chain(at_head).filter(|(_, p, _)| !under_mutmut_state(p)) {
+            match taken || may_be_named(p, &names) {
+                true => to_read.push(top.join(p)),
+                false => unnamed.entry(own_name(p)).or_default().push(top.join(p)),
+            }
+        }
+        while let Some(path) = to_read.pop() {
+            // Nothing for what is no link, or cannot be read, which leads the linter nowhere either.
+            let link = path.read_link().map(|to| to.into_os_string().into_vec()).unwrap_or_default();
+            let text = start_of(&path).unwrap_or_default();
+            for name in names_in(&link).chain(names_in(&text)) {
+                if names.insert(name.to_vec()) {
+                    to_read.extend(unnamed.remove(name).unwrap_or_default());
+                }
+            }
+        }
+        names
+    }
+}
+
+/// How much of a file [`start_of`] reads, in bytes: far more than scripts and workflows are long, and little enough to
+/// hold where a workflow names a file of gigabytes, or one without an end.
+const SEARCHED_BYTES: u64 = 1 << 20;
+
+/// The first [`SEARCHED_BYTES`] of the regular file at `path`, or that a link there leads to; nothing for anything
+/// else, as opening a named pipe would block.
+fn start_of(path: &Path) -> io::Result<Vec<u8>> {
+    let mut start = vec![];
+    if path.metadata()?.is_file() {
+        File::open(path)?.take(SEARCHED_BYTES).read_to_end(&mut start)?;
+    }
+    Ok(start)
+}
+
+/// The last component of `path`, a repository path.
+fn own_name(path: &OsStr) -> &[u8] {
+    Path::new(path).file_name().unwrap_or(path).as_bytes()
+}
+
+/// Whether `b` can stand in a name that [`names_in`] finds.
+fn in_name(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"._-+@".contains(&b)
+}
+
+/// The names in `text` that a component of a path may be: its longest runs of ASCII letters, digits, `.`, `_`, `-`, `+`
+/// and `@`. Nothing is parsed, so a name written in pieces by a shell's quotes, or with an escape of YAML's in it or
+/// right before it, is missed (docs/quality-gate.md, "Links a workflow leads to").
+fn names_in(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    text.split(|&b| !in_name(b)).filter(|name| !name.is_empty())
+}
+
+/// Whether a text whose names are `names` ([`names_in`]) may name the file at `path`, a repository path: its own name
+/// is among them, or could not be, as it holds another character.
+fn may_be_named(path: &OsStr, names: &HashSet<Vec<u8>>) -> bool {
+    let name = own_name(path);
+    names.contains(name) || !name.iter().all(|&b| in_name(b))
+}
+
+/// Whether the file at `path`, a repository path, may be an action's, which a `uses:` reads by its directory's path,
+/// so that no text need name it.
+fn action_file(path: &OsStr) -> bool {
+    [&b"action.yml"[..], b"action.yaml"].contains(&own_name(path))
 }
 
 /// What in `change`'s working tree the base's copy may lack, which a linter that reads other files may read

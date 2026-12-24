@@ -65,14 +65,14 @@ finding of that fingerprint fails, none being guessed to be the new one, and its
 base had. When in doubt the gate does not fail: a base run that cannot be made, as when the copy fails, the rules cannot
 be copied into it or the linter fails over the base, is a `linters-at-base not-run` finding to weigh naming the linter,
 whose older findings are then only counted. So, for ruff, mypy and actionlint, whose findings in a file depend on what
-other files hold (modules, or the local workflows and actions a workflow uses), is a copy that may lack a file the
-working tree has: a submodule, at the base or the working tree, whose checkout in the working tree has files, or a file
-the base tracks that the copy lacks, as a link to a file git does not track (for ruff and mypy one they lint, for
-actionlint any); for ruff and mypy also, at any depth outside the directories below, a Python file git ignores in the
-working tree, such as a generated module, an ignored link to a directory, or an ignored directory that cannot be read.
-For pymarkdown and shellcheck only the findings on a file the copy lacks are counted. `timings` gives the base runs as
-the step `linters-at-base`. clippy and golangci-lint are not compared, as their base run would be
-a second build, nor gitleaks and the formatters.
+other files hold (modules, or the local workflows, actions and sourced scripts a workflow uses), is a copy that may lack
+a file the working tree has: a submodule, at the base or the working tree, whose checkout in the working tree has files,
+or a file the base tracks and they lint that the copy lacks, as a link to a file git does not track. For ruff and mypy
+so is, at any depth outside the directories below, a Python file git ignores in the working tree, such as a generated
+module, an ignored link to a directory, or an ignored directory that cannot be read. For actionlint so is [a link a
+workflow leads to](#links-a-workflow-leads-to). For pymarkdown and shellcheck only the findings on a file the copy lacks
+are counted. `timings` gives the base runs as the step `linters-at-base`. clippy and golangci-lint are not compared, as
+their base run would be a second build, nor gitleaks and the formatters.
 
 What git ignores where a tool installs packages keeps no comparison off, as its Python is taken for none of the
 project's modules:
@@ -230,6 +230,34 @@ The gate runs each linter as a process, found on `PATH`. In this repository ruff
 shellcheck, actionlint, cargo, clippy and rustfmt come from the machine, in Jenkins the agent image, and so do go, gofmt
 and golangci-lint. gitleaks comes from the machine where it is on `PATH`, else `ci/install-tools.sh` downloads it,
 pinned, as Jenkins's agent image has none.
+
+#### Links a workflow leads to
+
+actionlint reads the local workflows and actions a `uses:` names, and has shellcheck follow the files a `run:` step
+sources, whatever they are named. So its comparison is also off when the base tracks a link, outside the workflows
+actionlint takes, for which all of this holds:
+
+- it leads nowhere in the copy, and the working tree has something at its path;
+- the working tree has something where the base's link leads, taken from the link's place there, whatever that is;
+- a searched file names it. Searched are the workflows, then every tracked file whose own name a searched file holds,
+  whatever its extension, in the copy and in the working tree: the first mebibyte of each, and of a link both the path
+  it holds and what it leads to.
+
+A file names a link when the last component of the link's path stands in it between characters other than ASCII letters,
+digits, `.`, `_`, `-`, `+` and `@`, wherever that is and whatever it means there, so a common name, as `docs`, can turn
+the comparison off for nothing. A file or link whose name holds any other character, as a space, counts as named always,
+and so does a link named `action.yml` or `action.yaml`, which a `uses:` reads by its directory's path.
+
+Nothing is parsed, so two ways to write a name are missed: in pieces, by a shell's quotes, as `lib'.inc'`, and with a
+YAML escape in it or right before it, as `"source\tshared/lib.inc"`. So is a name past a file's first mebibyte. Where a
+workflow leads to a link by such a name alone, an older finding that rests on what is behind it can fail a change that
+did not cause it.
+
+It can too where a change re-points a link whose old target went through another tracked link, and leaves nothing at
+that other link's path, as by deleting it, replacing a directory above it by a file, or re-pointing it to a path that
+does not exist. The other link then does not count, and the old target is not found through it, so the first does not
+either, though the file itself may still be in the working tree and the workflow reach it by the new path. Where the
+change leaves something else at the other link's path, that link still counts by the rule above.
 
 ### The checks
 

@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use checks::ChangedFile;
-use lang_rust::ModulePlace;
+use lang_rust::ItemPlace;
 use model::{Platform, SourceFile, Test};
 
 use crate::budget::Budget;
-use crate::built_tests::{workspace_root, BesideModule, BuiltTest, BuiltTests};
+use crate::built_tests::{workspace_root, BesideModule, BuiltTests};
 use crate::cargo_manifest::PackageManifest;
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
@@ -390,10 +390,7 @@ fn rust_cases<'s, 'c>(
     let mut packages = Packages { root, read_in: HashMap::new() };
     // The tree's tests and modules, which only a test run in parameter sets is told from.
     let parametrized = tests.iter().any(|t| t.sets_at.is_some());
-    let (test_names, namesakes) = match parametrized {
-        true => (test_case_names(&now, root), Namesakes::of(&now, root)),
-        false => (vec![], Namesakes::default()),
-    };
+    let items = if parametrized { TreeItems::of(&now, root) } else { TreeItems::default() };
     let mut builds = ReportedBuilds::of(sources, by_commands);
     let mut out = vec![];
     for t in tests {
@@ -414,20 +411,20 @@ fn rust_cases<'s, 'c>(
             Some(names) => (names, true),
             None => (names_ending_as(&t, cases.iter().copied().filter(|case| of_package(case))), false),
         };
-        let beside_module = t.sets_at.as_ref().and_then(|bytes| {
-            let modules = namesakes.of_test(&t, places, &names);
-            (!modules.is_empty()).then(|| BesideModule::new(root, &t.path, bytes.clone(), &modules))
-        });
-        let told = beside_module.and_then(|beside| builds.runs(&dir, &beside, &names, cases));
+        let told = match items.beside_module(root, &t, places, &names) {
+            Some(beside) => builds.runs(&dir, &beside, &names, cases),
+            None => Told::ByNames { among: cases.to_vec(), why: None },
+        };
         let (of_it, own, by_names) = match told {
-            Some(Ok(runs)) => (runs.clone(), runs, None),
-            by_names => {
+            Told::ByBuild(runs) => (runs.clone(), runs, None),
+            Told::ByNames { among, why } => {
                 let runs = |name| {
-                    RustTest::new(name, t.sets_at.is_some(), &test_names).cases(cases.iter().copied(), |c| &c.name)
+                    let test = RustTest::new(name, t.sets_at.is_some(), items.test_names());
+                    test.cases(among.iter().copied(), |case: &Case| &case.name)
                 };
                 let of_it: Vec<&Case> = names.into_iter().flat_map(runs).collect();
                 let own = if whole_path { of_it.clone() } else { vec![] };
-                (of_it, own, by_names.and_then(Result::err))
+                (of_it, own, why)
             }
         };
         let model = model_of(&sources.rust.files, &t.path, |m| m.line == t.line);
@@ -452,46 +449,78 @@ fn names_ending_as<'c>(t: &ChangedTest, cases: impl Iterator<Item = &'c Case>) -
     out
 }
 
-/// The modules of a tree's Rust files, by which a test is told to have one of its name.
+/// The modules and tests of a tree's Rust files, which a test run in parameter sets is told from.
 #[derive(Default)]
-struct Namesakes(Vec<Namesake>);
+struct TreeItems {
+    modules: Vec<TreeItem>,
+    tests: Vec<TreeItem>,
+}
 
-/// A module of [`Namesakes`].
-struct Namesake {
-    place: ModulePlace,
+/// A module or a test of [`TreeItems`].
+struct TreeItem {
+    place: ItemPlace,
     /// Its names as [`names_in_targets`] gives them.
     in_targets: Vec<String>,
 }
 
-impl Namesakes {
+impl TreeItems {
     /// Those of `files`, the `.rs` files of the tree whose top is `root`.
-    fn of(files: &[(OsString, Vec<u8>)], root: &Path) -> Namesakes {
+    fn of(files: &[(OsString, Vec<u8>)], root: &Path) -> TreeItems {
         let mut packages = Packages { root, read_in: HashMap::new() };
-        let namesake = |place: ModulePlace| {
-            let in_targets = names_in_targets(&place.root, &place.path, &mut packages);
-            Namesake { place, in_targets }
+        let mut named = |places: Vec<ItemPlace>| -> Vec<TreeItem> {
+            let item = |place: ItemPlace| {
+                let in_targets = names_in_targets(&place.root, &place.path, &mut packages);
+                TreeItem { place, in_targets }
+            };
+            places.into_iter().map(item).collect()
         };
-        Namesakes(lang_rust::module_places(files).into_iter().map(namesake).collect())
+        TreeItems { modules: named(lang_rust::module_places(files)), tests: named(lang_rust::test_places(files)) }
     }
 
-    /// The modules that have the name of the Rust test `t`, and those they hold: in one of the crates its file is of,
+    /// The names the tests have in their targets.
+    fn test_names(&self) -> impl Iterator<Item = &String> {
+        self.tests.iter().flat_map(|test| &test.in_targets)
+    }
+
+    /// The Rust test `t`, of the tree whose top is `root`, with the items of its name, where a macro may run it in
+    /// parameter sets and a module has its name; else None. An item has its name in one of the crates its file is of,
     /// `places` being its crate roots and its module path from each, or by one of `names`, those the reports may name
-    /// `t` by, as a module of another Cargo project whose package shares its name can.
-    fn of_test(
+    /// `t` by, as one of another Cargo project whose package shares its name can.
+    fn beside_module(
         &self,
+        root: &Path,
         t: &ChangedTest,
         places: &[(OsString, Vec<String>)],
         names: &HashSet<String>,
-    ) -> Vec<&ModulePlace> {
+    ) -> Option<BesideModule> {
+        let bytes = t.sets_at.clone()?;
         let path = |module: &[String]| [module, std::slice::from_ref(&t.name)].concat().join("::");
         let paths: Vec<(&OsString, String)> = places.iter().map(|(root, module)| (root, path(module))).collect();
-        let is_of = |module: &str, test: &str| module == test || is_below(module, test);
-        let of_it = |m: &&Namesake| {
-            paths.iter().any(|(root, path)| m.place.root == **root && is_of(&m.place.path, path))
-                || m.in_targets.iter().any(|module| names.iter().any(|name| is_of(module, name)))
+        let is_of = |item: &str, test: &str| item == test || is_below(item, test);
+        let of_its_name = |item: &&TreeItem| {
+            paths.iter().any(|(root, path)| item.place.root == **root && is_of(&item.place.path, path))
+                || item.in_targets.iter().any(|item| names.iter().any(|name| is_of(item, name)))
         };
-        self.0.iter().filter(of_it).map(|m| &m.place).collect()
+        let modules: Vec<&TreeItem> = self.modules.iter().filter(of_its_name).collect();
+        if modules.is_empty() {
+            return None;
+        }
+        let namesakes = modules.into_iter().chain(self.tests.iter().filter(of_its_name));
+        let namesakes: Vec<&ItemPlace> = namesakes.map(|item| &item.place).collect();
+        Some(BesideModule::new(root, &t.path, bytes, &namesakes))
     }
+}
+
+/// The cases of the reports that are a Rust test's runs, or that its name is to tell them among.
+enum Told<'c> {
+    /// Its runs, by the build.
+    ByBuild(Vec<&'c Case>),
+    ByNames {
+        /// Every case, but those the build says are another item's.
+        among: Vec<&'c Case>,
+        /// Why the build cannot tell its runs though the names leave a doubt, a clause; None where they leave none.
+        why: Option<String>,
+    },
 }
 
 /// The builds whose tests the reports hold, by the lists of the tests each has (built_tests), made when a test first
@@ -514,30 +543,40 @@ impl<'s> ReportedBuilds<'s> {
     }
 
     /// Those of `cases` that are runs of `test`, whose package is in the directory `package`, from the tree's top, and
-    /// which the reports may name by one of `names`. None, no list made, when names tell them: a case has one of
-    /// `names`, or none is named below one. Errs with why the names must tell them though they leave a doubt, a clause,
-    /// as when the list lacks a case named below one of `names`: it is then of another build than the reports are.
+    /// which the reports may name by one of `names`. No list is made when names tell them: a case has one of `names`, or
+    /// none is named below one. Names must tell them though they leave a doubt when no list can be had; when it lacks a
+    /// case named below one of `names`, as it is then of another build than the reports are; and when the source does
+    /// not say whose such a case is.
     fn runs<'c>(
         &mut self,
         package: &Path,
         test: &BesideModule,
         names: &HashSet<String>,
         cases: &[&'c Case],
-    ) -> Option<Result<Vec<&'c Case>, String>> {
-        let is_below_it = |case: &str| names.iter().any(|name| is_below(case, name));
-        let below: Vec<&str> = cases.iter().map(|c| c.name.as_str()).filter(|case| is_below_it(case)).collect();
+    ) -> Told<'c> {
+        let by_names = |why| Told::ByNames { among: cases.to_vec(), why };
+        let is_below_it = |case: &&&Case| names.iter().any(|name| is_below(&case.name, name));
+        let below: Vec<&Case> = cases.iter().filter(is_below_it).copied().collect();
         if below.is_empty() || cases.iter().any(|case| names.contains(&case.name)) {
-            return None;
+            return by_names(None);
         }
         let built = match self.listed(package) {
             Ok(built) => built,
-            Err(why) => return Some(Err(why.clone())),
+            Err(why) => return by_names(Some(why.clone())),
         };
-        if let Some(why) = below.iter().find_map(|case| built.lacks(case)) {
-            return Some(Err(why));
+        if let Some(why) = below.iter().find_map(|case| built.lacks(&case.name)) {
+            return by_names(Some(why));
         }
-        let own = built.runs(test, BuiltTest::case, is_below_it);
-        Some(own.map(|own| cases.iter().copied().filter(|case| own.contains(&case.name)).collect()))
+        let candidates = built.candidates(test);
+        let named: HashSet<String> = candidates.tests.iter().map(|test| test.case()).collect();
+        let reported: Vec<&Case> = below.into_iter().filter(|case| named.contains(&case.name)).collect();
+        match reported.first() {
+            Some(case) if !candidates.by_place => {
+                let why = format!("the built `{}` is written neither in a test nor in a module of its name", case.name);
+                Told::ByNames { among: reported, why: Some(why) }
+            }
+            _ => Told::ByBuild(reported),
+        }
     }
 
     /// The tests of the build that ran those of the package in the directory `package`, from the tree's top.
@@ -588,13 +627,6 @@ fn listed_in_workspace(sources: &Sources, workspace: &Path, budget: &Budget) -> 
         argv.push(OsStr::new("--locked"));
     }
     BuiltTests::listed(&argv, workspace, &[("CARGO_TERM_COLOR", OsStr::new("never"))], budget)
-}
-
-/// The names the tests of `files`, the `.rs` files of the tree whose top is `root`, have in their targets.
-fn test_case_names(files: &[(OsString, Vec<u8>)], root: &Path) -> Vec<String> {
-    let mut packages = Packages { root, read_in: HashMap::new() };
-    let tests = lang_rust::test_fns(files).into_iter();
-    tests.flat_map(|(crate_root, test)| names_in_targets(&crate_root, &test, &mut packages)).collect()
 }
 
 /// The name that a test or module of the path `path` from the crate root `crate_root` has in each target built from it,

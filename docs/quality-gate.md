@@ -859,10 +859,12 @@ attribute to its end are its runs, whatever they are named. This starts the test
 
 All of it has `budgets.test-list` seconds, 120 by default. Names decide as above, and a `not-run` finding to weigh at
 the test says why, where no list can be had in that time, where it lacks a reported case named below the test, as one of
-a build with other features does, or where no built test is written in the test but one named below it is written
-outside the module too, as one whose name a `macro_rules!` spells. One thing the list cannot tell: when two Cargo
-projects have packages of one name and only the other's test ran, its case is taken for this test's, as a JUnit report
-does not say which project a case is of.
+a build with other features does, or where no built test is written in the test and a reported one named below it is
+written in no module or other test of its name that the source shows. A test whose name a `macro_rules!` spells is
+written in that macro, and one a module takes in by `include!` in the included file. Such a case can pass for the
+test's, though a case the list places in a module or another test never does. One thing the list cannot tell: when two
+Cargo projects have packages of one name and only the other's test ran, its case is taken for this test's, as a JUnit
+report does not say which project a case is of.
 
 Which class a Python class inherits is told exactly only where the tree leaves no doubt of it: the class stands at
 module level, and its base is a name, as `Base` or `o.TestOther`, that imports lead from to one class. On the way each

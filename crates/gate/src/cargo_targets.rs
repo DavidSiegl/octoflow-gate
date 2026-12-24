@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use lang_rust::ModulePlace;
+use lang_rust::ItemPlace;
 use serde::Deserialize;
 
 use crate::budget::Budget;
@@ -110,11 +110,10 @@ pub struct CrateLayout {
     tree: PathBuf,
     /// The places of each `.rs` file of the copy, by its path from the copy's top, as lang_rust::modules gives them.
     modules: HashMap<OsString, Vec<(OsString, Vec<String>)>>,
-    /// The paths of the copy's tests in each crate root's target, by the root's path from the copy's top, as
-    /// lang_rust::test_fns gives them.
-    tests: HashMap<OsString, Vec<String>>,
+    /// The copy's tests, as lang_rust::test_places gives them.
+    test_places: Vec<ItemPlace>,
     /// The copy's modules, as lang_rust::module_places gives them.
-    module_places: Vec<ModulePlace>,
+    module_places: Vec<ItemPlace>,
     /// What `cargo metadata` read, run in each directory of the copy it has been run in, by the directory's path from
     /// the copy's top; or why that failed.
     packages: HashMap<PathBuf, Result<Workspace, Unplaced>>,
@@ -178,14 +177,10 @@ impl CrateLayout {
         let mut files = vec![];
         rust_files(&tree, Path::new(""), &mut files)?;
         let modules = lang_rust::modules(&files);
-        let mut tests: HashMap<OsString, Vec<String>> = HashMap::new();
-        for (root, test) in lang_rust::test_fns(&files) {
-            tests.entry(root).or_default().push(test);
-        }
         Ok(CrateLayout {
             tree,
             modules,
-            tests,
+            test_places: lang_rust::test_places(&files),
             module_places: lang_rust::module_places(&files),
             packages: HashMap::new(),
             budget: budget.clone(),
@@ -199,12 +194,14 @@ impl CrateLayout {
         let mut out = vec![];
         for (root, target, module) in self.roots(&t.path)? {
             let name = module.iter().chain([&t.name]).map(String::as_str).collect::<Vec<_>>().join("::");
-            let of_its_name = |m: &&ModulePlace| m.root == root && (m.path == name || is_below(&m.path, &name));
-            let modules: Vec<&ModulePlace> = self.module_places.iter().filter(of_its_name).collect();
-            let test = RustTest::new(name, t.sets_at.is_some(), self.tests.get(&root).into_iter().flatten());
+            let of_its_name = |i: &&ItemPlace| i.root == root && (i.path == name || is_below(&i.path, &name));
+            let modules: Vec<&ItemPlace> = self.module_places.iter().filter(of_its_name).collect();
+            let namesakes = [modules, self.test_places.iter().filter(of_its_name).collect()];
+            let in_target = self.test_places.iter().filter(|i| i.root == root).map(|i| &i.path);
+            let test = RustTest::new(name, t.sets_at.is_some(), in_target);
             let test = match &t.sets_at {
-                Some(bytes) if !modules.is_empty() => {
-                    test.beside_module(BesideModule::new(&self.tree, &t.path, bytes.clone(), &modules))
+                Some(bytes) if !namesakes[0].is_empty() => {
+                    test.beside_module(BesideModule::new(&self.tree, &t.path, bytes.clone(), &namesakes.concat()))
                 }
                 _ => test,
             };

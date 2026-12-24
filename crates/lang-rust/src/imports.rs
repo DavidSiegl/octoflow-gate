@@ -88,56 +88,53 @@ pub fn modules(files: &[(OsString, Vec<u8>)]) -> HashMap<OsString, Vec<(OsString
     (0..files.len()).map(|i| (files[i].0.clone(), places(i).collect())).collect()
 }
 
-/// A module of a crate, as [`module_places`] gives it.
+/// A module or a test fn of a crate, as [`module_places`] and [`test_places`] give it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModulePlace {
+pub struct ItemPlace {
     /// Its crate root's file.
     pub root: OsString,
     /// Its path from the crate root, `::` between its parts, as `calc::tests`.
     pub path: String,
-    /// The file its items are written in.
+    /// The file it is written in; of a module that is a file of its own, that file.
     pub file: OsString,
-    /// The bytes of `file` that are its body: all of them, or an inline module's braces and what they hold.
+    /// The bytes of `file` it takes, from its first outer attribute to its end: all of them for a module that is a file.
     pub bytes: Range<usize>,
 }
 
 /// Each module of `files`, each Rust file of one tree as [`imports`] takes them, from each crate root it is reached
 /// from, files named by their paths in `files`: inline modules among them, and each of several that `cfg`s choose from,
 /// but no crate root's own module, and none that a macro call's arguments hold.
-pub fn module_places(files: &[(OsString, Vec<u8>)]) -> Vec<ModulePlace> {
-    let (parsed, tree) = module_tree(files);
-    let mut out = vec![];
-    for (i, (file, source)) in files.iter().enumerate() {
-        let inline = parsed[i].iter().flat_map(|p| p.inline.iter().map(|m| (&m.path[..], m.body.clone())));
-        let modules: Vec<_> = inline.chain([(&[][..], 0..source.len())]).collect();
-        for ((root, own), _) in &tree.of_file[i] {
-            for (scope, bytes) in &modules {
-                let path = [&own[..], scope].concat();
-                if !path.is_empty() {
-                    let root = files[tree.files[&(*root, vec![])]].0.clone();
-                    let (path, file) = (path.join("::"), file.clone());
-                    out.push(ModulePlace { root, path, file, bytes: bytes.clone() });
-                }
-            }
-        }
-    }
+pub fn module_places(files: &[(OsString, Vec<u8>)]) -> Vec<ItemPlace> {
+    let whole = |source: &[u8]| InFile { path: vec![], bytes: 0..source.len() };
+    let mut out = item_places(files, |parsed, source| parsed.inline.iter().cloned().chain([whole(source)]).collect());
+    out.retain(|module| !module.path.is_empty());
     out
 }
 
-/// The path of each fn of `files`, each Rust file of one tree as [`imports`] takes them, that a test runner may run,
-/// from each crate root its file is reached from, as [`modules`] gives a file's: the root's file, by its path in
-/// `files`, and the fn's path from it, `::` between its parts, as `calc::tests::adds`. A fn may be run when it has a
+/// Each fn of `files`, each Rust file of one tree as [`imports`] takes them, that a test runner may run, from each
+/// crate root its file is reached from, files named by their paths in `files`. A fn may be run when it has a
 /// `#[test]` or an attribute that may be a macro which makes tests of it, as rstest's, whatever `cfg` may leave it out.
 /// Those a macro call's arguments hold are not read.
-pub fn test_fns(files: &[(OsString, Vec<u8>)]) -> Vec<(OsString, String)> {
-    let parsed: Vec<Option<Parsed>> = files.iter().map(|(_, source)| parse(source)).collect();
-    let places = modules(files);
+pub fn test_places(files: &[(OsString, Vec<u8>)]) -> Vec<ItemPlace> {
+    item_places(files, |parsed, _| parsed.tests.clone())
+}
+
+/// The items `items_of` gives of each of `files`, taken as what [`parse`] reads of it, nothing for one it cannot, and
+/// its source, from each crate root the file is reached from.
+fn item_places(files: &[(OsString, Vec<u8>)], items_of: impl Fn(&Parsed, &[u8]) -> Vec<InFile>) -> Vec<ItemPlace> {
+    let (parsed, tree) = module_tree(files);
+    let unread = Parsed::default();
     let mut out = vec![];
-    for ((path, _), parsed) in files.iter().zip(&parsed) {
-        for own in parsed.iter().flat_map(|p| &p.tests) {
-            let from =
-                |(root, module): &(OsString, Vec<String>)| (root.clone(), [&module[..], &own[..]].concat().join("::"));
-            out.extend(places[path].iter().map(from));
+    for (i, (file, source)) in files.iter().enumerate() {
+        let items = items_of(parsed[i].as_ref().unwrap_or(&unread), source);
+        for ((root, own), _) in &tree.of_file[i] {
+            let root = &files[tree.files[&(*root, vec![])]].0;
+            out.extend(items.iter().map(|item| ItemPlace {
+                root: root.clone(),
+                path: [&own[..], &item.path].concat().join("::"),
+                file: file.clone(),
+                bytes: item.bytes.clone(),
+            }));
         }
     }
     out
@@ -189,9 +186,9 @@ struct Parsed {
     /// Its `mod x;` declarations, those of inline modules too.
     declarations: Vec<Declaration>,
     /// Its inline modules.
-    inline: Vec<InlineModule>,
-    /// The path within the file, outermost first, of each fn that [`test_fns`] gives.
-    tests: Vec<Vec<String>>,
+    inline: Vec<InFile>,
+    /// The fns [`test_places`] gives.
+    tests: Vec<InFile>,
     /// Its paths outside test code that start at `crate`, `self` or `super`.
     paths: Vec<UsedPath>,
     /// Whether it opens with `#![cfg(test)]`, so that the whole of it is test code.
@@ -208,12 +205,21 @@ impl Parsed {
     }
 }
 
-/// A `mod x { ... }`.
-struct InlineModule {
-    /// Its path within the file, outermost first.
+/// An item of a file.
+#[derive(Clone)]
+struct InFile {
+    /// Its path within the file, outermost first; empty for the file's own module.
     path: Vec<String>,
-    /// The bytes of its braces and what they hold.
-    body: Range<usize>,
+    /// As [`ItemPlace::bytes`].
+    bytes: Range<usize>,
+}
+
+impl InFile {
+    /// The item `node`, whose path within its file is `path`.
+    fn of(node: Node, path: Vec<String>) -> InFile {
+        let start = preceding_attributes(node).first().unwrap_or(&node).start_byte();
+        InFile { path, bytes: start..node.end_byte() }
+    }
 }
 
 /// A `mod x;` declaration, of a module whose body is another file.
@@ -263,7 +269,7 @@ fn walk(node: Node, text: Text, scope: &mut Vec<String>, test: bool, out: &mut P
             };
             let test = test || opens_test_only(body, text);
             scope.push(name);
-            out.inline.push(InlineModule { path: scope.clone(), body: body.byte_range() });
+            out.inline.push(InFile::of(node, scope.clone()));
             walk(body, text, scope, test, out);
             scope.pop();
         }
@@ -273,7 +279,7 @@ fn walk(node: Node, text: Text, scope: &mut Vec<String>, test: bool, out: &mut P
             let names = || preceding_attributes(node).into_iter().filter_map(|a| attribute_name(a, text));
             if in_module && names().any(|name| name == "test" || may_parametrize(&name)) {
                 let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string());
-                out.tests.push(scope.iter().cloned().chain(name).collect());
+                out.tests.push(InFile::of(node, scope.iter().cloned().chain(name).collect()));
             }
             walk_children(node, text, scope, test, out);
         }

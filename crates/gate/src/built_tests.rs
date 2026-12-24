@@ -1,12 +1,12 @@
 //! The tests a Rust build holds, each with where it is written: what tells a test's own runs from those of a module of
 //! its name, which cargo-nextest names alike.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use lang_rust::ModulePlace;
+use lang_rust::ItemPlace;
 use serde::Deserialize;
 
 use crate::budget::Budget;
@@ -41,12 +41,19 @@ pub struct BuiltTest {
 }
 
 /// A Rust test of the source that has a module of its name, with where the two are written, by which
-/// [`BuiltTests::runs`] tells its runs from the module's tests.
+/// [`BuiltTests::candidates`] tells its runs from the module's tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BesideModule {
     test: Stretch,
-    /// The bodies of the modules of its name and of those they hold.
-    modules: Vec<Stretch>,
+    /// The source's other items of its name, and the test itself.
+    of_its_name: Vec<Stretch>,
+}
+
+/// The built tests that can be the runs of a test, as [`BuiltTests::candidates`] gives them.
+pub struct Candidates<'b> {
+    pub tests: Vec<&'b BuiltTest>,
+    /// Whether they are its runs, by where they are written; else only their names can say which of them are.
+    pub by_place: bool,
 }
 
 /// Bytes of a file.
@@ -64,16 +71,17 @@ impl Stretch {
 }
 
 impl BesideModule {
-    /// The test written in `bytes` of `file`, its attributes among them, beside `modules`: at least one of its name, and
-    /// those such a one holds. The files' paths are taken from `top`, an absolute path.
-    pub fn new(top: &Path, file: &OsStr, bytes: Range<usize>, modules: &[&ModulePlace]) -> BesideModule {
+    /// The test written in `bytes` of `file`, its attributes among them. `of_its_name` are the modules and the tests of
+    /// the source that have its name, as one for each of two `cfg`s does, and those such a module holds; the test itself
+    /// may be among them. The files' paths are taken from `top`, an absolute path.
+    pub fn new(top: &Path, file: &OsStr, bytes: Range<usize>, of_its_name: &[&ItemPlace]) -> BesideModule {
         let stretch = |file: &OsStr, bytes: &Range<usize>| {
             let file = top.join(file);
             Stretch { file: file.canonicalize().unwrap_or(file), bytes: bytes.clone() }
         };
         BesideModule {
             test: stretch(file, &bytes),
-            modules: modules.iter().map(|module| stretch(&module.file, &module.bytes)).collect(),
+            of_its_name: of_its_name.iter().map(|item| stretch(&item.file, &item.bytes)).collect(),
         }
     }
 }
@@ -93,10 +101,14 @@ struct NextestList {
 #[serde(rename_all = "kebab-case")]
 struct Build {
     target_directory: PathBuf,
-    /// The directories of `target_directory` that Cargo built into.
+    /// Where Cargo keeps what it compiles, `target_directory` unless `build.build-dir` is set; None from a cargo-nextest
+    /// older than that setting.
+    build_directory: Option<PathBuf>,
+    /// The directories Cargo built into, each from `target_directory` for what it hands out and from `build_directory`
+    /// for the rest.
     #[serde(default)]
     base_output_directories: Vec<PathBuf>,
-    /// The directories of `target_directory` that build scripts had searched for libraries.
+    /// The directories of `build_directory` that build scripts had searched for libraries.
     #[serde(default)]
     linked_paths: Vec<PathBuf>,
     #[serde(default)]
@@ -208,25 +220,17 @@ impl BuiltTests {
         self.unasked.extend(other.unasked);
     }
 
-    /// The runs of `test`, by what `name_of` gives each: the tests written where it is, one for each parameter set in
-    /// each binary that builds it; none where it was left out of the build. Errs with why they cannot be told, a
-    /// clause, when none is written there but one that `may_be_run` says by its name could be its run is written in no
-    /// module of its name either, as one whose name a `macro_rules!` spells is written in that macro.
-    pub fn runs(
-        &self,
-        test: &BesideModule,
-        name_of: impl Fn(&BuiltTest) -> String,
-        may_be_run: impl Fn(&str) -> bool,
-    ) -> Result<BTreeSet<String>, String> {
-        let own: BTreeSet<String> = self.tests.iter().filter(|t| test.test.holds(t)).map(&name_of).collect();
+    /// The tests that can be runs of `test`: those written where it is, one for each parameter set in each binary that
+    /// builds it. Where there are none, as when it was left out of the build, those written in no item of its name
+    /// either, whatever they are named: the source does not tell whose they are, as a test a `macro_rules!` spells is
+    /// written in that macro.
+    pub fn candidates(&self, test: &BesideModule) -> Candidates<'_> {
+        let own: Vec<&BuiltTest> = self.tests.iter().filter(|t| test.test.holds(t)).collect();
         if !own.is_empty() {
-            return Ok(own);
+            return Candidates { tests: own, by_place: true };
         }
-        let unplaced = self.tests.iter().filter(|t| !test.modules.iter().any(|module| module.holds(t)));
-        match unplaced.map(name_of).find(|name| may_be_run(name)) {
-            Some(name) => Err(format!("the built `{name}` is written neither in the test nor in the module")),
-            None => Ok(own),
-        }
+        let unplaced = self.tests.iter().filter(|t| !test.of_its_name.iter().any(|item| item.holds(t)));
+        Candidates { tests: unplaced.collect(), by_place: false }
     }
 
     /// Why no binary holds a test whose case in a JUnit report of cargo-nextest is named `case`, a clause; None when
@@ -243,8 +247,8 @@ impl BuiltTests {
 
 impl BuiltTest {
     /// Its path in its binary, as `calc::tests::adds`.
-    pub fn path(&self) -> String {
-        self.path.clone()
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     /// The name of its case in a JUnit report of cargo-nextest: its binary's id, `.`, and its path there.
@@ -289,10 +293,10 @@ pub fn workspace_root(dir: &Path, budget: &Budget) -> Result<PathBuf, String> {
 /// links the standard library as a shared one, as a procedural macro's tests do, does not start. Errs, a clause, when a
 /// directory's path cannot stand in one.
 fn library_path(build: &Build) -> Result<OsString, String> {
-    let below_target = |dir: &PathBuf| build.target_directory.join(dir);
-    let mut dirs: Vec<PathBuf> = build.linked_paths.iter().map(below_target).collect();
-    for dir in build.base_output_directories.iter().map(below_target) {
-        dirs.extend([dir.join("deps"), dir]);
+    let build_dir = build.build_directory.as_ref().unwrap_or(&build.target_directory);
+    let mut dirs: Vec<PathBuf> = build.linked_paths.iter().map(|dir| build_dir.join(dir)).collect();
+    for dir in &build.base_output_directories {
+        dirs.extend([build.target_directory.join(dir), build_dir.join(dir).join("deps")]);
     }
     let platforms = build.platforms.host.iter().chain(&build.platforms.targets);
     dirs.extend(platforms.filter_map(|platform| platform.libdir.path.clone()));
@@ -330,7 +334,11 @@ fn tests_of(
             continue;
         };
         let (Some(line), Some(column)) = (start_line, start_col) else { continue };
-        let Some(file) = root.join(source).canonicalize().ok().filter(|_| event == "discovered") else { continue };
+        if event != "discovered" {
+            continue;
+        }
+        // Reading a pipe, which a binary with a harness of its own can name, would never end.
+        let Some(file) = root.join(source).canonicalize().ok().filter(|file| file.is_file()) else { continue };
         let Some(at) = sources.offset(&file, line, column) else { continue };
         out.push(BuiltTest { binary: id.to_string(), path, file, at });
     }

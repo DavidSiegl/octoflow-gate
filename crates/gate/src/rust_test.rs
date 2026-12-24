@@ -3,8 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::built_tests::{BesideModule, BuiltTest, BuiltTests};
-use crate::junit::Case;
+use crate::built_tests::{BesideModule, BuiltTests};
 
 /// A Rust test in one Cargo target.
 ///
@@ -69,15 +68,16 @@ impl RustTest {
         }
     }
 
-    /// Those of `cases`, of a cargo-nextest report, that are its runs, a case's name being what `name_of` gives: by the
-    /// source, the cases of its very name, or, when it has none, those of its parameter sets.
-    pub fn cases<'c>(
+    /// Those of `cases`, the cases of a cargo-nextest report or the tests of a build, that are its runs, a case's name
+    /// being what `name_of` gives: by the source, the cases of its very name, or, when it has none, those of its
+    /// parameter sets.
+    pub fn cases<'c, C: Copy>(
         &self,
-        cases: impl IntoIterator<Item = &'c Case> + Clone,
-        name_of: impl Fn(&'c Case) -> &'c str,
-    ) -> Vec<&'c Case> {
-        let those = |is_run: &dyn Fn(&str) -> bool| -> Vec<&Case> {
-            cases.clone().into_iter().filter(|case| is_run(name_of(case))).collect()
+        cases: impl IntoIterator<Item = C> + Clone,
+        name_of: impl Fn(C) -> &'c str,
+    ) -> Vec<C> {
+        let those = |is_run: &dyn Fn(&str) -> bool| -> Vec<C> {
+            cases.clone().into_iter().filter(|&case| is_run(name_of(case))).collect()
         };
         if let Runs::Built(runs) = &self.runs {
             return those(&|case| runs.contains(case));
@@ -93,16 +93,17 @@ impl RustTest {
 }
 
 /// `tests`, tests of one target, in their order, the runs of each with a module of its name told by the target's build,
-/// as `list` lists its tests; `list` is called only where there is such a test. When it errs, or the list does not tell
-/// a test's, the source's names tell them, as they do every other test's.
+/// as `list` lists its tests; `list` is called only where there is such a test. The source's names tell them among the
+/// built tests whose place does not say whose they are, and, when `list` errs, as they do every other test's.
 pub fn told_by_build(tests: &[&RustTest], list: impl FnOnce() -> Result<BuiltTests, String>) -> Vec<RustTest> {
     let in_doubt = tests.iter().any(|t| t.beside_module.is_some());
     let built = in_doubt.then(list).and_then(Result::ok);
     let told = |t: &&RustTest| {
-        let by_build = built.as_ref().zip(t.beside_module.as_ref());
-        let runs =
-            by_build.and_then(|(b, places)| b.runs(places, BuiltTest::path, |path| is_below(path, &t.name)).ok());
-        RustTest { runs: runs.map_or_else(|| t.runs.clone(), Runs::Built), ..(*t).clone() }
+        let Some((built, places)) = built.as_ref().zip(t.beside_module.as_ref()) else { return (*t).clone() };
+        let candidates = built.candidates(places);
+        let paths: Vec<&str> = candidates.tests.iter().map(|test| test.path()).collect();
+        let runs = if candidates.by_place { paths } else { t.cases(paths, |path| path) };
+        RustTest { runs: Runs::Built(runs.into_iter().map(String::from).collect()), ..(*t).clone() }
     };
     tests.iter().map(told).collect()
 }
@@ -115,7 +116,7 @@ pub fn is_below(name: &str, above: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::junit::{nextest_path, Outcome, Writer};
+    use crate::junit::{nextest_path, Case, Outcome, Writer};
 
     fn test(name: &str, parametrized: bool, tests: &[&str]) -> RustTest {
         RustTest::new(name.into(), parametrized, &tests.iter().map(|t| t.to_string()).collect::<Vec<_>>())
@@ -145,7 +146,7 @@ mod tests {
             writer: Writer::Unknown,
         });
         let of = |test: RustTest| -> Vec<&str> {
-            test.cases(&cases, nextest_path).into_iter().map(|case| case.name.as_str()).collect()
+            test.cases(&cases, nextest_path).into_iter().map(|case: &Case| case.name.as_str()).collect()
         };
         let module = ["t::adds", "t::adds::other", "t::adds::sets", "t::adds_more"];
         assert_eq!(of(test("t::adds", true, &module)), ["c.t::adds::case_1", "c.t::adds::case_2"]);

@@ -1368,6 +1368,9 @@ fn a_rust_test_and_a_module_of_its_name_are_told_apart_by_where_the_built_tests_
     const ITEMS: &str = "macro_rules! items { ($($t:tt)*) => { $($t)* } }\n";
     let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
     let in_macro = "mod adds {\n    items! {\n        #[test]\n        fn case_1() {}\n    }\n}\n";
+    // Its `other` is written in the `macro_rules!`, not in the module.
+    let beside_template = "macro_rules! other { () => { #[test] #[ignore] fn other() {} } }\n\
+                           mod adds {\n    #[test]\n    fn case_1() {}\n    other!();\n}\n";
     let unreported = vec![("unreported".to_string(), "error".to_string())];
     // Under `#[rustfmt::skip]`, a module can start where the test ends.
     let one_line = format!("{} mod adds {{ #[test] fn case_1() {{}} }}\n", LEFT_OUT.trim_end());
@@ -1378,6 +1381,24 @@ fn a_rust_test_and_a_module_of_its_name_are_told_apart_by_where_the_built_tests_
         ("the test left out", it(format!("{LEFT_OUT}\n{module}")), "tests/it.rs", unreported.clone()),
         ("a module on the test's last line", it(one_line), "tests/it.rs", unreported.clone()),
         ("tests a macro makes", it(format!("{LEFT_OUT}\n{ITEMS}\n{in_macro}")), "tests/it.rs", unreported.clone()),
+        (
+            "a built test no report holds",
+            it(format!("{LEFT_OUT}\n{beside_template}")),
+            "tests/it.rs",
+            unreported.clone(),
+        ),
+        (
+            "a macro's module",
+            it(format!("{LEFT_OUT}\n#[sets::one]\nmod adds {{}}\n")),
+            "tests/it.rs",
+            unreported.clone(),
+        ),
+        (
+            "another test of its name",
+            it(format!("{LEFT_OUT}\n{RUN_IN_SETS}\n#[cfg(windows)]\nmod adds {{}}\n")),
+            "tests/it.rs",
+            unreported.clone(),
+        ),
         (
             "another test's module",
             vec![("tests/it.rs", "mod common;\n".to_string()), ("tests/common.rs", format!("{LEFT_OUT}\n{module}"))],
@@ -1437,7 +1458,10 @@ fn a_built_test_written_neither_in_the_test_nor_in_a_module_of_its_name_leaves_i
     let [flag, report] = one_case_report(&repo, "calc::it", "adds::case_1");
     let (found, said) = findings_given(&repo, &[&flag, &report]);
     assert_eq!(found, [at("tests/it.rs", 4, "not-run", "warning")], "{said}");
-    assert!(said.contains("`calc::it.adds::case_1` is written neither in the test nor in the module"), "{said}");
+    assert!(
+        said.contains("`calc::it.adds::case_1` is written neither in a test nor in a module of its name"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -1450,6 +1474,26 @@ fn a_rust_test_of_a_procedural_macro_crate_is_told_from_a_module_of_its_name() {
     repo.put("src/lib.rs", format!("#[cfg(test)]\nmod tests {{\n{LEFT_OUT}\n{module}}}\n").as_bytes());
     let [flag, report] = one_case_report(&repo, "calc", "tests::adds::case_1");
     let (found, said) = found_at_first_test(&repo, "src/lib.rs", &[&flag, &report]);
+    assert_eq!(found, [("unreported".to_string(), "error".to_string())], "{said}");
+}
+
+#[test]
+fn a_test_binary_that_needs_a_library_a_build_script_makes_is_listed_from_a_build_directory_of_its_own() {
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+    let build = "use std::process::Command;\n\nfn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+                 std::fs::write(format!(\"{out}/seven.c\"), \"int seven(void) { return 7; }\").unwrap();\n    \
+                 let (lib, source) = (format!(\"{out}/libseven.so\"), format!(\"{out}/seven.c\"));\n    \
+                 let cc = Command::new(\"cc\").args([\"-shared\", \"-fPIC\", \"-o\", &lib, &source]).status();\n    \
+                 assert!(cc.unwrap().success());\n    \
+                 println!(\"cargo:rustc-link-search=native={out}\\ncargo:rustc-link-lib=dylib=seven\");\n}\n";
+    let lib = "extern \"C\" {\n    fn seven() -> i32;\n}\n\npub fn lucky() -> i32 {\n    unsafe { seven() }\n}\n";
+    let config = "[build]\nbuild-dir = \"target/compiled\"\n";
+    let files = [("build.rs", build), ("src/lib.rs", lib), (".cargo/config.toml", config)];
+    repo.commit(&files.map(|(path, source)| (path, source.as_bytes())), "a library of the build's");
+    let module = "mod adds {\n    #[test]\n    fn case_1() {\n        assert_eq!(calc::lucky(), 7);\n    }\n}\n";
+    repo.put("tests/it.rs", format!("{LEFT_OUT}\n{module}").as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc::it", "adds::case_1");
+    let (found, said) = found_at_first_test(&repo, "tests/it.rs", &[&flag, &report]);
     assert_eq!(found, [("unreported".to_string(), "error".to_string())], "{said}");
 }
 

@@ -287,8 +287,8 @@ impl InCopy<'_> {
     /// change has it lead, and not at all where the working tree has nothing at `now`.
     ///
     /// The base may have had a target that neither tree has at that path now. So a re-pointed link whose old target
-    /// went through another tracked link, which the same change deletes or replaces, is missed, though the target
-    /// itself is still in the working tree (docs/quality-gate.md, "Links a workflow leads to").
+    /// went through another tracked link is missed where the same change leaves nothing at that other link's path,
+    /// though the target itself is still in the working tree (docs/quality-gate.md, "Links a workflow leads to").
     fn lacks_target(&self, p: &OsStr, now: &OsStr) -> bool {
         if still_held(self.tree, p) || !still_held(&self.change.root, now) {
             return false;

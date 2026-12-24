@@ -190,8 +190,10 @@ None.
 - **clippy and cargo pass over a configuration whose stat fails, and the gate does not say so.** With `clippy.toml`,
   `.cargo/config.toml` or `rust-toolchain.toml` a link to itself, `cargo clippy` (clippy 0.1.99) exits 0 with nothing
   said, on its defaults (seen in todo/96, 2026-12-24); the change that makes such a link is only noted as an edited
-  configuration. The lookup is the tools' own. Closes with a failed condition from `crates/gate/src/clippy.rs` for a
-  judged file of `CLIPPY_CONFIG_NAMES` that `paths::file_at` cannot stat.
+  configuration. cargo-mutants passes over such a `.cargo/mutants.toml` the same way (review 160, round 2), which brings
+  back mutants it excluded and hides none. The lookup is the tools' own. Closes with a failed condition from
+  `crates/gate/src/clippy.rs` for a judged file of `CLIPPY_CONFIG_NAMES` that `paths::file_at` cannot stat, and a
+  finding to weigh of surviving-mutants for cargo-mutants' file.
 - **A gremlins configuration outside the tree takes the module's place, and the gate does not see it.** gremlins 0.9.2
   reads the first `.gremlins.<ext>` it finds in `/etc/gremlins`, `$XDG_CONFIG_HOME/gremlins/gremlins` (else under
   `~/.config`) and `~/.gremlins`, and only then the module's (`defaultConfigPaths`, its

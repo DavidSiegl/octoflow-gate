@@ -389,22 +389,57 @@ fn a_project_s_own_excludes_still_apply_beside_its_nested_projects() {
     assert_eq!(places(&found), [("app.py", Some(1), "undeclared")]);
 }
 
-#[test]
-fn a_manifest_that_cannot_be_stat_ed_is_a_not_run_finding_and_keeps_its_files_from_the_project_around_it() {
+/// A project at the top and one in sub/ whose pyproject.toml is a link to itself, at the base when `at_base`, else as
+/// the change leaves it.
+fn project_around_a_loop(at_base: bool) -> Repo {
     let repo = Repo::with(&[
         ("pyproject.toml", pyproject(&[], "").as_bytes()),
         ("app.py", b"X = 1\n"),
         ("sub/pyproject.toml", pyproject(&[], "").as_bytes()),
         ("sub/sub.py", b"X = 1\n"),
+        ("sub/tests/test_sub.py", b"def test_x():\n    assert 1 + 1 == 2\n"),
     ]);
     std::fs::remove_file(repo.repo.join("sub/pyproject.toml")).unwrap();
     std::os::unix::fs::symlink("pyproject.toml", repo.repo.join("sub/pyproject.toml")).unwrap();
-    repo.put("sub/sub.py", b"import os\n\nX = 1\n");
-    let found = found(&repo, &fake_python(&repo, "exit 3"));
-    assert_eq!(places(&found), [("sub/pyproject.toml", None, "not-run")]);
-    assert_eq!(
-        found[0].3,
-        "cannot stat `sub/pyproject.toml`: Too many levels of symbolic links (os error 40); the dependencies it \
-         declares were not judged."
-    );
+    if at_base {
+        repo.commit(&[], "a loop");
+    }
+    repo
+}
+
+#[test]
+fn a_manifest_that_cannot_be_stat_ed_is_a_not_run_finding_and_keeps_its_files_from_the_project_around_it() {
+    for at_base in [false, true] {
+        let repo = project_around_a_loop(at_base);
+        repo.put("sub/sub.py", b"import os\n\nX = 1\n");
+        let found = found(&repo, &fake_python(&repo, "exit 3"));
+        assert_eq!(places(&found), [("sub/pyproject.toml", None, "not-run")], "at the base: {at_base}");
+        assert_eq!(
+            found[0].3,
+            "cannot stat `sub/pyproject.toml`: Too many levels of symbolic links (os error 40); the dependencies it \
+             declares were not judged."
+        );
+    }
+}
+
+#[test]
+fn a_manifest_the_base_cannot_stat_either_is_named_beside_a_dependency_its_files_may_use() {
+    let repo = project_around_a_loop(true);
+    repo.put("sub/sub.py", b"import never_imported\n\nX = 1\n");
+    repo.commit(&[], "an import below the loop");
+    repo.put("pyproject.toml", pyproject(&["never-imported"], "").as_bytes());
+    let found = found(&repo, &python_with(&repo, &site_packages(&repo, &[])));
+    assert_eq!(places(&found), [("pyproject.toml", Some(5), "unused"), ("sub/pyproject.toml", None, "not-run")]);
+}
+
+#[test]
+fn a_manifest_the_base_cannot_stat_either_is_no_finding_where_nothing_judged_turns_on_it() {
+    let repo = project_around_a_loop(true);
+    // Code of the project around it, a test below it, and a line of code below it removed.
+    repo.commit(&[("sub/more.py", b"X = 1\nY = 2\n")], "more code");
+    repo.put("app.py", b"X = 2\n");
+    repo.put("sub/tests/test_sub.py", b"import os\n\n\ndef test_x():\n    assert os.sep == \"/\"\n");
+    repo.put("sub/more.py", b"X = 1\n");
+    let found = found(&repo, &python_with(&repo, &site_packages(&repo, &[])));
+    assert_eq!(places(&found), []);
 }

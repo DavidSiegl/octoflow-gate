@@ -154,15 +154,15 @@ filesystem and a full copy otherwise; a symbolic link is not followed, as gitlea
 looks for is the project's own choice, as clippy's lints are the workspace's: `--config` names the `.gitleaks.toml` at
 the tree's top, else a configuration of gitleaks' default rules, so that a `GITLEAKS_CONFIG` the gate inherits, which no
 change shows, cannot change the findings. A `.gitleaks.toml` or `.gitleaksignore` that cannot be stat'ed, as a link to
-itself, is a failed condition naming it, and gitleaks does not run. The fingerprints the `.gitleaksignore` at the top lists are left out, and an
-edit to either file is noted under build configuration. Each finding is an `error` named by its rule, as `gitleaks
-aws-access-token`, its message the rule's description and then the finding's fingerprint, as ``(fingerprint
-`notes.txt:aws-access-token:2`)``, the line a `.gitleaksignore` takes to leave it out: the secret is redacted, and no
-finding quotes it, nor does the listing of a `gitleaks:allow` line; a line that holds another suppression, as `# noqa`,
-is quoted under suppressions added as any is, a secret on it included. The judged `.gitleaks.toml` and `.gitleaksignore`
-apply whatever files `[linters]` narrows gitleaks to, but a file the `.gitleaks.toml` extends by `[extend] path` is read
-from the copy, so narrowed globs must take it in. A run that exits with any status but 0, or prints no JSON report, is a
-failed condition quoting what it said.
+itself, is a failed condition naming it, and gitleaks does not run. The fingerprints the `.gitleaksignore` at the top
+lists are left out, and an edit to either file is noted under build configuration. Each finding is an `error` named by
+its rule, as `gitleaks aws-access-token`, its message the rule's description and then the finding's fingerprint, as
+``(fingerprint `notes.txt:aws-access-token:2`)``, the line a `.gitleaksignore` takes to leave it out: the secret is
+redacted, and no finding quotes it, nor does the listing of a `gitleaks:allow` line; a line that holds another
+suppression, as `# noqa`, is quoted under suppressions added as any is, a secret on it included. The judged
+`.gitleaks.toml` and `.gitleaksignore` apply whatever files `[linters]` narrows gitleaks to, but a file the
+`.gitleaks.toml` extends by `[extend] path` is read from the copy, so narrowed globs must take it in. A run that exits
+with any status but 0, or prints no JSON report, is a failed condition quoting what it said.
 
 rustfmt, ruff-format and gofmt are formatters, run because a line no formatter has seen is noise in every later diff of
 its file, once a formatter is run over it. Each is asked what it would rewrite (`rustfmt --check`, `ruff format --check
@@ -796,20 +796,20 @@ or in gotestsum's reports, which name only packages, a case is Python's when it 
 `test_*.py` or `*_test.py` file or of a changed test's file, which can leave out a `check_*.py` or take in a
 `calc.adds`. A case is of a Go module when its package lies in the module's directory and in no module nested there, a
 directory whose `go.mod` cannot be stat'ed being none, as for the go tool; a case's package ends at the first dot a Go
-test's name follows, `Test`, `Fuzz`, `Example` or `Benchmark` and more letters, digits or `_`. A case without one, as nextest's `calc.tests::adds`, or with a `::` before it, as
-`calc::cli.TestAdd`, is of no Go module, nor is any of a report `--tests` names whose suites are nextest's; a case
-so named, as `calc.TestAdd`, in any other report does not have a Cargo package `calc` judged. `TestMain` is a package's entry
-point, not a test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests
-did not build has no case but gotestsum's one failing `TestMain`, its detail `FAIL <package> [build failed]`; so has one
-an import of which could not be found, with `[setup failed]`, under go 1.24 and later. That failure is the finding, and
-the package's changed tests are not judged, unless a case of one of the package's tests ran in another report, as of a
-command with other build tags. Under an older go, a package an import of which could not be found gets no case, so
-never-ran cannot tell that it did not load. Two Python test files that share a name, two Rust tests of one path and
-target in two Cargo projects whose packages share a name, or a Rust test in such a file and one whose path ends as its
-own, can be taken for each other, which can let a test pass unreported. A Rust case named below a test, as
-`adds::case_1` is below `adds`, is its parameter set when the test has an attribute that may be a macro's, as rstest's,
-unless the tree's Rust files hold a test of that name, or one above it, in a module named as the test, whatever `#[cfg]`
-the module is under: it is then that module's.
+test's name follows, `Test`, `Fuzz`, `Example` or `Benchmark` and more letters, digits or `_`. A case without one, as
+nextest's `calc.tests::adds`, or with a `::` before it, as `calc::cli.TestAdd`, is of no Go module, nor is any of a
+report `--tests` names whose suites are nextest's; a case so named, as `calc.TestAdd`, in any other report does not have
+a Cargo package `calc` judged. `TestMain` is a package's entry point, not a test, and `ExampleX` is left out: go test
+runs one only with an output comment. A Go package whose tests did not build has no case but gotestsum's one failing
+`TestMain`, its detail `FAIL <package> [build failed]`; so has one an import of which could not be found, with `[setup
+failed]`, under go 1.24 and later. That failure is the finding, and the package's changed tests are not judged, unless a
+case of one of the package's tests ran in another report, as of a command with other build tags. Under an older go, a
+package an import of which could not be found gets no case, so never-ran cannot tell that it did not load. Two Python
+test files that share a name, two Rust tests of one path and target in two Cargo projects whose packages share a name,
+or a Rust test in such a file and one whose path ends as its own, can be taken for each other, which can let a test pass
+unreported. A Rust case named below a test, as `adds::case_1` is below `adds`, is its parameter set when the test has an
+attribute that may be a macro's, as rstest's, unless the tree's Rust files hold a test of that name, or one above it, in
+a module named as the test, whatever `#[cfg]` the module is under: it is then that module's.
 
 Names cannot always tell the two apart, so never-ran can be wrong about such a test in either direction (issue #252):
 
@@ -1728,10 +1728,10 @@ failed condition reports.
 A Python project is the directory of a `pyproject.toml` with a `[project]` table, and its code each Python file
 outside the tests (`test-files.python` and `test-files.support`) of which it is the nearest such project above, so a
 `pyproject.toml` that holds a tool's settings alone takes no file from the project around it, and one that does not
-read as TOML, or cannot be stat'ed, keeps its files from it, though it judges none of them; deptry leaves a nested project's files out of the
-project around it. A crate is the directory of a `Cargo.toml` with a `[package]`, and cargo-machete judges it alone,
-not the crates below it. A manifest that `test-files.support` matches, as a test's fixture
-project, is neither. Findings, each one to weigh:
+read as TOML, or cannot be stat'ed, keeps its files from it, though it judges none of them; deptry leaves a nested
+project's files out of the project around it. A crate is the directory of a `Cargo.toml` with a `[package]`, and
+cargo-machete judges it alone, not the crates below it. A manifest that `test-files.support` matches, as a test's
+fixture project, is neither. Findings, each one to weigh:
 
 - `unused`: a dependency the change adds that the project's code never imports, at the manifest's line naming it. Only
   runtime dependencies count: `[project] dependencies` of a `pyproject.toml` and `[dependencies]` of a `Cargo.toml`,
@@ -1744,7 +1744,10 @@ project, is neither. Findings, each one to weigh:
   not declare among its dependencies, optional ones included: one not installed in the project's Python, or installed
   only as another package's dependency. An import of a dev dependency is none, nor is an import in the tests.
 - `not-run`: deptry or cargo-machete missing, failing or printing no report the gate can read, or a manifest the change
-  adds or edits that cannot be stat'ed or does not read as one, on that manifest; a copy of the working tree that cannot be made, on none.
+  adds or edits that cannot be stat'ed or does not read as one, on that manifest; a `pyproject.toml` that cannot be
+  stat'ed and that the change leaves alone, on it too, where the change adds lines to code whose nearest project it may
+  be, which are then not judged, or a dependency to the project around it, which that code may be all to use; a copy of
+  the working tree that cannot be made, on none.
 
 deptry runs as `python -m deptry` in the project's Python (`--python`, [the settings](#the-gates-settings)' `python`),
 which must have it installed, as it has pytest and mutmut: a distribution's import names, `yaml` for `PyYAML`, come

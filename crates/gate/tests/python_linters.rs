@@ -288,8 +288,8 @@ fn two_same_named_modules_outside_a_package_fail_the_gate_with_both_and_the_sett
         let [a, b] = ["a", "b"].map(|dir| format!("{}/conftest.py", dir.repeat(120)));
         repo.commit(&[(&a, b""), (&b, b"")], "two conftest.py");
         repo.put("f.py", b"one = 1\ntwo = 2\n");
-        let (status, file) = gate_with_real_mypy(&repo);
-        assert_eq!(status, Some(1), "{rules}{file}");
+        let (exit, file) = gate_with_real_mypy(&repo);
+        assert_eq!(exit, Some(1), "{rules}{file}");
         let failed = format!(
             "`mypy` failed with exit status 2: {b}: error: Duplicate module named \"conftest\" (also at \"{a}\"); \
              `explicit_package_bases = true` in `[tool.mypy]`"

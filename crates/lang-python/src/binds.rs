@@ -143,7 +143,7 @@ pub fn stored(node: Node) -> Vec<Node> {
             // `with (open(p) as f):` holds its one item in parentheses, and `with (open(p) as f,):` in a tuple.
             let items = match node.child_by_field_name("value").map(unparenthesized) {
                 Some(tuple) if tuple.kind() == "tuple" => named(tuple),
-                value => value.into_iter().collect(),
+                item => item.into_iter().collect(),
             };
             let aliases = items.into_iter().filter(|v| v.kind() == "as_pattern");
             aliases.filter_map(|v| v.child_by_field_name("alias")).collect()

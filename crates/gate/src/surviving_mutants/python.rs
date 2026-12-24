@@ -1113,7 +1113,7 @@ fn prefix_of(mutant: &str) -> &str {
 /// not try, as [`UNTRIED`] has it, and are said to be its own doing rather than the budget's, as those the type check
 /// refused are said to be its doing.
 fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cut_off: &[OsString]) -> Finding {
-    let tried = statuses.iter().filter(|(_, status)| !UNTRIED.contains(&status.as_str())).count();
+    let tried = statuses.iter().filter(|(_, word)| !UNTRIED.contains(&word.as_str())).count();
     let named = |functions: Vec<&&Function>| {
         let each: Vec<String> =
             functions.iter().map(|f| format!("`{}` in {}", f.unit.name, text::shown_path(&f.path))).collect();
@@ -1128,11 +1128,11 @@ fn budget_reached(statuses: &Statuses, seconds: u64, unreached: &[&Function], cu
     message.push_str(&format!(
         ": mutmut was stopped at {seconds} seconds (`--mutation-budget`), so the mutants it did not try may survive too"
     ));
-    let skipped = statuses.iter().filter(|(_, status)| status == "skipped").count();
+    let skipped = statuses.iter().filter(|(_, word)| word == "skipped").count();
     if skipped > 0 {
         message.push_str(&format!("; mutmut skipped {skipped} of them itself"));
     }
-    let refused = statuses.iter().filter(|(_, status)| status == REFUSED).count();
+    let refused = statuses.iter().filter(|(_, word)| word == REFUSED).count();
     if refused > 0 {
         message.push_str(&format!("; the type check refused {refused} of them"));
     }

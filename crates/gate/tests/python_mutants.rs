@@ -1689,8 +1689,8 @@ fn typed_run(repo: &Repo) -> (serde_json::Value, BTreeMap<String, String>) {
     let (python, listed) = listing_python(repo);
     let report = quality_json(repo, Gate { env: vec![path_with_mypy()], ..Gate::with_python(python) });
     let listed = std::fs::read_to_string(listed).unwrap_or_else(|e| panic!("{e}: {report}"));
-    let status = |line: &str| line.trim().split_once(": ").map(|(name, status)| (name.into(), status.into()));
-    (report, listed.lines().filter_map(status).collect())
+    let mutant = |line: &str| line.trim().split_once(": ").map(|(name, word)| (name.into(), word.into()));
+    (report, listed.lines().filter_map(mutant).collect())
 }
 
 /// How `mutmut results` words a mutant its type check refused.

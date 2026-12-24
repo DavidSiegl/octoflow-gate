@@ -39,12 +39,12 @@ pub fn run_scripts(workflow: &str) -> Option<Vec<RunScript>> {
         let (event, span) = event.ok()?;
         // The node the event completes; an alias stands for its anchor's scalar, or for a collection, None as any is.
         let node = match event {
-            Event::Scalar { value, anchor_id, style, .. } => {
+            Event::Scalar { value: decoded, anchor_id, style, .. } => {
                 // Only a key, or what may be a script, now or through an alias, is looked at.
                 let is_script = matches!(open.last(), Some(Collection::Mapping(Next::ValueOfRun(_))));
                 let lines =
-                    if is_script || anchor_id != 0 { source.script_lines(&value, style, &span)? } else { [].into() };
-                let scalar = Scalar { is_run: value == "run", lines };
+                    if is_script || anchor_id != 0 { source.script_lines(&decoded, style, &span)? } else { [].into() };
+                let scalar = Scalar { is_run: decoded == "run", lines };
                 if anchor_id != 0 {
                     scalars.insert(anchor_id, scalar.clone());
                 }

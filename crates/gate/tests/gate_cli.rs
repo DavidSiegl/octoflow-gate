@@ -226,8 +226,8 @@ fn repo_with_a_changed_test(failure: Option<&str>) -> Repo {
 /// Passes when the gate, run in `repo` with `args`, fails on a first condition that opens with `condition`, runs none
 /// of [`SKIPPED_ONCE_FAILED`], and says in both files that it skipped them and why.
 fn assert_skips(repo: &Repo, args: &[&str], condition: &str) {
-    let (status, file, timings, ran_python) = logged_run(repo, args);
-    assert_eq!(status, Some(1), "{file}");
+    let (exit, file, timings, ran_python) = logged_run(repo, args);
+    assert_eq!(exit, Some(1), "{file}");
     let first = file.lines().find(|line| line.starts_with("- ")).unwrap();
     assert!(first.starts_with(&format!("- {condition}")), "{file}");
     assert!(!ran_python, "a check ran the project's Python: {file}");
@@ -290,8 +290,8 @@ fn new_code_covered_too_little_skips_the_checks_that_fail_nothing_and_take_minut
 #[test]
 fn a_gate_heading_for_ok_runs_every_check_and_says_nothing_of_skipping() {
     let repo = repo_with_a_changed_test(None);
-    let (status, file, timings, ran_python) = logged_run(&repo, &["--tests", "results.xml"]);
-    assert_eq!(status, Some(0), "{file}");
+    let (exit, file, timings, ran_python) = logged_run(&repo, &["--tests", "results.xml"]);
+    assert_eq!(exit, Some(0), "{file}");
     assert!(ran_python, "flaky-tests did not run the project's Python");
     let steps = timings["steps"].as_array().unwrap();
     for check in SKIPPED_ONCE_FAILED {

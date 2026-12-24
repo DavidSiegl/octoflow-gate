@@ -1012,3 +1012,133 @@ fn a_file_is_searched_for_the_names_of_links_in_its_first_mebibyte_alone() {
     passes_uncompared(gate(&beside("early")), "the base's copy lacks `early`, which the base tracks");
     fails_on_the_untouched_workflow(&beside("late"));
 }
+
+/// A reusable workflow whose one input is `input`.
+fn workflow_taking(input: &str) -> String {
+    format!(
+        "on:\n  workflow_call:\n    inputs:\n      {input}:\n        type: string\njobs:\n  j:\n    runs-on: \
+         ubuntu-latest\n    steps:\n      - run: echo hi\n"
+    )
+}
+
+/// A workflow whose job passes the input `nope` to the reusable workflow at `uses`.
+fn calls_with_nope(uses: &str) -> String {
+    format!("on: push\njobs:\n  call:\n    uses: {uses}\n    with:\n      nope: x\n")
+}
+
+/// The repositories whose base has a `ci.yml` passing `nope` to a local action, and to a local reusable workflow, that
+/// takes `input`; each with the path of what is used and its text when it takes `x` instead.
+fn passing_nope_to_one_taking(input: &str) -> [(Repo, &'static str, String); 2] {
+    let ci = ".github/workflows/ci.yml";
+    let (action, reusable) = ("act/action.yml", ".github/workflows/r.yml");
+    let with = |call: String, used: &str, text: String| {
+        Repo::with(&[RUFF_AND_MYPY, (ci, call.as_bytes()), (used, text.as_bytes())])
+    };
+    [
+        (with(passes_nope_to("./act"), action, action_taking(input)), action, action_taking("x")),
+        (
+            with(calls_with_nope("./.github/workflows/r.yml"), reusable, workflow_taking(input)),
+            reusable,
+            workflow_taking("x"),
+        ),
+    ]
+}
+
+/// Asserts of a run's exit status and quality.json that the gate passed with actionlint compared with the base and
+/// its findings there only counted.
+fn passes_with_actionlint_compared((code, quality): (i32, Value)) {
+    assert_eq!(findings(&quality, "actionlint"), [], "{quality:#}");
+    assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
+    assert!(base_step(&quality).is_some(), "{quality:#}");
+    assert_eq!(code, 0, "{quality:#}");
+}
+
+#[test]
+fn an_input_a_local_action_or_workflow_never_defined_is_only_counted() {
+    for (repo, _, _) in passing_nope_to_one_taking("x") {
+        repo.put("notes.txt", b"notes\n");
+        passes_with_actionlint_compared(gate(&repo));
+    }
+}
+
+#[test]
+fn an_input_the_change_removes_from_a_local_action_or_workflow_fails_on_the_untouched_use() {
+    for (repo, used, without) in passing_nope_to_one_taking("nope") {
+        repo.put(used, without.as_bytes());
+        fails_on_the_untouched_workflow(&repo);
+    }
+}
+
+#[test]
+fn a_linked_worktree_compares_the_uses_of_local_actions_and_workflows() {
+    for (repo, used, without) in passing_nope_to_one_taking("x").into_iter().chain(passing_nope_to_one_taking("nope")) {
+        let linked = repo.outside.join("linked");
+        repo.git(&["worktree", "add", "--quiet", linked.to_str().unwrap()]);
+        assert!(linked.join(".git").is_file());
+        let already_broken = std::fs::read_to_string(linked.join(used)).unwrap() == without;
+        match already_broken {
+            true => std::fs::write(linked.join("notes.txt"), "notes\n").unwrap(),
+            false => std::fs::write(linked.join(used), &without).unwrap(),
+        }
+        let mut command = repo.gate_command("HEAD");
+        command.current_dir(&linked);
+        let (code, quality) = gate_run(&repo, command);
+        match already_broken {
+            true => passes_with_actionlint_compared((code, quality)),
+            false => {
+                assert_eq!(findings(&quality, "linters-at-base"), [], "{quality:#}");
+                let failing: Vec<_> = findings(&quality, "actionlint").into_iter().map(|f| (f.0, f.3)).collect();
+                assert_eq!((code, failing), (1, vec![(".github/workflows/ci.yml", true)]), "{quality:#}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_old_finding_that_names_the_tree_s_own_path_is_only_counted() {
+    // actionlint gives the absolute path of a workflow it cannot read, and of an action it cannot parse.
+    let missing = calls_with_nope("./.github/workflows/gone.yml");
+    let malformed = passes_nope_to("./act");
+    for (call, action) in [(missing, action_taking("x")), (malformed, "{ name: [\n".to_string())] {
+        let repo = Repo::with(&[
+            RUFF_AND_MYPY,
+            (".github/workflows/ci.yml", call.as_bytes()),
+            ("act/action.yml", action.as_bytes()),
+        ]);
+        repo.put("notes.txt", b"notes\n");
+        passes_with_actionlint_compared(gate(&repo));
+    }
+}
+
+#[test]
+fn only_actionlint_runs_over_the_base_beside_a_git_directory() {
+    // Each stub has a finding, so that it runs over the base too, and says where it ran and whether a .git was there.
+    let [(repo, _, _), _] = passing_nope_to_one_taking("x");
+    repo.commit(&[("a.py", b"x = 1\n"), ("a.sh", b"#!/bin/sh\n")], "a file for each linter");
+    let log = repo.outside.join("log");
+    let mut bin = std::path::PathBuf::new();
+    for (linter, printed) in [
+        ("ruff", "a.py:1:1: F401 old"),
+        ("mypy", "a.py:1:1: error: old  [misc]"),
+        ("shellcheck", "a.sh:1:1: warning: old [SC2034]"),
+        ("actionlint", ".github/workflows/ci.yml:1:1: old [action]"),
+    ] {
+        let log = log.display();
+        let script = format!(
+            "[ -e .git ] && at=with || at=without\necho \"{linter} $at $(pwd -P)\" >> '{log}'\n\
+                              echo '{printed}'\nexit 1"
+        );
+        bin = repo.stub(linter, &script);
+    }
+    repo.put("notes.txt", b"notes\n");
+    let mut command = repo.gate_command("HEAD");
+    command.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+    let (code, quality) = gate_run(&repo, command);
+    assert_eq!(code, 0, "{quality:#}");
+    let log = std::fs::read_to_string(log).unwrap();
+    let top = repo.repo.canonicalize().unwrap();
+    let mut over_base: Vec<&str> =
+        log.lines().filter(|l| !l.ends_with(top.to_str().unwrap())).map(|l| l.rsplit_once(' ').unwrap().0).collect();
+    over_base.sort_unstable();
+    assert_eq!(over_base, ["actionlint with", "mypy without", "ruff without", "shellcheck without"], "{log}");
+}

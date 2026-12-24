@@ -58,8 +58,10 @@ at an untouched caller of a function whose signature it altered, ruff's F401 on 
 So each of these five linters with such a finding runs once more, over a copy of the base, with the same rules, copied
 to the same place in the copy, and the same files as at the head, each base file taken or left by the path the change
 gives it, renamed or not; a linter with no finding off the added lines starts no such run. Nothing else of the working
-tree goes into the copy, so a report a linter writes stays there. A finding off the added lines fails the gate when the
-base had fewer findings of its [fingerprint](#the-report-as-a-contract) (path, rule and message without its digits, so a
+tree goes into the copy, so a report a linter writes stays there. The copy has no `.git`, but for an empty one while
+actionlint runs, which looks up the local workflows and actions a `uses:` names only in a tree that has one, and the
+copy's path in what it says is read as the working tree's. A finding off the added lines fails the gate when the base
+had fewer findings of its [fingerprint](#the-report-as-a-contract) (path, rule and message without its digits, so a
 finding that moved still matches) than the working tree has, on added lines or not. Where the base had some, every
 finding of that fingerprint fails, none being guessed to be the new one, and its message ends by saying how many the
 base had. When in doubt the gate does not fail: a base run that cannot be made, as when the copy fails, the rules cannot

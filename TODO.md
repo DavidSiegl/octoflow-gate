@@ -226,6 +226,13 @@ None.
   `InCopy::lacks_target` (`crates/gate/src/linters_at_base.rs`) takes the link in the middle for gone, and looks for the
   old target of `scripts/a` through it. A limit by the user's decision of 2026-12-24, named in docs/quality-gate.md.
   Closes with the base's links followed at every component of the path, not at its last alone.
+- **An old actionlint finding that names the tree's path fails a change when the gate is started through a link.**
+  actionlint gives the absolute path of a local workflow it cannot read and of an action it cannot parse, and takes its
+  directory from `PWD` where that leads there. The tools get the gate's own `PWD` (`tool_env`,
+  `crates/gate/src/process.rs`), so for a gate started in a directory that is a link to the tree's top the head's
+  finding names the link, and the base's, whose path `InCopy::as_checkout` (`crates/gate/src/linters_at_base.rs`) reads
+  as the tree's own, does not match it (seen in todo/116, 2026-12-24). Closes with each tool given the `PWD` of the
+  directory it runs in.
 - **shellcheck's comparison with the base does not see that a sourced script is missing from the copy.** shellcheck
   follows a file a script sources when it is given that file too, but `OtherFiles::None` (`crates/gate/src/linters.rs`)
   says it reads no other file. So where `a.sh` sources `scripts/lib.sh`, a tracked link to a script git ignores,

@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::change::{still_held, under_mutmut_state, Change};
 use crate::config_edits::cargo_home_in;
-use crate::copies::{finding, in_base_alone_copy, rules_in_copy, OnCopy};
+use crate::copies::{failed, finding, in_base_alone_copy, rules_in_copy, OnCopy};
 use crate::diff::ChangedLines;
 use crate::linters::{Linter, LINTERS};
 use crate::process::tool_env;
@@ -245,11 +245,38 @@ impl InCopy<'_> {
         if files.is_empty() {
             return Ok((vec![], unread));
         }
-        let (found, problems) = linter.run(self.tree, self.rules, &files, self.judged, &ChangedLines::new());
+        let run = || linter.run(self.tree, self.rules, &files, self.judged, &ChangedLines::new());
+        let (found, problems) = match linter.reads_any_file() {
+            true => self.as_checkout(run)?,
+            false => run(),
+        };
         match problems.is_empty() {
             true => Ok((found, unread)),
             false => Err(problems.join(" ")),
         }
+    }
+
+    /// What `run`, a linter's run over the copy, gives when the copy passes for a checkout at the working tree's own
+    /// path: an empty `.git` stands at its top meanwhile, for a linter that takes a tree for a project only then
+    /// ([`Linter::reads_any_file`]), and the copy's path in a finding's message is read as the working tree's, so that
+    /// a finding which names it has the head's fingerprint. The `.git` is gone afterwards, as another linter may read
+    /// one to other ends, as ruff does to follow `.gitignore`. Errs, a clause, when it cannot be made or removed.
+    fn as_checkout(
+        &self,
+        run: impl FnOnce() -> (Vec<Finding>, Vec<String>),
+    ) -> Result<(Vec<Finding>, Vec<String>), String> {
+        // A linter run in the copy names it by its path without links, as its working directory.
+        let copy = self.tree.canonicalize().map_err(|e| failed("resolve", self.tree, &e))?;
+        let shown = |top: &Path| text::lossless(top.as_os_str().as_bytes());
+        let (copy, root) = (shown(&copy), shown(&self.change.root));
+        let git = self.tree.join(".git");
+        std::fs::create_dir(&git).map_err(|e| failed("make", &git, &e))?;
+        let (mut found, problems) = run();
+        std::fs::remove_dir(&git).map_err(|e| failed("remove", &git, &e))?;
+        for f in &mut found {
+            f.message = f.message.replace(&copy, &root);
+        }
+        Ok((found, problems))
     }
 
     /// The files of the base `linter` takes, as the change gives their paths, split into those the copy holds, by

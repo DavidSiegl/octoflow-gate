@@ -75,7 +75,9 @@ enum OtherFiles {
     /// The Python modules its files import: mypy's types, ruff's first-party imports.
     PythonModules,
     /// The local reusable workflows and actions its workflows use, as actionlint checks a call against them, and the
-    /// scripts their `run:` steps source, as the shellcheck it runs on a step follows them; wherever in the tree.
+    /// scripts their `run:` steps source, as the shellcheck it runs on a step follows them; wherever in the tree. It
+    /// reads the workflows and actions only where the tree's top holds a `.git`, a directory or a file, whatever is in
+    /// it: observed with actionlint 1.7.12.
     UsedByWorkflows,
 }
 
@@ -292,7 +294,8 @@ impl Linter {
     }
 
     /// Whether what it finds can depend on files anywhere in the tree, not only on those its globs take: actionlint,
-    /// which follows a `uses: ./<path>` to a local workflow or action, and a `run:` script to the files it sources.
+    /// which follows a `uses: ./<path>` to a local workflow or action, in a tree with a `.git` at its top alone, and a
+    /// `run:` script to the files it sources.
     pub fn reads_any_file(&self) -> bool {
         matches!(self.kind, Kind::Lines { reads_other: OtherFiles::UsedByWorkflows, .. })
     }

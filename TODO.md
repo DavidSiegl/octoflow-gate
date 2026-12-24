@@ -192,3 +192,9 @@ None.
   said, on its defaults (seen in todo/96, 2026-12-24); the change that makes such a link is only noted as an edited
   configuration. The lookup is the tools' own. Closes with a failed condition from `crates/gate/src/clippy.rs` for a
   judged file of `CLIPPY_CONFIG_NAMES` that `paths::file_at` cannot stat.
+- **A gremlins configuration outside the tree takes the module's place, and the gate does not see it.** gremlins 0.9.2
+  reads the first `.gremlins.<ext>` it finds in `/etc/gremlins`, `$XDG_CONFIG_HOME/gremlins/gremlins` (else under
+  `~/.config`) and `~/.gremlins`, and only then the module's (`defaultConfigPaths`, its
+  `internal/configuration/configuration.go`; by reading, in todo/96, 2026-12-24). An `exclude-files` there hides changed
+  functions with no finding, as `configuration` (`crates/gate/src/surviving_mutants/go.rs`) looks in the module alone.
+  Closes with gremlins run with a `HOME` and `XDG_CONFIG_HOME` that hold none, which leaves `/etc/gremlins`.

@@ -244,3 +244,17 @@ fn a_go_mod_above_no_changed_test_is_no_finding_of_never_ran() {
     assert_eq!(of_never_ran, Vec::<&(String, String, String, String)>::new());
     assert_eq!((judged.exit_code, judged.conditions), (0, vec![]));
 }
+
+#[test]
+fn a_gremlins_file_that_gremlins_never_reads_stops_nothing() {
+    let repo = go_repo();
+    repo.put("m/calc.go", GO_CODE.replace("a + b", "b + a").as_bytes());
+    repo.put("m/calc_test.go", GO_TEST.as_bytes());
+    // It reads none of the first name, and of the others the first in its order, the .yaml.
+    loop_at(&repo, "m/.gremlins.bak");
+    repo.put("m/.gremlins.yaml", b"silent: false\n");
+    loop_at(&repo, "m/.gremlins.yml");
+    let judged = judge(&repo, &[], false);
+    assert_eq!((judged.exit_code, &judged.conditions), (0, &vec![]));
+    assert!(!judged.findings.iter().any(|f| f.0.starts_with("surviving-mutants")), "{:?}", judged.findings);
+}

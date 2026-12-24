@@ -1149,8 +1149,9 @@ or `mutant`, which only its command line may set. The findings are mutmut's kind
   after it, whose mutants were not tried or whose hidden ones were not listed, are `not-run`;
 - `not-run`: gremlins could not start, or failed, as it does when a test of the module fails or it refuses a key of the
   module's `.gremlins.yaml`, quoting its `ERROR:` line, which names the key; it could not list its flags, or what
-  `exclude-files` hides; the module's `.gremlins.yaml`, or a `.gremlins` of another extension, cannot be stat'ed, which
-  the finding names, gremlins then not being run, since it may pass over such a file without a word; a function with
+  `exclude-files` hides; the module's `.gremlins.yaml`, or a `.gremlins` of another extension that gremlins would read
+  first (`CONFIGURATION_NAMES`, `crates/gate/src/surviving_mutants/go.rs`), cannot be stat'ed, which the finding names,
+  gremlins then not being run, since it passes over such a file without a word; a function with
   ERRORED mutants, whose tests gremlins could not run, at its `func` line, with how many and the first three, as for
   `survived`; a changed file could not be parsed; the copy could not be made; mutmut's state, `mutants/`, which
   gremlins' `./...` would take for more of the module's packages, could not be removed from it; or the module's

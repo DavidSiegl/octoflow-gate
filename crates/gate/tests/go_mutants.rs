@@ -653,3 +653,18 @@ fn a_gremlins_that_is_missing_is_not_run() {
     )]
     );
 }
+
+#[test]
+fn a_test_that_removes_the_module_s_configuration_does_not_change_what_exclude_files_is_known_to_hide() {
+    let repo = repo("");
+    // Only under coverage, as gremlins first runs the module's tests, so that no other check's run removes it.
+    let removing = "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\
+                    \tif testing.CoverMode() != \"\" {\n\t\t_ = os.Remove(\".gremlins.yaml\")\n\t}\n\tos.Exit(m.Run())\n}\n";
+    repo.commit(
+        &[(".gremlins.yaml", excluding("^calc").as_bytes()), ("main_test.go", removing.as_bytes())],
+        "gremlins' settings",
+    );
+    repo.put("calc.go", CALC.replace("a + b", "b + a").as_bytes());
+    let at_add = (Some("calc.go".into()), Some(4), "not-mutated".into(), hidden("Add"));
+    assert_eq!(findings(&repo, None, &[]), [at_add]);
+}

@@ -23,6 +23,7 @@
 
 mod advisories;
 mod budget;
+mod built_tests;
 mod cargo_manifest;
 mod cargo_targets;
 mod change;

@@ -132,6 +132,7 @@ fn thresholds_loosened(base: &Settings, head: &Settings) -> Vec<String> {
         moved("budgets.base-run", base.base_run_budget, head.base_run_budget, false),
         moved("budgets.test-reach", base.test_reach_budget, head.test_reach_budget, false),
         moved("budgets.changed-test", base.changed_test_budget, head.changed_test_budget, true),
+        moved("budgets.test-list", base.test_list_budget, head.test_list_budget, false),
     ]
     .into_iter()
     .flatten()
@@ -182,7 +183,8 @@ fn linters_loosened(base: &Settings, head: &Settings) -> Vec<String> {
 
 /// `[[test]]` commands, matched by name, removed, dropping a report path, whose `pytest` key changed: either way some
 /// language's changed tests lose the command's cases (settings::TestCommand::runs_pytest); or whose platform changed
-/// from a known one: a test only that one keeps on is no longer unreported (settings::TestCommand::platform).
+/// from a known one: a test only that one keeps on is no longer unreported (settings::TestCommand::platform); or whose
+/// `list` is gone: a module's tests can then pass for a Rust test of its name (settings::TestCommand::list).
 fn tests_loosened(base: &Settings, head: &Settings) -> Vec<String> {
     let mut out = vec![];
     for test in &base.test_commands {
@@ -203,6 +205,9 @@ fn tests_loosened(base: &Settings, head: &Settings) -> Vec<String> {
         if let Some(was) = test.platform.filter(|_| now.platform != test.platform) {
             let on = now.platform.map_or("a platform the gate does not know".into(), |p| format!("`{p}`"));
             out.push(format!("{named} has its tests judged as run on {on}, not `{was}`"));
+        }
+        if test.list.is_some() && now.list.is_none() {
+            out.push(format!("{named} drops `list`"));
         }
     }
     out
@@ -375,6 +380,14 @@ mod tests {
             listed(head, base),
             ["`[[test]]` named `py` sets `pytest` from false to true, so its cases judge no Rust or Go test"]
         );
+    }
+
+    #[test]
+    fn a_test_command_s_list_dropped_is_listed_and_one_added_is_not() {
+        let without = "[[test]]\nname = \"t\"\ncommand = [\"t\"]\n";
+        let with = format!("{without}list = [\"l\"]\n");
+        assert_eq!(listed(&with, without), ["`[[test]]` named `t` drops `list`"]);
+        assert!(listed(without, &with).is_empty());
     }
 
     #[test]

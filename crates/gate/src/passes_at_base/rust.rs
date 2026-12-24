@@ -7,12 +7,13 @@ use std::path::Path;
 use checks::Finding;
 
 use crate::budget::{run_in_turn, Budget, Turn};
+use crate::built_tests::BuiltTests;
 use crate::cargo_targets::{write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::copies::{finding, OnCopy, ScratchCopy};
 use crate::junit::{junit_outcomes, nextest_path, Outcome};
 use crate::process::{run_with, Extras};
-use crate::rust_test::RustTest;
+use crate::rust_test::{told_by_build, RustTest};
 use crate::sources::RustChange;
 use crate::{text, Unjudged};
 
@@ -202,9 +203,25 @@ enum Ran {
 fn run_target(run: &Run, target: &Target, tests: &[&RustTest], budget: &Budget) -> Ran {
     let reached = |when: String| Ran::Stopped(budget_reached(budget, "cargo nextest", &when));
     let not_run = |message: String| Ran::NotRun(finding(None, None, "not-run", message));
+    if budget.left().is_zero() {
+        return reached(format!("before it built {}", target.label()));
+    }
+    let mut selection: Vec<&OsStr> = vec![];
+    if target.locked {
+        selection.push(OsStr::new("--locked"));
+    }
+    selection.extend([OsStr::new("--target-dir"), run.target_dir.as_os_str(), OsStr::new("--config-file")]);
+    selection.extend([run.config.as_os_str(), OsStr::new("--profile"), OsStr::new(NEXTEST_PROFILE)]);
+    selection.extend(target.args.iter().map(OsStr::new));
+    let dir = run.tree.join(&target.package);
+    let env = [("CARGO_TERM_COLOR", OsStr::new("never"))];
+    let tests = told_by_build(tests, || {
+        let list = ["cargo", "nextest", "list", "--message-format", "json"].map(OsStr::new);
+        BuiltTests::listed(&[&list[..], &selection].concat(), &dir, &env, budget)
+    });
     let left = budget.left();
     if left.is_zero() {
-        return reached(format!("before it built {}", target.label()));
+        return reached(format!("while it built {}", target.label()));
     }
     let mut filter: Vec<String> = tests.iter().map(|t| t.filter()).collect();
     filter.sort();
@@ -220,15 +237,10 @@ fn run_target(run: &Run, target: &Target, tests: &[&RustTest], budget: &Budget) 
     let filter = filter.join(" | ");
     let mut argv: Vec<&OsStr> =
         ["cargo", "nextest", "run", "--no-fail-fast", "--no-tests=pass"].map(OsStr::new).to_vec();
-    if target.locked {
-        argv.push(OsStr::new("--locked"));
-    }
-    argv.extend([OsStr::new("--target-dir"), run.target_dir.as_os_str(), OsStr::new("--config-file")]);
-    argv.extend([run.config.as_os_str(), OsStr::new("--profile"), OsStr::new(NEXTEST_PROFILE)]);
-    argv.extend(target.args.iter().map(OsStr::new));
+    argv.extend(selection);
     argv.extend([OsStr::new("-E"), OsStr::new(&filter)]);
-    let extras = Extras { env: &[("CARGO_TERM_COLOR", OsStr::new("never"))], ..Extras::default() };
-    let done = match run_with(&argv, &run.tree.join(&target.package), left, &extras) {
+    let extras = Extras { env: &env, ..Extras::default() };
+    let done = match run_with(&argv, &dir, left, &extras) {
         Ok(done) => done,
         Err(e) => {
             let label = target.label();
@@ -259,7 +271,7 @@ fn run_target(run: &Run, target: &Target, tests: &[&RustTest], budget: &Budget) 
     };
     // A name the target builds into several binaries, as --bins can, or that two tests of one module share under
     // cfgs, or that runs once per parameter set, passed only if each passed.
-    let passed = |t: &&RustTest| {
+    let passed = |t: &RustTest| {
         let of_it = t.cases(&cases, nextest_path);
         !of_it.is_empty() && of_it.iter().all(|case| case.outcome == Outcome::Passed)
     };
@@ -304,7 +316,7 @@ mod tests {
             std::fs::write(tree.join(path), source).unwrap();
         }
         let test =
-            |path: &str, name: &str| ChangedTest { path: path.into(), name: name.into(), line: 2, parametrized: false };
+            |path: &str, name: &str| ChangedTest { path: path.into(), name: name.into(), line: 2, sets_at: None };
         let tests = [test("src/a.rs", "one"), test("src/b.rs", "two")];
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let (found, groups) = group_by_target(CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap(), &tests, &budget);

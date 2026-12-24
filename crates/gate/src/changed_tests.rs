@@ -19,8 +19,10 @@ pub struct ChangedTest {
     pub name: String,
     /// Its `fn`, `func` or `def` line, where a finding on it goes.
     pub line: u32,
-    /// As model::Test's.
-    pub parametrized: bool,
+    /// The lines a macro that may run it once per parameter set (model::Test::parametrized) writes its runs at, all of
+    /// the test's, from its first attribute to its end; None where no macro may, and for a Python test, whose
+    /// parameter sets pytest names by itself.
+    pub sets_at: Option<Lines>,
 }
 
 /// The tests of `files`, files of `change`, that `runs` accepts and the change touches: adds lines to, or removes
@@ -58,7 +60,7 @@ pub fn changed_tests<'a>(
             path: after.path.clone(),
             name: t.name.clone(),
             line: t.line,
-            parametrized: t.parametrized,
+            sets_at: t.parametrized.then_some(t.lines),
         }));
     }
     (tests, unread)

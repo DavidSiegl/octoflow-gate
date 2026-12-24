@@ -844,13 +844,23 @@ unreported. A Rust case named below a test, as `adds::case_1` is below `adds`, i
 attribute that may be a macro's, as rstest's, unless the tree's Rust files hold a test of that name, or one above it, in
 a module named as the test, whatever `#[cfg]` the module is under: it is then that module's.
 
-Names cannot always tell the two apart, so never-ran can be wrong about such a test in either direction (issue #252):
+Names cannot always tell the two apart, as a module's test can be named `case_1` too, be left out by a `#[cfg]`, or be
+made by a macro the gate does not read. So where a changed test has such an attribute, the source holds a module of its
+name, no case has the test's very name and some are named below it, the gate asks the build. It lists the built tests
+with cargo-nextest and has each test binary say where its tests are written; those written between the test's first
+attribute and its end are its runs, whatever they are named. This starts the test binaries, though it runs no test.
 
-- It reports a test that ran when a test in a module of its name is named as one of its cases, as a `case_1` in a `mod
-  adds`, and that module is left out by a `#[cfg]` or lies in another Cargo project whose package has the same name.
-- It lets a test that never ran pass when a module of its name ran tests the gate cannot say are the module's: those a
-  macro call's arguments hold, as proptest's, which are not read; those in a file whose crate roots are all where Cargo
-  never looks for a target, as above; or those in a `tests/<stem>.rs` that another test file declares as a module too.
+- For the reports of `[[test]]` commands, the list is what the commands' `list` keys print: the JSON of `cargo nextest
+  list --message-format json` for the build the command ran. For a command that runs `cargo llvm-cov nextest --workspace`
+  that is `list = ["sh", "-c", 'eval "$(cargo llvm-cov show-env --sh)" && CARGO_TARGET_DIR=target/llvm-cov-target cargo
+  nextest list --workspace --message-format json']`, which compiles nothing again.
+- For reports `--tests` names, the gate runs `cargo nextest list --workspace` in the test's workspace, with its default
+  features and `--locked` where the gate judges its `Cargo.lock`. It builds the tests where they are not built yet.
+
+All of it has `budgets.test-list` seconds, 120 by default. Where no list can be had in that time, or it lacks a reported
+case named below the test, as one of a build with other features does, names decide as above, and a `not-run` finding to
+weigh at the test says why. One thing the list cannot tell: when two Cargo projects have packages of one name and only
+the other's test ran, its case is taken for this test's, as a JUnit report does not say which project a case is of.
 
 Which class a Python class inherits is told exactly only where the tree leaves no doubt of it: the class stands at
 module level, and its base is a name, as `Base` or `o.TestOther`, that imports lead from to one class. On the way each
@@ -1329,9 +1339,9 @@ as for untested-edit. A test is judged by that language's changed code alone, an
   its package's directory in the copy, so that the profile counts every package of the test's module;
 - Rust: one `cargo llvm-cov nextest --ignore-run-fail` per changed test and Cargo target that builds it, the target
   found as passes-at-base finds it, filtered to the test, with the parameter sets of one a macro, as rstest, may run in
-  several (`-E 'test(=path::name) | (test(/^path::name::/))'`, less each test of a module of its name, but for those a
-  macro call's arguments hold, which are not read and whose lines count as the test's: issue #252), `--locked` where the
-  copy holds the workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member
+  several (`-E 'test(=path::name) | (test(/^path::name::/))'`; where the source holds a module of its name, the tests
+  that the target's build says are written in the test's lines instead, as for [never ran](#never-ran), or, when it does
+  not say, less each test the source shows in that module), `--locked` where the copy holds the workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member
   given to `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside
   the copy that every run builds in (`--no-clean`). Where the working tree's target directory holds a build of
   cargo-llvm-cov's own, in `llvm-cov-target`, as a `[[test]]` command that runs it there has just made, the compiled
@@ -1581,12 +1591,12 @@ numbered as one list, issues first, at most 50 in all, then a count:
   a generator of one, which lets [generated edit](#generated-edit) take more edits for regenerations; a glob dropped
   from `test-files.golden`, so that test integrity no longer reads those files as expected values, which makes both
   directions of a golden glob a loosening; a glob dropped from a `linters.<name>`, the whole entry's removal included, or the list set to `[]`;
-  `budgets.mutation`, `budgets.base-run` or `budgets.test-reach` lowered, or `budgets.changed-test`,
+  `budgets.mutation`, `budgets.base-run`, `budgets.test-reach` or `budgets.test-list` lowered, or `budgets.changed-test`,
   `complexity.growth` or `duplicated-blocks.min-tokens` raised; `licenses.allow` grown or `[licenses]` removed;
   `[advisories]` removed; a `layers` rule removed, or a glob dropped from its list; a `[[test]]` removed, matched by
   `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` changed, as from true to false its
   cases no longer judge Python tests and from false to true no longer Rust or Go tests, or its `platform` changed, as a
-  test only the former one keeps on is then no longer `unreported`; and a `build-config` entry removed.
+  test only the former one keeps on is then no longer `unreported`, or its `list` removed; and a `build-config` entry removed.
   For an edit to the top-level `pyproject.toml`, the one whose rules judge the change, it lists likewise what the edit
   loosens in ruff's, mypy's, pytest's, coverage's and mutmut's settings (`crates/gate/src/loosened/pyproject.rs`). A
   list of codes, globs or paths left out reads as empty, pytest's `testpaths` included, not as the tool's default, while
@@ -2034,9 +2044,10 @@ trailing `/**` for all below.
 | `budgets.base-run` | 120 | seconds, as `--base-run-budget`, which replaces it |
 | `budgets.test-reach` | 120 | seconds misses-change's runs may take, as `--test-reach-budget`, which replaces it |
 | `budgets.changed-test` | 5 | seconds a test the change adds or edits may run before slow-tests weighs it, a whole number, at least 1 |
+| `budgets.test-list` | 120 | seconds never-ran may take to build and list the Rust tests, where a [test and a module share a name](#never-ran), a whole number, at least 1 |
 | `licenses.allow` | none, the check off | the SPDX ids of the licenses [the licenses check](#licenses) takes, at least one, as `["MIT", "Apache-2.0"]` |
 | `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |
-| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), `platform`, the `GOOS` and `GOARCH` its tests are built for, as `"linux/386"`, the gate's own by default, by which [never ran](#never-ran) judges a test left out on other platforms (one the gate does not know is refused), and `pytest`, `true` when its JUnit reports are all pytest's, `false` by default: of the commands' cases, only such a command's judge the Python tests never-ran and slow-tests weigh, and they judge no Rust or Go test, so a command that runs pytest, through a script or not, must say so, and one that runs another runner too is split in two; where none says so and names a `junit` report, a change to Python tests gets a `never-ran not-run` warning. Whether a report `--tests` names is pytest's goes by its suites' names, as [never ran](#never-ran) describes. The gate runs them, as [running the tests](#running-the-tests) says |
+| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), `platform`, the `GOOS` and `GOARCH` its tests are built for, as `"linux/386"`, the gate's own by default, by which [never ran](#never-ran) judges a test left out on other platforms (one the gate does not know is refused), `list`, an argv list run as `command` is, that prints the JSON of `cargo nextest list --message-format json` for the build the command ran, by which [never ran](#never-ran) tells a Rust test's parameter sets from the tests of a module of its name, and `pytest`, `true` when its JUnit reports are all pytest's, `false` by default: of the commands' cases, only such a command's judge the Python tests never-ran and slow-tests weigh, and they judge no Rust or Go test, so a command that runs pytest, through a script or not, must say so, and one that runs another runner too is split in two; where none says so and names a `junit` report, a change to Python tests gets a `never-ran not-run` warning. Whether a report `--tests` names is pytest's goes by its suites' names, as [never ran](#never-ran) describes. The gate runs them, as [running the tests](#running-the-tests) says |
 
 The linters' rules stay in their own files, as below. A CI that passes `main`'s `gate.toml` with `--config`, with
 `main`'s `pyproject.toml` beside it when `main` has one, judges a change by the settings and the rules of `main`, so a

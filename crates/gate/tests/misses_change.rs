@@ -416,6 +416,16 @@ fn a_rust_test_is_not_credited_with_what_a_module_of_its_name_runs() {
     }
 }
 
+#[test]
+fn a_rust_test_is_not_credited_with_what_a_macro_s_tests_in_a_module_of_its_name_run() {
+    let tests = "#[rustfmt::skip]\n#[test]\nfn parse() {\n    assert_eq!(calc::add(1, 2), 3);\n}\n\n\
+                 macro_rules! items { ($($t:tt)*) => { $($t)* } }\n\nmod parse {\n    items! {\n        #[test]\n        \
+                 fn other() {\n            assert_eq!(calc::sub(3, 1), 2);\n        }\n    }\n}\n";
+    let fixed = fixed_rs();
+    let repo = Repo::calc_package(&[("src/lib.rs", LIB_RS)], &[("src/lib.rs", &fixed), ("tests/calc.rs", tests)]);
+    assert_eq!(judge(&repo, &[], None).found, [misses("tests/calc.rs", 3, "parse", "`src/lib.rs`")]);
+}
+
 /// A repository of a package calc whose code calls a package `dep` outside the repository, and whose working tree has [`CALC_RS`]'s two tests of that code, `sub` fixed. `dep`'s build script adds a line to the file
 /// `dep-builds` outside the repository, whose path is given too, each time a cargo-llvm-cov builds `dep` anew, and none
 /// when another cargo does, as passes-at-base's.

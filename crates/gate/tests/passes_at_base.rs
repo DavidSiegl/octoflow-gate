@@ -165,6 +165,16 @@ fn a_test_left_out_of_the_build_does_not_pass_at_the_base_by_the_tests_of_a_modu
 }
 
 #[test]
+fn a_test_left_out_of_the_build_does_not_pass_at_the_base_by_a_macro_s_tests_in_a_module_of_its_name() {
+    let repo = calc(&[]);
+    let tests = "#[cfg(windows)]\n#[rustfmt::skip]\n#[test]\nfn parse() {}\n\n\
+                 macro_rules! items { ($($t:tt)*) => { $($t)* } }\n\n#[cfg(unix)]\nmod parse {\n    items! {\n        \
+                 #[test]\n        fn other() {\n            assert_eq!(calc::add(1, 2), 3);\n        }\n    }\n}\n";
+    repo.put("tests/it.rs", tests.as_bytes());
+    assert_eq!(found(&repo), []);
+}
+
+#[test]
 fn a_test_file_that_does_not_compile_at_the_base_counts_as_failing() {
     let repo = calc(&[]);
     repo.put("src/lib.rs", format!("{}\npub fn triple(a: u32) -> u32 {{\n    a * 3\n}}\n", fixed_lib()).as_bytes());

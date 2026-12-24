@@ -2,7 +2,7 @@
 //! the copy, one target at a time, place each test: passes-at-base's Rust half in a copy of the base, misses-change's
 //! in one of the working tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -111,6 +111,9 @@ pub struct CrateLayout {
     /// The paths of the copy's tests in each crate root's target, by the root's path from the copy's top, as
     /// lang_rust::test_fns gives them.
     tests: HashMap<OsString, Vec<String>>,
+    /// The paths of the copy's modules in each crate root's target, keyed as `tests`, as lang_rust::module_paths gives
+    /// them.
+    module_paths: HashMap<OsString, HashSet<String>>,
     /// What `cargo metadata` read, run in each directory of the copy it has been run in, by the directory's path from
     /// the copy's top; or why that failed.
     packages: HashMap<PathBuf, Result<Workspace, Unplaced>>,
@@ -178,7 +181,19 @@ impl CrateLayout {
         for (root, test) in lang_rust::test_fns(&files) {
             tests.entry(root).or_default().push(test);
         }
-        Ok(CrateLayout { tree, modules, tests, packages: HashMap::new(), budget: budget.clone(), copy_of })
+        let mut module_paths: HashMap<OsString, HashSet<String>> = HashMap::new();
+        for (root, module) in lang_rust::module_paths(&files) {
+            module_paths.entry(root).or_default().insert(module);
+        }
+        Ok(CrateLayout {
+            tree,
+            modules,
+            tests,
+            module_paths,
+            packages: HashMap::new(),
+            budget: budget.clone(),
+            copy_of,
+        })
     }
 
     /// The targets that build the Rust test `t`, whose file's path is taken from the copy's top, each with the test as
@@ -187,7 +202,13 @@ impl CrateLayout {
         let mut out = vec![];
         for (root, target, module) in self.roots(&t.path)? {
             let name = module.iter().chain([&t.name]).map(String::as_str).collect::<Vec<_>>().join("::");
-            out.push((target, RustTest::new(name, t.parametrized, self.tests.get(&root).into_iter().flatten())));
+            let beside_module = self.module_paths.get(&root).is_some_and(|modules| modules.contains(&name));
+            let test = RustTest::new(name, t.sets_at.is_some(), self.tests.get(&root).into_iter().flatten());
+            let test = match t.sets_at.filter(|_| beside_module) {
+                Some(lines) => test.beside_module(self.tree.join(&t.path), lines),
+                None => test,
+            };
+            out.push((target, test));
         }
         Ok(out)
     }

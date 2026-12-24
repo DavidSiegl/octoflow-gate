@@ -212,3 +212,27 @@ fn plain() {}
     ];
     assert_eq!(got, paths(&expected));
 }
+
+#[test]
+fn the_module_paths_are_those_of_files_and_inline_modules_from_each_crate_root() {
+    let tree: Vec<(OsString, Vec<u8>)> = [
+        ("src/lib.rs", "mod a;\n#[cfg(windows)]\nmod b {\n    mod r#match {}\n}\nitems! { mod unseen {} }\n"),
+        ("src/a.rs", "mod tests {}\n"),
+        ("tests/it.rs", "#[path = \"../src/a.rs\"]\nmod shared;\n"),
+    ]
+    .map(|(path, source)| (path.into(), source.as_bytes().to_vec()))
+    .to_vec();
+    let got: BTreeSet<String> = lang_rust::module_paths(&tree)
+        .into_iter()
+        .map(|(root, path)| format!("{} {path}", root.to_string_lossy()))
+        .collect();
+    let expected = [
+        "src/lib.rs a",
+        "src/lib.rs a::tests",
+        "src/lib.rs b",
+        "src/lib.rs b::match",
+        "tests/it.rs shared",
+        "tests/it.rs shared::tests",
+    ];
+    assert_eq!(got, paths(&expected));
+}

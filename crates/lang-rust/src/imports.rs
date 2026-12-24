@@ -88,6 +88,17 @@ pub fn modules(files: &[(OsString, Vec<u8>)]) -> HashMap<OsString, Vec<(OsString
     (0..files.len()).map(|i| (files[i].0.clone(), places(i).collect())).collect()
 }
 
+/// The path of each module of `files`, each Rust file of one tree as [`imports`] takes them, from each crate root it is
+/// reached from: the root's file, by its path in `files`, and the module's path from it, `::` between its parts, as
+/// `calc::tests`, inline modules among them, whatever `cfg` may leave one out; a crate root's own module is not given.
+/// Nor is one a macro call's arguments hold.
+pub fn module_paths(files: &[(OsString, Vec<u8>)]) -> Vec<(OsString, String)> {
+    let (_, tree) = module_tree(files);
+    let root_file = |root: usize| files[tree.files[&(root, vec![])]].0.clone();
+    let below_root = tree.files.keys().filter(|(_, path)| !path.is_empty());
+    below_root.map(|(root, path)| (root_file(*root), path.join("::"))).collect()
+}
+
 /// The path of each fn of `files`, each Rust file of one tree as [`imports`] takes them, that a test runner may run,
 /// from each crate root its file is reached from, as [`modules`] gives a file's: the root's file, by its path in
 /// `files`, and the fn's path from it, `::` between its parts, as `calc::tests::adds`. A fn may be run when it has a

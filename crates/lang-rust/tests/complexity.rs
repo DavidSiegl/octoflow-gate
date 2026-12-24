@@ -349,6 +349,32 @@ fn solo() { twin() }
 mod q {
     pub fn twin() { solo() }
 }
+mod m {
+    pub fn countdown() { crate::countdown(1) }
+    pub fn ping() { super::pong(1); crate::m::ping() }
+}
+"#,
+    );
+    assert_eq!(
+        scores,
+        named(&[
+            ("countdown", 2),
+            ("ping", 1),
+            ("pong", 1),
+            ("caller", 0),
+            ("first", 2),
+            ("solo", 0),
+            ("q::twin", 0),
+            ("m::countdown", 0),
+            ("m::ping", 0),
+        ])
+    );
+}
+
+#[test]
+fn recursion_adds_one_to_each_method_on_a_cycle_of_calls_in_its_file() {
+    let scores = scores_of(
+        r#"
 struct Pair<T>(T);
 impl Pair<Vec<u8>> {
     fn make() { Pair::make() }                           // +1
@@ -401,22 +427,11 @@ impl T for S {
 impl Clone for S {
     fn clone(&self) -> S { S::clone(self) }              // +1
 }
-mod m {
-    pub fn countdown() { crate::countdown(1) }
-    pub fn ping() { super::pong(1); crate::m::ping() }
-}
 "#,
     );
     assert_eq!(
         scores,
         named(&[
-            ("countdown", 2),
-            ("ping", 1),
-            ("pong", 1),
-            ("caller", 0),
-            ("first", 2),
-            ("solo", 0),
-            ("q::twin", 0),
             ("Pair<Vec<u8>>::make", 1),
             ("S::by_self", 1),
             ("S::by_type", 1),
@@ -436,8 +451,6 @@ mod m {
             ("S::inherent", 1),
             ("<S as T>::by_impl", 1),
             ("<S as Clone>::clone", 1),
-            ("m::countdown", 0),
-            ("m::ping", 0),
         ])
     );
 }

@@ -794,9 +794,9 @@ pytest can name a module it skipped or could not collect so; a package all of wh
 pytest's. Where the suites' names tell neither runner, as after pytest's `junit_suite_name` or nextest's `report-name`,
 or in gotestsum's reports, which name only packages, a case is Python's when it opens with the module path of a
 `test_*.py` or `*_test.py` file or of a changed test's file, which can leave out a `check_*.py` or take in a
-`calc.adds`. A case is of a Go module when its package lies in the module's directory and in no module nested there; a
-case's package ends at the first dot a Go test's name follows, `Test`, `Fuzz`, `Example` or `Benchmark` and more
-letters, digits or `_`. A case without one, as nextest's `calc.tests::adds`, or with a `::` before it, as
+`calc.adds`. A case is of a Go module when its package lies in the module's directory and in no module nested there, a
+directory whose `go.mod` cannot be stat'ed being none, as for the go tool; a case's package ends at the first dot a Go
+test's name follows, `Test`, `Fuzz`, `Example` or `Benchmark` and more letters, digits or `_`. A case without one, as nextest's `calc.tests::adds`, or with a `::` before it, as
 `calc::cli.TestAdd`, is of no Go module, nor is any of a report `--tests` names whose suites are nextest's; a case
 so named, as `calc.TestAdd`, in any other report does not have a Cargo package `calc` judged. `TestMain` is a package's entry
 point, not a test, and `ExampleX` is left out: go test runs one only with an output comment. A Go package whose tests

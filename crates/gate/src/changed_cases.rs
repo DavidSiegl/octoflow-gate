@@ -14,7 +14,7 @@ use crate::cargo_manifest::PackageManifest;
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
 use crate::junit::{nextest_case, Case, Outcome, Writer};
-use crate::paths::Unstatable;
+use crate::paths::{file_at, Unstatable};
 use crate::pytest;
 use crate::rust_test::RustTest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
@@ -517,11 +517,12 @@ fn go_cases<'s, 'c>(
         };
         let Some(module) = project(&mut modules, dir, GO_MANIFEST, read, unread) else { continue };
         // gotestsum names a case by its package's import path, a dot and the test's name, `/` and a subtest's after.
-        // A package below the module's directory is the module's unless a go.mod nearer it makes it another's, one that
-        // cannot be stat'ed included. That one is not `unread`: above a changed test, it is met on that test's own turn.
+        // A package below the module's directory is the module's unless a go.mod nearer it makes it another's. One that
+        // cannot be stat'ed does not, as the go tool goes on past it to the directory above; nor is it `unread` here,
+        // as one above a changed test is met on that test's own turn.
         let of_module_dir = |within: &str| {
-            let file = dir.join(within).join("x_test.go");
-            project_dir(root, file.as_os_str(), GO_MANIFEST) == Ok(Some(dir))
+            let package = dir.join(within);
+            package.ancestors().find(|above| file_at(root, &above.join(GO_MANIFEST)) == Ok(true)) == Some(dir)
         };
         // Another runner's case can open with the module's path too, as nextest's of a crate of the module's name.
         let is_of_module = |case: &Case| {

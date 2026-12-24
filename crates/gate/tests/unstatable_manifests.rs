@@ -246,6 +246,25 @@ fn a_go_mod_above_no_changed_test_is_no_finding_of_never_ran() {
 }
 
 #[test]
+fn a_case_below_a_go_mod_that_cannot_be_stat_ed_is_of_the_module_the_go_tool_builds_it_in() {
+    // What never-ran says of `m`'s new test when the reports list a case of the package at `below` alone.
+    let said = |below: &str| {
+        let repo = go_repo();
+        repo.commit(&[("m/a/go.mod", b"module example.com/calc/a\n\ngo 1.22\n")], "a module in the module");
+        std::fs::create_dir_all(repo.repo.join("m").join(below)).unwrap();
+        loop_at(&repo, &format!("m/{below}/go.mod"));
+        repo.put("m/calc_test.go", GO_TEST.as_bytes());
+        let args = junit(&repo, &format!("example.com/calc/{below}"), "TestOne");
+        let judged = judge(&repo, &args.each_ref().map(|a| a.as_os_str()), false);
+        judged.findings.into_iter().filter(|f| f.0.starts_with("never-ran")).map(|f| (f.0, f.1)).collect::<Vec<_>>()
+    };
+    let unreported = ("never-ran unreported".to_string(), "m/calc_test.go".to_string());
+    assert_eq!(said("sub"), [unreported]);
+    // The module at m/a is the nearest whose go.mod is there, so no command is known to run `m`'s tests.
+    assert_eq!(said("a/b"), []);
+}
+
+#[test]
 fn a_gremlins_file_that_gremlins_never_reads_stops_nothing() {
     let repo = go_repo();
     repo.put("m/calc.go", GO_CODE.replace("a + b", "b + a").as_bytes());

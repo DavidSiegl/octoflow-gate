@@ -16,7 +16,7 @@ use crate::copies::{failed, finding, OnCopy, ScratchCopy};
 use crate::junit::{junit_outcomes, Case, Outcome};
 use crate::paths::{real_path, rel_path};
 use crate::process::Finished;
-use crate::pytest::{self, changed_tests, junit_case, labels, listed_tests, node_parts, Group, Setup, Tests};
+use crate::pytest::{self, changed_tests, junit_case, listed_tests, node_parts, Group, Setup, Tests};
 use crate::report::Finding;
 use crate::sources::PythonChange;
 use crate::text;
@@ -83,6 +83,7 @@ struct BaseCopy<'a> {
 /// [`python_at_base`]'s findings on `tests`, collected and then run, within `budget` for all of it, in `copy`, a copy
 /// of the base, with the runs' reports, their TMPDIR and the plugin [`IMPORTS_PLUGIN`] names in its scratch directory:
 /// once for each pytest configuration the changed test files take there, one after another while the budget lasts.
+/// Tests whose configuration cannot be told are a `not-run` finding for each file that may be it.
 ///
 /// The runs import the base's code from the copy, as pytest::copy_python_path puts it on PYTHONPATH, rather than the
 /// working tree's, which an editable install would import.
@@ -99,8 +100,8 @@ fn base_run_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests, b
         return whole(message);
     }
     let files: BTreeSet<OsString> = tests.keys().map(|(path, _)| path.clone()).collect();
-    let groups = match pytest::groups(&change.python, tree, tmp, &files) {
-        Ok(groups) => groups,
+    let grouping = match pytest::groups(&change.python, tree, tmp, &files) {
+        Ok(grouping) => grouping,
         Err(why) => return whole(format!("{why}; the changed tests were not run at the base.")),
     };
     let python_path = pytest::copy_python_path(tree, &[plugins.as_os_str()]);
@@ -111,8 +112,12 @@ fn base_run_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests, b
         ("PYTHONPATH", python_path.as_os_str()),
     ];
     let base_copy = BaseCopy { change, tree, env: &env, budget };
-    run_in_turn(
-        groups.iter().zip(labels(&groups)).enumerate(),
+    let unplaced = grouping.unplaced.iter();
+    let mut out: Vec<Finding> = unplaced
+        .flat_map(|u| whole(format!("{}; the changed tests it may configure were not run at the base.", u.why)))
+        .collect();
+    out.extend(run_in_turn(
+        grouping.labelled().into_iter().enumerate(),
         |(n, (group, label))| {
             let reports = tmp.join(format!("pytest-reports-{n}"));
             group_findings(&base_copy, group, &group.own(tests), &reports, label.as_deref())
@@ -126,7 +131,8 @@ fn base_run_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests, b
             );
             finding(None, None, "not-run", message)
         },
-    )
+    ));
+    out
 }
 
 /// Makes what the runs need beside the copy: `scratch`, their TMPDIR, and `plugins`, a directory that holds the
@@ -144,7 +150,7 @@ fn write_beside_the_copy(scratch: &Path, plugins: &Path) -> Result<(), String> {
 /// there, collected and run in `base_copy` by `group`'s configuration, writing the run's reports to paths that
 /// start with `reports`; the findings' paths are from the tree's top (pytest::Group::in_tree). [`Turn::Stopped`]
 /// when `base_copy`'s budget stopped it, which leaves no time for another group. `label` names the group's tests in
-/// a finding about all of them (pytest::labels). When the run imported the project's code from the working tree
+/// a finding about all of them (pytest::Grouping). When the run imported the project's code from the working tree
 /// ([`imported_from_working_tree`]), no test is judged, and one `not-run` finding names it.
 fn group_findings(base_copy: &BaseCopy, group: &Group, tests: &Tests, reports: &Path, label: Option<&str>) -> Turn {
     let which = label.unwrap_or("the changed tests");

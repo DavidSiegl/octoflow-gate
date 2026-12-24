@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::copies::{finding, OnCopy, ScratchCopy};
 use crate::junit::{junit_outcomes, Outcome};
-use crate::pytest::{self, changed_tests, junit_case, labels, node_parts, Group, Setup, Tests};
+use crate::pytest::{self, changed_tests, junit_case, node_parts, Group, Setup, Tests};
 use crate::report::Finding;
 use crate::sources::PythonChange;
 use crate::Unjudged;
@@ -44,18 +44,21 @@ pub(super) fn python_findings<'a>(python: &'a PythonChange) -> (Vec<Finding>, Op
 
 /// [`python_findings`]' findings on `tests`, rerun in `copy`, with the runs' reports in its scratch directory: once
 /// for each pytest configuration the changed test files take, so that a group that cannot run leaves the others'
-/// findings.
+/// findings, as do tests whose configuration cannot be told, a `not-rerun` finding for each file that may be it.
 fn rerun_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests) -> Vec<Finding> {
     let change = python.change;
     let whole = |message: String| vec![finding(None, None, "not-rerun", message)];
     let (tree, tmp) = (&copy.tree, &copy.scratch);
     let files: BTreeSet<OsString> = tests.keys().map(|(path, _)| path.clone()).collect();
-    let groups = match pytest::groups(&change.python, tree, tmp, &files) {
-        Ok(groups) => groups,
+    let grouping = match pytest::groups(&change.python, tree, tmp, &files) {
+        Ok(grouping) => grouping,
         Err(why) => return whole(format!("{why}; the changed tests were not rerun.")),
     };
-    let mut out = vec![];
-    for (n, (group, label)) in groups.iter().zip(labels(&groups)).enumerate() {
+    let unplaced = grouping.unplaced.iter();
+    let mut out: Vec<Finding> = unplaced
+        .flat_map(|u| whole(format!("{}; the changed tests it may configure were not rerun.", u.why)))
+        .collect();
+    for (n, (group, label)) in grouping.labelled().into_iter().enumerate() {
         let reports = tmp.join(format!("pytest-reports-{n}"));
         if let Err(e) = std::fs::create_dir(&reports) {
             let which = label.as_deref().unwrap_or("the changed tests");
@@ -71,7 +74,7 @@ fn rerun_findings(python: &PythonChange, copy: &ScratchCopy, tests: &Tests) -> V
 
 /// [`rerun_findings`]' findings on `tests`, keyed by their paths from `group`'s directory, as pytest names them
 /// there, rerun by `group`'s configuration, with the runs' reports in `reports`, an empty directory; their paths are
-/// from `group`'s directory too. `label` names the group's tests in a finding about all of them (pytest::labels).
+/// from `group`'s directory too. `label` names the group's tests in a finding about all of them (pytest::Grouping).
 fn group_rerun_findings(group: &Group, tests: &Tests, reports: &Path, label: Option<&str>) -> Vec<Finding> {
     let (ids, problem) = match pytest::collect(&group.setup, tests, run_timeout(), &[]) {
         Ok(ids) => (ids, None),

@@ -202,12 +202,12 @@ fn a_pytest_configuration_that_cannot_be_stat_ed_is_to_weigh() {
     assert_eq!((judged.exit_code, &judged.conditions), (0, &vec![]));
     let why = format!("cannot stat pytest's configuration `tests/pytest.ini`: {LOOP}");
     let rerun = judged.said("flaky-tests not-rerun", "", "warning");
-    assert_eq!(rerun, [format!("{why}; the changed tests were not rerun.")]);
+    assert_eq!(rerun, [format!("{why}; the changed tests it may configure were not rerun.")]);
     let reach = judged.said("misses-change not-run", "tests/test_calc.py", "warning");
     assert!(matches!(&reach[..], [said] if said.contains(&why)), "{:?}", judged.findings);
     // The run at the base takes what lies beside the tests from the working tree, this file too.
     let at_base = judged.said("passes-at-base not-run", "", "warning");
-    assert_eq!(at_base, [format!("{why}; the changed tests were not run at the base.")]);
+    assert_eq!(at_base, [format!("{why}; the changed tests it may configure were not run at the base.")]);
 }
 
 #[test]
@@ -257,4 +257,56 @@ fn a_gremlins_file_that_gremlins_never_reads_stops_nothing() {
     let judged = judge(&repo, &[], false);
     assert_eq!((judged.exit_code, &judged.conditions), (0, &vec![]));
     assert!(!judged.findings.iter().any(|f| f.0.starts_with("surviving-mutants")), "{:?}", judged.findings);
+}
+
+#[test]
+fn a_pytest_configuration_that_cannot_be_stat_ed_leaves_the_tests_under_another_judged() {
+    let repo = Repo::with(&[
+        ("gate.toml", GATE_TOML),
+        ("tests/a/pytest.ini", b"[pytest]\n"),
+        ("calc.py", b"def add(a, b):\n    return a - b\n"),
+    ]);
+    repo.put("calc.py", b"def add(a, b):\n    return a + b\n");
+    // Each check finds something only where it ran them: test_wrong fails every rerun, and test_other passes at the
+    // base and runs none of the change.
+    let test = b"from calc import add\n\n\ndef test_wrong():\n    assert add(1, 2) == 4\n\n\n\
+                 def test_other():\n    assert 1 + 1 == 2\n";
+    repo.put("tests/a/test_a.py", test);
+    repo.put("tests/b/test_b.py", test);
+    loop_at(&repo, "tests/b/tox.ini");
+    let python = common::python();
+    let judged = judge(&repo, &["--python".as_ref(), python.as_ref()], false);
+    assert_eq!((judged.exit_code, &judged.conditions), (0, &vec![]));
+    let why = format!("cannot stat pytest's configuration `tests/b/tox.ini`: {LOOP}");
+    let rerun = judged.said("flaky-tests not-rerun", "", "warning");
+    assert_eq!(rerun, [format!("{why}; the changed tests it may configure were not rerun.")]);
+    let wrong = judged.said("flaky-tests failed-every-run", "tests/a/test_a.py", "warning");
+    assert!(matches!(&wrong[..], [said] if said.contains("`test_wrong`")), "{:?}", judged.findings);
+    let at_base = judged.said("passes-at-base not-run", "", "warning");
+    assert_eq!(at_base, [format!("{why}; the changed tests it may configure were not run at the base.")]);
+    let passed = judged.said("passes-at-base passes-at-base", "tests/a/test_a.py", "warning");
+    assert!(matches!(&passed[..], [said] if said.contains("`test_other`")), "{:?}", judged.findings);
+    let reach = judged.said("misses-change not-run", "tests/b/test_b.py", "warning");
+    assert!(reach.len() == 2 && reach.iter().all(|said| said.contains(&why)), "{:?}", judged.findings);
+    let missed = judged.said("misses-change misses-change", "tests/a/test_a.py", "warning");
+    assert!(matches!(&missed[..], [said] if said.contains("`test_other`")), "{:?}", judged.findings);
+}
+
+#[test]
+fn a_pytest_configuration_that_cannot_be_stat_ed_is_to_weigh_for_mutmut_too() {
+    let rules = b"[tool.mutmut]\nsource_paths = [\"calc.py\"]\npytest_add_cli_args_test_selection = [\"tests/\"]\n";
+    let repo = Repo::with(&[
+        ("gate.toml", GATE_TOML),
+        ("pyproject.toml", rules),
+        ("calc.py", b"def add(a, b):\n    return b + a\n"),
+        ("tests/test_calc.py", b"from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"),
+    ]);
+    repo.put("calc.py", b"def add(a, b):\n    return a + b\n");
+    loop_at(&repo, "tests/pytest.ini");
+    let python = common::python();
+    let judged = judge(&repo, &["--python".as_ref(), python.as_ref()], false);
+    assert_eq!((judged.exit_code, &judged.conditions), (0, &vec![]));
+    let why = format!("cannot stat pytest's configuration `tests/pytest.ini`: {LOOP}");
+    let mutants = judged.said("surviving-mutants not-run", "", "warning");
+    assert!(matches!(&mutants[..], [said] if said.contains(&why)), "{:?}", judged.findings);
 }

@@ -574,9 +574,11 @@ fn prepare_copy(
     mark_for_mutmut(copy.tree, table, functions).map_err(not_started)?;
     // One configuration for all of mutmut's pytest runs, as it takes one pytest_add_cli_args.
     let places = test_places(copy.tree, table, recorded);
-    let groups = pytest::groups(copy.python, copy.tree, tmp, &places).map_err(not_started)?;
-    match &groups[..] {
-        [group] => Ok(group.setup.inifile.clone()),
+    let pytest::Grouping { groups, unplaced } =
+        pytest::groups(copy.python, copy.tree, tmp, &places).map_err(not_started)?;
+    match (&groups[..], &unplaced[..]) {
+        (_, [unplaced, ..]) => Err(not_started(&unplaced.why)),
+        ([group], []) => Ok(group.setup.inifile.clone()),
         _ => Err(several_configurations(&groups)),
     }
 }

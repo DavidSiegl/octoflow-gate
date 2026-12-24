@@ -36,6 +36,11 @@ pub(crate) fn file_at(root: &Path, path: &Path) -> Result<bool, Unstatable> {
     }
 }
 
+/// Whether `path` is a regular file, not a symlink to one.
+pub(crate) fn regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
 /// `path`, made absolute from the current directory, with every symbolic link resolved and `.` and `..` taken out,
 /// as Python's `os.path.realpath` gives it: a link is followed whether or not its target exists, a component that
 /// is missing or no link is kept as written, and a link that leads back to itself is kept as written too.

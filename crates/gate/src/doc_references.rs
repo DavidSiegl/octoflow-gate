@@ -8,8 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
 use crate::change::Change;
+use crate::paths::regular_file;
 use crate::report::Finding;
-use crate::sources::regular_file;
 use crate::text::shown_path;
 use crate::{git, Unjudged};
 

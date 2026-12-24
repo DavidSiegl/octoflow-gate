@@ -10,8 +10,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::diff::ChangedLines;
+use crate::languages::generated_markers;
 use crate::linters::Linter;
-use crate::sources::{generated_markers, Before};
+use crate::sources::Before;
 use crate::workflow_scripts::{run_scripts, RunScript, ScriptLine};
 use crate::Unjudged;
 
@@ -89,7 +90,7 @@ fn is_workflow(path: &[u8]) -> bool {
 /// not the added lines alone (Change::changed), which lack a marker of the base that the change makes count. A file's
 /// suppressions are those of its kind: Python's ([`python_suppressions`]) for a `.py` file or a script whose `#!` line
 /// names python, whatever else its name says, and otherwise those of the first of [`SYNTAXES`] that holds it; in a file
-/// of Python, Rust or Go, also a line that holds its language's generated-file marker (sources::generated_markers),
+/// of Python, Rust or Go, also a line that holds its language's generated-file marker (languages::generated_markers),
 /// which takes the whole file out of the linters but gitleaks, the parser checks and coverage, so that a hand-written
 /// file that gains one is seen; in every file, also a line that holds [`GITLEAKS_ALLOW`].
 ///
@@ -121,7 +122,7 @@ pub fn added_suppressions<'b>(
         } else {
             BTreeSet::new()
         };
-        suppressing.extend(generated_markers(path.as_bytes(), &lines.join(&b'\n')).intersection(numbers));
+        suppressing.extend(generated_markers(path, &lines.join(&b'\n')).intersection(numbers));
         let allowing = (1..).zip(&lines).filter(|(_, line)| contains(line, GITLEAKS_ALLOW));
         let allowed: BTreeSet<u32> = allowing.map(|(n, _)| n).collect();
         suppressing.extend(allowed.intersection(numbers));

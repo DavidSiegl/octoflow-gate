@@ -12,7 +12,8 @@ use model::{CodeToken, Import, ImportGraph};
 
 use crate::change::Change;
 use crate::glob::Globs;
-use crate::sources::{GoChange, Language, Sources, TreeFiles, GO, PYTHON, RUST};
+use crate::languages::{Language, GO, PYTHON, RUST};
+use crate::sources::{GoChange, Sources, TreeFiles};
 use crate::Unjudged;
 
 /// The test-integrity check's findings on `sources`: the golden files the change edits ([`changed_golden_files`]),

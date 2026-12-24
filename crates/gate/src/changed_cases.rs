@@ -14,11 +14,12 @@ use crate::cargo_manifest::PackageManifest;
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
 use crate::junit::{nextest_case, Case, Outcome, Writer};
+use crate::languages::GO_MANIFEST;
 use crate::paths::{file_at, Unstatable};
 use crate::pytest;
 use crate::python_tree::{ends, PythonTree};
 use crate::rust_test::RustTest;
-use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
+use crate::sources::{go_module_path, project_dir, python_test, Sources};
 use crate::Unjudged;
 
 /// The changed tests of a change by language, as [`changed_cases`] gives them.

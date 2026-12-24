@@ -10,8 +10,9 @@ use crate::coverage::covered_lines;
 use crate::diff::ChangedLines;
 use crate::gotest::{self, Ran};
 use crate::junit::Outcome;
+use crate::languages::GO_MANIFEST;
 use crate::report::Finding;
-use crate::sources::{project_dir, GoChange, GO_MANIFEST};
+use crate::sources::{project_dir, GoChange};
 
 use super::{budget_reached, changed_code, judged, not_reached, unjudged, unread_not_run};
 

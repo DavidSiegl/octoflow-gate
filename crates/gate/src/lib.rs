@@ -47,6 +47,7 @@ mod gotest;
 mod init;
 mod judge;
 mod junit;
+mod languages;
 mod licenses;
 mod linters;
 mod linters_at_base;

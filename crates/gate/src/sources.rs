@@ -7,18 +7,18 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use checks::{integrity, ChangedFile, Side};
-use lang_python::{Unit, FIRST_LINE_BYTES};
-use model::{SourceFile, Unreadable};
+use lang_python::Unit;
+use model::Unreadable;
 
 use crate::change::{under_mutmut_state, Change};
 use crate::diff::{removed_lines, ChangedLines};
-use crate::paths::{file_at, Unstatable};
+use crate::languages::{generated_markers, Language, GO, GO_MANIFEST, LANGUAGES, PYTHON, RUST};
+use crate::paths::{file_at, regular_file, Unstatable};
 use crate::settings::Settings;
 use crate::{git, text, Unjudged};
 
@@ -132,9 +132,8 @@ impl<'a> Sources<'a> {
     pub(crate) fn generated(&self, path: &OsStr, at_base: bool) -> bool {
         if at_base {
             let Some(blob) = self.bytes_at_base(path) else { return false };
-            let head = || blob[..blob.len().min(FIRST_LINE_BYTES)].to_vec();
             return LANGUAGES.iter().any(|language| {
-                (language.holds)(path.as_bytes(), &head)
+                language.holds_bytes(path, blob)
                     && in_its_project(self.change, &self.gone, path, language)
                     && language.generated(blob)
             });
@@ -161,7 +160,7 @@ impl<'a> Sources<'a> {
             }
             let unread = |e| Unjudged(format!("{} could not be read: {e}", text::shown_path(after)));
             let source = std::fs::read(self.change.root.join(after)).map_err(unread)?;
-            out.entry(after.to_os_string()).or_default().extend(generated_markers(after.as_bytes(), &source));
+            out.entry(after.to_os_string()).or_default().extend(generated_markers(after, &source));
         }
         Ok(out)
     }
@@ -533,75 +532,8 @@ fn working_tree_files(change: &Change, wanted: impl Fn(&OsStr) -> bool) -> Resul
     Ok(out)
 }
 
-/// How one language's source files are told among a change's and read.
-pub(crate) struct Language {
-    /// Whether the file at `path`, from the tree's top level, holds the language's source. `head` gives the file's
-    /// first [`FIRST_LINE_BYTES`] bytes, none for a file that cannot be read, and is called only when the name does
-    /// not decide.
-    holds: fn(path: &[u8], head: &dyn Fn() -> Vec<u8>) -> bool,
-    /// The name of the file that makes its directory and those below it a project of the language, as Go's `go.mod`:
-    /// a file of the language outside every such directory ([`in_project`]) is not read as the language's. None for a
-    /// language whose files are read wherever they are.
-    project: Option<&'static str>,
-    /// The lines, from 1, of a file that holds the language's source, `source` being all its bytes, that say a tool
-    /// generated it, as the language's generators mark their output in its comments.
-    generated_markers: fn(source: &[u8]) -> Vec<u32>,
-    /// Whether a file that holds the language's source in the working tree has its base read as the language's too,
-    /// whatever the base's name and first line say, so that a file is compared with its base under any name.
-    base_of_any_name: bool,
-    /// The front end's reading of `source`, the file at `path`.
-    read: fn(source: &[u8], path: &OsStr, among_tests: bool) -> Result<SourceFile, Unreadable>,
-}
-
-impl Language {
-    /// Whether a file that holds the language's source, `source` being all its bytes, is marked generated: a
-    /// generator's output, not code written to be judged. What a check reads of such a file is the check's to say.
-    pub(crate) fn generated(&self, source: &[u8]) -> bool {
-        !(self.generated_markers)(source).is_empty()
-    }
-}
-
-pub(crate) const PYTHON: Language = Language {
-    holds: |path, head| lang_python::is_python(path, head),
-    base_of_any_name: true,
-    project: None,
-    generated_markers: lang_python::generated_markers,
-    read: |source, path, among_tests| lang_python::read(source, Path::new(path), among_tests),
-};
-
-pub(crate) const RUST: Language = Language {
-    holds: |path, _| path.ends_with(b".rs"),
-    base_of_any_name: false,
-    // Rust outside a Cargo package is still read, though it is no code under test ([`RustChange::is_code`]).
-    project: None,
-    generated_markers: lang_rust::generated_markers,
-    read: |source, _, among_tests| lang_rust::read(source, among_tests),
-};
-
-pub(crate) const GO: Language = Language {
-    holds: |path, _| lang_go::is_go(path),
-    base_of_any_name: false,
-    project: Some(GO_MANIFEST),
-    generated_markers: lang_go::generated_markers,
-    read: |source, _, among_tests| lang_go::read(source, among_tests),
-};
-
-/// Every language the gate reads the source of.
-const LANGUAGES: [&Language; 3] = [&PYTHON, &RUST, &GO];
-
-/// The lines, from 1, of `source`, the bytes of the file at `path` from the tree's top level, that hold the
-/// generated-file marker ([`Language::generated_markers`]) of any language that holds the file, as
-/// [`Sources::generated`] asks each of them: a `.rs` file with a python `#!` line is Python's and Rust's both. None for
-/// a file no language holds.
-pub(crate) fn generated_markers(path: &[u8], source: &[u8]) -> BTreeSet<u32> {
-    let head = || source[..source.len().min(FIRST_LINE_BYTES)].to_vec();
-    let held = LANGUAGES.into_iter().filter(|language| (language.holds)(path, &head));
-    held.flat_map(|language| (language.generated_markers)(source)).collect()
-}
-
-/// The files whose directory, and those below it, are a Rust package and a Go module.
+/// The file whose directory, and those below it, are a Rust package.
 const CARGO_MANIFEST: &str = "Cargo.toml";
-pub(crate) const GO_MANIFEST: &str = "go.mod";
 
 /// The module path a go.mod's `module` line gives, bare or quoted, a comment after it allowed; None when it has none.
 pub(crate) fn go_module_path(go_mod: &[u8]) -> Option<Vec<u8>> {
@@ -694,7 +626,7 @@ impl<'a> Stored<'a> {
     /// ([`Language::generated`]), with whether it holds that source.
     fn at_base(&self, path: &OsStr, language: &Language, whatever_it_holds: bool) -> Option<(&Rc<[u8]>, bool)> {
         let blob = self.at_base.get(path)?;
-        let holds = (language.holds)(path.as_bytes(), &|| blob[..blob.len().min(FIRST_LINE_BYTES)].to_vec());
+        let holds = language.holds_bytes(path, blob);
         if (!whatever_it_holds && !holds) || !in_its_project(self.change, &self.gone, path, language) {
             return None;
         }
@@ -727,36 +659,16 @@ struct LanguageRead {
 }
 
 /// Whether the working tree's file at `path`, from the tree's top, holds `language`'s source by its name or its first
-/// line ([`Language::holds`]), in one of the language's projects where it has them ([`in_its_project`], `gone` as
+/// line ([`Language::holds_file`]), in one of the language's projects where it has them ([`in_its_project`], `gone` as
 /// there). A file that is not a regular one, or cannot be read, has no first line ([`head`]).
 fn holds_source(change: &Change, gone: &HashSet<PathBuf>, path: &OsStr, language: &Language) -> bool {
-    (language.holds)(path.as_bytes(), &|| head(&change.root.join(path))) && in_its_project(change, gone, path, language)
-}
-
-/// Whether the file at `path`, from `root`, a tree's top, holds the source of a language the gate reads, by its name
-/// or, where the working tree has a regular file there, its first line ([`Language::holds`]), in one of the language's
-/// projects or not.
-pub(crate) fn names_source(root: &Path, path: &OsStr) -> bool {
-    LANGUAGES.iter().any(|language| (language.holds)(path.as_bytes(), &|| head(&root.join(path))))
-}
-
-/// The first [`FIRST_LINE_BYTES`] bytes of the file at `full`, none for one that is not a regular file or cannot be
-/// read: opening a FIFO, or a symlink to one, would block ([`Sources`]).
-fn head(full: &Path) -> Vec<u8> {
-    let mut head = vec![];
-    let first = |file: std::fs::File| file.take(FIRST_LINE_BYTES as u64).read_to_end(&mut head);
-    let read = regular_file(full).then(|| std::fs::File::open(full).and_then(first));
-    if matches!(read, Some(Ok(_))) {
-        head
-    } else {
-        vec![]
-    }
+    language.holds_file(&change.root, path) && in_its_project(change, gone, path, language)
 }
 
 /// Whether `path`, the path of a side that holds `language`'s source, lies in one of the language's projects
 /// ([`in_project`], `gone` as there), as it must to be read as the language's where the language has them
-/// ([`Language::project`]). It is asked after [`Language::holds`], which most paths fail by their name alone, as it
-/// walks up the path's directories with a `stat` at each.
+/// ([`Language::project`]). It is asked after [`Language::holds_file`], which most paths fail by their name alone, as
+/// it walks up the path's directories with a `stat` at each.
 fn in_its_project(change: &Change, gone: &HashSet<PathBuf>, path: &OsStr, language: &Language) -> bool {
     language.project.is_none_or(|manifest| in_project(change, gone, path, manifest))
 }
@@ -789,11 +701,6 @@ pub(crate) fn regular_files_at_base(
     Ok(found.into_iter().zip(git::objects(&change.root, &objects)?).collect())
 }
 
-/// Whether `path` is a regular file, not a symlink to one.
-pub(crate) fn regular_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
-}
-
 /// Whether a file named `manifest`, as a Cargo.toml or a go.mod, lies in the directory of `path`, from the tree's top,
 /// or one above it up to the top: in the working tree, or at the base where the change deletes or renames it, as
 /// `gone`, the base paths the change deletes or renames, says. One test serves both sides of a file, so a manifest
@@ -819,58 +726,6 @@ pub(crate) fn project_dir<'p>(root: &Path, path: &'p OsStr, manifest: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_file_is_marked_generated_by_a_comment_opening_with_at_generated_in_its_first_five_lines() {
-        let python = [
-            ("# @generated by protoc\n", true),
-            ("#!/usr/bin/env python3\n#\n#  @generated\n", true),
-            ("x = 1  # @generated\n", true),
-            ("N = 10 // 3  # @generated\n", true),
-            ("URL = \"http://x\"  # @generated\n", true),
-            ("\n\n\n\n# @generated SignedSource<<0123>>\n", true),
-            ("#!/usr/bin/env python3\n\n\n\n\"\"\"@generated\"\"\"\n", false),
-            ("x@ @generated", false),
-            ("# (@generated)\n", false),
-            ("# see http://@generated\n", false),
-            ("#! @generated\n", false),
-            ("x = \"#\"  # @generated\n", true),
-            ("// @generated\n", false),
-            ("\n\n\n\n\n# @generated\n", false),
-            ("# @generated_by x\n", false),
-            ("# x@generated.dev\n", false),
-            ("# @Generated\n", false),
-            ("\"\"\"\n# @generated\n\"\"\"\n", false),
-            ("x = \"# @generated\"\n", false),
-            ("# @generated by x\ndef broken(:\n", true),
-            ("# @generated by x\nname = '\u{e9}'\n", true),
-            ("", false),
-        ];
-        let rust = [
-            ("// @generated\n", true),
-            ("//! @generated by a tool\n", true),
-            ("/// @generated\n", true),
-            ("// This file is @generated by prost-build.\r\n", true),
-            ("#![allow(clippy::all)] // @generated\n", true),
-            ("//! Detects files tagged @generated by codegen tools.\n", false),
-            ("//! # @generated files\n", false),
-            ("/// # @generated\n", false),
-            ("# @generated\n", false),
-            ("//// @generated\n", false),
-            ("const X: &str = \"//\"; // @generated\n", true),
-            ("const X: &str = \"// @generated\";\n", false),
-            ("const X: &str = r#\"\n// @generated\n\"#;\n", false),
-            ("/* // @generated */\n", false),
-            ("// @generated\nfn broken( {\n", true),
-        ];
-        for (language, cases) in [(&PYTHON, &python[..]), (&RUST, &rust[..])] {
-            for &(source, generated) in cases {
-                assert_eq!(language.generated(source.as_bytes()), generated, "{source:?}");
-            }
-        }
-        // A file in an encoding other than UTF-8 is marked as any other.
-        assert!(PYTHON.generated(b"# -*- coding: latin-1 -*-\n# @generated\nname = '\xe9'\n"));
-    }
 
     #[test]
     fn a_go_mod_names_its_module_bare_or_quoted() {

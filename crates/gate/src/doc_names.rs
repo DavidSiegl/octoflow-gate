@@ -10,8 +10,10 @@ use checks::ChangedFile;
 use model::{Definition, Doc, NameParts};
 use pulldown_cmark::{Event, Options, Parser};
 
+use crate::languages::{Language, GO, PYTHON, RUST};
+use crate::paths::regular_file;
 use crate::report::Finding;
-use crate::sources::{regular_file, Language, Sources, GO, PYTHON, RUST};
+use crate::sources::Sources;
 use crate::text::shown_path;
 use crate::Unjudged;
 

@@ -16,10 +16,11 @@ use crate::budget::{run_in_turn, Budget, Turn, BUDGET_REACHED};
 use crate::change::MUTMUT_STATE;
 use crate::copies::{finding, remove_entry, ScratchCopy};
 use crate::git::shell_quote_bytes;
+use crate::languages::GO_MANIFEST;
 use crate::metrics::MutantCounts;
 use crate::paths::{file_at, rel_path, Unstatable};
 use crate::process::{run, run_with, Extras, Finished};
-use crate::sources::{project_dir, GoChange, GO_MANIFEST};
+use crate::sources::{project_dir, GoChange};
 use crate::text;
 
 use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, Tally, STOP_GRACE, SURVIVOR_EXAMPLES};

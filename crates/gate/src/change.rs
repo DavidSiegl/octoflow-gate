@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::diff::{change_diff, changed_files, changed_lines, removal_points, ChangedFile, ChangedLines};
 use crate::git::{judged_files, UntrackedAdded};
+use crate::languages::names_source;
 use crate::settings::Settings;
-use crate::sources::names_source;
 use crate::Unjudged;
 
 /// The directory in the tree mutmut runs in where it keeps its state: its copy of the code with the mutants, and each
@@ -27,7 +27,7 @@ pub struct Change {
     pub base: String,
     /// `git diff -U0` from base to the working tree (diff::change_diff), of the files the gate sees: those of
     /// git::judged_files, but for a directory holding a repository of its own that git does not track. A source file
-    /// (sources::names_source) has its lines there even where git diffs it as binary.
+    /// (languages::names_source) has its lines there even where git diffs it as binary.
     pub diff: Vec<u8>,
     /// `changed_lines(diff)`.
     pub changed: ChangedLines,

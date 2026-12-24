@@ -1,6 +1,8 @@
 //! The findings a change causes off its own lines, through the `gate` binary with the real ruff and mypy on PATH: each
 //! fails the gate when the same linter, run over the base, did not have it (src/linters_at_base.rs).
 
+use std::os::unix::ffi::OsStrExt;
+
 use serde_json::Value;
 
 use common::Repo;
@@ -1160,19 +1162,39 @@ fn an_actionlint_configuration_the_change_repairs_keeps_actionlint_compared() {
 }
 
 #[test]
-fn an_actionlint_configuration_behind_a_link_out_of_the_copy_is_left_alone() {
-    let [(repo, _, _), _] = passing_nope_to_one_taking("x");
-    let shared = repo.outside.join("shared");
-    std::fs::rename(repo.repo.join(".github"), &shared).unwrap();
-    std::fs::write(shared.join("actionlint.yaml"), "self-hosted-runner:\n  labels: []\n").unwrap();
-    link(&repo, ".github", shared.to_str().unwrap());
-    // Tracked, unlike the workflows behind the link, so that actionlint runs over the base's copy.
-    let settings = b"[linters]\nactionlint = [\"ci/*.yml\"]\ngitleaks = []\n";
-    let ci = passes_nope_to("./act");
-    repo.commit(&[("gate.toml", settings), ("ci/ci.yml", ci.as_bytes())], "a link out of the tree");
+fn an_actionlint_configuration_the_gate_lints_as_a_workflow_keeps_actionlint_compared() {
+    // By a rename of the change's, or by gate.toml's globs; where it is no YAML too, which fails actionlint's run.
+    let config = ".github/actionlint.yml";
+    for text in ["self-hosted-runner:\n  labels: []\n", "self-hosted-runner: [\n"] {
+        let renamed = breaks_a_call_beside(&[(config, text.as_bytes())], &[]);
+        renamed.git(&["mv", config, ".github/workflows/zz.yml"]);
+        fails_on_the_untouched_workflow(&renamed);
+    }
+    let settings = b"[linters]\nactionlint = [\".github/**/*.yml\"]\ngitleaks = []\n";
+    let globbed =
+        breaks_a_call_beside(&[("gate.toml", settings), (config, b"self-hosted-runner:\n  labels: []\n")], &[]);
+    fails_on_the_untouched_workflow(&globbed);
+}
+
+/// Asserts that the gate passes a change that only adds a text file to a base whose gate.toml has actionlint read
+/// `name` beside the workflows, where `name` and `ci.yml` each run on a label no runner has.
+fn only_counts_old_findings_beside_a_workflow_named(name: &str) {
+    let settings = format!("[linters]\nactionlint = [\"{name}\", \".github/workflows/*.yml\"]\ngitleaks = []\n");
+    let workflow = b"on: push\njobs:\n  j:\n    runs-on: no-such\n    steps:\n      - run: echo hi\n";
+    let repo =
+        Repo::with(&[("gate.toml", settings.as_bytes()), (".github/workflows/ci.yml", workflow), (name, workflow)]);
     repo.put("notes.txt", b"notes\n");
     passes_with_actionlint_compared(gate(&repo));
-    assert!(shared.join("actionlint.yaml").exists());
+}
+
+#[test]
+fn old_findings_beside_a_workflow_whose_name_holds_a_colon_are_only_counted() {
+    only_counts_old_findings_beside_a_workflow_named(".github/workflows/deploy:prod.yml");
+}
+
+#[test]
+fn old_findings_in_a_workflow_named_as_standard_input_are_only_counted() {
+    only_counts_old_findings_beside_a_workflow_named("-");
 }
 
 #[test]
@@ -1183,12 +1205,16 @@ fn an_old_finding_that_quotes_the_tree_s_path_is_only_counted() {
         (".github/workflows/ci.yml", passes_nope_to("./act").as_bytes()),
         ("act/action.yml", MALFORMED.as_bytes()),
     ]);
-    let linked = repo.outside.join("q\"r\\s");
-    repo.git(&["worktree", "add", "--quiet", "-b", "linked", linked.to_str().unwrap()]);
-    std::fs::write(linked.join("notes.txt"), "notes\n").unwrap();
-    let mut command = repo.gate_command("HEAD");
-    command.current_dir(&linked);
-    passes_with_actionlint_compared(gate_run(&repo, command));
+    for (k, name) in [&b"q\"r\\s"[..], b"n\xff\\\xc3"].into_iter().enumerate() {
+        let linked = repo.outside.join(std::ffi::OsStr::from_bytes(name));
+        let branch = format!("linked-{k}");
+        let add = ["worktree", "add", "--quiet", "-b", &branch].map(std::ffi::OsStr::new);
+        repo.git(&[&add[..], &[linked.as_os_str()]].concat());
+        std::fs::write(linked.join("notes.txt"), "notes\n").unwrap();
+        let mut command = repo.gate_command("HEAD");
+        command.current_dir(&linked);
+        passes_with_actionlint_compared(gate_run(&repo, command));
+    }
 }
 
 #[test]

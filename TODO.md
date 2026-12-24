@@ -53,14 +53,14 @@ None.
   in judged files alone, so it is left with none and says golangci-lint "reported findings, but none the gate could
   read". It fails closed, on code the change may not have touched. Closes with an issue in a file that is not judged
   told apart (`JudgedFiles::leaves_out`, `crates/gate/src/tool.rs`) from one the gate cannot read.
-- **A line of a linter's output the gate cannot read is dropped when another finding was read.** `read_run`
+- **A line of a linter's output the gate cannot read is dropped when another finding was read.** `read_runs`
   (`crates/gate/src/linters.rs`) fails on what it cannot read only where no finding in a judged file accounts for exit
   status 1. So beside one, a finding in a file whose name holds a `:`, or in one mypy names through a link, is listed
   nowhere, and the gate passes when the finding it did read is an older one the base had. Closes with such a finding
   placed on its file, or failing the gate whatever else was read (review 131).
 - **An error in an ignored file still fails the gate when mypy's message for it spans lines.** mypy prints the text of a
   `@deprecated` with its line breaks as they are. The first line is read as a finding in a file that is not judged; each
-  further line that is not blank matches nothing, so `read_run` (`crates/gate/src/linters.rs`) says mypy "reported
+  further line that is not blank matches nothing, so `read_runs` (`crates/gate/src/linters.rs`) says mypy "reported
   findings, but none the gate could read". It fails closed, and such a line cannot be told from output that is no
   finding. Closes with mypy read from its `--output json`, a finding a line whatever its message or file name holds
   (review 131, F3).
@@ -231,8 +231,22 @@ None.
   directory from `PWD` where that leads there. The tools get the gate's own `PWD` (`tool_env`,
   `crates/gate/src/process.rs`), so for a gate started in a directory that is a link to the tree's top the head's
   finding names the link, and the base's, whose path `InCopy::as_checkout` (`crates/gate/src/linters_at_base.rs`) reads
-  as the tree's own, does not match it (seen in todo/116, 2026-12-24). Closes with each tool given the `PWD` of the
-  directory it runs in.
+  as the tree's own, does not match it (seen in todo/116, 2026-12-24). So does one on an action it cannot parse in a
+  tree whose path holds an unprintable character, as a no-break space, which actionlint escapes and `go_quoted` there
+  does not (review 161, F3). Closes with each tool given the `PWD` of the directory it runs in, and Go's escapes made in
+  full.
+- **A change that adds a use of an old broken action to a workflow that has one passes or fails by chance.** Where
+  several jobs of one workflow use a local action actionlint cannot parse, or a reusable workflow it cannot read,
+  actionlint 1.7.12 reports it at one job's use alone, not the same one each time. On the added line the finding fails
+  the change, on the old one the base had it: with job `a` using such a `./act` and the change adding job `b` that does,
+  4 of 16 runs of the gate exited 1 (review 161, R2-F1, 2026-12-24). A change that leaves the workflow alone is stable.
+  Closes with a finding of these two kinds failing the change whenever it adds a use of what the finding names.
+- **A change that repairs an actionlint configuration the base has broken fails on old findings of local uses.**
+  actionlint exits 3 on a `.github/actionlint.yaml` or `.yml` it cannot parse, so `InCopy::as_checkout`
+  (`crates/gate/src/linters_at_base.rs`) takes its run without a `.git`, which finds nothing about a local action's or
+  reusable workflow's use, and such an old finding looks new (review 161, S1 and R2-F2, 2026-12-24). The gate before
+  the change fails on any workflow there, as the head's actionlint cannot run either. Closes with that file kept from
+  actionlint's sight in the copy, but for the run that lints it.
 - **shellcheck's comparison with the base does not see that a sourced script is missing from the copy.** shellcheck
   follows a file a script sources when it is given that file too, but `OtherFiles::None` (`crates/gate/src/linters.rs`)
   says it reads no other file. So where `a.sh` sources `scripts/lib.sh`, a tracked link to a script git ignores,

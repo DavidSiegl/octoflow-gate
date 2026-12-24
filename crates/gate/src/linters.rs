@@ -13,6 +13,7 @@ use crate::change::{still_held, under_mutmut_state};
 use crate::diff::ChangedLines;
 use crate::formatters::Formatter;
 use crate::glob::Globs;
+use crate::process::Finished;
 use crate::pytest::truthy;
 use crate::report::Finding;
 use crate::scratch_directory::in_scratch_directory;
@@ -46,7 +47,7 @@ enum Kind {
         /// for the tree's top level and paths from there.
         apart: bool,
         /// Whether each file gets a run of its own, for a linter whose findings in one file depend on which others
-        /// the same run reads. Otherwise one run reads them all.
+        /// the same run reads. Otherwise one run reads them all. Either way their output is read as one.
         one_by_one: bool,
         /// What follows the location of a finding, fully matched: groups `rule` and `message`, and `severity` where
         /// the linter grades its findings, else the finding is an error. A match without a `message` is a remark on
@@ -79,8 +80,8 @@ enum OtherFiles {
     PythonModules,
     /// The local reusable workflows and actions its workflows use, as actionlint checks a call against them, and the
     /// scripts their `run:` steps source, as the shellcheck it runs on a step follows them; wherever in the tree.
-    /// actionlint reads the workflows and actions only where the tree's top holds a `.git`, a directory or a file,
-    /// whatever is in it: observed with actionlint 1.7.12.
+    /// actionlint reads the workflows and actions only where the tree's top holds a `.github/workflows` and a `.git`, a
+    /// directory or a file, whatever is in it: observed with actionlint 1.7.12.
     UsedByWorkflows,
 }
 
@@ -193,13 +194,17 @@ pub static LINTERS: [Linter; 11] = [
     // Its YAML parser, ported from libyaml, also ends a line at NEL, U+2028 and U+2029, although YAML 1.2 does not
     // (https://yaml.org/spec/1.2.2/#54-line-break-characters). A run over several workflows reads them at once, and
     // reports a local action it cannot parse, or a reusable workflow it cannot read, at whichever use it came to first,
-    // so two runs over one tree can differ; over one workflow they do not. Observed with actionlint 1.7.12.
+    // so two runs over one tree can put it in different workflows. A run over one workflow reports it there, though at
+    // the use of any of its jobs. Observed with actionlint 1.7.12.
     Linter {
         name: "actionlint",
         globs: &[".github/workflows/*.yml", ".github/workflows/*.yaml"],
         line_ends: &['\r', '\u{85}', '\u{2028}', '\u{2029}'],
         kind: Kind::Lines {
-            command: |_, files| argv(&["actionlint", "-config-file", "/dev/null"], None, &[], files),
+            command: |_, files| {
+                let files: Vec<OsString> = files.iter().map(|f| as_actionlint_file(f)).collect();
+                argv(&["actionlint", "-config-file", "/dev/null"], None, &[], &files)
+            },
             apart: false,
             one_by_one: true,
             detail: r"(?P<message>.+) \[(?P<rule>[\w-]+)\]",
@@ -263,6 +268,15 @@ fn mypy_targets_named(rules: &Path) -> bool {
 fn as_mypy_file(file: &OsStr) -> OsString {
     match file.as_bytes().first() {
         Some(b'-' | b'@') => Path::new(".").join(file).into_os_string(),
+        _ => file.to_owned(),
+    }
+}
+
+/// `file`, a path from the tree's top level, as actionlint's command line names it: `./-` for a file named `-`, which
+/// it reads as standard input when it is given no other, `--` or not. A finding's path loses the `./` as any other's.
+fn as_actionlint_file(file: &OsStr) -> OsString {
+    match file.as_bytes() {
+        b"-" => "./-".into(),
         _ => file.to_owned(),
     }
 }
@@ -356,24 +370,18 @@ impl Linter {
                 return crate::formatters::run(formatter, self.name, root, rules, files, judged, changed);
             }
         };
-        if one_by_one && files.len() > 1 {
-            let mut found = vec![];
-            for file in files.chunks(1) {
-                let (in_file, problems) = self.run(root, rules, file, judged, changed);
-                // What stops one run, as a missing linter, would most likely stop each.
-                if !problems.is_empty() {
-                    return (vec![], problems);
-                }
-                found.extend(in_file);
-            }
-            return (found, vec![]);
-        }
         let name = self.name;
+        let commands = |files: &[OsString]| -> Vec<Vec<OsString>> {
+            match one_by_one {
+                true => files.chunks(1).map(|file| command(rules, file)).collect(),
+                false => vec![command(rules, files)],
+            }
+        };
         if !apart {
-            return read_run(name, detail, cures, &command(rules, files), root, root, judged);
+            return read_runs(name, detail, cures, &commands(files), root, root, judged);
         }
         let files: Vec<OsString> = files.iter().map(|f| root.join(f).into_os_string()).collect();
-        in_scratch_directory(name, |dir| read_run(name, detail, cures, &command(rules, &files), dir, root, judged))
+        in_scratch_directory(name, |dir| read_runs(name, detail, cures, &commands(&files), dir, root, judged))
     }
 }
 
@@ -389,23 +397,34 @@ struct Printed {
     unread: bool,
 }
 
-/// [`Linter::run`]'s findings and failed conditions for the line-printing linter `name`, run as `argv` in `cwd`:
-/// what it printed is read by `detail` as [`findings`] reads it, against `root` and `judged`, and a failure that one of
-/// `cures` matches is worded as [`Kind::Lines`] says.
-fn read_run(
+/// [`Linter::run`]'s findings and failed conditions for the line-printing linter `name`, run in `cwd` as each of
+/// `argvs` in turn: what the runs printed is read as one run's, by `detail` as [`findings`] reads it, against `root`
+/// and `judged`, and a failure that one of `cures` matches is worded as [`Kind::Lines`] says. The first run to fail is
+/// the last, and the one condition.
+fn read_runs(
     name: &str,
     detail: &str,
     cures: &[(&str, &str)],
-    argv: &[OsString],
+    argvs: &[Vec<OsString>],
     cwd: &Path,
     root: &Path,
     judged: &JudgedFiles,
 ) -> (Vec<Finding>, Vec<String>) {
-    let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
-    let done = match tool_process(name, &argv, cwd) {
-        Err(problem) => return (vec![], vec![problem]),
-        Ok(done) => done,
-    };
+    let mut done = Finished { status: 0, stdout: vec![], stderr: vec![], stopped: false };
+    for argv in argvs {
+        let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
+        let run = match tool_process(name, &argv, cwd) {
+            Err(problem) => return (vec![], vec![problem]),
+            Ok(run) => run,
+        };
+        if !matches!(run.status, 0 | 1) {
+            done = run;
+            break;
+        }
+        done.status = done.status.max(run.status);
+        done.stdout.extend(run.stdout);
+        done.stderr.extend(run.stderr);
+    }
     let found = findings(name, detail, &done.stdout, root, judged);
     // Exit status 1 means it found something, any other but 0 that it failed. Findings in files that are not judged
     // account for it only when nothing else was printed, which could be a judged file's finding.

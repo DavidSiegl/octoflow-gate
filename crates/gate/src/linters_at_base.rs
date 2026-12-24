@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::change::{still_held, under_mutmut_state, Change};
 use crate::config_edits::cargo_home_in;
-use crate::copies::{failed, finding, in_base_alone_copy, remove_entry, rules_in_copy, within_copy, OnCopy};
+use crate::copies::{failed, finding, in_base_alone_copy, rules_in_copy, OnCopy};
 use crate::diff::ChangedLines;
 use crate::linters::{Linter, LINTERS};
 use crate::process::tool_env;
@@ -262,33 +262,27 @@ impl InCopy<'_> {
     /// a finding which names it has the head's fingerprint. The `.git` is gone afterwards, as another linter may read
     /// one to other ends, as ruff does to follow `.gitignore`.
     ///
-    /// The copy loses actionlint's own configuration for good, unless it lies behind a link out of the copy: its rules
-    /// never apply (linters.rs), but in a project one that cannot be parsed fails the run, though the change may have
-    /// repaired it.
+    /// Where that run fails, as actionlint's does on a configuration of the base's that it cannot parse, though the
+    /// change may have repaired it, what `run` gives without the `.git` is taken instead. So what the linter finds in
+    /// the files alone is still compared, but its old findings on a local action's or workflow's use are the change's.
     ///
-    /// Errs, a clause, when the copy's path cannot be resolved, the `.git` cannot be made or removed, or the
-    /// configuration cannot be removed.
+    /// Errs, a clause, when the copy's path cannot be resolved or the `.git` cannot be made or removed.
     fn as_checkout(
         &self,
-        run: impl FnOnce() -> (Vec<Finding>, Vec<String>),
+        run: impl Fn() -> (Vec<Finding>, Vec<String>),
     ) -> Result<(Vec<Finding>, Vec<String>), String> {
         // A linter run in the copy names it by its path without links, as its working directory.
         let copy = self.tree.canonicalize().map_err(|e| failed("resolve", self.tree, &e))?;
-        for config in [".github/actionlint.yaml", ".github/actionlint.yml"] {
-            if let Some(at) = within_copy(self.tree, Path::new(config))? {
-                remove_entry(&at).map_err(|e| failed("remove", &at, &e))?;
-            }
-        }
-        let shown = |top: &Path| text::lossless(top.as_os_str().as_bytes());
-        let (copy, root) = (shown(&copy), shown(&self.change.root));
-        // actionlint gives an action's path as a quoted Go string. Its escapes of unprintable characters are not made
-        // here, so a finding that quotes a path holding one keeps the copy's and stays the change's.
-        let quoted = |path: &str| format!("\"{}", path.replace('\\', "\\\\").replace('"', "\\\""));
-        let (copy_quoted, root_quoted) = (quoted(&copy), quoted(&root));
         let git = self.tree.join(".git");
         std::fs::create_dir(&git).map_err(|e| failed("make", &git, &e))?;
         let (mut found, problems) = run();
         std::fs::remove_dir(&git).map_err(|e| failed("remove", &git, &e))?;
+        if !problems.is_empty() {
+            return Ok(run());
+        }
+        let paths = |shown: fn(&Path) -> String| (shown(&copy), shown(&self.change.root));
+        let (copy_quoted, root_quoted) = paths(go_quoted);
+        let (copy, root) = paths(|top| text::lossless(top.as_os_str().as_bytes()));
         for f in &mut found {
             f.message = f.message.replace(&copy_quoted, &root_quoted).replace(&copy, &root);
         }
@@ -377,6 +371,21 @@ impl InCopy<'_> {
         }
         names
     }
+}
+
+/// The start of `path` in a finding's message where actionlint, a Go program, gives it as a quoted string, the quote
+/// that opens it included. An unprintable character stays as it is, which Go would escape, so a path holding one does
+/// not match.
+fn go_quoted(path: &Path) -> String {
+    let mut out = b"\"".to_vec();
+    for &b in path.as_os_str().as_bytes() {
+        if b"\"\\".contains(&b) {
+            out.push(b'\\');
+        }
+        out.push(b);
+    }
+    // Go writes a byte that is not UTF-8 as this does.
+    text::lossless(&out)
 }
 
 /// How much of a file [`start_of`] reads, in bytes: far more than scripts and workflows are long, and little enough to

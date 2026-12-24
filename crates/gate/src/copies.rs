@@ -326,7 +326,7 @@ pub fn rules_in_copy(change: &Change, rules: &Path, tree: &Path) -> Result<PathB
 /// one, or a link to one inside `tree`, making those missing; None when a link out of `tree`, or to no directory, or a
 /// file is on the way, so that nothing written or removed at the path lands outside the copy, as copy_base_with_tests
 /// keeps it. Errs, a clause, when `tree` cannot be resolved or a directory cannot be made.
-pub fn within_copy(tree: &Path, within: &Path) -> Result<Option<PathBuf>, String> {
+fn within_copy(tree: &Path, within: &Path) -> Result<Option<PathBuf>, String> {
     let top = tree.canonicalize().map_err(|e| failed("resolve", tree, &e))?;
     let mut at = tree.to_path_buf();
     for part in within.parent().into_iter().flat_map(Path::components) {

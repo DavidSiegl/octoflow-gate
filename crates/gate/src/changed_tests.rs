@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::ops::Range;
 
 use checks::ChangedFile;
 use model::{Lines, Test, Unreadable};
@@ -19,10 +20,8 @@ pub struct ChangedTest {
     pub name: String,
     /// Its `fn`, `func` or `def` line, where a finding on it goes.
     pub line: u32,
-    /// The lines a macro that may run it once per parameter set (model::Test::parametrized) writes its runs at, all of
-    /// the test's, from its first attribute to its end; None where no macro may, and for a Python test, whose
-    /// parameter sets pytest names by itself.
-    pub sets_at: Option<Lines>,
+    /// Where a macro may write it as one test per parameter set, as model::Test's; None for a Python test.
+    pub sets_at: Option<Range<usize>>,
 }
 
 /// The tests of `files`, files of `change`, that `runs` accepts and the change touches: adds lines to, or removes
@@ -60,7 +59,7 @@ pub fn changed_tests<'a>(
             path: after.path.clone(),
             name: t.name.clone(),
             line: t.line,
-            sets_at: t.parametrized.then_some(t.lines),
+            sets_at: t.sets_at.clone(),
         }));
     }
     (tests, unread)

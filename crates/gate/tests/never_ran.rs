@@ -26,7 +26,9 @@ fn report_given(repo: &Repo, args: &[&str]) -> serde_json::Value {
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
     command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]).args(args);
-    let done = command.env("CARGO_NET_OFFLINE", "true").output().unwrap();
+    // cargo-nextest gives the tests it runs a library path that a gate started elsewhere does not have.
+    command.env("CARGO_NET_OFFLINE", "true").env_remove("LD_LIBRARY_PATH");
+    let done = command.output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
     serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap()
 }
@@ -1367,11 +1369,14 @@ fn a_rust_test_and_a_module_of_its_name_are_told_apart_by_where_the_built_tests_
     let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
     let in_macro = "mod adds {\n    items! {\n        #[test]\n        fn case_1() {}\n    }\n}\n";
     let unreported = vec![("unreported".to_string(), "error".to_string())];
+    // Under `#[rustfmt::skip]`, a module can start where the test ends.
+    let one_line = format!("{} mod adds {{ #[test] fn case_1() {{}} }}\n", LEFT_OUT.trim_end());
     let it = |source: String| vec![("tests/it.rs", source)];
     // Each: the change's files, the one whose first test is judged, and what is found of it.
     for (shape, files, path, expected) in [
         ("a module left out", it(format!("{RUN_IN_SETS}\n#[cfg(windows)]\n{module}")), "tests/it.rs", vec![]),
         ("the test left out", it(format!("{LEFT_OUT}\n{module}")), "tests/it.rs", unreported.clone()),
+        ("a module on the test's last line", it(one_line), "tests/it.rs", unreported.clone()),
         ("tests a macro makes", it(format!("{LEFT_OUT}\n{ITEMS}\n{in_macro}")), "tests/it.rs", unreported.clone()),
         (
             "another test's module",
@@ -1424,27 +1429,90 @@ fn a_list_of_another_build_than_the_reported_leaves_a_rust_test_to_be_told_by_na
 }
 
 #[test]
-fn a_test_command_s_list_key_tells_a_rust_test_from_a_module_and_its_lack_is_a_warning() {
-    let case = "<testsuite><testcase classname='calc::it' name='adds::case_1'/></testsuite>";
-    let command = format!(
-        "[linters]\nclippy = []\n\n[[test]]\nname = \"nextest\"\ncommand = [\"sh\", \"-c\", \"echo \\\"{case}\\\" > \
-         target/junit.xml\"]\njunit = [\"target/junit.xml\"]\n"
-    );
-    let list = "list = [\"cargo\", \"nextest\", \"list\", \"--message-format\", \"json\"]\n";
-    let ran = |gate_toml: &str| {
-        let repo = repo_with_sets(gate_toml, &[""], &[]);
-        std::fs::create_dir(repo.repo.join("target")).unwrap();
-        let module = "#[cfg(windows)]\nmod adds {\n    #[test]\n    fn case_1() {}\n}\n";
-        repo.put("tests/it.rs", format!("{RUN_IN_SETS}\n{module}").as_bytes());
-        found_at_first_test(&repo, "tests/it.rs", &[])
-    };
-    let (found, said) = ran(&format!("{command}{list}"));
-    assert_eq!(found, [], "{said}");
-    let (found, said) = ran(&command);
-    let mut rules: Vec<&str> = found.iter().map(|(rule, _)| rule.as_str()).collect();
+fn a_built_test_written_neither_in_the_test_nor_in_a_module_of_its_name_leaves_it_to_be_told_by_names() {
+    // rustc takes a name a macro_rules! spells to be written in that macro.
+    let template = "macro_rules! in_sets { ($n:ident) => { mod $n { #[test] fn case_1() {} } } }\nin_sets!(adds);\n";
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+    repo.put("tests/it.rs", format!("{LEFT_OUT}\n{template}\n#[cfg(windows)]\nmod adds {{}}\n").as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc::it", "adds::case_1");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("tests/it.rs", 4, "not-run", "warning")], "{said}");
+    assert!(said.contains("`calc::it.adds::case_1` is written neither in the test nor in the module"), "{said}");
+}
+
+#[test]
+fn a_rust_test_of_a_procedural_macro_crate_is_told_from_a_module_of_its_name() {
+    // Its test binary links the standard library as a shared one, which only the library path leads to.
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+    let manifest = std::fs::read_to_string(repo.repo.join("Cargo.toml")).unwrap();
+    repo.commit(&[("Cargo.toml", format!("{manifest}\n[lib]\nproc-macro = true\n").as_bytes())], "macros");
+    let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
+    repo.put("src/lib.rs", format!("#[cfg(test)]\nmod tests {{\n{LEFT_OUT}\n{module}}}\n").as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc", "tests::adds::case_1");
+    let (found, said) = found_at_first_test(&repo, "src/lib.rs", &[&flag, &report]);
+    assert_eq!(found, [("unreported".to_string(), "error".to_string())], "{said}");
+}
+
+/// A gate.toml `[[test]]` command named `name` that reports the passing case `case` of `calc::it` in
+/// `target/<name>.xml`, `more` being its other keys.
+fn reporting(name: &str, case: &str, more: &str) -> String {
+    let report = format!("<testsuite><testcase classname='calc::it' name='{case}'/></testsuite>");
+    format!(
+        "\n[[test]]\nname = \"{name}\"\ncommand = [\"sh\", \"-c\", \"mkdir -p target && echo \\\"{report}\\\" > \
+         target/{name}.xml\"]\njunit = [\"target/{name}.xml\"]\n{more}"
+    )
+}
+
+/// The `list` key of a command that ran the tests of the package whose Cargo.toml is `manifest`.
+fn list_key(manifest: &str) -> String {
+    let argv = ["cargo", "nextest", "list", "--manifest-path", manifest, "--message-format", "json"];
+    format!("list = {argv:?}\n")
+}
+
+/// The rules never-ran gives [`found_at_first_test`] of `tests/it.rs`, which holds `source`, under `gate_toml`, sorted.
+fn rules_by_commands(gate_toml: &str, source: &str) -> (Vec<String>, String) {
+    let repo = repo_with_sets(gate_toml, &[""], &[]);
+    repo.put("tests/it.rs", source.as_bytes());
+    let (found, said) = found_at_first_test(&repo, "tests/it.rs", &[]);
+    let mut rules: Vec<String> = found.into_iter().map(|(rule, _)| rule).collect();
     rules.sort_unstable();
+    (rules, said)
+}
+
+const NO_CLIPPY: &str = "[linters]\nclippy = []\n";
+
+#[test]
+fn a_test_command_s_list_key_tells_a_rust_test_from_a_module_and_its_lack_is_a_warning() {
+    let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
+    let ran = format!("{RUN_IN_SETS}\n#[cfg(windows)]\n{module}");
+    let with_list = format!("{NO_CLIPPY}{}", reporting("nextest", "adds::case_1", &list_key("Cargo.toml")));
+    let (rules, said) = rules_by_commands(&with_list, &ran);
+    assert_eq!(rules, Vec::<String>::new(), "{said}");
+    let (rules, said) = rules_by_commands(&with_list, &format!("{LEFT_OUT}\n{module}"));
+    assert_eq!(rules, ["unreported"], "{said}");
+    let (rules, said) = rules_by_commands(&format!("{NO_CLIPPY}{}", reporting("nextest", "adds::case_1", "")), &ran);
     assert_eq!(rules, ["not-run", "unreported"], "{said}");
     assert!(said.contains("no `[[test]]` command of gate.toml has a `list` key"), "{said}");
+}
+
+#[test]
+fn the_lists_of_several_test_commands_tell_a_rust_test_from_the_module_of_another_s_package() {
+    let commands = ["v1", "v2"].map(|v| reporting(v, "adds::case_1", &list_key(&format!("{v}/Cargo.toml"))));
+    let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
+    let gate_toml = format!("{NO_CLIPPY}{}", commands.concat());
+    let repo = repo_with_sets(&gate_toml, &["v1/", "v2/"], &[("v2/tests/it.rs", module)]);
+    repo.put("v1/tests/it.rs", RUN_IN_SETS.as_bytes());
+    let (found, said) = findings_given(&repo, &[]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_list_not_made_within_the_budget_is_stopped_and_leaves_a_rust_test_to_be_told_by_names() {
+    let slow = reporting("nextest", "adds::case_2", "list = [\"sleep\", \"600\"]\n");
+    let gate_toml = format!("{NO_CLIPPY}\n[budgets]\ntest-list = 1\n{slow}");
+    let (rules, said) = rules_by_commands(&gate_toml, &format!("{RUN_IN_SETS}\n#[cfg(windows)]\nmod adds {{}}\n"));
+    assert_eq!(rules, ["not-run"], "{said}");
+    assert!(said.contains("`sleep 600` was stopped at 1 seconds"), "{said}");
 }
 
 /// Runs `program` with `args` in `repo`, whatever it exits with, and returns the `--tests` arguments that hand the

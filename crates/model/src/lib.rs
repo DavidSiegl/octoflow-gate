@@ -6,6 +6,8 @@
 //!
 //! Lines are numbered from 1, as git and the quality file number them.
 
+use std::ops::Range;
+
 pub use module_names::{follow_takes, ModuleNames, NameParts, Take, TakenAs};
 pub use platform::{Platform, Platforms, GOARCHES, GOOSES};
 
@@ -165,10 +167,11 @@ pub struct Test {
     /// Whether it is a benchmark, run to measure the code rather than to check it, so that it asserts nothing by
     /// design, as Go's `BenchmarkX`.
     pub is_benchmark: bool,
-    /// Whether its runner may report it as tests named below its own name, one per parameter set, as cargo-nextest
-    /// does `adds::case_1` for an rstest `adds`: a test so named is then its own, unless a module of its name holds it.
-    /// Always false in a language whose runner names them otherwise, as pytest's `test_add[1]`.
-    pub parametrized: bool,
+    /// Where a macro may write it as tests named below its own name, one per parameter set, as rstest does
+    /// `adds::case_1` for `adds`: the bytes of its file from its first attribute to its end. A test so named is then
+    /// its own, unless a module of its name holds it. None where no macro may, and always in a language whose runner
+    /// names parameter sets otherwise, as pytest's `test_add[1]`.
+    pub sets_at: Option<Range<usize>>,
 }
 
 /// One assertion of a test, or a case of a table of cases its body holds where the front end reads such a case as

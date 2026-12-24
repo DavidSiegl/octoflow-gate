@@ -2,18 +2,20 @@
 //! the copy, one target at a time, place each test: passes-at-base's Rust half in a copy of the base, misses-change's
 //! in one of the working tree.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use lang_rust::ModulePlace;
 use serde::Deserialize;
 
 use crate::budget::Budget;
+use crate::built_tests::BesideModule;
 use crate::changed_tests::ChangedTest;
 use crate::copies::failed;
 use crate::process::{run_with, Extras};
-use crate::rust_test::RustTest;
+use crate::rust_test::{is_below, RustTest};
 use crate::sources::project_dir;
 use crate::text;
 
@@ -111,9 +113,8 @@ pub struct CrateLayout {
     /// The paths of the copy's tests in each crate root's target, by the root's path from the copy's top, as
     /// lang_rust::test_fns gives them.
     tests: HashMap<OsString, Vec<String>>,
-    /// The paths of the copy's modules in each crate root's target, keyed as `tests`, as lang_rust::module_paths gives
-    /// them.
-    module_paths: HashMap<OsString, HashSet<String>>,
+    /// The copy's modules, as lang_rust::module_places gives them.
+    module_places: Vec<ModulePlace>,
     /// What `cargo metadata` read, run in each directory of the copy it has been run in, by the directory's path from
     /// the copy's top; or why that failed.
     packages: HashMap<PathBuf, Result<Workspace, Unplaced>>,
@@ -181,15 +182,11 @@ impl CrateLayout {
         for (root, test) in lang_rust::test_fns(&files) {
             tests.entry(root).or_default().push(test);
         }
-        let mut module_paths: HashMap<OsString, HashSet<String>> = HashMap::new();
-        for (root, module) in lang_rust::module_paths(&files) {
-            module_paths.entry(root).or_default().insert(module);
-        }
         Ok(CrateLayout {
             tree,
             modules,
             tests,
-            module_paths,
+            module_places: lang_rust::module_places(&files),
             packages: HashMap::new(),
             budget: budget.clone(),
             copy_of,
@@ -202,11 +199,14 @@ impl CrateLayout {
         let mut out = vec![];
         for (root, target, module) in self.roots(&t.path)? {
             let name = module.iter().chain([&t.name]).map(String::as_str).collect::<Vec<_>>().join("::");
-            let beside_module = self.module_paths.get(&root).is_some_and(|modules| modules.contains(&name));
+            let of_its_name = |m: &&ModulePlace| m.root == root && (m.path == name || is_below(&m.path, &name));
+            let modules: Vec<&ModulePlace> = self.module_places.iter().filter(of_its_name).collect();
             let test = RustTest::new(name, t.sets_at.is_some(), self.tests.get(&root).into_iter().flatten());
-            let test = match t.sets_at.filter(|_| beside_module) {
-                Some(lines) => test.beside_module(self.tree.join(&t.path), lines),
-                None => test,
+            let test = match &t.sets_at {
+                Some(bytes) if !modules.is_empty() => {
+                    test.beside_module(BesideModule::new(&self.tree, &t.path, bytes.clone(), &modules))
+                }
+                _ => test,
             };
             out.push((target, test));
         }

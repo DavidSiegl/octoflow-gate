@@ -426,6 +426,22 @@ fn a_rust_test_is_not_credited_with_what_a_macro_s_tests_in_a_module_of_its_name
     assert_eq!(judge(&repo, &[], None).found, [misses("tests/calc.rs", 3, "parse", "`src/lib.rs`")]);
 }
 
+#[test]
+fn a_rust_test_beside_a_module_of_its_name_reaches_the_changed_procedural_macro_that_writes_it() {
+    // The macro runs while the test is compiled, which the listing of the built tests does first.
+    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nproc-macro = true\n";
+    let one = "use proc_macro::TokenStream;\n\n#[proc_macro_attribute]\n\
+               pub fn one(_: TokenStream, _: TokenStream) -> TokenStream {\n    \
+               \"mod adds { #[test] fn case_1() { assert_eq!(1 + 1, 2); } }\".parse().unwrap()\n}\n";
+    let tests = "#[calc::one]\n#[test]\nfn adds() {}\n\n#[cfg(windows)]\nmod adds {}\n";
+    let changed = one.replace("1 + 1, 2", "1 + 2, 3");
+    let repo = Repo::calc_package(
+        &[("Cargo.toml", manifest), ("src/lib.rs", one)],
+        &[("src/lib.rs", &changed), ("tests/calc.rs", tests)],
+    );
+    assert_eq!(judge(&repo, &[], None).found, []);
+}
+
 /// A repository of a package calc whose code calls a package `dep` outside the repository, and whose working tree has [`CALC_RS`]'s two tests of that code, `sub` fixed. `dep`'s build script adds a line to the file
 /// `dep-builds` outside the repository, whose path is given too, each time a cargo-llvm-cov builds `dep` anew, and none
 /// when another cargo does, as passes-at-base's.

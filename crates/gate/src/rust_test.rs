@@ -2,11 +2,8 @@
 //! report, tell them from other tests'.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
-use model::Lines;
-
-use crate::built_tests::BuiltTests;
+use crate::built_tests::{BesideModule, BuiltTest, BuiltTests};
 use crate::junit::Case;
 
 /// A Rust test in one Cargo target.
@@ -21,9 +18,9 @@ pub struct RustTest {
     /// the cases it is looked for in are named so.
     name: String,
     runs: Runs,
-    /// Where it is written, its file's absolute path and its lines, when the source holds a module of its name too, so
-    /// that `runs` may take that module's tests for its own; else None.
-    beside_module: Option<(PathBuf, Lines)>,
+    /// Where it and a module of its name are written, when the source holds one, so that `runs` may take that module's
+    /// tests for its own; else None.
+    beside_module: Option<BesideModule>,
 }
 
 /// Which tests of its target are a [`RustTest`]'s runs.
@@ -51,10 +48,10 @@ impl RustTest {
         RustTest { name, runs, beside_module: None }
     }
 
-    /// The test, known to be written in `lines` of `file`, an absolute path, and to have a module of its name in the
-    /// source, so that [`told_by_build`] tells its runs by the build. Its name must be its path in its target.
-    pub fn beside_module(self, file: PathBuf, lines: Lines) -> RustTest {
-        RustTest { beside_module: Some((file, lines)), ..self }
+    /// The test, known to have a module of its name in the source, `places` saying where the two are written, so that
+    /// [`told_by_build`] tells its runs by the build. Its name must be its path in its target.
+    pub fn beside_module(self, places: BesideModule) -> RustTest {
+        RustTest { beside_module: Some(places), ..self }
     }
 
     /// The nextest filter that runs it alone, in each of its parameter sets; its name must be its path in its target.
@@ -96,16 +93,16 @@ impl RustTest {
 }
 
 /// `tests`, tests of one target, in their order, the runs of each with a module of its name told by the target's build,
-/// as `list` lists its tests; `list` is called only where there is such a test. When it errs, the source's names tell
-/// them, as they do every other test's.
+/// as `list` lists its tests; `list` is called only where there is such a test. When it errs, or the list does not tell
+/// a test's, the source's names tell them, as they do every other test's.
 pub fn told_by_build(tests: &[&RustTest], list: impl FnOnce() -> Result<BuiltTests, String>) -> Vec<RustTest> {
     let in_doubt = tests.iter().any(|t| t.beside_module.is_some());
     let built = in_doubt.then(list).and_then(Result::ok);
-    let told = |t: &&RustTest| match (&built, &t.beside_module) {
-        (Some(built), Some((file, lines))) => {
-            RustTest { runs: Runs::Built(built.paths_written_in(file, *lines)), ..(*t).clone() }
-        }
-        _ => (*t).clone(),
+    let told = |t: &&RustTest| {
+        let by_build = built.as_ref().zip(t.beside_module.as_ref());
+        let runs =
+            by_build.and_then(|(b, places)| b.runs(places, BuiltTest::path, |path| is_below(path, &t.name)).ok());
+        RustTest { runs: runs.map_or_else(|| t.runs.clone(), Runs::Built), ..(*t).clone() }
     };
     tests.iter().map(told).collect()
 }

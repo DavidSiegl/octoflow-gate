@@ -299,7 +299,7 @@ committed by accident. Deleting such files is no fault.
 | `duplicated-blocks` | no | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside |
 | `doc-references` | yes | links and backticked paths in the tree's Markdown files that named a file of the tree at the base and lead nowhere now |
 | `doc-names` | no | backticked names of functions, methods and types in doc comments, docstrings and Markdown that the change removed or renamed |
-| `never-ran` | yes, but for skipped tests, unreadable manifests and Python tests no command is marked to judge | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
+| `never-ran` | yes, but for skipped tests, unreadable manifests, Python tests no command is marked to judge and the warning at a Rust test told from a module of its name by names alone | tests the change adds or edits that the JUnit reports show never ran: listed by none, or skipped |
 | `slow-tests` | no | tests the change adds or edits that the JUnit reports show running longer than gate.toml allows, 5 seconds by default |
 | `flaky-tests` | no | tests the change adds or edits that pass in one order and fail in another |
 | `surviving-mutants` | no | changes to the functions the change edits that no test notices |
@@ -847,8 +847,8 @@ a module named as the test, whatever `#[cfg]` the module is under: it is then th
 Names cannot always tell the two apart, as a module's test can be named `case_1` too, be left out by a `#[cfg]`, or be
 made by a macro the gate does not read. So where a changed test has such an attribute, the source holds a module of its
 name, no case has the test's very name and some are named below it, the gate asks the build. It lists the built tests
-with cargo-nextest and has each test binary say where its tests are written; those written between the test's first
-attribute and its end are its runs, whatever they are named. This starts the test binaries, though it runs no test.
+with cargo-nextest and has each test binary say where its tests are written; those written from the test's first
+attribute to its end are its runs, whatever they are named. This starts the test binaries, though it runs no test.
 
 - For the reports of `[[test]]` commands, the list is what the commands' `list` keys print: the JSON of `cargo nextest
   list --message-format json` for the build the command ran. For a command that runs `cargo llvm-cov nextest --workspace`
@@ -857,10 +857,12 @@ attribute and its end are its runs, whatever they are named. This starts the tes
 - For reports `--tests` names, the gate runs `cargo nextest list --workspace` in the test's workspace, with its default
   features and `--locked` where the gate judges its `Cargo.lock`. It builds the tests where they are not built yet.
 
-All of it has `budgets.test-list` seconds, 120 by default. Where no list can be had in that time, or it lacks a reported
-case named below the test, as one of a build with other features does, names decide as above, and a `not-run` finding to
-weigh at the test says why. One thing the list cannot tell: when two Cargo projects have packages of one name and only
-the other's test ran, its case is taken for this test's, as a JUnit report does not say which project a case is of.
+All of it has `budgets.test-list` seconds, 120 by default. Names decide as above, and a `not-run` finding to weigh at
+the test says why, where no list can be had in that time, where it lacks a reported case named below the test, as one of
+a build with other features does, or where no built test is written in the test but one named below it is written
+outside the module too, as one whose name a `macro_rules!` spells. One thing the list cannot tell: when two Cargo
+projects have packages of one name and only the other's test ran, its case is taken for this test's, as a JUnit report
+does not say which project a case is of.
 
 Which class a Python class inherits is told exactly only where the tree leaves no doubt of it: the class stands at
 module level, and its base is a name, as `Base` or `o.TestOther`, that imports lead from to one class. On the way each
@@ -901,35 +903,36 @@ test's case already holds the time of its subtests, and each parameter set of a 
 whose report gives no time counts for nothing. A test whose cases may be another's is not judged, as the time could be
 the other's: a Python test whose case names a module that two test files could be, as pytest names `a/test_calc.py` and
 `b/test_calc.py` both `test_calc` when it roots each in its own directory; or a Rust test in a file whose crate roots
-are all where Cargo never looks for a target, matched by the end of its path. A Python test that ran only in classes
-that inherit it, as a contract class's does, is judged by the runs of those that surely ran it and nothing in its place.
-Such a class and every class it inherits from, the test's own included, have only bases told exactly, as
-[never-ran](#never-ran) says, so one that inherits a class from outside the tree, as `unittest.TestCase` or `abc.ABC`,
-tells nothing, nor does a decorated one or one inside a class or a function. The test's name is bound in them by one
-`def` of a class's body alone, not by an assignment as `test_get = slow`, an import or a `def` under an `if`; no file
-assigns to an attribute of that name, whatever it is an attribute of, as `TestMemory.test_get = slow` or `cls.test_get =
-slow`; and where two of the classes define it, the one inherits from the other. The run's case is told to be such a
-class's only where the whole of its name has one reading: a Python file of the tree and a split of the name into that
-file's module and the names after it, the first of which the file may bind. The module can be the last parts of the
-file's path, as where pytest ran below the tree's top, or can have directories above the tree before it, so a case
-`b.test_calc.TestMemory.test_get` may be of an `a/b/test_calc.py`, a `b/test_calc.py` or a `test_calc.py`; where two of
-those may bind `TestMemory`, it judges no inherited test, whichever holds the class. A file may bind a name when
-anything in its module's own scope does, an import or an assignment under an `if` included, or a function that declares
-it `global`; when it has a `*` import; or when it cannot be read or parsed. The tree's files are here all git lists
-outside `mutants/`, those it ignores and those a checked-out submodule tracks included. So an `app/tests.py` that binds
-no `test_calc` is no reading of `tests.test_calc.TestMemory.test_get`. A symlinked file is one of the tree's, as is each
-file of a symlinked directory by its path through the link, but neither is ever told to have run the inherited test; one
-whose target is no such file of the tree may bind any name. A symlink to a directory whose files the tree does not tell,
-as one outside it, one with no file git lists, one that is or holds a repository that is no submodule, or one that holds
-such a link again, or a symlink that leads nowhere, may hold any test, and with one in the tree no inherited test is
-judged. Not seen are a symlink to a directory that git itself ignores, a symlink to a directory inside a submodule, a
-file a submodule does not track, and a repository in the tree that is no submodule, by its own path: a case of a test
-there can be taken for the inherited test's, which is then blamed for its time. The case of a class inside another
-judges no inherited test. A name set by a call, as `setattr(TestMemory, "test_get", slow)`, or
-through `globals()`, as `globals().update(TestMemory=made())`, is not seen. A Rust test of a package whose name another
-Cargo project of the tree gives its own, which the gate takes for one package, can take the time of the other's test of
-the same path and target. A test the change leaves alone is not judged however slow; with no report of the base's run,
-the gate cannot tell a test the change made slower.
+are all where Cargo never looks for a target, matched by the end of its path, unless the list of the built tests
+[never-ran](#never-ran) has made tells its cases. A Python test that ran only in classes that inherit it, as a contract
+class's does, is judged by the runs of those that surely ran it and nothing in its place. Such a class and every class
+it inherits from, the test's own included, have only bases told exactly, as [never-ran](#never-ran) says, so one that
+inherits a class from outside the tree, as `unittest.TestCase` or `abc.ABC`, tells nothing, nor does a decorated one or
+one inside a class or a function. The test's name is bound in them by one `def` of a class's body alone, not by an
+assignment as `test_get = slow`, an import or a `def` under an `if`; no file assigns to an attribute of that name,
+whatever it is an attribute of, as `TestMemory.test_get = slow` or `cls.test_get = slow`; and where two of the classes
+define it, the one inherits from the other. The run's case is told to be such a class's only where the whole of its name
+has one reading: a Python file of the tree and a split of the name into that file's module and the names after it, the
+first of which the file may bind. The module can be the last parts of the file's path, as where pytest ran below the
+tree's top, or can have directories above the tree before it, so a case `b.test_calc.TestMemory.test_get` may be of an
+`a/b/test_calc.py`, a `b/test_calc.py` or a `test_calc.py`; where two of those may bind `TestMemory`, it judges no
+inherited test, whichever holds the class. A file may bind a name when anything in its module's own scope does, an
+import or an assignment under an `if` included, or a function that declares it `global`; when it has a `*` import; or
+when it cannot be read or parsed. The tree's files are here all git lists outside `mutants/`, those it ignores and those
+a checked-out submodule tracks included. So an `app/tests.py` that binds no `test_calc` is no reading of
+`tests.test_calc.TestMemory.test_get`. A symlinked file is one of the tree's, as is each file of a symlinked directory
+by its path through the link, but neither is ever told to have run the inherited test; one whose target is no such file
+of the tree may bind any name. A symlink to a directory whose files the tree does not tell, as one outside it, one with
+no file git lists, one that is or holds a repository that is no submodule, or one that holds such a link again, or a
+symlink that leads nowhere, may hold any test, and with one in the tree no inherited test is judged. Not seen are a
+symlink to a directory that git itself ignores, a symlink to a directory inside a submodule, a file a submodule does not
+track, and a repository in the tree that is no submodule, by its own path: a case of a test there can be taken for the
+inherited test's, which is then blamed for its time. The case of a class inside another judges no inherited test. A name
+set by a call, as `setattr(TestMemory, "test_get", slow)`, or through `globals()`, as
+`globals().update(TestMemory=made())`, is not seen. A Rust test of a package whose name another Cargo project of the
+tree gives its own, which the gate takes for one package, can take the time of the other's test of the same path and
+target. A test the change leaves alone is not judged however slow; with no report of the base's run, the gate cannot
+tell a test the change made slower.
 
 ### Flaky tests
 
@@ -1276,31 +1279,32 @@ changed test, a `conftest.py` or a helper, is one `not-run` finding naming the p
 Rust's tests are judged the same way after Python's, with what is left of the one `--base-run-budget`, when the change
 edits Rust code outside the tests: a `.rs` file of a Cargo package that is not among Rust's tests (as for test
 integrity), edited outside its test code, added, deleted or renamed. The changed tests are the tests, read as test
-integrity reads them, whose lines, attributes included, the change adds to or removes from. They run in the copy of
-the base made as above, which takes these files from the working tree too: Rust's test files, the files that go with
-the tests (by default any file under a `tests` directory), and a `.rs` file the change edits only inside its test code.
-A test in a file the change also edits outside its test code cannot be separated from the code it tests, and is a
+integrity reads them, whose lines, attributes included, the change adds to or removes from. They run in the copy of the
+base made as above, which takes these files from the working tree too: Rust's test files, the files that go with the
+tests (by default any file under a `tests` directory), and a `.rs` file the change edits only inside its test code. A
+test in a file the change also edits outside its test code cannot be separated from the code it tests, and is a
 `not-run` finding at its `fn`. Each Cargo target the changed tests are in is built and run on its own, with `cargo
 nextest run --no-fail-fast`, and `--locked` where the base tracks the workspace's `Cargo.lock`, as clippy, filtered to
-its tests (`-E 'test(=path::name)'`), in the copy's package directory, with a target directory and a nextest store
-outside the copy and the gate's own nextest configuration in place of the copy's. The targets are found from the copy's
-module tree and `cargo metadata`: each crate root whose `mod name;` items, a `#[path]` on one included, reach the file
-(a crate root being a `.rs` file no such item reaches), matched to the target of the package nearest above it whose root
-file it is, so a `[[test]] path`, a module of `src/main.rs` beside a `src/lib.rs`, benches and examples are each run in
-their own target. A test in a module several targets share, as a `tests/common/mod.rs` two integration tests declare, is
-run in each, and passes at the base only if it passes in every one. A build script's crate root, as one that `#[path]`s
-a module of the library, adds no target. A test no target builds is a `not-run` finding, and so is one reached from a
-crate root whose target cannot be told, since that target may build it too: one whose package `cargo metadata` cannot
-read, one below a `Cargo.toml` that cannot be stat'ed, which the finding names, or that the package nearest above it
-lists as no target's root. A target whose tests do not compile at the base (rustc's `could not compile`) counts as
-failing there, which is what the check expects of a test that needs the change, and gives no finding: so a change that
-adds a function and a test file calling it is judged as one whose tests fail at the base. Any other cargo error, as a
-lock file `--locked` refuses, is a `not-run` finding. The findings are those above, `cargo nextest` in place of pytest;
-a test passes when every case nextest reports under its name passed, and a test it did not report, as one a `cfg` leaves
-out at the base, gives nothing. A test edited by removing its first attribute, as an `#[ignore]`, counts as edited. The
-target directory is new for every run, so each run compiles the package's dependencies anew, within the budget. That
-rebuild is accepted: no build read on 2026-12-12 (octoflow-ai `main`'s, gates 0.21.0 to 0.25.0) showed this check's
-budget reached, though none of them gave the check a test to run.
+its tests (`-E 'test(=path::name)'`, with the parameter sets of one a macro may run in several, told from the tests of a
+module of its name as [misses change](#misses-change) tells them), in the copy's package directory, with a target
+directory and a nextest store outside the copy and the gate's own nextest configuration in place of the copy's. The
+targets are found from the copy's module tree and `cargo metadata`: each crate root whose `mod name;` items, a `#[path]`
+on one included, reach the file (a crate root being a `.rs` file no such item reaches), matched to the target of the
+package nearest above it whose root file it is, so a `[[test]] path`, a module of `src/main.rs` beside a `src/lib.rs`,
+benches and examples are each run in their own target. A test in a module several targets share, as a
+`tests/common/mod.rs` two integration tests declare, is run in each, and passes at the base only if it passes in every
+one. A build script's crate root, as one that `#[path]`s a module of the library, adds no target. A test no target
+builds is a `not-run` finding, and so is one reached from a crate root whose target cannot be told, since that target
+may build it too: one whose package `cargo metadata` cannot read, one below a `Cargo.toml` that cannot be stat'ed, which
+the finding names, or that the package nearest above it lists as no target's root. A target whose tests do not compile
+at the base (rustc's `could not compile`) counts as failing there, which is what the check expects of a test that needs
+the change, and gives no finding: so a change that adds a function and a test file calling it is judged as one whose
+tests fail at the base. Any other cargo error, as a lock file `--locked` refuses, is a `not-run` finding. The findings
+are those above, `cargo nextest` in place of pytest; a test passes when every case nextest reports of it passed, and a
+test it did not report, as one a `cfg` leaves out at the base, gives nothing. A test edited by removing its first
+attribute, as an `#[ignore]`, counts as edited. The target directory is new for every run, so each run compiles the
+package's dependencies anew, within the budget. That rebuild is accepted: no build read on 2026-12-12 (octoflow-ai
+`main`'s, gates 0.21.0 to 0.25.0) showed this check's budget reached, though none of them gave the check a test to run.
 
 Go's tests are judged after Rust's, with what is left of the same `--base-run-budget`, when the change edits Go code
 outside the tests: a `.go` file of a Go module that is not a `_test.go` file and lies in no `testdata` directory. The
@@ -1341,15 +1345,16 @@ as for untested-edit. A test is judged by that language's changed code alone, an
   found as passes-at-base finds it, filtered to the test, with the parameter sets of one a macro, as rstest, may run in
   several (`-E 'test(=path::name) | (test(/^path::name::/))'`; where the source holds a module of its name, the tests
   that the target's build says are written in the test's lines instead, as for [never ran](#never-ran), or, when it does
-  not say, less each test the source shows in that module), `--locked` where the copy holds the workspace's `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member
-  given to `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside
-  the copy that every run builds in (`--no-clean`). Where the working tree's target directory holds a build of
-  cargo-llvm-cov's own, in `llvm-cov-target`, as a `[[test]]` command that runs it there has just made, the compiled
-  dependencies that build last used for the test's package are first copied into the runs' target directory; the tree's
-  build is never written. The workspace's own packages are not copied, since Cargo would compile them again for their
-  newer sources in the copy. Cargo also compiles again, within the budget, each dependency whose copy does not fit the
-  run: one built with other flags, or with features only another member asks for, as in a `--workspace` build; and all
-  of them where there is no such build.
+  not say, less each test the source shows in that module), `--locked` where the copy holds the workspace's
+  `Cargo.lock`, with an LCOV report of the whole workspace (`--workspace`, every other member given to
+  `--exclude-from-test`), read as `--coverage` reads one, and one target directory and nextest store outside the copy
+  that every run builds in (`--no-clean`). Where the working tree's target directory holds a build of cargo-llvm-cov's
+  own, in `llvm-cov-target`, as a `[[test]]` command that runs it there has just made, the compiled dependencies that
+  build last used for the test's package are first copied into the runs' target directory; the tree's build is never
+  written. The workspace's own packages are not copied, since Cargo would compile them again for their newer sources in
+  the copy. Cargo also compiles again, within the budget, each dependency whose copy does not fit the run: one built
+  with other flags, or with features only another member asks for, as in a `--workspace` build; and all of them where
+  there is no such build.
 
 The runs share one copy of the working tree, made only when a language has tests to run, so a coverage file a run
 writes never replaces the build's. They run in turn, Python's, Rust's, then Go's, within one budget,
@@ -1590,13 +1595,14 @@ numbered as one list, issues first, at most 50 in all, then a count:
   glob added to `test-files.python`, `.rust`, `.support` or `.golden`, to any `exempt`, or as a `generated` entry or
   a generator of one, which lets [generated edit](#generated-edit) take more edits for regenerations; a glob dropped
   from `test-files.golden`, so that test integrity no longer reads those files as expected values, which makes both
-  directions of a golden glob a loosening; a glob dropped from a `linters.<name>`, the whole entry's removal included, or the list set to `[]`;
-  `budgets.mutation`, `budgets.base-run`, `budgets.test-reach` or `budgets.test-list` lowered, or `budgets.changed-test`,
-  `complexity.growth` or `duplicated-blocks.min-tokens` raised; `licenses.allow` grown or `[licenses]` removed;
-  `[advisories]` removed; a `layers` rule removed, or a glob dropped from its list; a `[[test]]` removed, matched by
-  `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` changed, as from true to false its
-  cases no longer judge Python tests and from false to true no longer Rust or Go tests, or its `platform` changed, as a
-  test only the former one keeps on is then no longer `unreported`, or its `list` removed; and a `build-config` entry removed.
+  directions of a golden glob a loosening; a glob dropped from a `linters.<name>`, the whole entry's removal included,
+  or the list set to `[]`; `budgets.mutation`, `budgets.base-run`, `budgets.test-reach` or `budgets.test-list` lowered,
+  or `budgets.changed-test`, `complexity.growth` or `duplicated-blocks.min-tokens` raised; `licenses.allow` grown or
+  `[licenses]` removed; `[advisories]` removed; a `layers` rule removed, or a glob dropped from its list; a `[[test]]`
+  removed, matched by `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` changed, as from
+  true to false its cases no longer judge Python tests and from false to true no longer Rust or Go tests, or its
+  `platform` changed, as a test only the former one keeps on is then no longer `unreported`, or its `list` removed; and
+  a `build-config` entry removed.
   For an edit to the top-level `pyproject.toml`, the one whose rules judge the change, it lists likewise what the edit
   loosens in ruff's, mypy's, pytest's, coverage's and mutmut's settings (`crates/gate/src/loosened/pyproject.rs`). A
   list of codes, globs or paths left out reads as empty, pytest's `testpaths` included, not as the tool's default, while

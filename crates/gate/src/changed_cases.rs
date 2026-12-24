@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use checks::ChangedFile;
-use model::{Lines, Platform, SourceFile, Test};
+use lang_rust::ModulePlace;
+use model::{Platform, SourceFile, Test};
 
 use crate::budget::Budget;
-use crate::built_tests::{workspace_root, BuiltTests};
+use crate::built_tests::{workspace_root, BesideModule, BuiltTest, BuiltTests};
 use crate::cargo_manifest::PackageManifest;
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::gotest::unbuilt_package;
@@ -74,10 +75,10 @@ pub struct TestCases<'s, 'c> {
     /// `a/test_calc.py` and `b/test_calc.py`. Of one that ran only in classes that inherit it, they are the cases of
     /// the classes that surely run its def ([`lang_python::Class::runs`]), each of which the tree leaves one reading
     /// of. None for a Rust test in a file whose crate roots are all at places Cargo never looks for targets, whose
-    /// cases are matched by the end of their path alone ([`changed_cases`]); all for another Rust test, whose cases
-    /// name its target and its whole path there, and for Go, whose cases name the test's package by its import path.
-    /// Unseen: the cases of a Rust test of the same path and target in another Cargo project of the tree whose package
-    /// has the same name, too rare to tell apart.
+    /// cases are matched by the end of their path alone ([`changed_cases`]), unless the build told them; all for
+    /// another Rust test, whose cases name its target and its whole path there, and for Go, whose cases name the test's
+    /// package by its import path. Unseen: the cases of a Rust test of the same path and target in another Cargo
+    /// project of the tree whose package has the same name, too rare to tell apart.
     pub own: Vec<&'c Case>,
     /// The platforms that ran the test's project, each once: those of what wrote the reports (junit::Writer::platform)
     /// that hold a case of its language's tests there, whether or not one is the test. Never empty; None among them is
@@ -102,8 +103,8 @@ pub struct TestCases<'s, 'c> {
 /// a `tests/<stem>.rs` another test declares; a crate root at a place Cargo looks for targets that its manifest builds
 /// nothing from, as a `tests/<stem>.rs` under `autotests = false`, builds it in none. One whose crate roots are all at
 /// places Cargo never looks for targets, as a file a macro declares or one below a file that does not parse, is one the
-/// module tree missed a `mod` to, and may still be built: its tests are matched by their package and the end of
-/// their path, as `tests::adds` ends `calc::tests::adds`, which leaves [`TestCases::own`] empty.
+/// module tree missed a `mod` to, and may still be built: its tests are matched by their package and the end of their
+/// path, as `tests::adds` ends `calc::tests::adds`, which leaves [`TestCases::own`] empty unless the build tells them.
 ///
 /// Where names leave a doubt, the build tells a Rust test's cases instead, by where each of its tests is written
 /// ([`ReportedBuilds`]): where the test may be run in parameter sets, no case is of its very name, some are named below
@@ -390,7 +391,7 @@ fn rust_cases<'s, 'c>(
     // The tree's tests and modules, which only a test run in parameter sets is told from.
     let parametrized = tests.iter().any(|t| t.sets_at.is_some());
     let (test_names, namesakes) = match parametrized {
-        true => (names_in_targets(lang_rust::test_fns(&now), root), Namesakes::of(&now, root)),
+        true => (test_case_names(&now, root), Namesakes::of(&now, root)),
         false => (vec![], Namesakes::default()),
     };
     let mut builds = ReportedBuilds::of(sources, by_commands);
@@ -413,8 +414,11 @@ fn rust_cases<'s, 'c>(
             Some(names) => (names, true),
             None => (names_ending_as(&t, cases.iter().copied().filter(|case| of_package(case))), false),
         };
-        let in_doubt = t.sets_at.filter(|_| namesakes.has_module(&t, places, &names));
-        let told = in_doubt.and_then(|lines| builds.runs(&dir, &root.join(&t.path), lines, &names, cases));
+        let beside_module = t.sets_at.as_ref().and_then(|bytes| {
+            let modules = namesakes.of_test(&t, places, &names);
+            (!modules.is_empty()).then(|| BesideModule::new(root, &t.path, bytes.clone(), &modules))
+        });
+        let told = beside_module.and_then(|beside| builds.runs(&dir, &beside, &names, cases));
         let (of_it, own, by_names) = match told {
             Some(Ok(runs)) => (runs.clone(), runs, None),
             by_names => {
@@ -450,29 +454,43 @@ fn names_ending_as<'c>(t: &ChangedTest, cases: impl Iterator<Item = &'c Case>) -
 
 /// The modules of a tree's Rust files, by which a test is told to have one of its name.
 #[derive(Default)]
-struct Namesakes {
-    /// Each module's crate root's file, from the tree's top, and its path from that root (lang_rust::module_paths).
-    by_root: HashSet<(OsString, String)>,
-    /// Each module as [`names_in_targets`] names it.
-    in_targets: HashSet<String>,
+struct Namesakes(Vec<Namesake>);
+
+/// A module of [`Namesakes`].
+struct Namesake {
+    place: ModulePlace,
+    /// Its names as [`names_in_targets`] gives them.
+    in_targets: Vec<String>,
 }
 
 impl Namesakes {
     /// Those of `files`, the `.rs` files of the tree whose top is `root`.
     fn of(files: &[(OsString, Vec<u8>)], root: &Path) -> Namesakes {
-        let modules = lang_rust::module_paths(files);
-        let in_targets = names_in_targets(modules.iter().cloned(), root).into_iter().collect();
-        Namesakes { by_root: modules.into_iter().collect(), in_targets }
+        let mut packages = Packages { root, read_in: HashMap::new() };
+        let namesake = |place: ModulePlace| {
+            let in_targets = names_in_targets(&place.root, &place.path, &mut packages);
+            Namesake { place, in_targets }
+        };
+        Namesakes(lang_rust::module_places(files).into_iter().map(namesake).collect())
     }
 
-    /// Whether a module has the name of the Rust test `t`: in one of the crates its file is of, `places` being its crate
-    /// roots and its module path from each, or by one of `names`, those the reports may name `t` by, as a module of
-    /// another Cargo project whose package shares its name can.
-    fn has_module(&self, t: &ChangedTest, places: &[(OsString, Vec<String>)], names: &HashSet<String>) -> bool {
-        let path =
-            |module: &[String]| module.iter().chain([&t.name]).map(String::as_str).collect::<Vec<_>>().join("::");
-        places.iter().any(|(root, module)| self.by_root.contains(&(root.clone(), path(module))))
-            || names.iter().any(|name| self.in_targets.contains(name))
+    /// The modules that have the name of the Rust test `t`, and those they hold: in one of the crates its file is of,
+    /// `places` being its crate roots and its module path from each, or by one of `names`, those the reports may name
+    /// `t` by, as a module of another Cargo project whose package shares its name can.
+    fn of_test(
+        &self,
+        t: &ChangedTest,
+        places: &[(OsString, Vec<String>)],
+        names: &HashSet<String>,
+    ) -> Vec<&ModulePlace> {
+        let path = |module: &[String]| [module, std::slice::from_ref(&t.name)].concat().join("::");
+        let paths: Vec<(&OsString, String)> = places.iter().map(|(root, module)| (root, path(module))).collect();
+        let is_of = |module: &str, test: &str| module == test || is_below(module, test);
+        let of_it = |m: &&Namesake| {
+            paths.iter().any(|(root, path)| m.place.root == **root && is_of(&m.place.path, path))
+                || m.in_targets.iter().any(|module| names.iter().any(|name| is_of(module, name)))
+        };
+        self.0.iter().filter(of_it).map(|m| &m.place).collect()
     }
 }
 
@@ -495,21 +513,19 @@ impl<'s> ReportedBuilds<'s> {
         ReportedBuilds { sources, by_commands, budget: None, commands: None, workspaces: HashMap::new() }
     }
 
-    /// Those of `cases` that are runs of the test written in `lines` of `file`, an absolute path, whose package is in
-    /// the directory `package`, from the tree's top, and which the reports may name by one of `names`. None, no list
-    /// made, when names tell them: a case has one of `names`, or none is named below one. Errs with why the names must
-    /// tell them though they leave a doubt, a clause, as when the list lacks a case named below one of `names`: it is
-    /// then of another build than the reports are.
+    /// Those of `cases` that are runs of `test`, whose package is in the directory `package`, from the tree's top, and
+    /// which the reports may name by one of `names`. None, no list made, when names tell them: a case has one of
+    /// `names`, or none is named below one. Errs with why the names must tell them though they leave a doubt, a clause,
+    /// as when the list lacks a case named below one of `names`: it is then of another build than the reports are.
     fn runs<'c>(
         &mut self,
         package: &Path,
-        file: &Path,
-        lines: Lines,
+        test: &BesideModule,
         names: &HashSet<String>,
         cases: &[&'c Case],
     ) -> Option<Result<Vec<&'c Case>, String>> {
-        let below: Vec<&str> =
-            cases.iter().map(|c| c.name.as_str()).filter(|case| names.iter().any(|n| is_below(case, n))).collect();
+        let is_below_it = |case: &str| names.iter().any(|name| is_below(case, name));
+        let below: Vec<&str> = cases.iter().map(|c| c.name.as_str()).filter(|case| is_below_it(case)).collect();
         if below.is_empty() || cases.iter().any(|case| names.contains(&case.name)) {
             return None;
         }
@@ -517,11 +533,11 @@ impl<'s> ReportedBuilds<'s> {
             Ok(built) => built,
             Err(why) => return Some(Err(why.clone())),
         };
-        if let Some(lacking) = below.iter().find(|case| !built.holds_case(case)) {
-            return Some(Err(format!("the list of the built tests lacks the reported `{lacking}`")));
+        if let Some(why) = below.iter().find_map(|case| built.lacks(case)) {
+            return Some(Err(why));
         }
-        let own = built.cases_written_in(file, lines);
-        Some(Ok(cases.iter().copied().filter(|case| own.contains(&case.name)).collect()))
+        let own = built.runs(test, BuiltTest::case, is_below_it);
+        Some(own.map(|own| cases.iter().copied().filter(|case| own.contains(&case.name)).collect()))
     }
 
     /// The tests of the build that ran those of the package in the directory `package`, from the tree's top.
@@ -574,20 +590,21 @@ fn listed_in_workspace(sources: &Sources, workspace: &Path, budget: &Budget) -> 
     BuiltTests::listed(&argv, workspace, &[("CARGO_TERM_COLOR", OsStr::new("never"))], budget)
 }
 
-/// The name each of `items`, tests or modules of the Rust files of the tree whose top is `root`, each its crate root's
-/// file and its path from that root, has in each target built from the root, as cargo-nextest names a test there: the
-/// target's binary id, `.`, and the path. A project whose Cargo.toml cannot be read gives none.
-fn names_in_targets(items: impl IntoIterator<Item = (OsString, String)>, root: &Path) -> Vec<String> {
-    // Not [`rust_cases`]' own: a manifest that fails here may be of a project with no changed test, and one noted there
-    // as read would not be named when a changed test of its project comes.
+/// The names the tests of `files`, the `.rs` files of the tree whose top is `root`, have in their targets.
+fn test_case_names(files: &[(OsString, Vec<u8>)], root: &Path) -> Vec<String> {
     let mut packages = Packages { root, read_in: HashMap::new() };
-    let mut out = vec![];
-    for (crate_root, path) in items {
-        let Some((dir, owner)) = packages.of(&crate_root, &mut vec![]) else { continue };
-        let within = Path::new(&crate_root).strip_prefix(dir).unwrap_or(Path::new(""));
-        out.extend(owner.binary_id(within).map(|binary| format!("{binary}.{path}")));
-    }
-    out
+    let tests = lang_rust::test_fns(files).into_iter();
+    tests.flat_map(|(crate_root, test)| names_in_targets(&crate_root, &test, &mut packages)).collect()
+}
+
+/// The name that a test or module of the path `path` from the crate root `crate_root` has in each target built from it,
+/// as cargo-nextest names a test there: the target's binary id, `.`, and the path. None where the project's Cargo.toml
+/// cannot be read, which nothing says, so `packages` must not be the one [`rust_cases`] notes unread manifests with: it
+/// would then take the manifest for one named already when a changed test of the project comes.
+fn names_in_targets(crate_root: &OsStr, path: &str, packages: &mut Packages) -> Vec<String> {
+    let Some((dir, owner)) = packages.of(crate_root, &mut vec![]) else { return vec![] };
+    let within = Path::new(crate_root).strip_prefix(dir).unwrap_or(Path::new(""));
+    owner.binary_id(within).map(|binary| format!("{binary}.{path}")).into_iter().collect()
 }
 
 /// The names cargo-nextest gives the cases of the Rust test `t` in the targets that build its file, `places` being the

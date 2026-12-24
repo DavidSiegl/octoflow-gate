@@ -7,6 +7,8 @@
 //! `cognitive_complexity` reads no macro. tree-sitter leaves them a token tree, so [`Walk::macro_args`] parses each
 //! argument again on its own.
 
+use std::ops::Range;
+
 use model::{first_line, Assertion, Binding, Constant, Flow, Sleep, Weakening, WeakeningKind};
 use tree_sitter::{Node, Parser, Tree};
 
@@ -129,6 +131,8 @@ pub struct Fn {
     /// The line of its first outer attribute or doc comment; `line` when it has none.
     pub attrs_line: u32,
     pub end: u32,
+    /// Its bytes in the file, from its first outer attribute or doc comment.
+    pub bytes: Range<usize>,
     /// Its own attributes: the outer ones before it and the inner ones, `#![...]`, that open its body.
     pub attrs: Vec<Attr>,
     /// The other attributes written in its body: those on its statements, expressions and the items it holds, with
@@ -353,7 +357,7 @@ impl Walk<'_> {
         }
         if only_in_test_builds(node, text) {
             let line = self.line(text, node);
-            let first = outer_attributes(node, text, self.lines).0.unwrap_or(line);
+            let first = outer_attributes(node, text, self.lines).0.map_or(line, |first| self.lines.line(first));
             let last = self.lines.line(text.end(node).saturating_sub(1));
             self.items.test_code.push(model::Lines { first, last });
         }
@@ -463,7 +467,8 @@ impl Walk<'_> {
     fn function(&mut self, node: Node, text: Text) {
         let body = node.child_by_field_name("body");
         let line = self.line(text, node);
-        let (attrs_line, attrs) = outer_attributes(node, text, self.lines);
+        let (first_attr, attrs) = outer_attributes(node, text, self.lines);
+        let bytes = first_attr.unwrap_or(text.start(node))..text.end(node);
         let name_node = node.child_by_field_name("name");
         let unnamed = children(node).into_iter().filter(|c| Some(*c) != name_node);
         let declared: Vec<&str> =
@@ -480,8 +485,9 @@ impl Walk<'_> {
             name: name.clone(),
             holders: self.holders.clone(),
             line,
-            attrs_line: attrs_line.unwrap_or(line),
-            end: self.lines.line(text.end(node).saturating_sub(1)),
+            attrs_line: self.lines.line(bytes.start),
+            end: self.lines.line(bytes.end.saturating_sub(1)),
+            bytes,
             attrs,
             body_attrs: vec![],
             asserts: vec![],
@@ -505,11 +511,11 @@ impl Walk<'_> {
         let name = node.child_by_field_name("name").map(|n| unraw(text.of(n)).to_string()).unwrap_or_default();
         let Some(body) = node.child_by_field_name("body") else { return };
         let line = self.line(text, node);
-        let (attrs_line, attrs) = outer_attributes(node, text, self.lines);
+        let (first_attr, attrs) = outer_attributes(node, text, self.lines);
         self.items.mods.push(Mod {
             name: name.clone(),
             line,
-            attrs_line: attrs_line.unwrap_or(line),
+            attrs_line: first_attr.map_or(line, |first| self.lines.line(first)),
             end: self.lines.line(text.end(body).saturating_sub(1)),
             attrs,
         });
@@ -1147,7 +1153,7 @@ pub fn top_items(root: Node, text: Text, lines: &Lines) -> Vec<model::Item> {
     let items = named(root).into_iter().filter(|n| !part_of_next(n));
     items
         .map(|node| {
-            let (attrs_line, _) = outer_attributes(node, text, lines);
+            let (first_attr, _) = outer_attributes(node, text, lines);
             let code: Vec<&str> =
                 preceding_attributes(node).into_iter().chain([node]).flat_map(|n| tokens(n, text)).collect();
             let preamble = match node.kind() {
@@ -1157,7 +1163,7 @@ pub fn top_items(root: Node, text: Text, lines: &Lines) -> Vec<model::Item> {
             };
             model::Item {
                 lines: model::Lines {
-                    first: attrs_line.unwrap_or(lines.line(text.start(node))),
+                    first: lines.line(first_attr.unwrap_or(text.start(node))),
                     last: lines.line(text.end(node).saturating_sub(1)),
                 },
                 digest: parse_tree::digest(&code.join(" ")),
@@ -1167,9 +1173,9 @@ pub fn top_items(root: Node, text: Text, lines: &Lines) -> Vec<model::Item> {
         .collect()
 }
 
-/// The line of the first of the item `node`'s outer attributes, doc comments included, None when it has none; and
-/// those attributes but the doc comments.
-fn outer_attributes(node: Node, text: Text, lines: &Lines) -> (Option<u32>, Vec<Attr>) {
+/// The offset in the file of the first of the item `node`'s outer attributes, doc comments included, None when it has
+/// none; and those attributes but the doc comments.
+fn outer_attributes(node: Node, text: Text, lines: &Lines) -> (Option<usize>, Vec<Attr>) {
     let mut first = None;
     let mut at = node.prev_sibling();
     while let Some(sibling) = at {
@@ -1184,7 +1190,7 @@ fn outer_attributes(node: Node, text: Text, lines: &Lines) -> (Option<u32>, Vec<
         at = sibling.prev_sibling();
     }
     let attrs = preceding_attributes(node).into_iter().filter_map(|item| attribute(item, text, lines)).collect();
-    (first.map(|f| lines.line(text.start(f))), attrs)
+    (first.map(|f| text.start(f)), attrs)
 }
 
 /// The last segment of the attribute item `item`'s path, as `test` of `#[tokio::test]`; None for one the parser gives

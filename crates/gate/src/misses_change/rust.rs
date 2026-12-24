@@ -162,6 +162,11 @@ impl Run<'_> {
         let junit = self.store.join(NEXTEST_PROFILE).join("junit.xml");
         // cargo-llvm-cov targets this directory, not `--target-dir`.
         let target_dir = self.scratch.join("cargo-target");
+        // Before the listing: compiling the tests, which it does first, writes the profiles of the procedural macros
+        // they use, and nothing writes them again.
+        if let Err(why) = remove_earlier_reports(&junit, &target_dir) {
+            return Reach::NotRun(why);
+        }
         let tree_build_dir = self.root.join(&target.build_dir);
         copy_dependencies(&tree_build_dir, &target.name, &target.members, &target_dir, self.budget);
         let mut others: Vec<&OsStr> = vec![];
@@ -185,10 +190,6 @@ impl Run<'_> {
             let env = [&env[..], &[("CARGO_TARGET_DIR", target_dir.as_os_str())]].concat();
             BuiltTests::listed(&list, &dir, &env, self.budget)
         });
-        // Listing the tests, too, leaves profiles of the binaries it starts.
-        if let Err(why) = remove_earlier_reports(&junit, &target_dir) {
-            return Reach::NotRun(why);
-        }
         // --ignore-run-fail: a failing test still ran its lines, and cargo-llvm-cov writes its report all the same.
         // --no-clean: the runs share one build, which cargo-llvm-cov would otherwise remove before each.
         // --workspace, every other package left out of the test: the report covers the whole workspace, as a test can

@@ -227,11 +227,12 @@ as said above, each at its default limit. A must-use value it throws away on pur
 `#[expect(clippy::let_underscore_must_use, reason = "...")]`, and an `unsafe` block as
 `#[allow(unsafe_code, reason = "...")]`. It has no Go, so no golangci-lint configuration.
 
-The gate runs each linter as a process, found on `PATH`. In this repository ruff, mypy and pymarkdownlnt are in uv's
-`dev` group, and `scripts/gate` starts the gate with `uv run`, which puts them there, ruff's formatter with ruff;
-shellcheck, actionlint, cargo, clippy and rustfmt come from the machine, in Jenkins the agent image, and so do go, gofmt
-and golangci-lint. gitleaks comes from the machine where it is on `PATH`, else `ci/install-tools.sh` downloads it,
-pinned, as Jenkins's agent image has none.
+The gate runs each linter as a process, found on `PATH`, and actionlint as one for each workflow, since a single one
+over several reports a broken local action or a missing reusable workflow at only some of its uses, not the same ones
+each time. In this repository ruff, mypy and pymarkdownlnt are in uv's `dev` group, and `scripts/gate` starts the gate
+with `uv run`, which puts them there, ruff's formatter with ruff; shellcheck, actionlint, cargo, clippy and rustfmt come
+from the machine, in Jenkins the agent image, and so do go, gofmt and golangci-lint. gitleaks comes from the machine
+where it is on `PATH`, else `ci/install-tools.sh` downloads it, pinned, as Jenkins's agent image has none.
 
 #### Links a workflow leads to
 

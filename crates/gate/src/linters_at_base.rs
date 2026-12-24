@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::change::{still_held, under_mutmut_state, Change};
 use crate::config_edits::cargo_home_in;
-use crate::copies::{failed, finding, in_base_alone_copy, rules_in_copy, OnCopy};
+use crate::copies::{failed, finding, in_base_alone_copy, remove_entry, rules_in_copy, within_copy, OnCopy};
 use crate::diff::ChangedLines;
 use crate::linters::{Linter, LINTERS};
 use crate::process::tool_env;
@@ -260,21 +260,37 @@ impl InCopy<'_> {
     /// path: an empty `.git` stands at its top meanwhile, for a linter that takes a tree for a project only then
     /// ([`Linter::reads_any_file`]), and the copy's path in a finding's message is read as the working tree's, so that
     /// a finding which names it has the head's fingerprint. The `.git` is gone afterwards, as another linter may read
-    /// one to other ends, as ruff does to follow `.gitignore`. Errs, a clause, when it cannot be made or removed.
+    /// one to other ends, as ruff does to follow `.gitignore`.
+    ///
+    /// The copy loses actionlint's own configuration for good, unless it lies behind a link out of the copy: its rules
+    /// never apply (linters.rs), but in a project one that cannot be parsed fails the run, though the change may have
+    /// repaired it.
+    ///
+    /// Errs, a clause, when the copy's path cannot be resolved, the `.git` cannot be made or removed, or the
+    /// configuration cannot be removed.
     fn as_checkout(
         &self,
         run: impl FnOnce() -> (Vec<Finding>, Vec<String>),
     ) -> Result<(Vec<Finding>, Vec<String>), String> {
         // A linter run in the copy names it by its path without links, as its working directory.
         let copy = self.tree.canonicalize().map_err(|e| failed("resolve", self.tree, &e))?;
+        for config in [".github/actionlint.yaml", ".github/actionlint.yml"] {
+            if let Some(at) = within_copy(self.tree, Path::new(config))? {
+                remove_entry(&at).map_err(|e| failed("remove", &at, &e))?;
+            }
+        }
         let shown = |top: &Path| text::lossless(top.as_os_str().as_bytes());
         let (copy, root) = (shown(&copy), shown(&self.change.root));
+        // actionlint gives an action's path as a quoted Go string. Its escapes of unprintable characters are not made
+        // here, so a finding that quotes a path holding one keeps the copy's and stays the change's.
+        let quoted = |path: &str| format!("\"{}", path.replace('\\', "\\\\").replace('"', "\\\""));
+        let (copy_quoted, root_quoted) = (quoted(&copy), quoted(&root));
         let git = self.tree.join(".git");
         std::fs::create_dir(&git).map_err(|e| failed("make", &git, &e))?;
         let (mut found, problems) = run();
         std::fs::remove_dir(&git).map_err(|e| failed("remove", &git, &e))?;
         for f in &mut found {
-            f.message = f.message.replace(&copy, &root);
+            f.message = f.message.replace(&copy_quoted, &root_quoted).replace(&copy, &root);
         }
         Ok((found, problems))
     }

@@ -1099,7 +1099,7 @@ fn an_old_finding_that_names_the_tree_s_own_path_is_only_counted() {
     // actionlint gives the absolute path of a workflow it cannot read, and of an action it cannot parse.
     let missing = calls_with_nope("./.github/workflows/gone.yml");
     let malformed = passes_nope_to("./act");
-    for (call, action) in [(missing, action_taking("x")), (malformed, "{ name: [\n".to_string())] {
+    for (call, action) in [(missing, action_taking("x")), (malformed, MALFORMED.to_string())] {
         let repo = Repo::with(&[
             RUFF_AND_MYPY,
             (".github/workflows/ci.yml", call.as_bytes()),
@@ -1110,23 +1110,108 @@ fn an_old_finding_that_names_the_tree_s_own_path_is_only_counted() {
     }
 }
 
+/// A repository whose base has four workflows, `a.yml` to `d.yml`, that each use the local action `act`, whose
+/// action.yml holds `action`, and the reusable workflow `gone.yml`, which there is only `with_gone`.
+fn used_by_four_workflows(action: &str, with_gone: bool) -> Repo {
+    let call = format!("{}  call:\n    uses: ./.github/workflows/gone.yml\n", passes_nope_to("./act"));
+    let repo = Repo::with(&[RUFF_AND_MYPY, ("act/action.yml", action.as_bytes())]);
+    for name in ["a", "b", "c", "d"] {
+        repo.put(format!(".github/workflows/{name}.yml"), call.as_bytes());
+    }
+    if with_gone {
+        repo.put(".github/workflows/gone.yml", workflow_taking("x").as_bytes());
+    }
+    repo.commit(&[], "four workflows");
+    repo
+}
+
+/// An action.yml that is no YAML.
+const MALFORMED: &str = "{ name: [\n";
+
+#[test]
+fn old_findings_on_what_several_workflows_use_are_only_counted() {
+    let repo = used_by_four_workflows(MALFORMED, false);
+    repo.put("notes.txt", b"notes\n");
+    passes_with_actionlint_compared(gate(&repo));
+}
+
+#[test]
+fn breaking_what_several_workflows_use_fails_on_each_of_them() {
+    // One actionlint over all four would say so at whichever it came to first, another one each time.
+    let repo = used_by_four_workflows(&action_taking("nope"), true);
+    repo.put("act/action.yml", MALFORMED.as_bytes());
+    std::fs::remove_file(repo.repo.join(".github/workflows/gone.yml")).unwrap();
+    let (code, quality) = gate(&repo);
+    assert_eq!(code, 1, "{quality:#}");
+    for rule in ["actionlint action", "actionlint workflow-call"] {
+        let failing: Vec<_> = findings(&quality, rule).into_iter().filter(|f| f.3).map(|f| f.0).collect();
+        let each = ["a", "b", "c", "d"].map(|name| format!(".github/workflows/{name}.yml"));
+        assert_eq!(failing, each, "{rule}: {quality:#}");
+    }
+}
+
+#[test]
+fn an_actionlint_configuration_the_change_repairs_keeps_actionlint_compared() {
+    for config in [".github/actionlint.yaml", ".github/actionlint.yml"] {
+        let repo = breaks_a_call_beside(&[(config, b"self-hosted-runner: [\n")], &[]);
+        repo.put(config, b"self-hosted-runner:\n  labels: []\n");
+        fails_on_the_untouched_workflow(&repo);
+    }
+}
+
+#[test]
+fn an_actionlint_configuration_behind_a_link_out_of_the_copy_is_left_alone() {
+    let [(repo, _, _), _] = passing_nope_to_one_taking("x");
+    let shared = repo.outside.join("shared");
+    std::fs::rename(repo.repo.join(".github"), &shared).unwrap();
+    std::fs::write(shared.join("actionlint.yaml"), "self-hosted-runner:\n  labels: []\n").unwrap();
+    link(&repo, ".github", shared.to_str().unwrap());
+    // Tracked, unlike the workflows behind the link, so that actionlint runs over the base's copy.
+    let settings = b"[linters]\nactionlint = [\"ci/*.yml\"]\ngitleaks = []\n";
+    let ci = passes_nope_to("./act");
+    repo.commit(&[("gate.toml", settings), ("ci/ci.yml", ci.as_bytes())], "a link out of the tree");
+    repo.put("notes.txt", b"notes\n");
+    passes_with_actionlint_compared(gate(&repo));
+    assert!(shared.join("actionlint.yaml").exists());
+}
+
+#[test]
+fn an_old_finding_that_quotes_the_tree_s_path_is_only_counted() {
+    // actionlint escapes the path of an action it cannot parse as a Go string.
+    let repo = Repo::with(&[
+        RUFF_AND_MYPY,
+        (".github/workflows/ci.yml", passes_nope_to("./act").as_bytes()),
+        ("act/action.yml", MALFORMED.as_bytes()),
+    ]);
+    let linked = repo.outside.join("q\"r\\s");
+    repo.git(&["worktree", "add", "--quiet", "-b", "linked", linked.to_str().unwrap()]);
+    std::fs::write(linked.join("notes.txt"), "notes\n").unwrap();
+    let mut command = repo.gate_command("HEAD");
+    command.current_dir(&linked);
+    passes_with_actionlint_compared(gate_run(&repo, command));
+}
+
 #[test]
 fn only_actionlint_runs_over_the_base_beside_a_git_directory() {
-    // Each stub has a finding, so that it runs over the base too, and says where it ran and whether a .git was there.
+    // Each stub has a finding, so that it runs over the base too, and says which tree it read and whether a .git was
+    // there. pymarkdown runs outside the tree, which its file's absolute path then names.
     let [(repo, _, _), _] = passing_nope_to_one_taking("x");
-    repo.commit(&[("a.py", b"x = 1\n"), ("a.sh", b"#!/bin/sh\n")], "a file for each linter");
+    let files: [(&str, &[u8]); 3] = [("a.py", b"x = 1\n"), ("a.sh", b"#!/bin/sh\n"), ("a.md", b"# A\n")];
+    repo.commit(&files, "a file for each linter");
     let log = repo.outside.join("log");
     let mut bin = std::path::PathBuf::new();
     for (linter, printed) in [
         ("ruff", "a.py:1:1: F401 old"),
         ("mypy", "a.py:1:1: error: old  [misc]"),
+        ("pymarkdown", "a.md:1:1: MD001: old"),
         ("shellcheck", "a.sh:1:1: warning: old [SC2034]"),
         ("actionlint", ".github/workflows/ci.yml:1:1: old [action]"),
     ] {
         let log = log.display();
         let script = format!(
-            "[ -e .git ] && at=with || at=without\necho \"{linter} $at $(pwd -P)\" >> '{log}'\n\
-                              echo '{printed}'\nexit 1"
+            "for file; do :; done\ncase $file in /*) cd \"${{file%/*}}\" ;; esac\n\
+             [ -e .git ] && at=with || at=without\necho \"{linter} $at $(pwd -P)\" >> '{log}'\n\
+             echo '{printed}'\nexit 1"
         );
         bin = repo.stub(linter, &script);
     }
@@ -1140,5 +1225,6 @@ fn only_actionlint_runs_over_the_base_beside_a_git_directory() {
     let mut over_base: Vec<&str> =
         log.lines().filter(|l| !l.ends_with(top.to_str().unwrap())).map(|l| l.rsplit_once(' ').unwrap().0).collect();
     over_base.sort_unstable();
-    assert_eq!(over_base, ["actionlint with", "mypy without", "ruff without", "shellcheck without"], "{log}");
+    let without = ["mypy without", "pymarkdown without", "ruff without", "shellcheck without"];
+    assert_eq!(over_base, [&["actionlint with"], &without[..]].concat(), "{log}");
 }

@@ -45,6 +45,9 @@ enum Kind {
         /// paths, for a linter that takes configuration from the directory it runs in whatever it is told; false
         /// for the tree's top level and paths from there.
         apart: bool,
+        /// Whether each file gets a run of its own, for a linter whose findings in one file depend on which others
+        /// the same run reads. Otherwise one run reads them all.
+        one_by_one: bool,
         /// What follows the location of a finding, fully matched: groups `rule` and `message`, and `severity` where
         /// the linter grades its findings, else the finding is an error. A match without a `message` is a remark on
         /// a finding, not one itself.
@@ -75,9 +78,9 @@ enum OtherFiles {
     /// The Python modules its files import: mypy's types, ruff's first-party imports.
     PythonModules,
     /// The local reusable workflows and actions its workflows use, as actionlint checks a call against them, and the
-    /// scripts their `run:` steps source, as the shellcheck it runs on a step follows them; wherever in the tree. It
-    /// reads the workflows and actions only where the tree's top holds a `.git`, a directory or a file, whatever is in
-    /// it: observed with actionlint 1.7.12.
+    /// scripts their `run:` steps source, as the shellcheck it runs on a step follows them; wherever in the tree.
+    /// actionlint reads the workflows and actions only where the tree's top holds a `.git`, a directory or a file,
+    /// whatever is in it: observed with actionlint 1.7.12.
     UsedByWorkflows,
 }
 
@@ -97,6 +100,7 @@ pub static LINTERS: [Linter; 11] = [
                 }
             },
             apart: false,
+            one_by_one: false,
             detail: r"(?P<rule>[\w-]+):? (?:\[\*\] )?(?P<message>.+)",
             reads_other: OtherFiles::PythonModules,
             cures: &[],
@@ -139,6 +143,7 @@ pub static LINTERS: [Linter; 11] = [
                 }
             },
             apart: false,
+            one_by_one: false,
             detail: r"(?P<severity>error): (?P<message>.+?)(?:  \[(?P<rule>[\w-]+)\])?|note: .+",
             reads_other: OtherFiles::PythonModules,
             cures: &[(
@@ -163,6 +168,7 @@ pub static LINTERS: [Linter; 11] = [
                 None => argv(&["pymarkdown", "--strict-config", "scan"], None, &[], files),
             },
             apart: true,
+            one_by_one: false,
             detail: r"(?P<rule>(?:MD|PML)\d+): (?P<message>.+)",
             reads_other: OtherFiles::None,
             cures: &[],
@@ -170,6 +176,7 @@ pub static LINTERS: [Linter; 11] = [
     },
     // shellcheck and actionlint have no table in pyproject.toml, so they run on their defaults: --norc and an empty
     // config file keep a .shellcheckrc or .github/actionlint.yaml, which a change could add, from loosening them.
+    // actionlint still parses the latter in a tree with a `.git`, and fails where it cannot.
     Linter {
         name: "shellcheck",
         globs: &["**/*.sh"],
@@ -177,13 +184,16 @@ pub static LINTERS: [Linter; 11] = [
         kind: Kind::Lines {
             command: |_, files| argv(&["shellcheck", "--norc", "-f", "gcc"], None, &[], files),
             apart: false,
+            one_by_one: false,
             detail: r"(?P<severity>error|warning|note): (?P<message>.+) \[(?P<rule>SC\d+)\]",
             reads_other: OtherFiles::None,
             cures: &[],
         },
     },
     // Its YAML parser, ported from libyaml, also ends a line at NEL, U+2028 and U+2029, although YAML 1.2 does not
-    // (https://yaml.org/spec/1.2.2/#54-line-break-characters). Observed with actionlint 1.7.12.
+    // (https://yaml.org/spec/1.2.2/#54-line-break-characters). A run over several workflows reads them at once, and
+    // reports a local action it cannot parse, or a reusable workflow it cannot read, at whichever use it came to first,
+    // so two runs over one tree can differ; over one workflow they do not. Observed with actionlint 1.7.12.
     Linter {
         name: "actionlint",
         globs: &[".github/workflows/*.yml", ".github/workflows/*.yaml"],
@@ -191,6 +201,7 @@ pub static LINTERS: [Linter; 11] = [
         kind: Kind::Lines {
             command: |_, files| argv(&["actionlint", "-config-file", "/dev/null"], None, &[], files),
             apart: false,
+            one_by_one: true,
             detail: r"(?P<message>.+) \[(?P<rule>[\w-]+)\]",
             reads_other: OtherFiles::UsedByWorkflows,
             cures: &[],
@@ -294,7 +305,7 @@ impl Linter {
     }
 
     /// Whether what it finds can depend on files anywhere in the tree, not only on those its globs take: actionlint,
-    /// which follows a `uses: ./<path>` to a local workflow or action, in a tree with a `.git` at its top alone, and a
+    /// which follows a `uses: ./<path>` to a local workflow or action, provided the tree's top holds a `.git`, and a
     /// `run:` script to the files it sources.
     pub fn reads_any_file(&self) -> bool {
         matches!(self.kind, Kind::Lines { reads_other: OtherFiles::UsedByWorkflows, .. })
@@ -334,8 +345,10 @@ impl Linter {
         judged: &JudgedFiles,
         changed: &ChangedLines,
     ) -> (Vec<Finding>, Vec<String>) {
-        let (command, apart, detail, cures) = match self.kind {
-            Kind::Lines { command, apart, detail, cures, .. } => (command, apart, detail, cures),
+        let (command, apart, one_by_one, detail, cures) = match self.kind {
+            Kind::Lines { command, apart, one_by_one, detail, cures, .. } => {
+                (command, apart, one_by_one, detail, cures)
+            }
             Kind::Clippy => return crate::clippy::run(self.name, root, files, judged),
             Kind::GolangciLint => return crate::golangci::run(self.name, root, files, judged),
             Kind::Gitleaks => return crate::gitleaks::run(self.name, root, files, judged),
@@ -343,6 +356,18 @@ impl Linter {
                 return crate::formatters::run(formatter, self.name, root, rules, files, judged, changed);
             }
         };
+        if one_by_one && files.len() > 1 {
+            let mut found = vec![];
+            for file in files.chunks(1) {
+                let (in_file, problems) = self.run(root, rules, file, judged, changed);
+                // What stops one run, as a missing linter, would most likely stop each.
+                if !problems.is_empty() {
+                    return (vec![], problems);
+                }
+                found.extend(in_file);
+            }
+            return (found, vec![]);
+        }
         let name = self.name;
         if !apart {
             return read_run(name, detail, cures, &command(rules, files), root, root, judged);
@@ -618,6 +643,7 @@ mod tests {
         let kind = Kind::Lines {
             command: |_, _| vec!["gate-no-such-program".into()],
             apart: false,
+            one_by_one: false,
             detail,
             reads_other: OtherFiles::None,
             cures: &[],

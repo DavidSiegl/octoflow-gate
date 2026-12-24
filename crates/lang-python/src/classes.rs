@@ -7,8 +7,9 @@ use std::path::Path;
 use tree_sitter::Node;
 
 use crate::bases::{mentioned, Name, Tree};
+use crate::binds::{binds, deleted, How};
 use crate::imports::module_statements;
-use crate::syntax::{below, dotted_name, fields, named, undecorated, Text};
+use crate::syntax::{below, decorated, dotted_name, fields, named, undecorated, Text};
 use crate::{decode, tree_of};
 
 /// A class definition of a tree's Python file.
@@ -23,6 +24,13 @@ pub struct Class {
     /// The methods it surely runs in place of a base's: each its body defines outright, not under an `if` or the like,
     /// in a def that mentions no attribute of that name, as `super().test_get()` or `Base.test_get(self)` would.
     pub replaces: Vec<String>,
+    /// The methods the tree leaves no doubt of when they are called on it, its own and the inherited, each with the
+    /// class whose def runs, by its place in what [`classes`] gives. Empty unless the class is what its name in its
+    /// module is and it and every class it inherits from, at any depth, have only bases the tree leaves no doubt of. A
+    /// method is left out when one of those classes binds its name by anything but one def of its body, as `f = g` or a
+    /// def under an `if`, when any file assigns to an attribute of that name, as `C.f = g` or `self.f = g`, or when two
+    /// of them define it and neither inherits from the other. Not seen: a name set by a call, as `setattr(C, "f", g)`.
+    pub runs: HashMap<String, usize>,
 }
 
 /// The classes that `files`, every Python file of one tree as (path from the tree's top level, its bytes), define at
@@ -41,6 +49,8 @@ pub fn classes(files: &[(OsString, Vec<u8>)]) -> Vec<Class> {
     let mut tree = Tree::of(files);
     // The bases of each class of `out` as written, resolved once every module is read.
     let mut written: Vec<Vec<Base>> = vec![];
+    // What each class of `out` binds in its body.
+    let mut bound: Vec<HashMap<String, Binding>> = vec![];
     for (path, source) in files {
         let decoded = decode::decode(source);
         let decodes = decoded.is_ok();
@@ -61,8 +71,10 @@ pub fn classes(files: &[(OsString, Vec<u8>)]) -> Vec<Class> {
                 mentions: mentioned(base, text),
             };
             written.push(bases.map(base).collect());
+            bound.push(bound_in(node, text));
             let name = text.of(name).to_string();
-            out.push(Class { file: path.clone(), name, bases: vec![], replaces: replaced(node, text) });
+            let replaces = replaced(node, text);
+            out.push(Class { file: path.clone(), name, bases: vec![], replaces, runs: HashMap::new() });
         }
         tree.add(Path::new(path), root, text, decodes && !root.has_error(), &numbers);
     }
@@ -70,12 +82,16 @@ pub fn classes(files: &[(OsString, Vec<u8>)]) -> Vec<Class> {
     for (k, class) in out.iter().enumerate() {
         by_name.entry(class.name.clone()).or_default().push(k);
     }
-    for (class, written) in out.iter_mut().zip(written) {
+    // Whether each class of `out` is what its name in its module is, all of its bases being told.
+    let mut settled = vec![];
+    for (k, (class, written)) in out.iter_mut().zip(written).enumerate() {
         let file = Path::new(&class.file);
+        let mut all_told = tree.told(file, std::slice::from_ref(&class.name)) == Some(k);
         for base in written {
             match base.name.and_then(|name| tree.told(file, &name)) {
                 Some(told) => class.bases.push(told),
                 None => {
+                    all_told = false;
                     let names = tree.names(file, base.mentions);
                     class.bases.extend(names.iter().filter_map(|name| by_name.get(name)).flatten());
                 }
@@ -83,6 +99,78 @@ pub fn classes(files: &[(OsString, Vec<u8>)]) -> Vec<Class> {
         }
         class.bases.sort_unstable();
         class.bases.dedup();
+        settled.push(all_told);
+    }
+    for k in 0..out.len() {
+        let line = line_of(&out, k);
+        if line.iter().all(|&class| settled[class]) {
+            out[k].runs = runs(&out, &line, &bound);
+            out[k].runs.retain(|method, _| !tree.sets_attribute(method));
+        }
+    }
+    out
+}
+
+/// The class of `classes` at `class` and every one it may inherit from, at any depth, by their places.
+fn line_of(classes: &[Class], class: usize) -> HashSet<usize> {
+    let mut line = HashSet::from([class]);
+    let mut todo = vec![class];
+    while let Some(class) = todo.pop() {
+        todo.extend(classes[class].bases.iter().filter(|base| line.insert(**base)));
+    }
+    line
+}
+
+/// [`Class::runs`] of the class whose [`line_of`] is `line`, every base in it told, by what each class of `classes`
+/// binds in its body (`bound`), whatever is assigned to their attributes elsewhere.
+fn runs(classes: &[Class], line: &HashSet<usize>, bound: &[HashMap<String, Binding>]) -> HashMap<String, usize> {
+    // The classes that define each method, None for one bound otherwise too.
+    let mut definers: HashMap<&str, Option<Vec<usize>>> = HashMap::new();
+    for &class in line {
+        for (name, binding) in &bound[class] {
+            let of_name = definers.entry(name).or_insert(Some(vec![]));
+            match (binding, of_name.as_mut()) {
+                (Binding::OneDef, Some(of_name)) => of_name.push(class),
+                _ => *of_name = None,
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    for (name, definers) in definers {
+        // Python looks a method up in a class before those it inherits from.
+        let first = match &definers.unwrap_or_default()[..] {
+            [only] => Some(*only),
+            several => several.iter().copied().find(|&class| {
+                let line = line_of(classes, class);
+                several.iter().all(|other| line.contains(other))
+            }),
+        };
+        out.extend(first.map(|class| (name.to_string(), class)));
+    }
+    out
+}
+
+/// How a class's body binds a name.
+#[derive(Clone, Copy)]
+enum Binding {
+    /// By one def that is a statement of the body itself, and nothing else.
+    OneDef,
+    /// Any other way, or more than once.
+    Otherwise,
+}
+
+/// Every name that something in the body of the class definition `class` binds, at any depth: a name of a method's own
+/// scope counts too.
+fn bound_in(class: Node, text: Text) -> HashMap<String, Binding> {
+    let mut out = HashMap::new();
+    let Some(body) = class.child_by_field_name("body") else { return out };
+    for node in below(body) {
+        let is_method = node.kind() == "function_definition" && decorated(node).parent() == Some(body);
+        let names = binds(node, text).into_iter().map(|bound| (bound.name, is_method && bound.how == How::Name));
+        for (name, by_def) in names.chain(deleted(node, text).into_iter().map(|name| (name, false))) {
+            let once = if by_def { Binding::OneDef } else { Binding::Otherwise };
+            out.entry(name.to_string()).and_modify(|binding| *binding = Binding::Otherwise).or_insert(once);
+        }
     }
     out
 }
@@ -287,6 +375,53 @@ mod tests {
         assert!(replaces("    if x:\n        def f(self):\n            pass\n").is_empty());
         // What a broken class holds cannot be told.
         assert!(replaces("    def f(self):\n        pass\n\n    x = = 1\n").is_empty());
+    }
+
+    /// The class whose `f` the one class `A` of the tree of a t/base.py, whose `C` defines f and `D` and `E(C)` do too,
+    /// and a t/test_a.py of `source` surely runs, by its name; None where there is a doubt.
+    fn runs_f_of(source: &str) -> Option<String> {
+        let f = "    def f(self): pass\n";
+        let base = format!("class C:\n{f}class D:\n{f}class E(C):\n{f}class P: pass\n");
+        let all = of_tree(&[("t/base.py", &base), ("t/test_a.py", source)]);
+        let a = all.iter().find(|c| c.name == "A").unwrap();
+        a.runs.get("f").map(|k| all[*k].name.clone())
+    }
+
+    #[test]
+    fn a_class_runs_the_def_the_tree_leaves_no_doubt_of() {
+        for (source, class) in [
+            ("from t.base import C\nclass A(C): pass\n", "C"),
+            ("from t.base import C as B, P\nclass M(B): pass\nclass A(P, M):\n    def g(self): pass\n", "C"),
+            ("from t.base import C\nclass A(C):\n    @mark\n    def f(self): super().f()\n", "A"),
+            ("from t.base import C, E\nclass M(C): pass\nclass A(M, E): pass\n", "E"),
+        ] {
+            assert_eq!(runs_f_of(source).as_deref(), Some(class), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_class_surely_runs_no_method_that_something_else_may_give_it() {
+        let import = "from t.base import C, D\n";
+        for rest in [
+            "class A(C):\n    f = slow\n",
+            "class A(C):\n    f, g = slow, 1\n",
+            "class A(C):\n    from t.base import f\n",
+            "class A(C):\n    if x:\n        def f(self): pass\n",
+            "class A(C):\n    def f(self): pass\n    f = slow(f)\n",
+            "class A(C):\n    def setup_method(self):\n        self.f = slow\n",
+            "class M(C):\n    f = slow\nclass A(M): pass\n",
+            "class A(C): pass\nA.f = slow\n",
+            "class A(C): pass\nA = made(A)\n",
+            "@deco\nclass A(C): pass\n",
+            "class A(D, C): pass\n",
+            "class A(C, metaclass=M): pass\n",
+            "from lib import B\nclass A(C, B): pass\n",
+            "from lib import B\nclass M(B): pass\nclass A(C, M): pass\n",
+            "class A(C, made()): pass\n",
+            "def made():\n    class A(C): pass\n    return A\n",
+        ] {
+            assert_eq!(runs_f_of(&format!("{import}{rest}")), None, "{rest}");
+        }
     }
 
     #[test]

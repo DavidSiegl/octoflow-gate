@@ -26,6 +26,7 @@ pub use classes::{classes, Class};
 pub use code_tokens::code_tokens;
 pub use docs::{definitions, doc_comments, re_exports};
 pub use imports::imports;
+pub use testing::module_names;
 pub use units::{header_ends_outside, units, Statement, Unit};
 
 use syntax::{children, declaration_digest, decorated, digest, end_line, fields, line, line_of, named, Text};

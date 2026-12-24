@@ -36,6 +36,8 @@ pub struct Tree<'f> {
     /// Every attribute some file assigns to or deletes, as `C` in `m.C = D`, but those of `self` and `cls`: a module's
     /// own code does not tell what such a name of it is.
     set_as_attributes: HashSet<String>,
+    /// Every attribute of `self` or `cls` some file assigns to or deletes: a name of a class, not of a module.
+    set_on_classes: HashSet<String>,
 }
 
 /// What a module's code binds.
@@ -114,7 +116,12 @@ impl<'f> Tree<'f> {
             let parts = module_path(path);
             by_last.entry(parts.last().cloned().unwrap_or_default()).or_default().push((parts, path));
         }
-        Tree { modules: HashMap::new(), files: by_last, set_as_attributes: HashSet::new() }
+        Tree {
+            modules: HashMap::new(),
+            files: by_last,
+            set_as_attributes: HashSet::new(),
+            set_on_classes: HashSet::new(),
+        }
     }
 
     /// Reads the module at `file`, whose tree is `root`: `whole` says whether that is all of its code, and `classes`
@@ -129,9 +136,11 @@ impl<'f> Tree<'f> {
         for node in below(root) {
             for target in stored(node).into_iter().filter(|target| target.kind() == "attribute") {
                 let part = |field: &str| target.child_by_field_name(field).map_or("", |part| text.of(part));
-                if !matches!(part("object"), "self" | "cls") {
-                    self.set_as_attributes.insert(part("attribute").to_string());
-                }
+                let set = match part("object") {
+                    "self" | "cls" => &mut self.set_on_classes,
+                    _ => &mut self.set_as_attributes,
+                };
+                set.insert(part("attribute").to_string());
             }
             for name in deleted(node, text) {
                 bind(name, Bound::Other, node);
@@ -214,6 +223,12 @@ impl<'f> Tree<'f> {
             };
         }
         None
+    }
+
+    /// Whether some file of the tree assigns to or deletes an attribute `name`, whatever it is an attribute of, as
+    /// `C.f = g` and `self.f = g` do f.
+    pub fn sets_attribute(&self, name: &str) -> bool {
+        self.set_as_attributes.contains(name) || self.set_on_classes.contains(name)
     }
 
     /// Every name by which a class may go that is one of `mentions`, names in a base list of the module at `file`, or

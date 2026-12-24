@@ -39,6 +39,15 @@ None.
   It holds for a `[[test]]` command marked `pytest = true` and for a `--tests` report whose suite is `pytest`. Closes
   with the gate told the prefix, or with a report none of whose cases leads to a file of the tree left unjudged, with a
   warning; inferring the prefix from the names was tried twice and let tests that never ran pass.
+- **slow-tests can blame an inherited Python test for the time of a test in a submodule that it does not see.** As
+  cross-review 158 put it (F8, 2026-12-24), "the submodule listing is `--cached --recurse-submodules -- *.py`. It leaves
+  out a symlink to a directory, whose name is not `*.py`, so `collectable` never meets it, and any file the submodule
+  does not track". So with a `TestMemory` at the tree's top that only inherits a contract class's test, the case
+  `vendor.suite.test_memory.TestMemory.test_get` of a `vendor/suite` that links to `vendor/impl`, or that of an
+  untracked `vendor/made/test_memory.py`, is taken for the inherited test's. It is a warning, and docs/quality-gate.md
+  ("Slow tests") names it; the user left it open on 2026-12-24. Closes with `unjudged_python_files`
+  (`crates/gate/src/git.rs`) listing each submodule as the tree itself is listed, its symlinks and its untracked and
+  ignored files included.
 - **golangci-lint findings only in files git ignores fail the gate as output it cannot read.** golangci-lint lints
   every Go file of a module, an ignored one included, and `lint_module` (`crates/gate/src/golangci.rs`) keeps findings
   in judged files alone, so it is left with none and says golangci-lint "reported findings, but none the gate could

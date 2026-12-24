@@ -62,6 +62,7 @@ mod passes_at_base;
 mod paths;
 mod process;
 mod pytest;
+mod python_tree;
 mod report;
 mod rust_test;
 mod sarif;

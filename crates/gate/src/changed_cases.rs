@@ -16,6 +16,7 @@ use crate::gotest::unbuilt_package;
 use crate::junit::{nextest_case, Case, Outcome, Writer};
 use crate::paths::{file_at, Unstatable};
 use crate::pytest;
+use crate::python_tree::{ends, PythonTree};
 use crate::rust_test::RustTest;
 use crate::sources::{go_module_path, project_dir, python_test, Sources, GO_MANIFEST};
 use crate::Unjudged;
@@ -64,16 +65,17 @@ pub struct TestCases<'s, 'c> {
     /// Python module pytest skipped or could not collect whole has one, the module's, which counts for each of its
     /// tests.
     pub cases: Vec<&'c Case>,
-    /// True when some of `cases` may not be the test's own: they are of more than one Python test by their names,
-    /// parameter sets aside, as a module's case beside the test's, or a Python case names a module two test files of
-    /// the tree could be, as `test_calc` of `a/test_calc.py` and `b/test_calc.py`, or they are those of a class that
-    /// inherits the Python test, whose own code may run in them too; or the test is Rust's, in a file
-    /// whose crate roots are all at places Cargo never looks for targets, whose cases are matched by the end of their
-    /// path alone ([`changed_cases`]). False for another Rust test, whose cases name its target and its whole path
-    /// there, and for Go, whose cases name the test's package by its import path. Unseen: the cases of a Rust test of
-    /// the same path and target in another Cargo project of the tree whose package has the same name, too rare to tell
-    /// apart.
-    pub shared: bool,
+    /// Those of `cases` that no other test's code can have run in, whose time is the test's. A Python test's are all or
+    /// none of `cases`: none when they are of more than one Python test by their names, parameter sets aside, as a
+    /// module's case beside the test's, or one names a module two test files of the tree could be, as `test_calc` of
+    /// `a/test_calc.py` and `b/test_calc.py`. Of one that ran only in classes that inherit it, they are the cases of
+    /// the classes that surely run its def ([`lang_python::Class::runs`]), each of which the tree leaves one reading
+    /// of. None for a Rust test in a file whose crate roots are all at places Cargo never looks for targets, whose
+    /// cases are matched by the end of their path alone ([`changed_cases`]); all for another Rust test, whose cases
+    /// name its target and its whole path there, and for Go, whose cases name the test's package by its import path.
+    /// Unseen: the cases of a Rust test of the same path and target in another Cargo project of the tree whose package
+    /// has the same name, too rare to tell apart.
+    pub own: Vec<&'c Case>,
     /// The platforms that ran the test's project, each once: those of what wrote the reports (junit::Writer::platform)
     /// that hold a case of its language's tests there, whether or not one is the test. Never empty; None among them is
     /// a platform the gate cannot tell.
@@ -94,10 +96,11 @@ pub struct TestCases<'s, 'c> {
 /// a `tests/<stem>.rs` another test declares; a crate root at a place Cargo looks for targets that its manifest builds
 /// nothing from, as a `tests/<stem>.rs` under `autotests = false`, builds it in none. One whose crate roots are all at
 /// places Cargo never looks for targets, as a file a macro declares or one below a file that does not parse, is one the
-/// module tree missed a `mod` to, and may still be built: its tests are matched by their package and the end of their
-/// path, as `tests::adds` ends `calc::tests::adds`, and are [`TestCases::shared`]. Two tests whose files share a name
-/// in Python, two Rust tests of one path and target in two Cargo projects of the tree whose packages share a name, or
-/// one Rust test in such a file and another whose path ends as its own, can be taken for each other.
+/// module tree missed a `mod` to, and may still be built: its tests are matched by their package and the end of
+/// their path, as `tests::adds` ends `calc::tests::adds`, which leaves [`TestCases::own`] empty. Two tests whose
+/// files share a name in Python, two Rust tests of one path and target in two Cargo projects of the tree whose
+/// packages share a name, or one Rust test in such a file and another whose path ends as its own, can be taken for
+/// each other.
 ///
 /// The changed tests are those flaky-tests and passes-at-base run: Python's as pytest::changed_tests gives them, of
 /// those pytest collects by its default names (`test*` functions, `test*` methods of `Test*` classes); Rust's and Go's
@@ -218,8 +221,8 @@ fn python_cases<'s, 'c>(
         return Ok(vec![]);
     }
     let platforms = platforms_of(pytest_cases.iter().map(|c| c.case));
-    // The classes of the tree, read once a test needs them.
-    let mut classes_now: Option<Vec<lang_python::Class>> = None;
+    // Read once a test needs it.
+    let mut python_tree: Option<PythonTree> = None;
     let mut out = vec![];
     for ((path, name), line) in tests {
         let module = pytest::junit_case(&path);
@@ -227,26 +230,25 @@ fn python_cases<'s, 'c>(
         id.push(format!("::{}", name.replace('.', "::")));
         let test = pytest::junit_case(&id);
         // A case is the test, or its module's when pytest skipped or could not collect the module whole.
-        let ends = |whole: &str, part: &str| whole == part || whole.ends_with(&format!(".{part}"));
         let mut of_it: Vec<&PytestCase> =
             pytest_cases.iter().filter(|c| ends(&test, c.name) || ends(&module, c.name)).collect();
-        let mut inherited_run = false;
+        let of_two = names_two(of_it.iter().map(|c| c.name)) || of_it.iter().any(|c| c.of_two_files);
+        let mut own = if of_two { vec![] } else { of_it.clone() };
         if let (true, Some((classes, method))) = (of_it.is_empty(), name.rsplit_once('.')) {
-            let known = match &mut classes_now {
-                Some(known) => known,
-                none => none.insert(lang_python::classes(&sources.tree_now(b".py")?)),
+            let tree = match &mut python_tree {
+                Some(read) => read,
+                none => none.insert(PythonTree::read(sources)?),
             };
             let class = classes.rsplit('.').next().unwrap_or(classes);
             let inherited: Vec<String> =
-                inheriting(known, &path, class, method).iter().map(|sub| format!("{sub}.{method}")).collect();
+                inheriting(&tree.classes, &path, class, method).iter().map(|sub| format!("{sub}.{method}")).collect();
             of_it = pytest_cases.iter().filter(|c| inherited.iter().any(|test| ends(c.name, test))).collect();
-            inherited_run = !of_it.is_empty();
+            own = of_it.iter().copied().filter(|case| tree.surely_ran(case.name, &path, classes)).collect();
         }
-        let shared = inherited_run || names_two(of_it.iter().map(|c| c.name)) || of_it.iter().any(|c| c.of_two_files);
         let model = model_of(&sources.python.files, &path, |t| t.name == name);
-        let cases = of_it.into_iter().map(|c| c.case).collect();
+        let [cases, own] = [of_it, own].map(|of| of.into_iter().map(|c| c.case).collect());
         let test = ChangedTest { path, name, line, parametrized: false };
-        out.push(TestCases { test, cases, shared, platforms: platforms.clone(), model });
+        out.push(TestCases { test, cases, own, platforms: platforms.clone(), model });
     }
     Ok(out)
 }
@@ -389,14 +391,15 @@ fn rust_cases<'s, 'c>(
             continue;
         }
         let places = modules.get(&t.path).map_or(&[][..], |p| &p[..]);
-        let (names, shared) = match rust_case_names(&t, places, &mut packages, unread) {
-            Some(names) => (names, false),
-            None => (names_ending_as(&t, cases.iter().copied().filter(|case| of_package(case))), true),
+        let (names, whole_path) = match rust_case_names(&t, places, &mut packages, unread) {
+            Some(names) => (names, true),
+            None => (names_ending_as(&t, cases.iter().copied().filter(|case| of_package(case))), false),
         };
         let runs = |name| RustTest::new(name, t.parametrized, &test_names).cases(cases.iter().copied(), |c| &c.name);
-        let of_it = names.into_iter().flat_map(runs).collect();
+        let of_it: Vec<&Case> = names.into_iter().flat_map(runs).collect();
+        let own = if whole_path { of_it.clone() } else { vec![] };
         let model = model_of(&sources.rust.files, &t.path, |m| m.line == t.line);
-        out.push(TestCases { test: t, cases: of_it, shared, platforms, model });
+        out.push(TestCases { test: t, cases: of_it, own, platforms, model });
     }
     Ok(out)
 }
@@ -544,13 +547,13 @@ fn go_cases<'s, 'c>(
         }
         let platforms = platforms_of(of_module.iter().copied());
         let test = format!("{import}.{}", t.name);
-        let of_it = of_module
+        let of_it: Vec<&Case> = of_module
             .into_iter()
             .filter(|case| case.name == test || case.name.starts_with(&format!("{test}/")))
             .collect();
         let model = model_of(&sources.go.files, &t.path, |m| m.line == t.line);
         // An import path and a name are one test's alone; the other cases are its subtests'.
-        out.push(TestCases { test: t, cases: of_it, shared: false, platforms, model });
+        out.push(TestCases { test: t, own: of_it.clone(), cases: of_it, platforms, model });
     }
     out
 }

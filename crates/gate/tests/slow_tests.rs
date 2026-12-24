@@ -1,6 +1,8 @@
 //! The slow-tests check over real git repositories, through the `gate` binary and its quality.json, judged by a JUnit
 //! report handed to it with `--tests` whose cases carry made-up times.
 
+use std::path::Path;
+
 use common::Repo;
 
 mod common;
@@ -17,6 +19,12 @@ fn findings(repo: &Repo, cases: &[(&str, Option<&str>)]) -> (Vec<Found>, String)
 
 /// [`findings`] by a report whose one suite is named `suite`, as pytest's is `pytest`.
 fn findings_of_suite(suite: &str, repo: &Repo, cases: &[(&str, Option<&str>)]) -> (Vec<Found>, String) {
+    repo.git(&["add", "-A"]);
+    judged_by_suite(suite, repo, cases)
+}
+
+/// [`findings_of_suite`] with git tracking what it does already.
+fn judged_by_suite(suite: &str, repo: &Repo, cases: &[(&str, Option<&str>)]) -> (Vec<Found>, String) {
     let cases: String = cases
         .iter()
         .map(|(case, time)| {
@@ -28,7 +36,6 @@ fn findings_of_suite(suite: &str, repo: &Repo, cases: &[(&str, Option<&str>)]) -
     let report = repo.outside.join("junit.xml");
     std::fs::write(&report, format!("<testsuites><testsuite name=\"{suite}\">{cases}</testsuite></testsuites>"))
         .unwrap();
-    repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
     command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
@@ -361,6 +368,66 @@ fn a_case_a_symlinked_test_file_may_have_given_blames_no_inherited_test() {
     }
 }
 
+/// Makes the directory `dir` of `repo` a repository of its own that holds `files`, (path, source) each, committed.
+fn nest_repository(repo: &Repo, dir: &str, files: &[(&str, &str)]) {
+    let at = repo.repo.join(dir);
+    for (path, source) in files {
+        repo.put(Path::new(dir).join(path), source.as_bytes());
+    }
+    let at = at.to_str().unwrap();
+    repo.git(&["-C", at, "init", "--quiet"]);
+    repo.git(&["-C", at, "add", "-A"]);
+    repo.git(&["-C", at, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "nested"]);
+}
+
+/// The findings by the case `case` of 10 seconds on a change that adds tests/contract.py, a `test_memory.py` whose
+/// `TestMemory` only inherits its `TestContract`, and `suite`, a symlink to a repository `nested` of its own that
+/// holds `files`, which git tracks as `tracked` says.
+fn linked_repository_findings(files: &[(&str, &str)], tracked: Tracked, case: &str) -> (Vec<Found>, String) {
+    let repo = Repo::with(&[("gate.toml", &b"[linters]\nruff = []\nmypy = []\n"[..]), ("calc.py", b"")]);
+    repo.put("tests/contract.py", b"class TestContract:\n    def test_get(self):\n        assert self.get()\n");
+    repo.put("test_memory.py", MEMORY.as_bytes());
+    nest_repository(&repo, "nested", files);
+    std::os::unix::fs::symlink("nested", repo.repo.join("suite")).unwrap();
+    match tracked {
+        Tracked::Not => {}
+        Tracked::AsACommit => drop(repo.git(&["add", "nested"])),
+        Tracked::AsASubmodule => {
+            repo.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "./nested", "nested"]);
+        }
+    }
+    repo.git(&["add", "-A", "--", ".", ":!nested"]);
+    judged_by_suite("pytest", &repo, &[(case, Some("10"))])
+}
+
+/// How a repository holds another in one of its directories.
+#[derive(Clone, Copy, Debug)]
+enum Tracked {
+    /// Not at all.
+    Not,
+    /// As a commit no .gitmodules names, as `git add` leaves it.
+    AsACommit,
+    AsASubmodule,
+}
+
+#[test]
+fn a_case_a_linked_repository_git_does_not_enter_may_have_given_blames_no_inherited_test() {
+    for tracked in [Tracked::Not, Tracked::AsACommit] {
+        let nested = [("test_memory.py", UNRELATED)];
+        let (found, said) = linked_repository_findings(&nested, tracked, "suite.test_memory.TestMemory.test_get");
+        assert!(!blames_contract(&found), "{tracked:?}: {said}");
+    }
+}
+
+#[test]
+fn a_linked_submodule_that_holds_no_test_of_the_case_s_name_leaves_the_inherited_test_judged() {
+    for file in ["theme.css", "test_disk.py"] {
+        let of_top = "test_memory.TestMemory.test_get";
+        let (found, said) = linked_repository_findings(&[(file, "")], Tracked::AsASubmodule, of_top);
+        assert_eq!(found, contract_blamed(), "{file}: {said}");
+    }
+}
+
 #[test]
 fn a_case_a_file_git_ignores_may_have_given_blames_no_inherited_test() {
     let ignored = |source| [("test_memory.py", MEMORY), (".gitignore", "made/\n"), ("made/test_memory.py", source)];
@@ -385,9 +452,13 @@ fn a_link_that_can_hold_no_test_of_the_case_s_name_leaves_the_inherited_test_jud
 #[test]
 fn a_file_that_binds_no_name_the_case_gives_it_leaves_the_inherited_test_judged() {
     let of_tests = "tests.test_memory.TestMemory.test_get";
+    let walruses =
+        "class TestApp:\n    def test_x(self):\n        if test_memory := 1:\n            assert test_memory\n\n\n\
+                    f = lambda: (test_memory := 1)\n";
     let method = "class TestApp:\n    def test_memory(self):\n        test_memory = 1\n        assert test_memory\n";
     for (shape, files, case) in [
         ("an app/tests.py", vec![("tests/test_memory.py", MEMORY), ("app/tests.py", "x = 1\n")], of_tests),
+        ("a `:=` in functions", vec![("tests/test_memory.py", MEMORY), ("app/tests.py", walruses)], of_tests),
         ("a method of the name", vec![("tests/test_memory.py", MEMORY), ("app/tests.py", method)], of_tests),
         ("tests/tests.py", vec![("tests/tests.py", MEMORY)], "tests.tests.TestMemory.test_get"),
         (
@@ -415,6 +486,8 @@ fn a_file_that_may_bind_the_name_the_case_gives_it_blames_no_inherited_test() {
         "from impl import *\n",
         "TestMemory = made()\n",
         "def install():\n    global TestMemory\n    TestMemory = made()\n",
+        "SEEN = [TestMemory := made(k) for k in range(2)]\n",
+        "def f(made=(TestMemory := made())):\n    pass\n",
         "x = = 1\n",
     ] {
         let files = [("a/test_memory.py", MEMORY), ("b/test_memory.py", other)];

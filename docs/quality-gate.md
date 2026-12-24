@@ -868,18 +868,19 @@ file's path, as where pytest ran below the tree's top, or can have directories a
 those may bind `TestMemory`, it judges no inherited test, whichever holds the class. A file may bind a name when
 anything in its module's own scope does, an import or an assignment under an `if` included, or a function that declares
 it `global`; when it has a `*` import; or when it cannot be read or parsed. The tree's files are here all git lists
-outside `mutants/`, those it ignores and a checked-out submodule's included. So an `app/tests.py` that binds no
-`test_calc` is no reading of `tests.test_calc.TestMemory.test_get`. A symlinked file is one of the tree's, as is each
+outside `mutants/`, those it ignores and those a checked-out submodule tracks included. So an `app/tests.py` that binds
+no `test_calc` is no reading of `tests.test_calc.TestMemory.test_get`. A symlinked file is one of the tree's, as is each
 file of a symlinked directory by its path through the link, but neither is ever told to have run the inherited test; one
 whose target is no such file of the tree may bind any name. A symlink to a directory whose files the tree does not tell,
-as one outside it, one with no file git lists or one that holds such a link again, or a symlink that leads nowhere, may
-hold any test, and with one in the tree no inherited test is judged. A symlink to a directory that git itself ignores is
-not seen, nor is a repository in the tree that is no submodule, so a case of a test there can be taken for another's.
-The case of a class inside another judges no inherited test. A name set by a call, as `setattr(TestMemory, "test_get",
-slow)` or `globals()["TestMemory"] = made()`, is not seen. A Rust test of a package whose name another Cargo project of
-the tree gives its own, which the gate takes for one package, can take the time of the other's test of the same path and
-target. A test the change leaves alone is not judged however slow; with no report of the base's run, the gate cannot
-tell a test the change made slower.
+as one outside it, one with no file git lists, one that is or holds a repository that is no submodule, or one that holds
+such a link again, or a symlink that leads nowhere, may hold any test, and with one in the tree no inherited test is
+judged. Not seen are a symlink to a directory that git itself ignores, a symlink to a directory inside a submodule, a
+file a submodule does not track, and a repository in the tree that is no submodule, by its own path: a case of a test
+there can be taken for the inherited test's, which is then blamed for its time. The case of a class inside another
+judges no inherited test. A name set by a call, as `setattr(TestMemory, "test_get", slow)` or `globals()["TestMemory"] =
+made()`, is not seen. A Rust test of a package whose name another Cargo project of the tree gives its own, which the
+gate takes for one package, can take the time of the other's test of the same path and target. A test the change leaves
+alone is not judged however slow; with no report of the base's run, the gate cannot tell a test the change made slower.
 
 ### Flaky tests
 

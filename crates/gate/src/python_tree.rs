@@ -43,7 +43,7 @@ impl<'c> PythonTree<'c> {
             let module = pytest::junit_case(&path);
             (path, module)
         };
-        let files = collectable(change, &known).map(|paths| paths.into_iter().map(with_module).collect());
+        let files = collectable(change, &known)?.map(|paths| paths.into_iter().map(with_module).collect());
         Ok(PythonTree { change, known, classes, files, names: HashMap::new() })
     }
 
@@ -101,34 +101,44 @@ pub fn ends(whole: &str, part: &str) -> bool {
 /// The path of each Python file pytest could collect in `change`'s working tree, of its files `known`
 /// ([`PythonTree::known`]): each regular file or symlink named `*.py`, and each of the files in a directory a symlink
 /// leads to, by its path through the link. None when the tree does not tell what a symlink leads to, so that any test
-/// may lie below it: nothing, a directory outside the tree or with no known file in it, or one that holds such a
-/// symlink or one to a directory again, as a link to its own directory does.
-fn collectable(change: &Change, known: &[OsString]) -> Option<Vec<OsString>> {
+/// may lie below it: nothing, a directory outside the tree or with no known file in it, or one that is or holds a
+/// repository git does not enter ([`git::enters`]), such a symlink, or one to a directory again, as a link to its own
+/// directory does. Errs when git cannot tell whether it enters a repository.
+fn collectable(change: &Change, known: &[OsString]) -> Result<Option<Vec<OsString>>, Unjudged> {
     let mut out = vec![];
     for path in known {
         match kind(change, path) {
             Kind::File if is_python(path) => out.push(path.clone()),
-            Kind::File | Kind::Other => {}
+            Kind::File | Kind::Directory | Kind::Other => {}
             Kind::LinkToDirectory => {
-                let target = target_in_tree(change, path)?;
+                let Some(target) = target_in_tree(change, path) else { return Ok(None) };
                 let below: Vec<(&OsString, PathBuf)> = known
                     .iter()
                     .filter_map(|file| Some((file, Path::new(file).strip_prefix(&target).ok()?.to_path_buf())))
                     .collect();
                 if below.is_empty() {
-                    return None;
+                    return Ok(None);
                 }
                 for (file, within) in below {
                     match kind(change, file) {
                         Kind::File if is_python(file) => out.push(Path::new(path).join(within).into_os_string()),
-                        Kind::File | Kind::Other => {}
-                        Kind::LinkToDirectory => return None,
+                        // One not checked out is empty, and holds no test.
+                        Kind::Directory if !is_empty(change, file) && !git::enters(&change.root, file)? => {
+                            return Ok(None);
+                        }
+                        Kind::File | Kind::Directory | Kind::Other => {}
+                        Kind::LinkToDirectory => return Ok(None),
                     }
                 }
             }
         }
     }
-    Some(out)
+    Ok(Some(out))
+}
+
+/// Whether the directory at `path` in `change`'s working tree can be read and holds nothing.
+fn is_empty(change: &Change, path: &OsStr) -> bool {
+    std::fs::read_dir(change.root.join(path)).is_ok_and(|mut held| held.next().is_none())
 }
 
 /// What lies at a path of the working tree, for [`collectable`].
@@ -137,7 +147,9 @@ enum Kind {
     File,
     /// A symlink to a directory, or one that leads nowhere and so may have led to one.
     LinkToDirectory,
-    /// Nothing, as for a file the change deletes, or a submodule or a special file.
+    /// A directory, which git lists as a path of its own when it holds another repository.
+    Directory,
+    /// Nothing, as for a file the change deletes, or a special file.
     Other,
 }
 
@@ -149,6 +161,7 @@ fn kind(change: &Change, path: &OsStr) -> Kind {
     match full.metadata() {
         Ok(target) if target.is_file() => Kind::File,
         Ok(target) if target.is_dir() && is_link => Kind::LinkToDirectory,
+        Ok(target) if target.is_dir() => Kind::Directory,
         Err(_) if is_link && !is_python(path) => Kind::LinkToDirectory,
         Err(_) if is_link => Kind::File,
         _ => Kind::Other,

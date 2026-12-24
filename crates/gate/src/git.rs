@@ -131,6 +131,15 @@ pub fn unjudged_python_files(root: &Path) -> Result<Vec<OsString>, Unjudged> {
     Ok(out)
 }
 
+/// Whether git lists the files in the directory `dir` of the working tree at `root`, a repository's top level, one that
+/// [`judged_files`] gives as a path of its own: true for a submodule, false for another repository, untracked or
+/// tracked as a commit alone, and for a submodule that is not checked out. Errs as [`output`] does.
+pub fn enters(root: &Path, dir: &OsStr) -> Result<bool, Unjudged> {
+    let args = ["--literal-pathspecs", "ls-files", "-z", "--cached", "--recurse-submodules", "--"].map(OsStr::new);
+    let listed = names(&output(root, &[&args[..], &[dir]].concat())?);
+    Ok(!listed.is_empty() && listed != [dir])
+}
+
 /// The paths of a `git ls-files -z`'s output, `listed`, in its order.
 fn names(listed: &[u8]) -> Vec<OsString> {
     listed.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| OsString::from_vec(n.to_vec())).collect()

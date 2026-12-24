@@ -555,11 +555,21 @@ pub fn module_names(source: &[u8]) -> Option<HashSet<String>> {
     for node in below(root) {
         match node.kind() {
             "import_from_statement" if fields(node, "name").is_empty() => return None,
-            // What a function binds in the module's scope, and a `:=` in a comprehension there.
+            // What a function binds in the module's scope.
             "global_statement" => out.extend(declared(node, text)),
-            "named_expression" => out.extend(binds(node, text).into_iter().map(|bound| bound.name)),
             _ => {}
         }
+    }
+    // Each `:=` that runs in the module's scope: also one in a comprehension there, or in what a def, class or lambda
+    // evaluates outside its body, as a default.
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        if node.kind() == "named_expression" {
+            out.extend(binds(node, text).into_iter().map(|bound| bound.name));
+        }
+        let opens_body = matches!(node.kind(), "function_definition" | "class_definition" | "lambda");
+        let body = node.child_by_field_name("body").filter(|_| opens_body);
+        todo.extend(named(node).into_iter().filter(|child| Some(*child) != body));
     }
     Some(out.into_iter().map(str::to_string).collect())
 }

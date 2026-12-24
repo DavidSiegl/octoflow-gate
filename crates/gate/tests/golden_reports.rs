@@ -1,5 +1,6 @@
-//! The report's two renderings held to the golden files under tests/golden/, byte for byte: each report here is
-//! built to be the one the files of the same name show, a judged QualityReport or an UnjudgedReport.
+//! The report's renderings held to the golden files under tests/golden/, byte for byte: each report here is
+//! built to be the one the files of the same name show, a judged QualityReport or an UnjudgedReport. The golden SARIF
+//! files, which some of the reports have, are held to the SARIF 2.1.0 schema too.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -8,8 +9,24 @@ use std::path::{Path, PathBuf};
 use checks::complexity::Sums;
 use gate::{
     tool_config, touched_paths, Duplication, Finding, LockEdit, Loosened, Metrics, MutantCounts, NewCoverage,
-    PackageEdit, QualityReport, Size, ToolConfig, UnjudgedReport, GATE_VERSION, QUALITY_FINDINGS_LIMIT,
+    PackageEdit, QualityReport, Size, Skipped, Timings, ToolConfig, UnjudgedReport, GATE_VERSION,
+    QUALITY_FINDINGS_LIMIT,
 };
+use serde_json::Value;
+
+mod common;
+
+/// Where the golden files are.
+fn golden_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden")
+}
+
+/// Passes when `sarif`, a report's SARIF file, is tests/golden/<name>.sarif, the gate's version written `<version>`
+/// there.
+fn assert_golden_sarif(name: &str, sarif: &str) {
+    let golden = std::fs::read_to_string(golden_dir().join(format!("{name}.sarif"))).unwrap();
+    assert_eq!(common::unversioned_sarif(sarif), golden, "{name}.sarif");
+}
 
 /// Passes when `report`'s quality file and quality.json are tests/golden/<name>.txt and .json, the JSON's
 /// gate_version written `<version>` there.
@@ -20,8 +37,7 @@ fn assert_golden(name: &str, report: &QualityReport) {
 /// Passes when `markdown` and `json`, a report's quality file and quality.json, are tests/golden/<name>.txt and
 /// .json, the JSON's gate_version written `<version>` there.
 fn assert_golden_renderings(name: &str, markdown: &str, json: &str) {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden");
-    let read = |ext: &str| std::fs::read_to_string(dir.join(format!("{name}.{ext}"))).unwrap();
+    let read = |ext: &str| std::fs::read_to_string(golden_dir().join(format!("{name}.{ext}"))).unwrap();
     assert_eq!(markdown, read("txt"), "{name}.txt");
     let version = format!("\"gate_version\": \"{GATE_VERSION}\"");
     let json = json.replace(&version, "\"gate_version\": \"<version>\"");
@@ -88,6 +104,7 @@ fn an_ok_report_with_nothing_to_answer() {
 fn an_unjudged_report_says_why_alone() {
     let report = UnjudgedReport { reason: "no-such-rev names no commit in /repo:\nfatal: bad revision".into() };
     assert_golden_renderings("quality_report_unjudged", &report.markdown(), &report.json());
+    assert_golden_sarif("quality_report_unjudged", &report.sarif());
 }
 
 #[test]
@@ -105,6 +122,7 @@ fn an_ok_report_with_findings_to_weigh() {
         ..report()
     };
     assert_golden("quality_report_ok_to_weigh", &r);
+    assert_golden_sarif("quality_report_ok_to_weigh", &r.sarif());
 }
 
 #[test]
@@ -189,7 +207,7 @@ fn an_error_report_over_the_limit() {
 }
 
 /// gate_error's report, built here and so held to the file whole: gate_cli.rs gets it from a failing change end to
-/// end, with two findings more, which it takes out.
+/// end.
 #[test]
 fn the_report_of_a_failing_change_is_gate_error_s() {
     let error = |path: &str, line: u32, rule: &str, message: &str| Finding {
@@ -219,16 +237,15 @@ fn the_report_of_a_failing_change_is_gate_error_s() {
                    it to fail.",
             ),
         ],
-        to_weigh: vec![Finding {
-            severity: "warning".into(),
-            ..error(
-                "tests/test_f.py",
-                5,
-                "test-integrity removed-test",
-                "`test_two` is gone; this was line 5 at the \
-                     base.",
-            )
-        }],
+        to_weigh: [
+            ("test-integrity removed-test", "`test_two` is gone; this was line 5 at the base."),
+            (
+                "never-ran skipped",
+                "No JUnit report lists `test_one`, which the skip on line 4 turns off, so it judged nothing.",
+            ),
+        ]
+        .map(|(rule, message)| Finding { severity: "warning".into(), ..error("tests/test_f.py", 5, rule, message) })
+        .into(),
         elsewhere: 1,
         failing_tests: Some(vec![("tests.T.test_limit".into(), "AssertionError: 3 != 2".into())]),
         coverage: Some(NewCoverage { lines: 20, covered_lines: 10, ..Default::default() }),
@@ -246,7 +263,42 @@ fn the_report_of_a_failing_change_is_gate_error_s() {
             size: Size { lines_added: 29, lines_removed: 10, files: 7, test_files: 1, tests_added: 0, tests_edited: 1 },
             ..Default::default()
         },
+        timings: Timings {
+            skipped: Some(Skipped {
+                checks: ["flaky-tests", "surviving-mutants", "passes-at-base", "misses-change"]
+                    .map(String::from)
+                    .into(),
+                reason: "the gate had already failed when their turn came, and what they find fails nothing. \
+                         They run once nothing before them fails it."
+                    .into(),
+            }),
+            ..Default::default()
+        },
         ..report()
     };
     assert_golden("gate_error", &r);
+    assert_golden_sarif("gate_error", &r.sarif());
+}
+
+/// The golden SARIF files follow the schema OASIS publishes, kept beside this file as it was downloaded from the URL
+/// its `id` gives, once `<version>`, which no URI may hold, is the gate's version again; and that schema, as read here,
+/// refuses a result without its message.
+#[test]
+fn every_golden_sarif_file_follows_the_published_schema() {
+    let json = |path: &Path| -> Value {
+        let text = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str(&text.replace("<version>", GATE_VERSION)).unwrap()
+    };
+    let schema = json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sarif-schema-2.1.0.json"));
+    let validator = jsonschema::options().should_validate_formats(true).build(&schema).unwrap();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(golden_dir()).unwrap().map(|entry| entry.unwrap().path()).collect();
+    files.retain(|path| path.extension().is_some_and(|ext| ext == "sarif"));
+    assert!(!files.is_empty());
+    for path in files {
+        let errors: Vec<String> = validator.iter_errors(&json(&path)).map(|e| e.to_string()).collect();
+        assert!(errors.is_empty(), "{}: {errors:?}", path.display());
+    }
+    let mut wordless = json(&golden_dir().join("gate_error.sarif"));
+    wordless["runs"][0]["results"][0].as_object_mut().unwrap().remove("message").unwrap();
+    assert!(!validator.is_valid(&wordless));
 }

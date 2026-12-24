@@ -349,6 +349,32 @@ fn solo() { twin() }
 mod q {
     pub fn twin() { solo() }
 }
+mod m {
+    pub fn countdown() { crate::countdown(1) }
+    pub fn ping() { super::pong(1); crate::m::ping() }
+}
+"#,
+    );
+    assert_eq!(
+        scores,
+        named(&[
+            ("countdown", 2),
+            ("ping", 1),
+            ("pong", 1),
+            ("caller", 0),
+            ("first", 2),
+            ("solo", 0),
+            ("q::twin", 0),
+            ("m::countdown", 0),
+            ("m::ping", 0),
+        ])
+    );
+}
+
+#[test]
+fn recursion_adds_one_to_each_method_on_a_cycle_of_calls_in_its_file() {
+    let scores = scores_of(
+        r#"
 struct Pair<T>(T);
 impl Pair<Vec<u8>> {
     fn make() { Pair::make() }                           // +1
@@ -401,22 +427,11 @@ impl T for S {
 impl Clone for S {
     fn clone(&self) -> S { S::clone(self) }              // +1
 }
-mod m {
-    pub fn countdown() { crate::countdown(1) }
-    pub fn ping() { super::pong(1); crate::m::ping() }
-}
 "#,
     );
     assert_eq!(
         scores,
         named(&[
-            ("countdown", 2),
-            ("ping", 1),
-            ("pong", 1),
-            ("caller", 0),
-            ("first", 2),
-            ("solo", 0),
-            ("q::twin", 0),
             ("Pair<Vec<u8>>::make", 1),
             ("S::by_self", 1),
             ("S::by_type", 1),
@@ -436,10 +451,163 @@ mod m {
             ("S::inherent", 1),
             ("<S as T>::by_impl", 1),
             ("<S as Clone>::clone", 1),
-            ("m::countdown", 0),
-            ("m::ping", 0),
         ])
     );
+}
+
+#[test]
+fn a_call_of_a_local_in_scope_named_as_its_fn_adds_no_complexity() {
+    let scores = scores_of(
+        r#"
+fn by_parameter(by_parameter: impl Fn(u8)) { by_parameter(1) }
+fn by_closure() { let by_closure = |n: u8| n; by_closure(1); { by_closure(2) } }
+fn by_closure_parameter() { let g = |by_closure_parameter: fn(u8)| by_closure_parameter(1); }
+fn by_typeless_parameter() { let g = |by_typeless_parameter| by_typeless_parameter(1); }
+fn by_pattern(p: (fn(u8), u8)) { let (by_pattern, n) = p; by_pattern(n) }
+fn by_nested_fn() { fn by_nested_fn(n: u8) {} by_nested_fn(1) }
+fn before_nested_fn() { before_nested_fn(1); fn before_nested_fn(n: u8) {} }
+fn in_another_nested_fn() { fn in_another_nested_fn() {} fn other() { in_another_nested_fn() } }
+fn in_a_macro(in_a_macro: fn() -> u8) { println!("{}", in_a_macro()) }
+fn by_if_let(g: Option<fn()>) { if let Some(by_if_let) = g { by_if_let() } }     // +1
+fn by_let_chain(g: Option<fn() -> bool>) {
+    if let Some(by_let_chain) = g && by_let_chain() {}                          // +1, +1
+}
+fn by_while_let(g: Option<fn()>) { while let Some(by_while_let) = g { by_while_let() } }     // +1
+fn by_for(all: Vec<fn()>) { for by_for in all { by_for() } }                    // +1
+fn by_match(g: Option<fn() -> bool>) {
+    match g { Some(by_match) if by_match() => { by_match(); } _ => {} }         // +1
+}
+fn cycle(other: fn()) { other() }
+fn other() { cycle(other) }
+struct S;
+impl S { fn by_self(&self, by_self: fn()) { by_self(); self.by_self(by_self) } }     // +1
+"#,
+    );
+    assert_eq!(
+        scores,
+        named(&[
+            ("by_parameter", 0),
+            ("by_closure", 0),
+            ("by_closure_parameter", 0),
+            ("by_typeless_parameter", 0),
+            ("by_pattern", 0),
+            ("by_nested_fn", 0),
+            ("before_nested_fn", 0),
+            ("in_another_nested_fn", 0),
+            ("in_a_macro", 0),
+            ("by_if_let", 1),
+            ("by_let_chain", 2),
+            ("by_while_let", 1),
+            ("by_for", 1),
+            ("by_match", 1),
+            ("cycle", 0),
+            ("other", 0),
+            ("S::by_self", 1),
+        ])
+    );
+}
+
+#[test]
+fn a_call_outside_the_scope_of_a_local_named_as_its_fn_adds_complexity() {
+    let scores = scores_of(
+        r#"
+fn own_value(n: u8) -> u8 { let own_value = own_value(n - 1); own_value }       // +1
+fn own_else(n: u8) { let Some(own_else) = g(n) else { return own_else(n) }; }   // +1, +1
+fn before(n: u8) { before(n); let before = |n: u8| n; }                         // +1
+fn after_block(n: u8) { { let after_block = |n: u8| n; } after_block(n) }       // +1
+fn after_nested_fn_s_block(n: u8) { { fn after_nested_fn_s_block() {} } after_nested_fn_s_block(n) }     // +1
+fn after_closure(n: u8) { let g = |after_closure: u8| 1; after_closure(n) }     // +1
+fn in_else(n: Option<u8>) { if let Some(in_else) = n {} else { in_else(n) } }   // +1, +1, +1
+fn after_if(n: Option<u8>) { if let Some(after_if) = n {} after_if(n) }         // +1, +1
+fn matched(n: u8) { while let Some(matched) = matched(n) {} }                   // +1, +1
+fn iterated(n: u8) { for iterated in iterated(n) {} }                           // +1, +1
+fn in_next_arm(n: Option<u8>) { match n { Some(in_next_arm) => {} None => in_next_arm(n) } }     // +1, +1
+fn after_nested_parameter(n: u8) { fn g(after_nested_parameter: u8) {} after_nested_parameter(n) }     // +1
+"#,
+    );
+    assert_eq!(
+        scores,
+        named(&[
+            ("own_value", 1),
+            ("own_else", 2),
+            ("before", 1),
+            ("after_block", 1),
+            ("after_nested_fn_s_block", 1),
+            ("after_closure", 1),
+            ("in_else", 3),
+            ("after_if", 2),
+            ("matched", 2),
+            ("iterated", 2),
+            ("in_next_arm", 2),
+            ("after_nested_parameter", 1),
+        ])
+    );
+}
+
+#[test]
+fn a_held_fn_that_calls_a_local_of_its_own_name_adds_no_complexity() {
+    assert_eq!(
+        score(
+            r#"
+fn outer() {
+    fn by_parameter(by_parameter: fn(u8)) { by_parameter(1) }
+    fn by_nested_fn() { fn by_nested_fn(n: u8) {} by_nested_fn(1) }
+    fn by_closure() { let by_closure = |n: u8| n; by_closure(1) }
+    fn own_value(n: u8) -> u8 { let own_value = own_value(n - 1); own_value }     // +1
+    fn holder() { fn holder(n: u8) { holder(n) } holder(1) }                      // +1, the inner one's
+}
+"#
+        ),
+        2
+    );
+}
+
+#[test]
+fn a_held_fn_written_once_per_cfg_keeps_the_complexity_of_each_copy_s_recursion() {
+    // concat! keeps the cfg off the start of a line, as in the test of test modules below.
+    let source = concat!(
+        "fn outer() {\n",
+        "    #[cfg(unix)] fn walk(n: u8) { walk(n - 1) }         // +1\n",
+        "    #[cfg(windows)] fn walk(n: u8) { walk(n - 1) }      // +1\n",
+        "    #[cfg(not(any(unix, windows)))] use other::walk;\n",
+        "    walk(1)\n}\n"
+    );
+    assert_eq!(score(source), 2);
+}
+
+#[test]
+fn a_call_in_a_held_module_reaches_no_local_around_it_and_adds_complexity() {
+    let scores = scores_of(
+        r#"
+fn past_let(n: u8) {
+    let past_let = n;
+    mod m { use super::*; pub fn go(n: u8) { past_let(n - 1) } }        // +1
+    m::go(past_let)
+}
+fn past_fn(n: u8) {
+    fn past_fn(n: u8) {}
+    mod m { use super::*; pub fn go(n: u8) { past_fn(n - 1) } }         // +1
+    past_fn(n)
+}
+fn own(n: u8) { mod m { fn own(n: u8) {} pub fn go(n: u8) { own(n) } } m::go(n) }
+fn after(n: u8) { let after = |n: u8| n; mod m {} after(n) }
+"#,
+    );
+    assert_eq!(scores, named(&[("past_let", 1), ("past_fn", 1), ("own", 0), ("after", 0)]));
+}
+
+#[test]
+fn a_use_of_a_module_or_a_crate_named_as_a_local_leaves_the_complexity_of_calls_of_the_local() {
+    let scores = scores_of(
+        r#"
+fn mem(mem: impl Fn(u8)) { use std::mem; mem(1) }
+fn env(n: u8) { let env = |n: u8| n; { use std::env; env(n); } }
+fn vec(vec: impl Fn(u8)) { use std::vec::{self}; vec(1) }
+fn alloc(alloc: impl Fn(u8)) { extern crate alloc; alloc(1) }
+fn outer() { fn fmt(n: u8) { use std::fmt; if n > 0 { fmt(n - 1) } } fmt(1) }     // +2, +1
+"#,
+    );
+    assert_eq!(scores, named(&[("mem", 0), ("env", 0), ("vec", 0), ("alloc", 0), ("outer", 3)]));
 }
 
 #[test]

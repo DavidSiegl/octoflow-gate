@@ -68,7 +68,8 @@ impl Finished {
 
 /// The environment for every process the gate starts, git, a linter or a test command: the gate's own, without the
 /// variables whose names end in `_TOKEN`, `_PASSWORD`, `_SECRET` or `_API_KEY`, without UPDATE_GOLDEN, without git's
-/// switches for how it reads every pathspec, and without the variables a cargo-llvm-cov that runs the gate set.
+/// switches for how it reads every pathspec, and without the variables a cargo-llvm-cov or a nextest that runs the
+/// gate set.
 ///
 /// So a test the change brings never inherits a CI's or a service's tokens when the gate runs where they are set. A
 /// golden test that rewrites its file under UPDATE_GOLDEN=1 instead of comparing with it could not fail in the
@@ -84,21 +85,63 @@ impl Finished {
 /// it set aside (`__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING`), or none. Inherited, that wrapper builds the project's
 /// crates through the outer cargo-llvm-cov, and a cargo-llvm-cov the gate starts, as misses-change does, calls itself
 /// as rustc's wrapper without end (cargo-llvm-cov 0.9.1): processes pile up until none can start, and every test the
-/// gate's suite runs meanwhile fails to build. Under `--no-rustc-wrapper` RUSTC_WRAPPER is the caller's own and stays,
-/// and so does the instrumentation cargo-llvm-cov adds to the rustc flags there (issue #263).
-/// An environment exported by `cargo llvm-cov show-env` reads as a cargo-llvm-cov running the gate, so a test command
-/// that relies on it for its coverage loses that; the gate does not support running under one.
+/// gate's suite runs meanwhile fails to build.
+///
+/// The gate supports running under a cargo-llvm-cov in that wrapper mode only. Under `--no-rustc-wrapper` RUSTC_WRAPPER
+/// is the caller's own and stays, and so does the instrumentation cargo-llvm-cov adds to the rustc flags there, so the
+/// binaries a tool builds may write `default_*.profraw` into the directory they run in. An environment exported by
+/// `cargo llvm-cov show-env` reads as a cargo-llvm-cov running the gate, so a test command that relies on it for its
+/// coverage loses that.
+///
+/// A nextest marks each test it runs with NEXTEST, and so a gate that test starts. There, NEXTEST and every `NEXTEST_*`
+/// variable are left out, since a nextest the gate starts would take them for its settings, as NEXTEST_PROFILE for a
+/// profile the judged project may lack. The caller's own `NEXTEST_*` settings go with them, as no name tells the two
+/// apart. Without NEXTEST they are all the caller's, and stay.
 pub fn tool_env() -> Vec<(OsString, OsString)> {
     tool_env_from(std::env::vars_os())
 }
 
 /// [`tool_env`] made from `vars`, an environment as `std::env::vars_os` gives one, in its order.
 fn tool_env_from(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    let vars: Vec<(OsString, OsString)> = vars.collect();
+    let set_to = |wanted: &str| vars.iter().find(|(name, _)| name == wanted).map(|(_, set_to)| set_to.clone());
+    let under_coverage = set_to("CARGO_LLVM_COV").is_some();
+    let through_wrapper = under_coverage && set_to("__CARGO_LLVM_COV_RUSTC_WRAPPER").is_some();
+    let under_nextest = set_to("NEXTEST").is_some();
+    let set_aside = set_to("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING").filter(|wrapper| !wrapper.is_empty());
+    let left_out = |name: &str| {
+        never_passed_on(name)
+            || (under_nextest && set_by_nextest(name))
+            || (under_coverage && set_by_cargo_llvm_cov(name))
+    };
+    let mut out = vec![];
+    for (name, set_to) in vars.iter().filter(|(name, _)| !left_out(&name.to_string_lossy())).cloned() {
+        if name == "RUSTC_WRAPPER" && through_wrapper {
+            out.extend(set_aside.clone().map(|wrapper| (name, wrapper)));
+        } else {
+            out.push((name, set_to));
+        }
+    }
+    out
+}
+
+/// Whether no process the gate starts gets the variable `name`, whoever set it: one that may hold a credential, or
+/// that changes what a golden test or git does.
+fn never_passed_on(name: &str) -> bool {
     const LEFT_OUT: [&str; 5] =
         ["UPDATE_GOLDEN", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
     const CREDENTIAL_NAME_ENDINGS: [&str; 4] = ["_TOKEN", "_PASSWORD", "_SECRET", "_API_KEY"];
-    // What cargo-llvm-cov 0.9.1 sets for what it runs; its variables a caller sets to configure it, as
-    // CARGO_LLVM_COV_FLAGS, stay.
+    LEFT_OUT.contains(&name) || CREDENTIAL_NAME_ENDINGS.iter().any(|end| name.ends_with(end))
+}
+
+/// Whether the variable `name` may be one a nextest sets for the tests it runs.
+fn set_by_nextest(name: &str) -> bool {
+    name == "NEXTEST" || name.starts_with("NEXTEST_")
+}
+
+/// Whether the variable `name` is one cargo-llvm-cov 0.9.1 sets for what it runs, but for RUSTC_WRAPPER, which a
+/// caller sets too; not one a caller sets to configure it, as CARGO_LLVM_COV_FLAGS.
+fn set_by_cargo_llvm_cov(name: &str) -> bool {
     const COVERAGE_RUN: [&str; 5] = [
         "CARGO_LLVM_COV",
         "CARGO_LLVM_COV_TARGET_DIR",
@@ -106,29 +149,7 @@ fn tool_env_from(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsStr
         "CARGO_LLVM_COV_SHOW_ENV",
         "LLVM_PROFILE_FILE",
     ];
-    let vars: Vec<(OsString, OsString)> = vars.collect();
-    let value = |wanted: &str| vars.iter().find(|(name, _)| name == wanted).map(|(_, value)| value.clone());
-    let under_coverage = value("CARGO_LLVM_COV").is_some();
-    let through_wrapper = value("__CARGO_LLVM_COV_RUSTC_WRAPPER").is_some();
-    let set_aside = value("__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING").filter(|wrapper| !wrapper.is_empty());
-    let mut out = vec![];
-    for (name, value) in vars.iter().cloned() {
-        let shown = name.to_string_lossy();
-        if LEFT_OUT.contains(&shown.as_ref()) || CREDENTIAL_NAME_ENDINGS.iter().any(|end| shown.ends_with(end)) {
-            continue;
-        }
-        if under_coverage {
-            if COVERAGE_RUN.contains(&shown.as_ref()) || shown.starts_with("__CARGO_LLVM_COV_") {
-                continue;
-            }
-            if shown == "RUSTC_WRAPPER" && through_wrapper {
-                out.extend(set_aside.clone().map(|wrapper| (name, wrapper)));
-                continue;
-            }
-        }
-        out.push((name, value));
-    }
-    out
+    COVERAGE_RUN.contains(&name) || name.starts_with("__CARGO_LLVM_COV_")
 }
 
 /// `argv` run in `cwd` with [`tool_env`] as its whole environment and no input, in a process group of its own,
@@ -513,11 +534,30 @@ mod tests {
         assert!(names.contains(&OsString::from("GATE_TEST_TOKENIZER")));
     }
 
+    /// `pairs`, (name, value), as `std::env::vars_os` gives an environment.
+    fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs.iter().map(|(name, set_to)| (name.into(), set_to.into())).collect()
+    }
+
+    #[test]
+    fn a_nextest_running_the_gate_leaves_its_variables_to_no_tool_and_a_caller_s_own_stay() {
+        // Of what cargo-nextest 0.9.148 gives the tests it runs, the gate's among them.
+        let outer = [
+            ("NEXTEST_PROFILE", "ci"),
+            ("NEXTEST", "1"),
+            ("NEXTEST_RUN_ID", "deea12f8"),
+            ("NEXTEST_BIN_EXE_gate", "/w/target/debug/gate"),
+            ("NEXTESTER", "kept"),
+            ("PATH", "/bin"),
+        ];
+        assert_eq!(tool_env_from(vars(&outer).into_iter()), vars(&[("NEXTESTER", "kept"), ("PATH", "/bin")]));
+        // Without a nextest around the gate, they are the caller's settings for the nextest a test command runs.
+        let own = vars(&[("NEXTEST_PROFILE", "ci"), ("NEXTEST_RETRIES", "2"), ("PATH", "/bin")]);
+        assert_eq!(tool_env_from(own.clone().into_iter()), own);
+    }
+
     #[test]
     fn what_a_cargo_llvm_cov_running_the_gate_adds_is_taken_back() {
-        let vars = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
-            pairs.iter().map(|(name, value)| (name.into(), value.into())).collect()
-        };
         // As cargo-llvm-cov 0.9.1 gives them to the tests it runs, the gate's among them.
         let outer = [
             ("CARGO_LLVM_COV", "1"),

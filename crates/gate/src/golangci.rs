@@ -24,6 +24,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::paths::{file_at, Unstatable};
 use crate::report::Finding;
 use crate::text;
 use crate::tool::{tool_process, JudgedFiles};
@@ -64,10 +65,18 @@ pub fn linted_module(path: &OsStr) -> bool {
 }
 
 /// The findings golangci-lint gives in the module whose go.mod is `manifest`, relative to `root`, and the failed
-/// condition, None when its code compiled and golangci-lint ran as it should.
+/// condition, None when its code compiled and golangci-lint ran as it should. It is not run, a failed condition, where
+/// [`config_flags`] errs.
 fn lint_module(name: &str, root: &Path, manifest: &Path, judged: &JudgedFiles) -> (Vec<Finding>, Option<String>) {
     let module = manifest.parent().unwrap_or(Path::new(""));
-    let config = config_flags(root, module);
+    let named = text::shown_path(manifest.as_os_str());
+    let config = match config_flags(root, module) {
+        Ok(config) => config,
+        Err(unstatable) => {
+            let said = "since its settings may depend on a file it cannot stat";
+            return (vec![], Some(format!("`{name}` cannot be run on the module of `{named}`, {said}: {unstatable}")));
+        }
+    };
     let mut argv = [
         "golangci-lint",
         "run",
@@ -94,7 +103,6 @@ fn lint_module(name: &str, root: &Path, manifest: &Path, judged: &JudgedFiles) -
         Err(problem) => return (vec![], Some(problem)),
         Ok(done) => done,
     };
-    let named = text::shown_path(manifest.as_os_str());
     // Exit status 1 means it found something, whatever the module's configuration asks for (--issues-exit-code),
     // NO_GO_FILES that there was nothing to lint, and any other but 0 that it failed; the JSON is its standard output's
     // last line, after anything a linter printed.
@@ -135,13 +143,15 @@ const CONFIG_NAMES: [&str; 4] = [".golangci.json", ".golangci.toml", ".golangci.
 
 /// The flags that give golangci-lint, run in `module`, a directory relative to `root`, the tree's top level, the
 /// configuration it would find itself from the module's directory up, but none from above the tree or the home
-/// directory, where no change shows it: `--config` with the nearest's path under `root`, or `--no-config`.
-fn config_flags(root: &Path, module: &Path) -> Vec<OsString> {
-    let nearest = module.ancestors().flat_map(|dir| CONFIG_NAMES.map(|n| root.join(dir).join(n))).find(|p| p.is_file());
-    match nearest {
-        Some(path) => vec!["--config".into(), path.into()],
-        None => vec!["--no-config".into()],
+/// directory, where no change shows it: `--config` with the nearest's path under `root`, or `--no-config`. Errs, as
+/// [`file_at`] does, for the first it looks for that cannot be stat'ed.
+fn config_flags(root: &Path, module: &Path) -> Result<Vec<OsString>, Unstatable> {
+    for path in module.ancestors().flat_map(|dir| CONFIG_NAMES.map(|name| dir.join(name))) {
+        if file_at(root, &path)? {
+            return Ok(vec!["--config".into(), root.join(path).into()]);
+        }
     }
+    Ok(vec!["--no-config".into()])
 }
 
 /// The finding `issue`, one of golangci-lint's JSON `Issues`, gives, an error with the linter's name as its rule, and
@@ -187,7 +197,7 @@ mod tests {
         let module = Path::new("m/sub");
         std::fs::create_dir_all(root.join(module)).unwrap();
         let put = |path: &Path| std::fs::write(path, "version: \"2\"\n").unwrap();
-        let flags = || config_flags(&root, module);
+        let flags = || config_flags(&root, module).unwrap();
         put(&scratch.join(".golangci.yml"));
         assert_eq!(flags(), ["--no-config"]);
         put(&root.join(".golangci.yml"));

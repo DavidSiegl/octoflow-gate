@@ -6,6 +6,7 @@
 mod go;
 mod python;
 mod rust;
+mod rust_dependencies;
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;

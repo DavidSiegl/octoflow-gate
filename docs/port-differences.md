@@ -5,8 +5,8 @@ From 0.7.0 it is `gate`, one binary written in Rust (`crates/gate`), called the 
 record of where the two judge or word a change differently, for a project that raises its pin across 0.7.0: each
 difference that is deliberate, or that comes of reading a language with another parser, with its reason. What is
 not listed here the Rust gate does as gate.py did, as far as the gate's tests and the two gates' runs side by side
-over this repository's changes showed (gate-standalone/17); a difference found later is a bug, or an open issue in
-`TODO.md`. gate.py is at the tag `v0.6.0`.
+over this repository's changes showed (gate-standalone/17); a difference found later is a bug, or an open issue, in
+`TODO.md` or among the repository's GitHub issues. gate.py is at the tag `v0.6.0`.
 
 ## Arguments, rules and reports (gate-standalone/12 and 18)
 
@@ -165,11 +165,12 @@ tree-sitter-rust, into the model of `crates/model`, and runs the checks of `crat
 
 ### Copies of the tree
 
-- **The base is unpacked by the system's `tar`**, where gate.py uses Python's tarfile with its "tar" filter. Both
-  refuse a member whose path leads out of the copy, through a link or otherwise, and write a tracked link as it is;
-  the Rust gate takes no archive crate (spec decision 7).
-- **A copy that cannot be made is worded by the Rust gate**: its findings say "cannot make PATH: ..." or "tar could
-  not unpack the base: ...", where gate.py quotes Python's `OSError` or `TarError`.
+- **git checks the base out into the copy**, where gate.py unpacks a `git archive` with Python's tarfile and its "tar"
+  filter. Both refuse a file whose path leads out of the copy, through a link or otherwise, and write a tracked link as
+  it is; but an archive lacks the files `.gitattributes` marks `export-ignore` and rewrites those it marks
+  `export-subst`, where the Rust gate's copy holds both as they are committed (todo/104).
+- **A copy that cannot be made is worded by the Rust gate**: its findings say "cannot make PATH: ..." or "git
+  ... failed: ...", where gate.py quotes Python's `OSError` or `TarError`.
 - **A copied file keeps its permissions but not its times**: the Rust gate copies with `std::fs::copy`, gate.py with
   `shutil.copy2`, which keeps both.
 - **A special file in the tree is refused**, "cannot copy PATH: it is no regular file, link or directory", whatever

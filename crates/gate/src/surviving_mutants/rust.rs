@@ -119,7 +119,8 @@ pub(super) fn rust_mutants(copy: &ScratchCopy, functions: &[Edited], budget: &Bu
 /// For each of `paths`, Rust files by their repository paths, the directory, from `tree`'s top, empty for the top
 /// itself, that cargo-mutants runs in to mutate it: that of the root manifest of the workspace, as cargo tells it
 /// (clippy::workspaces), of the package whose Cargo.toml is nearest above it; or why it has none, a clause, when no
-/// Cargo.toml lies above it, or cargo cannot tell its workspace. Cargo is asked once a package.
+/// Cargo.toml lies above it, one that may be the nearest cannot be stat'ed, or cargo cannot tell its workspace.
+/// Cargo is asked once a package.
 fn cargo_roots<'p>(
     tree: &Path,
     paths: impl Iterator<Item = &'p OsStr>,
@@ -127,9 +128,10 @@ fn cargo_roots<'p>(
     let mut by_package: HashMap<&Path, Result<OsString, String>> = HashMap::new();
     let mut out = HashMap::new();
     for path in paths {
-        let root = match project_dir(path, "Cargo.toml", |manifest| tree.join(manifest).is_file()) {
-            Some(package) => by_package.entry(package).or_insert_with(|| package_root(tree, package)).clone(),
-            None => Err("no Cargo.toml lies above it".to_string()),
+        let root = match project_dir(tree, path, "Cargo.toml") {
+            Ok(Some(package)) => by_package.entry(package).or_insert_with(|| package_root(tree, package)).clone(),
+            Ok(None) => Err("no Cargo.toml lies above it".to_string()),
+            Err(unstatable) => Err(format!("its package cannot be told, since the gate cannot stat {unstatable}")),
         };
         out.insert(path, root);
     }
@@ -623,6 +625,10 @@ mod tests {
         assert_eq!(root("engine/src/lib.rs"), Ok("engine".into()));
         assert_eq!(root("tools/x/src/main.rs"), Ok("tools/x".into()));
         assert_eq!(root("src/lib.rs"), Err("no Cargo.toml lies above it".into()));
+        std::os::unix::fs::symlink("Cargo.toml", dir.join("Cargo.toml")).unwrap();
+        let eloop = std::fs::metadata(dir.join("Cargo.toml")).unwrap_err();
+        let why = format!("its package cannot be told, since the gate cannot stat `Cargo.toml`: {eloop}");
+        assert_eq!(root("src/lib.rs"), Err(why));
     }
 
     /// A run that exited with `exit_code`, stopped by the deadline or not, having said "it said so".

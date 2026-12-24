@@ -24,7 +24,8 @@ pub struct Metrics {
     /// What each mutation tool made of the mutants of the changed functions of its language, by the language's
     /// lowercase name ("python", "rust", "go"). A language has an entry when its tool ran and its results were read,
     /// or when the budget kept a run from starting or lost its results, which [`MutantCounts::cut_short`] counts; none
-    /// when it had nothing to mutate, made no mutant, or its run failed.
+    /// when it had nothing to mutate, made no mutant, or its run failed, or when the gate skipped surviving-mutants
+    /// (timings::Timings::skipped).
     pub mutation: BTreeMap<&'static str, MutantCounts>,
     /// How large the change is.
     pub size: Size,
@@ -44,8 +45,8 @@ pub struct MutantCounts {
     /// True when the budget stopped a run of the tool, or left too little time to start one.
     pub budget_reached: bool,
     /// The mutants the tool made and did not try: those the budget kept it from trying and, for mutmut, those it
-    /// skipped; None where that is not known: the tool does not say how many it would have made (gremlins never
-    /// does), or a run it was kept from was never started.
+    /// skipped or its type check refused; None where that is not known: the tool does not say how many it would have
+    /// made (gremlins never does), or a run it was kept from was never started.
     pub untried: Option<usize>,
 }
 
@@ -94,7 +95,8 @@ impl Serialize for MutantCounts {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Size {
     /// The lines the change adds, as `git diff --numstat` from the base counts them over the files the gate sees, a
-    /// file it neither tracks nor ignores counted as added: binary files count none.
+    /// file it neither tracks nor ignores counted as added: binary files count none, but a source file git diffs as
+    /// binary counts its lines (diff::change_diff).
     pub lines_added: usize,
     /// The lines the change removes, counted as [`Size::lines_added`] counts those it adds.
     pub lines_removed: usize,

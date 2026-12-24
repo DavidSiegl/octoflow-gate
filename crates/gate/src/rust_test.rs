@@ -37,11 +37,15 @@ impl RustTest {
 
     /// Those of `cases`, of a cargo-nextest report, that are its runs, a case's name being what `name_of` gives: the
     /// cases of its very name, or, when it has none, those of its parameter sets.
-    pub fn cases<'c>(&self, cases: &'c [Case], name_of: impl Fn(&'c Case) -> &'c str) -> Vec<&'c Case> {
-        let of_name: Vec<&Case> = cases.iter().filter(|case| name_of(case) == self.name).collect();
+    pub fn cases<'c>(
+        &self,
+        cases: impl IntoIterator<Item = &'c Case> + Clone,
+        name_of: impl Fn(&'c Case) -> &'c str,
+    ) -> Vec<&'c Case> {
+        let of_name: Vec<&Case> = cases.clone().into_iter().filter(|case| name_of(case) == self.name).collect();
         let Some(others) = self.others_below.as_ref().filter(|_| of_name.is_empty()) else { return of_name };
         let is_other = |case: &str| others.iter().any(|other| case == other || is_below(case, other));
-        cases.iter().filter(|case| is_below(name_of(case), &self.name) && !is_other(name_of(case))).collect()
+        cases.into_iter().filter(|case| is_below(name_of(case), &self.name) && !is_other(name_of(case))).collect()
     }
 }
 

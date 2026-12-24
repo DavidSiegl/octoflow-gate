@@ -180,7 +180,9 @@ fn linters_loosened(base: &Settings, head: &Settings) -> Vec<String> {
     out
 }
 
-/// `[[test]]` commands, matched by name, removed, dropping a report path, or no longer marked pytest's.
+/// `[[test]]` commands, matched by name, removed, dropping a report path, whose `pytest` key changed: either way some
+/// language's changed tests lose the command's cases (settings::TestCommand::runs_pytest); or whose platform changed
+/// from a known one: a test only that one keeps on is no longer unreported (settings::TestCommand::platform).
 fn tests_loosened(base: &Settings, head: &Settings) -> Vec<String> {
     let mut out = vec![];
     for test in &base.test_commands {
@@ -191,8 +193,16 @@ fn tests_loosened(base: &Settings, head: &Settings) -> Vec<String> {
         };
         out.extend(missing(&test.junit, &now.junit).map(|p| format!("{named} drops `{p}` from `junit`")));
         out.extend(missing(&test.coverage, &now.coverage).map(|p| format!("{named} drops `{p}` from `coverage`")));
-        if test.runs_pytest && !now.runs_pytest {
-            out.push(format!("{named} sets `pytest` from true to false"));
+        match (test.runs_pytest, now.runs_pytest) {
+            (true, false) => out.push(format!("{named} sets `pytest` from true to false")),
+            (false, true) => {
+                out.push(format!("{named} sets `pytest` from false to true, so its cases judge no Rust or Go test"))
+            }
+            _ => {}
+        }
+        if let Some(was) = test.platform.filter(|_| now.platform != test.platform) {
+            let on = now.platform.map_or("a platform the gate does not know".into(), |p| format!("`{p}`"));
+            out.push(format!("{named} has its tests judged as run on {on}, not `{was}`"));
         }
     }
     out
@@ -219,6 +229,8 @@ fn missing<'a>(these: &'a [String], those: &'a [String]) -> impl Iterator<Item =
 
 #[cfg(test)]
 mod tests {
+    use model::Platform;
+
     use super::*;
 
     /// What an edit of gate.toml from `base` to `head` loosens; None for a side stands for the file missing there.
@@ -358,7 +370,25 @@ mod tests {
                 "`[[test]]` named `rs` is removed",
             ]
         );
-        assert!(listed(head, base).is_empty());
+        // The key takes a command's cases from Python's tests when unset, and from Rust's and Go's when set.
+        assert_eq!(
+            listed(head, base),
+            ["`[[test]]` named `py` sets `pytest` from false to true, so its cases judge no Rust or Go test"]
+        );
+    }
+
+    #[test]
+    fn a_test_command_s_platform_changed_is_listed_and_the_gate_s_own_written_out_is_not() {
+        let with = |key: &str| format!("[[test]]\nname = \"go\"\ncommand = [\"gotestsum\"]\n{key}");
+        let (on_386, on_arm) = (with("platform = \"linux/386\"\n"), with("platform = \"linux/arm\"\n"));
+        assert_eq!(
+            listed(&on_386, &on_arm),
+            ["`[[test]]` named `go` has its tests judged as run on `linux/arm`, not `linux/386`"]
+        );
+        assert_eq!(listed(&on_386, &with("")).len(), 1);
+        if let Some(own) = Platform::here() {
+            assert!(listed(&with(""), &with(&format!("platform = \"{own}\"\n"))).is_empty());
+        }
     }
 
     #[test]
@@ -413,7 +443,13 @@ mod tests {
     fn a_pyproject_toml_added_or_deleted_is_compared_against_absent_tables() {
         let rules = "[tool.ruff.lint]\nselect = [\"E\", \"F\"]\nignore = [\"E501\"]\n[tool.mypy]\nstrict = true\n";
         let listed = |found: &[&str]| Loosened::Listed(found.iter().map(|s| s.to_string()).collect());
-        assert_eq!(of_pyproject(None, Some(rules)), listed(&["`tool.ruff.lint.ignore` adds `E501`"]));
+        assert_eq!(
+            of_pyproject(None, Some(rules)),
+            listed(&[
+                "`tool.ruff.lint.select` is set, which replaces ruff's default rules",
+                "`tool.ruff.lint.ignore` adds `E501`"
+            ])
+        );
         assert_eq!(
             of_pyproject(Some(rules), None),
             listed(&[

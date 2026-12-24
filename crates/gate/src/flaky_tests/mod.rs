@@ -59,7 +59,7 @@ pub fn flaky_tests(sources: &Sources) -> Vec<Finding> {
 }
 
 /// The `not-rerun` finding that `problem`, a clause, stopped the reruns of `which`, the tests as findings name them
-/// (pytest::labels; "the changed tests" when None), after `ran`, the seeds of the reruns that told something.
+/// (pytest::Grouping; "the changed tests" when None), after `ran`, the seeds of the reruns that told something.
 fn stopped_not_rerun(problem: &str, which: Option<&str>, ran: &[u32]) -> Finding {
     let judged = if ran.is_empty() {
         format!("{} were not rerun.", which.unwrap_or("the changed tests"))

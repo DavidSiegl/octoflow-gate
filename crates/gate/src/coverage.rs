@@ -9,8 +9,9 @@ use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use crate::languages::GO_MANIFEST;
 use crate::paths::{real_path, rel_path};
-use crate::sources::{go_module_path, project_dir, GO_MANIFEST};
+use crate::sources::{go_module_path, project_dir};
 use crate::text::{self, floor_tenth, series};
 use crate::xml;
 use crate::Unjudged;
@@ -489,9 +490,9 @@ impl GoBlock<'_> {
 
 /// Each Go file `changed` adds lines to, by the name a Go coverage profile gives it: the module path of the go.mod
 /// nearest above it in the working tree at `root`, as its `module` line gives it, then the file's path from the
-/// go.mod's directory, as `example.com/calc/sub/sub.go` for `sub/sub.go` of the module `example.com/calc` at the top.
-/// A file under no go.mod, or one whose go.mod names no module, has no such name. Errs, with why, when such a go.mod
-/// cannot be read.
+/// go.mod's directory, as `example.com/calc/sub/sub.go` for `sub/sub.go` of the module `example.com/calc` at the top. A
+/// file under no go.mod, or one whose go.mod names no module or cannot be stat'ed, has no such name. Errs, with why,
+/// when such a go.mod cannot be read.
 fn go_profile_names(
     root: &Path,
     changed: &BTreeMap<OsString, BTreeSet<u32>>,
@@ -499,7 +500,9 @@ fn go_profile_names(
     let mut modules: HashMap<PathBuf, Option<Vec<u8>>> = HashMap::new();
     let mut out = HashMap::new();
     for (path, _) in changed.iter().filter(|(p, added)| !added.is_empty() && p.as_bytes().ends_with(b".go")) {
-        let Some(dir) = project_dir(path, GO_MANIFEST, |manifest| root.join(manifest).is_file()) else { continue };
+        // One whose go.mod cannot be stat'ed is left without a name, not an error, which would stop the gate before it
+        // reports the failed condition that names the go.mod (Sources::unstatable_manifests).
+        let Ok(Some(dir)) = project_dir(root, path, GO_MANIFEST) else { continue };
         let module = match modules.get(dir) {
             Some(module) => module.clone(),
             None => {
@@ -700,6 +703,17 @@ mod tests {
             got,
             NewCoverage { lines: 4, covered_lines: 2, conditions: 0, covered_conditions: 0, unmeasured: vec![] }
         );
+    }
+
+    #[test]
+    fn a_file_whose_go_mod_cannot_be_stat_ed_has_no_name_in_a_go_profile_and_is_no_error() {
+        let root = ScratchDir::new();
+        std::fs::create_dir_all(root.join("m")).unwrap();
+        std::fs::write(root.join("go.mod"), "module example.com/calc\n").unwrap();
+        std::os::unix::fs::symlink("go.mod", root.join("m/go.mod")).unwrap();
+        let names = go_profile_names(&root, &changed(&[("m/a.go", &[1]), ("b.go", &[1])])).unwrap();
+        // Not example.com/calc/m/a.go, by the go.mod above.
+        assert_eq!(names, HashMap::from([(b"example.com/calc/b.go".to_vec(), OsString::from("b.go"))]));
     }
 
     #[test]

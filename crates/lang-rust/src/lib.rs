@@ -16,7 +16,7 @@ mod skips;
 mod syntax;
 
 pub use code_tokens::code_tokens;
-pub use docs::{definitions, doc_comments, re_exports};
+pub use docs::{definitions, doc_comments, generated_markers, re_exports};
 pub use imports::{could_import, imports, modules, test_fns, test_modules};
 
 use syntax::{Fn, Holder, Items, Text};
@@ -235,8 +235,9 @@ const ANY_TRAIT: &str = "*";
 /// of its type, failing that of each impl of its type that has one; and `T::f(...)` to the fn f of an inherent impl of
 /// the type T, failing that of each impl of T that has one, failing that of the trait T. Not to a trait's default fn
 /// from an impl of it. A longer path, such as `crate::f(...)` or `super::f(...)`, `m::f(...)` for a module m, a method
-/// on anything but self and a call through a trait object resolve to none. Local names are not followed: `f(...)`
-/// where a parameter, a local closure or a nested fn is named f resolves to the module's fn f all the same.
+/// on anything but self and a call through a trait object resolve to none, and so does `f(...)` where a parameter, a
+/// variable or a nested fn named f is in scope, as [`syntax::Fn::flow`] leaves it out. A `use` or an item of another
+/// kind in the body is not read: a call of the name it binds reaches what that name reaches without it.
 fn calls(functions: &[&Fn]) -> Vec<Vec<usize>> {
     let scopes: Vec<_> = functions.iter().map(|f| scope(f)).collect();
     let mut by_key: HashMap<FnKey, Vec<usize>> = HashMap::new();

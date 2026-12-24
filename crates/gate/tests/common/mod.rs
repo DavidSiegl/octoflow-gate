@@ -18,12 +18,30 @@ pub const FLAKY_RUN_SECONDS_VARIABLE: &str = "GATE_TEST_FLAKY_RUN_SECONDS";
 /// that how long readying its run takes on a loaded host does not decide what a short budget lets mutmut do.
 pub const MUTMUT_BUDGET_AT_START_VARIABLE: &str = "GATE_TEST_MUTMUT_BUDGET_AT_START";
 
+/// The variable that has a gate that has already failed run the checks it would skip.
+const RUN_EVERY_CHECK_VARIABLE: &str = "GATE_TEST_RUN_EVERY_CHECK";
+
 /// Gives `command`, a run of the gate, the bounds the gate reads only from its tests (src/lib.rs): each flaky-tests
 /// run [`FLAKY_RUN_SECONDS`], and mutmut's budget counted from its start ([`MUTMUT_BUDGET_AT_START_VARIABLE`]). A
 /// test of the budget as the gate's users have it removes that variable.
 pub fn hold_under_load(command: &mut Command) {
     command.env(FLAKY_RUN_SECONDS_VARIABLE, FLAKY_RUN_SECONDS.to_string());
     command.env(MUTMUT_BUDGET_AT_START_VARIABLE, "1");
+}
+
+/// Has `command`, a run of the gate, run flaky-tests, surviving-mutants, passes-at-base and misses-change even where
+/// the gate has already failed and would skip them, for a test of what one of them finds.
+pub fn run_every_check(command: &mut Command) {
+    command.env(RUN_EVERY_CHECK_VARIABLE, "1");
+}
+
+/// `sarif`, a SARIF file of the gate's, with the gate's version, which the driver and each help link name, written
+/// `<version>`, as the golden SARIF files have it.
+pub fn unversioned_sarif(sarif: &str) -> String {
+    let version = gate::GATE_VERSION;
+    sarif
+        .replace(&format!("\"semanticVersion\": \"{version}\""), "\"semanticVersion\": \"<version>\"")
+        .replace(&format!("/blob/v{version}/"), "/blob/v<version>/")
 }
 
 /// A git repository on branch main in a fresh directory, beside an empty directory outside it; both are removed when
@@ -93,16 +111,18 @@ impl Repo {
         self.gate_command(base).args(args).output().unwrap()
     }
 
-    /// `gate --base base`, to run in the repository, for a caller to add to, without the profile of the nextest run
-    /// that runs this test, and with the bounds [`hold_under_load`] gives.
+    /// `gate --base base`, to run in the repository, for a caller to add to, with the bounds [`hold_under_load`] gives.
     pub fn gate_command(&self, base: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_gate"));
         command.current_dir(&self.repo).arg("--base").arg(base);
-        // nextest tells each test its profile in NEXTEST_PROFILE, and a cargo-nextest the gate starts, as
-        // cargo-mutants' test tool, would read it: under CI's `--profile ci` it then asks the test repository for a
-        // profile it lacks.
-        command.env_remove("NEXTEST_PROFILE");
         hold_under_load(&mut command);
+        command
+    }
+
+    /// [`Repo::gate_command`] with every check run ([`run_every_check`]).
+    pub fn every_check_command(&self, base: &str) -> Command {
+        let mut command = self.gate_command(base);
+        run_every_check(&mut command);
         command
     }
 

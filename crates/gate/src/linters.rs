@@ -13,6 +13,7 @@ use crate::change::{still_held, under_mutmut_state};
 use crate::diff::ChangedLines;
 use crate::formatters::Formatter;
 use crate::glob::Globs;
+use crate::process::Finished;
 use crate::pytest::truthy;
 use crate::report::Finding;
 use crate::scratch_directory::in_scratch_directory;
@@ -45,12 +46,20 @@ enum Kind {
         /// paths, for a linter that takes configuration from the directory it runs in whatever it is told; false
         /// for the tree's top level and paths from there.
         apart: bool,
+        /// Whether each file gets a run of its own, for a linter whose findings in one file depend on which others
+        /// the same run reads. Otherwise one run reads them all. Either way their output is read as one.
+        one_by_one: bool,
         /// What follows the location of a finding, fully matched: groups `rule` and `message`, and `severity` where
-        /// the linter grades its findings, else the finding is an error.
+        /// the linter grades its findings, else the finding is an error. A match without a `message` is a remark on
+        /// a finding, not one itself.
         detail: &'static str,
         /// What it reads beside the files it is given, on which what it finds in them can depend
         /// (linters_at_base::new_since_base).
         reads_other: OtherFiles,
+        /// Failures the project's settings cure: what a line it prints holds when it fails so, and the clause that
+        /// names the settings, true of every failure so matched, whatever is set already. The failed condition quotes
+        /// that line whole and ends with the clause.
+        cures: &'static [(&'static str, &'static str)],
     },
     /// cargo clippy over the workspaces of the manifests among the files, as [`clippy::run`] runs it.
     Clippy,
@@ -69,9 +78,11 @@ enum OtherFiles {
     None,
     /// The Python modules its files import: mypy's types, ruff's first-party imports.
     PythonModules,
-    /// The local reusable workflows and actions its workflows use, wherever in the tree they lie, as actionlint
-    /// checks a call against them.
-    LocalWorkflows,
+    /// The local reusable workflows and actions its workflows use, as actionlint checks a call against them, and the
+    /// scripts their `run:` steps source, as the shellcheck it runs on a step follows them; wherever in the tree.
+    /// actionlint reads the workflows and actions only where the tree's top holds a `.github/workflows` and a `.git`, a
+    /// directory or a file, whatever is in it: observed with actionlint 1.7.12.
+    UsedByWorkflows,
 }
 
 /// The linters, in the order the gate runs them.
@@ -90,14 +101,24 @@ pub static LINTERS: [Linter; 11] = [
                 }
             },
             apart: false,
+            one_by_one: false,
             detail: r"(?P<rule>[\w-]+):? (?:\[\*\] )?(?P<message>.+)",
             reads_other: OtherFiles::PythonModules,
+            cures: &[],
         },
     },
     // What mypy checks is one of its rules where they name it ([`mypy_targets_named`]), since files on its command
     // line would replace those; otherwise, as without rules, it is the files it reads. A configuration file named ""
     // is none at all, and keeps mypy from looking for one: observed with mypy 2.4.0, which has no flag for it. A note
     // elaborates an error; it is not one.
+    //
+    // mypy stops on two files of one module name outside a package. The gate leaves that a failure rather than pass
+    // --explicit-package-bases, which names modules by their path from the top level or `mypy_path`, and so breaks the
+    // imports of a src layout, whose `mypy_path` only the project knows. Observed with mypy 2.4.0 where src/pkg/u.py
+    // and tests/a/test_a.py import pkg.m and misuse its type: without the flag mypy reports both misuses; with it
+    // `Cannot find implementation or library stub for module named "pkg.m"` at each import and neither misuse, or,
+    // under `ignore_missing_imports`, nothing at all and exit status 0. So giving it only where names clash would
+    // pass type errors mypy never saw.
     Linter {
         name: "mypy",
         globs: &["**/*.py"],
@@ -123,8 +144,16 @@ pub static LINTERS: [Linter; 11] = [
                 }
             },
             apart: false,
-            detail: r"(?P<severity>error): (?P<message>.+?)(?:  \[(?P<rule>[\w-]+)\])?",
+            one_by_one: false,
+            detail: r"(?P<severity>error): (?P<message>.+?)(?:  \[(?P<rule>[\w-]+)\])?|note: .+",
             reads_other: OtherFiles::PythonModules,
+            cures: &[(
+                ": error: Duplicate module named ",
+                "`explicit_package_bases = true` in `[tool.mypy]`, with `mypy_path` naming the directories imports \
+                 start from, can tell apart modules in directories whose names are Python identifiers; where it does \
+                 not, have only one of the two checked, by `files`, `packages`, `modules` or `exclude` in \
+                 `[tool.mypy]` where that names what mypy checks, else by `[linters] mypy` in `gate.toml`",
+            )],
         },
     },
     // pymarkdown adds to the configuration it is given what a pyproject.toml, .pymarkdown, .pymarkdown.yml or
@@ -140,12 +169,15 @@ pub static LINTERS: [Linter; 11] = [
                 None => argv(&["pymarkdown", "--strict-config", "scan"], None, &[], files),
             },
             apart: true,
+            one_by_one: false,
             detail: r"(?P<rule>(?:MD|PML)\d+): (?P<message>.+)",
             reads_other: OtherFiles::None,
+            cures: &[],
         },
     },
     // shellcheck and actionlint have no table in pyproject.toml, so they run on their defaults: --norc and an empty
     // config file keep a .shellcheckrc or .github/actionlint.yaml, which a change could add, from loosening them.
+    // actionlint still parses the latter in a tree with a `.git`, and fails where it cannot.
     Linter {
         name: "shellcheck",
         globs: &["**/*.sh"],
@@ -153,21 +185,31 @@ pub static LINTERS: [Linter; 11] = [
         kind: Kind::Lines {
             command: |_, files| argv(&["shellcheck", "--norc", "-f", "gcc"], None, &[], files),
             apart: false,
+            one_by_one: false,
             detail: r"(?P<severity>error|warning|note): (?P<message>.+) \[(?P<rule>SC\d+)\]",
             reads_other: OtherFiles::None,
+            cures: &[],
         },
     },
     // Its YAML parser, ported from libyaml, also ends a line at NEL, U+2028 and U+2029, although YAML 1.2 does not
-    // (https://yaml.org/spec/1.2.2/#54-line-break-characters). Observed with actionlint 1.7.12.
+    // (https://yaml.org/spec/1.2.2/#54-line-break-characters). A run over several workflows reads them at once, and
+    // reports a local action it cannot parse, or a reusable workflow it cannot read, at whichever use it came to first,
+    // so two runs over one tree can put it in different workflows. A run over one workflow reports it there, though at
+    // the use of any of its jobs. Observed with actionlint 1.7.12.
     Linter {
         name: "actionlint",
         globs: &[".github/workflows/*.yml", ".github/workflows/*.yaml"],
         line_ends: &['\r', '\u{85}', '\u{2028}', '\u{2029}'],
         kind: Kind::Lines {
-            command: |_, files| argv(&["actionlint", "-config-file", "/dev/null"], None, &[], files),
+            command: |_, files| {
+                let files: Vec<OsString> = files.iter().map(|f| as_actionlint_file(f)).collect();
+                argv(&["actionlint", "-config-file", "/dev/null"], None, &[], &files)
+            },
             apart: false,
+            one_by_one: true,
             detail: r"(?P<message>.+) \[(?P<rule>[\w-]+)\]",
-            reads_other: OtherFiles::LocalWorkflows,
+            reads_other: OtherFiles::UsedByWorkflows,
+            cures: &[],
         },
     },
     // rustc numbers lines at "\n" alone, though Rust counts a lone "\r", NEL, U+2028 and U+2029 as whitespace:
@@ -193,6 +235,16 @@ pub static LINTERS: [Linter; 11] = [
     Linter { name: "gofmt", globs: &["**/*.go"], line_ends: &[], kind: Kind::Formatter(Formatter::Gofmt) },
 ];
 
+/// The command line of mypy as the gate lints with it, by the pyproject.toml at `rules`, over those of `files`, paths
+/// from the top of the tree it is to run in, that it reads by `settings`, or over what the rules name for it to check;
+/// None when it reads none of `files`.
+pub fn mypy_command(settings: &Settings, rules: &Path, files: &[OsString]) -> Option<Vec<OsString>> {
+    let mypy = LINTERS.iter().find(|linter| linter.name == "mypy")?;
+    let Kind::Lines { command, .. } = mypy.kind else { return None };
+    let read: Vec<OsString> = files.iter().filter(|file| mypy.reads(settings, file)).cloned().collect();
+    (!read.is_empty()).then(|| command(Some(rules), &read))
+}
+
 /// Whether the pyproject.toml at `rules` names what mypy checks: a `[tool.mypy]` `files`, `packages` or `modules`
 /// that is a string with more than whitespace, or another value Python takes for true. mypy 2.4.0 checks those when
 /// its command line names nothing, and without any prints its usage and exits 2 (its `main.process_options`); a
@@ -216,6 +268,15 @@ fn mypy_targets_named(rules: &Path) -> bool {
 fn as_mypy_file(file: &OsStr) -> OsString {
     match file.as_bytes().first() {
         Some(b'-' | b'@') => Path::new(".").join(file).into_os_string(),
+        _ => file.to_owned(),
+    }
+}
+
+/// `file`, a path from the tree's top level, as actionlint's command line names it: `./-` for a file named `-`, which
+/// it reads as standard input when it is given no other, `--` or not. A finding's path loses the `./` as any other's.
+fn as_actionlint_file(file: &OsStr) -> OsString {
+    match file.as_bytes() {
+        b"-" => "./-".into(),
         _ => file.to_owned(),
     }
 }
@@ -257,10 +318,11 @@ impl Linter {
         matches!(self.kind, Kind::Lines { reads_other, .. } if reads_other != OtherFiles::None)
     }
 
-    /// Whether what it finds can depend on any file of the tree, not only on those its globs take: actionlint, which
-    /// follows a job's or a step's `uses: ./<path>` to a local workflow or action wherever it lies.
+    /// Whether what it finds can depend on files anywhere in the tree, not only on those its globs take: actionlint,
+    /// which follows a `uses: ./<path>` to a local workflow or action, provided the tree's top holds a `.git`, and a
+    /// `run:` script to the files it sources.
     pub fn reads_any_file(&self) -> bool {
-        matches!(self.kind, Kind::Lines { reads_other: OtherFiles::LocalWorkflows, .. })
+        matches!(self.kind, Kind::Lines { reads_other: OtherFiles::UsedByWorkflows, .. })
     }
 
     /// Whether it prints a finding a line and reads the Python modules its files import: ruff and mypy.
@@ -297,8 +359,10 @@ impl Linter {
         judged: &JudgedFiles,
         changed: &ChangedLines,
     ) -> (Vec<Finding>, Vec<String>) {
-        let (command, apart, detail) = match self.kind {
-            Kind::Lines { command, apart, detail, .. } => (command, apart, detail),
+        let (command, apart, one_by_one, detail, cures) = match self.kind {
+            Kind::Lines { command, apart, one_by_one, detail, cures, .. } => {
+                (command, apart, one_by_one, detail, cures)
+            }
             Kind::Clippy => return crate::clippy::run(self.name, root, files, judged),
             Kind::GolangciLint => return crate::golangci::run(self.name, root, files, judged),
             Kind::Gitleaks => return crate::gitleaks::run(self.name, root, files, judged),
@@ -307,69 +371,120 @@ impl Linter {
             }
         };
         let name = self.name;
+        let commands = |files: &[OsString]| -> Vec<Vec<OsString>> {
+            match one_by_one {
+                true => files.chunks(1).map(|file| command(rules, file)).collect(),
+                false => vec![command(rules, files)],
+            }
+        };
         if !apart {
-            return read_run(name, detail, &command(rules, files), root, root, judged);
+            return read_runs(name, detail, cures, &commands(files), root, root, judged);
         }
         let files: Vec<OsString> = files.iter().map(|f| root.join(f).into_os_string()).collect();
-        in_scratch_directory(name, |dir| read_run(name, detail, &command(rules, &files), dir, root, judged))
+        in_scratch_directory(name, |dir| read_runs(name, detail, cures, &commands(&files), dir, root, judged))
     }
 }
 
-/// [`Linter::run`]'s findings and failed conditions for the line-printing linter `name`, run as `argv` in `cwd`:
-/// what it printed is read by `detail` as [`findings`] reads it, against `root` and `judged`.
-fn read_run(
+/// What a line-printing linter printed.
+struct Printed {
+    /// The findings in judged files, in the order printed.
+    judged: Vec<Finding>,
+    /// Whether it printed a finding in a file that is not judged ([`JudgedFiles::leaves_out`]), as mypy does in one
+    /// git ignores that a judged file imports.
+    elsewhere: bool,
+    /// Whether it printed a line that is neither blank, nor a finding in either kind of file, nor a remark on one: a
+    /// summary, a message of its own, or a finding whose file the gate cannot tell.
+    unread: bool,
+}
+
+/// [`Linter::run`]'s findings and failed conditions for the line-printing linter `name`, run in `cwd` as each of
+/// `argvs` in turn: what the runs printed is read as one run's, by `detail` as [`findings`] reads it, against `root`
+/// and `judged`, and a failure that one of `cures` matches is worded as [`Kind::Lines`] says. The first run to fail is
+/// the last, and the one condition.
+fn read_runs(
     name: &str,
     detail: &str,
-    argv: &[OsString],
+    cures: &[(&str, &str)],
+    argvs: &[Vec<OsString>],
     cwd: &Path,
     root: &Path,
     judged: &JudgedFiles,
 ) -> (Vec<Finding>, Vec<String>) {
-    let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
-    let done = match tool_process(name, &argv, cwd) {
-        Err(problem) => return (vec![], vec![problem]),
-        Ok(done) => done,
-    };
+    let mut done = Finished { status: 0, stdout: vec![], stderr: vec![], stopped: false };
+    for argv in argvs {
+        let argv: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
+        let run = match tool_process(name, &argv, cwd) {
+            Err(problem) => return (vec![], vec![problem]),
+            Ok(run) => run,
+        };
+        if !matches!(run.status, 0 | 1) {
+            done = run;
+            break;
+        }
+        done.status = done.status.max(run.status);
+        done.stdout.extend(run.stdout);
+        done.stderr.extend(run.stderr);
+    }
     let found = findings(name, detail, &done.stdout, root, judged);
-    // Exit status 1 means it found something, any other but 0 that it failed.
-    if done.status == 0 || (done.status == 1 && !found.is_empty()) {
-        return (found, vec![]);
+    // Exit status 1 means it found something, any other but 0 that it failed. Findings in files that are not judged
+    // account for it only when nothing else was printed, which could be a judged file's finding.
+    let accounted_for = !found.judged.is_empty() || (found.elsewhere && !found.unread);
+    if done.status == 0 || (done.status == 1 && accounted_for) {
+        return (found.judged, vec![]);
     }
     let printed = [done.stderr, done.stdout].concat();
     let printed = text::lossless(&printed);
-    let said = printed.split('\n').map(text::py_strip).find(|l| !l.is_empty()).unwrap_or("");
-    let said: String = said.chars().take(200).collect();
+    let mut lines = printed.split('\n').map(text::py_strip).filter(|l| !l.is_empty());
+    let first: String = lines.clone().next().unwrap_or("").chars().take(200).collect();
     if done.status == 1 {
-        return (vec![], vec![format!("`{name}` reported findings, but none the gate could read: {said}")]);
+        return (vec![], vec![format!("`{name}` reported findings, but none the gate could read: {first}")]);
     }
-    (vec![], vec![format!("`{name}` failed with exit status {}: {said}", done.status)])
+    // The line a cure is for need not be the first: mypy prints a warning about its settings before it.
+    let cured = lines
+        .find_map(|line| cures.iter().find(|(held, _)| line.contains(held)).map(|(_, cure)| format!("{line}; {cure}")));
+    (vec![], vec![format!("`{name}` failed with exit status {}: {}", done.status, cured.unwrap_or(first))])
 }
 
-/// The findings in what the linter `name` printed, `output`, a finding a line whose `detail` is as [`Kind::Lines`]
-/// says, its paths made relative to `root`, the tree's top level, and its rules prefixed with its name. A line that is
-/// not a finding on a judged file, such as a summary, is skipped. Only `\n` ends a line, so a name holding a carriage
-/// return or U+2028 stays whole; a name that is not UTF-8 may be printed as it is, or with U+FFFD for what is not, as
-/// [`JudgedFiles`] reads it.
-fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &JudgedFiles) -> Vec<Finding> {
+/// What the linter `name` printed, `output`, a finding a line whose `detail` is as [`Kind::Lines`] says. A finding's
+/// path is made relative to `root`, the tree's top level, and its rule prefixed with the linter's name; one printed on
+/// line 0, as actionlint prints a workflow it cannot parse, is on no line. Only `\n` ends a line, so a name holding a
+/// carriage return or U+2028 stays whole; a name that is not UTF-8 may be printed as it is, or with U+FFFD for what is
+/// not, as [`JudgedFiles`] reads it.
+fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &JudgedFiles) -> Printed {
     static AT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s-u)^(?P<path>[^:]+):(?:(?P<line>[0-9]+):(?:[0-9]+:)?)? (?P<detail>.+)$").expect("valid")
     });
     let detail = Regex::new(&format!("(?s)^(?:{})$", detail.replace(".+", "(?-u:.)+")))
         .expect("a linter's detail is a valid regex");
     let top = [root.as_os_str().as_bytes(), b"/"].concat();
-    let mut out = vec![];
+    let mut out = Printed { judged: vec![], elsewhere: false, unread: false };
     for line in output.split(|&b| b == b'\n') {
-        // Spaces, tabs and the \r of a \r\n only: other whitespace, such as U+2028, can be part of a name.
-        let line = trim_bytes(line, b" \t\r");
+        // The spaces, tabs and \r of a \r\n at its end only: a name can start with a space, or hold other whitespace,
+        // such as U+2028.
+        let end = line.iter().rposition(|b| !b" \t\r".contains(b)).map_or(0, |k| k + 1);
+        if end == 0 {
+            continue;
+        }
+        let line = &line[..end];
         // A linter run apart names its files by absolute paths, under a root whose own path may hold a colon.
         let line = line.strip_prefix(top.as_slice()).unwrap_or(line);
-        let Some(at) = AT.captures(line) else { continue };
-        let Some(path) = judged.name_of(&at["path"], root) else { continue };
-        let Some(found) = detail.captures(&at["detail"]) else { continue };
+        let read = AT.captures(line).and_then(|at| detail.captures(at.name("detail")?.as_bytes()).map(|f| (at, f)));
+        let Some((at, found)) = read else {
+            out.unread = true;
+            continue;
+        };
+        let path = judged.name_of(&at["path"], root);
+        let elsewhere = path.is_none() && judged.leaves_out(&at["path"], root);
+        out.unread |= path.is_none() && !elsewhere;
+        if found.name("message").is_none() {
+            continue;
+        }
+        out.elsewhere |= elsewhere;
+        let Some(path) = path else { continue };
         let group = |name: &str| found.name(name).map(|m| text::lossless(m.as_bytes()));
-        out.push(Finding {
+        out.judged.push(Finding {
             path: Some(path),
-            line: at.name("line").and_then(|n| std::str::from_utf8(n.as_bytes()).ok()?.parse().ok()),
+            line: at.name("line").and_then(|n| std::str::from_utf8(n.as_bytes()).ok()?.parse().ok()).filter(|&n| n > 0),
             severity: group("severity").filter(|s| !s.is_empty()).unwrap_or_else(|| "error".into()),
             rule: match group("rule") {
                 Some(rule) if !rule.is_empty() => format!("{name} {rule}"),
@@ -379,13 +494,6 @@ fn findings(name: &str, detail: &str, output: &[u8], root: &Path, judged: &Judge
         });
     }
     out
-}
-
-/// `bytes` without any of `strip` at either end.
-fn trim_bytes<'a>(bytes: &'a [u8], strip: &[u8]) -> &'a [u8] {
-    let start = bytes.iter().position(|b| !strip.contains(b)).unwrap_or(bytes.len());
-    let end = bytes.iter().rposition(|b| !strip.contains(b)).map_or(start, |k| k + 1);
-    &bytes[start..end]
 }
 
 #[cfg(test)]
@@ -398,10 +506,10 @@ mod tests {
         LINTERS.iter().find(|l| l.name == name).unwrap()
     }
 
-    /// The findings in `output`, as the line-reading linter `name` prints them.
+    /// The findings on judged files in `output`, as the line-reading linter `name` prints them.
     fn read(name: &str, output: &[u8], root: &Path, judged: &JudgedFiles) -> Vec<Finding> {
         let Kind::Lines { detail, .. } = linter(name).kind else { panic!("{name} prints no finding a line") };
-        findings(name, detail, output, root, judged)
+        findings(name, detail, output, root, judged).judged
     }
 
     #[test]
@@ -433,6 +541,25 @@ mod tests {
         let judged = JudgedFiles::new(vec!["README.md".into()]);
         let found = read("pymarkdown", b"/w/a:b/repo/README.md:3:1: MD047: End", Path::new("/w/a:b/repo"), &judged);
         assert_eq!(fields(&found), [("README.md", Some(3), "error", "pymarkdown MD047", "End")]);
+    }
+
+    #[test]
+    fn a_finding_printed_on_line_0_is_one_on_no_line() {
+        // As actionlint 1.7.12 prints an alias of an anchor the workflow does not have.
+        let printed = b".github/workflows/ci.yml:0:0: could not parse as YAML: yaml: unknown anchor 'nope' referenced \
+                        [syntax-check]\n";
+        let judged = JudgedFiles::new(vec![".github/workflows/ci.yml".into()]);
+        let found = read("actionlint", printed, Path::new("/t"), &judged);
+        let message = "could not parse as YAML: yaml: unknown anchor 'nope' referenced";
+        let rule = "actionlint syntax-check";
+        assert_eq!(fields(&found), [(".github/workflows/ci.yml", None, "error", rule, message)]);
+    }
+
+    #[test]
+    fn a_name_that_starts_with_a_space_is_read_whole() {
+        let judged = JudgedFiles::new(vec![" a.py".into(), "a.py".into()]);
+        let found = read("mypy", b" a.py:1:1: error: Bad  [misc]\r\n", Path::new("/t"), &judged);
+        assert_eq!(fields(&found), [(" a.py", Some(1), "error", "mypy misc", "Bad")]);
     }
 
     #[test]
@@ -535,8 +662,10 @@ mod tests {
         let kind = Kind::Lines {
             command: |_, _| vec!["gate-no-such-program".into()],
             apart: false,
+            one_by_one: false,
             detail,
             reads_other: OtherFiles::None,
+            cures: &[],
         };
         let missing = Linter { kind, ..*linter("shellcheck") };
         let none = JudgedFiles::new(vec![]);

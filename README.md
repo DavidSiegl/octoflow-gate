@@ -18,7 +18,8 @@
 
 octoflow-gate is a quality gate for changes to Python, Rust and Go projects. `gate` judges what a git working tree
 changed since a base commit, then writes two reports. The quality file is Markdown for the person or agent who answers
-it, and its first line is `GATE: OK` or `GATE: ERROR`. `quality.json` holds the same report as data for programs.
+it, and its first line is `GATE: OK` or `GATE: ERROR`. `quality.json` holds the same report as data for programs, and
+`--sarif FILE` adds the findings as SARIF, for GitHub code scanning or an editor.
 
 The gate was written for [octoflow](https://github.com/DavidSiegl/octoflow-ai), whose agents answer the quality file
 in a loop. It works in any project and ships as one binary.
@@ -72,6 +73,9 @@ The gate needs git, gitleaks and the linters of the languages the project uses o
 Linux x86_64 or aarch64, build it from this repository at the release's tag with
 `cargo build --release --locked --package gate`. [Using octoflow-gate](docs/usage.md#running-the-gate-in-a-project)
 has the details: every tool it needs, the files it writes, and `gate init`.
+
+To have a coding agent answer the quality file before it stops, install the Claude Code Stop hook each release ships.
+[Running the gate in a coding agent's loop](docs/agent-loop.md) says how, and how another agent's hook uses it.
 
 ### The release image
 

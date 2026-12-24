@@ -101,9 +101,14 @@ type Found = (Option<String>, Option<u32>, String, String);
 /// The check's findings, each a warning, on the change from HEAD to the working tree of `repo`, every file in it
 /// tracked, with the gate given `python` as the project's Python and `env` in its environment.
 fn findings_with(repo: &Repo, python: &Path, env: &[(&str, OsString)]) -> Vec<Found> {
+    judged_with(repo, python, env).1
+}
+
+/// The gate's exit status, 0 or 1, and [`findings_with`] the same arguments, of one run.
+fn judged_with(repo: &Repo, python: &Path, env: &[(&str, OsString)]) -> (Option<i32>, Vec<Found>) {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--python").arg(python).arg("--json").arg(&json);
     command.args(["--mutation-budget", "1", "--base-run-budget", "1"]);
     let done = command.envs(env.iter().map(|(k, v)| (k, v))).output().unwrap();
@@ -117,7 +122,7 @@ fn findings_with(repo: &Repo, python: &Path, env: &[(&str, OsString)]) -> Vec<Fo
         let line = f["line"].as_u64().map(|n| u32::try_from(n).unwrap());
         out.push((path, line, rule.to_string(), f["message"].as_str().unwrap().to_string()));
     }
-    out
+    (done.status.code(), out)
 }
 
 /// [`findings_with`] the workspace's Python and the tests' own environment.
@@ -181,12 +186,10 @@ fn an_order_dependent_test_is_reported_with_the_seeds_it_failed_under() {
 fn it_reports_without_failing_the_gate() {
     let repo = repo();
     repo.put(STATE, alternating().as_bytes());
-    let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
-    command.arg("--python").arg(common::python()).arg("--json").arg(&json);
-    let done = command.output().unwrap();
-    assert_eq!(done.status.code(), Some(0), "{}", String::from_utf8_lossy(&done.stderr));
-    assert_eq!(found(&repo), [at(STATE, 15, "mixed-results")]);
+    let (exit, found) = judged_with(&repo, &common::python(), &[]);
+    assert_eq!(exit, Some(0));
+    let found: Vec<_> = found.into_iter().map(|(path, line, rule, _)| (path, line, rule)).collect();
+    assert_eq!(found, [at(STATE, 15, "mixed-results")]);
 }
 
 #[test]

@@ -1,11 +1,13 @@
 //! The change the gate judges, from a base commit to the working tree, as every check is given it.
 
 use std::ffi::{OsStr, OsString};
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::diff::{change_diff, changed_files, changed_lines, removal_points, ChangedFile, ChangedLines};
 use crate::git::{judged_files, UntrackedAdded};
+use crate::languages::names_source;
 use crate::settings::Settings;
 use crate::Unjudged;
 
@@ -24,7 +26,8 @@ pub struct Change {
     /// The commit the change is judged against, a full sha.
     pub base: String,
     /// `git diff -U0` from base to the working tree (diff::change_diff), of the files the gate sees: those of
-    /// git::judged_files, but for a directory holding a repository of its own that git does not track.
+    /// git::judged_files, but for a directory holding a repository of its own that git does not track. A source file
+    /// (languages::names_source) has its lines there even where git diffs it as binary.
     pub diff: Vec<u8>,
     /// `changed_lines(diff)`.
     pub changed: ChangedLines,
@@ -60,7 +63,7 @@ impl Change {
     pub fn from_tree(root: &Path, base: &str, settings: Settings, python: Option<&Path>) -> Result<Change, Unjudged> {
         let judged = judged_files(root)?;
         let tree = UntrackedAdded::new(root)?;
-        let diff = change_diff(&tree, base, &[OUTSIDE_MUTMUT_STATE])?;
+        let diff = change_diff(&tree, base, &[OUTSIDE_MUTMUT_STATE], |path| names_source(root, path))?;
         let mut mutmut_state: Vec<OsString> =
             changed_files(&tree, base, &[INSIDE_MUTMUT_STATE])?.into_iter().filter_map(|f| f.after).collect();
         mutmut_state.sort();
@@ -94,10 +97,10 @@ fn program(named: &Path, start: &Path) -> PathBuf {
 }
 
 /// Whether the working tree at `root` still holds `path`, one of [`Change::judged`], which also lists a tracked file
-/// deleted or moved away from without staging; true where that cannot be told, as below a directory the gate may not
-/// search, for whatever reads the file to say it cannot.
+/// deleted or moved away from without staging, its directory replaced by a file or not; true where that cannot be told,
+/// as below a directory the gate may not search, for whatever reads the file to say it cannot.
 pub fn still_held(root: &Path, path: &OsStr) -> bool {
-    root.join(path).try_exists().unwrap_or(true)
+    root.join(path).try_exists().unwrap_or_else(|e| e.kind() != ErrorKind::NotADirectory)
 }
 
 /// Whether `path`, relative to the tree's top, is [`MUTMUT_STATE`] or under it.
@@ -109,6 +112,17 @@ pub fn under_mutmut_state(path: &OsStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDir;
+
+    #[test]
+    fn a_path_below_a_file_is_not_held_and_one_that_cannot_be_told_is() {
+        let root = ScratchDir::new();
+        std::fs::write(root.join("pkg"), "a file\n").unwrap();
+        std::os::unix::fs::symlink("circle", root.join("circle")).unwrap();
+        for (path, held) in [("pkg", true), ("pkg/a.py", false), ("gone", false), ("circle", true)] {
+            assert_eq!(still_held(&root, OsStr::new(path)), held, "{path}");
+        }
+    }
 
     #[test]
     fn a_program_is_a_name_for_path_to_find_or_a_path_from_the_start() {

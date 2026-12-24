@@ -38,7 +38,7 @@ type Found = (Option<String>, Option<u32>, String, String);
 fn findings_within(repo: &Repo, budget: Option<u64>) -> Vec<Found> {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--json").arg(&json);
     if let Some(budget) = budget {
         command.args(["--base-run-budget", &budget.to_string()]);
@@ -107,7 +107,7 @@ exit 1"#;
         repo.git(&["add", "-A"]);
         let json = repo.outside.join("quality.json");
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-        let done = repo.gate_command("HEAD").env("PATH", path).arg("--json").arg(&json).output().unwrap();
+        let done = repo.every_check_command("HEAD").env("PATH", path).arg("--json").arg(&json).output().unwrap();
         assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
         let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
         let found: Vec<&serde_json::Value> = report["findings"]

@@ -1,5 +1,6 @@
 //! git, as the gate asks it about the tree it judges.
 
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -20,29 +21,32 @@ pub fn run<S: AsRef<OsStr>>(cwd: &Path, args: &[S]) -> Result<Finished, Unjudged
     run_fed(cwd, args, &Fed::default())
 }
 
+/// The variable that names the index git reads and writes in place of the repository's own, by a path git resolves in
+/// the directory it runs in.
+const INDEX: &str = "GIT_INDEX_FILE";
+
 /// What a git command [`run_fed`] runs takes beside its arguments.
 struct Fed<'a> {
     /// What git reads on its standard input; empty for nothing.
     input: &'a [u8],
-    /// The index git reads and writes in place of the repository's own; None for the repository's own.
-    index: Option<&'a OsStr>,
+    /// Variables set for git beside those every tool gets, as [`INDEX`].
+    env: &'a [(&'a str, &'a OsStr)],
     /// Seconds the command may take.
     seconds: u64,
 }
 
 impl Default for Fed<'_> {
     fn default() -> Self {
-        Fed { input: &[], index: None, seconds: TIMEOUT }
+        Fed { input: &[], env: &[], seconds: TIMEOUT }
     }
 }
 
-/// [`run`] with what `fed` says in place of its nothing on standard input, the repository's index and a minute.
+/// [`run`] with what `fed` says in place of its nothing on standard input, no variables and a minute.
 fn run_fed<S: AsRef<OsStr>>(cwd: &Path, args: &[S], fed: &Fed) -> Result<Finished, Unjudged> {
     let mut argv: Vec<&OsStr> = vec![OsStr::new("git"), OsStr::new("-C"), cwd.as_os_str()];
     argv.extend(args.iter().map(AsRef::as_ref));
-    let env: Vec<(&str, &OsStr)> = fed.index.map(|index| ("GIT_INDEX_FILE", index)).into_iter().collect();
-    let (input, seconds) = (fed.input, fed.seconds);
-    let extras = Extras { input, env: &env, ..Extras::default() };
+    let Fed { input, env, seconds } = *fed;
+    let extras = Extras { input, env, ..Extras::default() };
     match process::run_with(&argv, Path::new("."), Duration::from_secs(seconds), &extras) {
         Err(e) => Err(Unjudged(format!("{}: {e}", command(cwd, args)))),
         Ok(done) if done.stopped => {
@@ -117,6 +121,25 @@ pub fn untracked_files(root: &Path) -> Result<Vec<OsString>, Unjudged> {
     Ok(names(&output(root, &["ls-files", "-z", "--others", "--exclude-standard"])?))
 }
 
+/// The files named `*.py` of the working tree at `root`, a repository's top level, that [`judged_files`] leaves out, by
+/// their paths from `root`, in no set order, one perhaps twice: those git ignores, and those a checked-out submodule
+/// tracks. A repository in the tree that is no submodule gives none. Errs as [`output`] does.
+pub fn unjudged_python_files(root: &Path) -> Result<Vec<OsString>, Unjudged> {
+    let ignored = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", "*.py"];
+    let mut out = names(&output(root, &ignored)?);
+    out.extend(names(&output(root, &["ls-files", "-z", "--cached", "--recurse-submodules", "--", "*.py"])?));
+    Ok(out)
+}
+
+/// Whether git lists the files in the directory `dir` of the working tree at `root`, a repository's top level, one that
+/// [`judged_files`] gives as a path of its own: true for a submodule, false for another repository, untracked or
+/// tracked as a commit alone, and for a submodule that is not checked out. Errs as [`output`] does.
+pub fn enters(root: &Path, dir: &OsStr) -> Result<bool, Unjudged> {
+    let args = ["--literal-pathspecs", "ls-files", "-z", "--cached", "--recurse-submodules", "--"].map(OsStr::new);
+    let listed = names(&output(root, &[&args[..], &[dir]].concat())?);
+    Ok(!listed.is_empty() && listed != [dir])
+}
+
 /// The paths of a `git ls-files -z`'s output, `listed`, in its order.
 fn names(listed: &[u8]) -> Vec<OsString> {
     listed.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| OsString::from_vec(n.to_vec())).collect()
@@ -158,16 +181,109 @@ impl UntrackedAdded {
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
         ];
-        output_fed(root, &args, &Fed { input: &input, index: Some(&index), ..Fed::default() })?;
+        output_fed(root, &args, &Fed { input: &input, env: &[(INDEX, &index)], ..Fed::default() })?;
         Ok(UntrackedAdded { root: root.to_path_buf(), index: Some((index, dir)) })
     }
 
     /// The standard output of `git -C root args`, `root` the top level [`UntrackedAdded::new`] was given, run on its
     /// working tree with the untracked files added. Errs as [`output`] does.
     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Vec<u8>, Unjudged> {
-        let index = self.index.as_ref().map(|(index, _)| index.as_os_str());
-        output_fed(&self.root, args, &Fed { index, ..Fed::default() })
+        let env: Vec<(&str, &OsStr)> = self.index.iter().map(|(index, _)| (INDEX, index.as_os_str())).collect();
+        output_fed(&self.root, args, &Fed { env: &env, ..Fed::default() })
     }
+}
+
+/// Writes every file git tracks at `commit` in the repository whose working tree's top is `root` to `dest`, an existing
+/// empty directory, as a checkout of it would: with the line ends and filters the commit's own attributes ask for, each
+/// filter started at `root`, a symbolic link as a link, wherever it points, and a submodule as an empty directory.
+/// `export-ignore` and `export-subst`, which are for archives, change nothing. git itself writes nothing to the
+/// repository, its index or its working tree, and runs none of its hooks; a filter may write where it starts, in the
+/// working tree.
+///
+/// Gives back the submodules, each by its path and the commit recorded for it, in git's order. Errs as [`output`]
+/// does, but that writing the files may take [`process::TOOL_TIMEOUT`]; when a file would land outside `dest`, its
+/// path leading out of it or through a link of the commit's own; and when no directory for a scratch index can be
+/// made in the system's temporary one. `dest` may then hold part of the files.
+pub fn check_out(root: &Path, commit: &str, dest: &Path) -> Result<Vec<(OsString, String)>, Unjudged> {
+    let listed = output(root, &["ls-tree", "-r", "-z", commit])?;
+    // Each entry is `<mode> <type> <object>\t<path>`; a submodule's mode is 160000 and its object the commit.
+    let entries: Vec<(&[u8], &OsStr)> =
+        entries_split_at(&listed, b'\t').map(|(meta, path)| (meta, OsStr::from_bytes(path))).collect();
+    // A malformed tree may hold a link and, by the same name, a directory: git would keep one of them without a word.
+    let paths: HashSet<&Path> = entries.iter().map(|(_, path)| Path::new(path)).collect();
+    if let Some((below, above)) =
+        paths.iter().find_map(|path| Some((path, path.ancestors().skip(1).find(|a| paths.contains(a))?)))
+    {
+        let (below, above) = (text::shown_path(below.as_os_str()), text::shown_path(above.as_os_str()));
+        return Err(Unjudged(format!("the commit {commit} holds `{below}` below `{above}`, which is no directory")));
+    }
+
+    let failed = |e| Unjudged(format!("could not make a directory for an index of the commit {commit}: {e}"));
+    let dir = ScratchDirectory::new(&std::env::temp_dir()).map_err(failed)?;
+    // git enters `dest` before it opens the index, and takes an index it does not find there, as by a path relative to
+    // the gate's own directory, for an empty one: it would write nothing and succeed.
+    let index = std::path::absolute(dir.path().join("index")).map_err(failed)?;
+    let dest = std::path::absolute(dest).map_err(failed)?;
+    // The repository's own settings would have the index leave out what a sparse checkout does, keep part of itself in
+    // the repository, and call a hook once written.
+    let settings = ["-c", "core.sparseCheckout=false", "-c", "core.splitIndex=false", "-c", "core.hooksPath=/dev/null"];
+    // Refuses a path that leads out of the tree, or into `.git`.
+    output_fed(
+        root,
+        &[&settings[..], &["read-tree", commit]].concat(),
+        &Fed { env: &[(INDEX, index.as_os_str())], ..Fed::default() },
+    )?;
+
+    // The copy is git's work tree, as git reads the attributes of the one it has before the index's, and so the
+    // commit's. But git starts filters at the work tree's top, where one named by a relative path is not there yet.
+    let top = std::path::absolute(root).map_err(failed)?;
+    let filters = filters_started_at_top(root)?;
+    let mut env = vec![(INDEX, index.as_os_str()), (FILTERS_TOP, top.as_os_str())];
+    env.extend(filters.iter().map(|f| (f.variable.as_str(), f.command.as_os_str())));
+    let mut work_tree = OsString::from("--work-tree=");
+    work_tree.push(dest);
+    let mut args: Vec<&OsStr> = settings.iter().map(OsStr::new).collect();
+    args.extend(filters.iter().map(|f| f.option.as_os_str()));
+    args.extend([&work_tree, OsStr::new("checkout-index"), OsStr::new("--all")]);
+    output_fed(root, &args, &Fed { env: &env, seconds: process::TOOL_TIMEOUT, ..Fed::default() })?;
+
+    let submodules = entries.iter().filter(|(meta, _)| meta.starts_with(b"160000 "));
+    let recorded = |meta: &[u8]| text::lossless(meta.rsplit(|&b| b == b' ').next().unwrap_or_default());
+    Ok(submodules.map(|(meta, path)| (path.to_os_string(), recorded(meta))).collect())
+}
+
+/// The variable that holds the absolute path of the directory a [`Filter`]'s command starts in.
+const FILTERS_TOP: &str = "GATE_FILTERS_TOP";
+
+/// One of the commands git's configuration gives a filter for writing files, made to start in [`FILTERS_TOP`].
+struct Filter {
+    /// The variable to set to `command`, which `option` names.
+    variable: String,
+    /// The shell command.
+    command: OsString,
+    /// The option of git that has it run `command` in place of the configured one.
+    option: OsString,
+}
+
+/// The [`Filter`]s of the configuration git reads in the repository at `root`, but for those set to nothing, which are
+/// off. Errs as [`output`] does.
+fn filters_started_at_top(root: &Path) -> Result<Vec<Filter>, Unjudged> {
+    let listed = output(root, &["config", "-z", "--list"])?;
+    // Each entry is `<key>\n<value>`; of a key set more than once the last counts.
+    let configured: BTreeMap<&[u8], &[u8]> = entries_split_at(&listed, b'\n').collect();
+    let writes = |key: &[u8]| key.starts_with(b"filter.") && (key.ends_with(b".smudge") || key.ends_with(b".process"));
+    let on = configured.into_iter().filter(|(key, command)| writes(key) && !command.is_empty());
+    let started_at_top = |(n, (key, configured)): (usize, (&[u8], &[u8]))| {
+        let variable = format!("GATE_FILTER_{n}");
+        let mut command = OsString::from(format!("cd \"${FILTERS_TOP}\" || exit\n"));
+        command.push(OsStr::from_bytes(configured));
+        // Not `-c <key>=<value>`, which ends the key at the first `=`, one in the filter's name included.
+        let mut option = OsString::from("--config-env=");
+        option.push(OsStr::from_bytes(key));
+        option.push(format!("={variable}"));
+        Filter { variable, command, option }
+    };
+    Ok(on.enumerate().map(started_at_top).collect())
 }
 
 /// Copies the index file at `own` to `copy` with its modification time, by which git tells a file it must read again
@@ -183,6 +299,15 @@ fn copy_index(own: &Path, copy: &Path) -> Result<(), Unjudged> {
     std::fs::copy(own, copy).map_err(failed)?;
     let file = std::fs::File::options().write(true).open(copy).map_err(failed)?;
     file.set_modified(modified).map_err(failed)
+}
+
+/// The two parts of each entry of `listed`, a list git printed with `-z`, each entry ended by a NUL: what stands before
+/// the entry's first `separator` and what stands after it. An entry without one is left out.
+pub(crate) fn entries_split_at(listed: &[u8], separator: u8) -> impl Iterator<Item = (&[u8], &[u8])> {
+    listed.split(|&b| b == 0).filter_map(move |entry| {
+        let at = entry.iter().position(|&b| b == separator)?;
+        Some((&entry[..at], &entry[at + 1..]))
+    })
 }
 
 /// What git printed, `printed`, up to the newline that ends its one line.
@@ -240,8 +365,7 @@ mod tests {
 
     #[test]
     fn objects_are_read_in_the_order_asked_and_a_missing_one_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("gate-git-objects-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = ScratchDir::new();
         output(&dir, &["init", "--quiet"]).unwrap();
         let mut ids = vec![];
         for contents in ["one\n", "", "two\nlines\n"] {
@@ -253,10 +377,31 @@ mod tests {
         let asked: Vec<&[u8]> = [2, 0, 1, 2].iter().map(|&k| ids[k].as_slice()).collect();
         let read = objects(&dir, &asked);
         let missing = objects(&dir, &[ids[0].as_slice(), &[b'0'; 40]]);
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.unwrap(), [&b"two\nlines\n"[..], b"one\n", b"", b"two\nlines\n"]);
         let Err(Unjudged(said)) = missing else { panic!("a missing object was read") };
         assert!(said.ends_with(&format!("cat-file --batch: printed `{0} missing` for {0}", "0".repeat(40))), "{said}");
+    }
+
+    #[test]
+    fn python_files_git_ignores_and_those_of_a_submodule_are_listed_apart_from_the_judged() {
+        let dir = ScratchDir::new();
+        let (root, library) = (dir.join("root"), dir.join("library"));
+        let git = |cwd: &Path, args: &[&str]| output(cwd, args).unwrap();
+        for repository in [&root, &library] {
+            std::fs::create_dir_all(repository.join("made")).unwrap();
+            git(repository, &["init", "--quiet"]);
+        }
+        std::fs::write(library.join("a.py"), "").unwrap();
+        git(&library, &["add", "-A"]);
+        git(&library, &[&COMMITTER[..], &["commit", "--quiet", "-m", "base"]].concat());
+        let from = library.to_str().unwrap();
+        git(&root, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from, "vendor"]);
+        std::fs::write(root.join(".gitignore"), "made/\n").unwrap();
+        std::fs::write(root.join("made/b.py"), "").unwrap();
+        std::fs::write(root.join("made/b.txt"), "").unwrap();
+        assert_eq!(unjudged_python_files(&root).unwrap(), ["made/b.py", "vendor/a.py"]);
+        let judged = judged_files(&root).unwrap();
+        assert_eq!(judged, [".gitignore", ".gitmodules", "vendor"]);
     }
 
     #[test]
@@ -308,6 +453,99 @@ mod tests {
         let tree = UntrackedAdded::new(dir).unwrap();
         let diffed = tree.output(&["diff", "--name-status", "HEAD"]).unwrap();
         assert_eq!(String::from_utf8(diffed).unwrap(), "A\tb/new.txt\n");
+    }
+
+    /// A repository at `dir` whose one commit holds `files`, (path, contents).
+    fn committed(dir: &Path, files: &[(&str, &str)]) {
+        output(dir, &["init", "--quiet"]).unwrap();
+        for (path, contents) in files {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), contents).unwrap();
+        }
+        output(dir, &["add", "-A"]).unwrap();
+        output(dir, &[&COMMITTER[..], &["commit", "--quiet", "-m", "base"]].concat()).unwrap();
+    }
+
+    #[test]
+    fn a_checkout_holds_every_file_as_committed_whatever_the_archive_attributes_say() {
+        let (repo, dest) = (ScratchDir::new(), ScratchDir::new());
+        let attributes = "/tests export-ignore\nversion.txt export-subst\n*.bat eol=crlf\n";
+        let version = "$Format:%H$\n";
+        let files =
+            [(".gitattributes", attributes), ("tests/a.txt", "a\n"), ("version.txt", version), ("run.bat", "x\n")];
+        committed(&repo, &files);
+        assert_eq!(check_out(&repo, "HEAD", &dest).unwrap(), []);
+        let read = |path: &str| std::fs::read_to_string(dest.join(path)).unwrap();
+        assert_eq!(read("tests/a.txt"), "a\n");
+        assert_eq!(read("version.txt"), version);
+        assert_eq!(read(".gitattributes"), attributes);
+        // The attributes that are not for archives hold, as in any checkout.
+        assert_eq!(read("run.bat"), "x\r\n");
+    }
+
+    #[test]
+    fn a_checkout_s_filters_start_at_the_repository_s_top_as_the_commit_s_attributes_ask() {
+        use std::os::unix::fs::PermissionsExt;
+        let (repo, dest) = (ScratchDir::new(), ScratchDir::new());
+        // a.txt is written before the script that smudges it, z.txt after.
+        let files = [
+            (".gitattributes", "*.txt filter=smudged\n*.log filter=a=b\n*.off filter=off\n"),
+            ("a.txt", "raw\n"),
+            ("plain.md", "raw\n"),
+            ("q.log", "raw\n"),
+            ("r.off", "raw\n"),
+            ("scripts/smudge.sh", "#!/bin/sh\nsed s/raw/smudged/\n"),
+            ("z.txt", "raw\n"),
+        ];
+        committed(&repo, &files);
+        let script = repo.join("scripts/smudge.sh");
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        output(&repo, &["config", "filter.smudged.smudge", "./scripts/smudge.sh # of %f"]).unwrap();
+        // Answers git's greeting as no filter does, so git leaves the file as it is; its name is one `git -c` cannot
+        // hold.
+        output(&repo, &["config", "filter.a=b.process", r"pwd >started-in; printf '0009nope\n'; cat >/dev/null"])
+            .unwrap();
+        // Set twice, the last time to nothing, which turns it off.
+        output(&repo, &["config", "--add", "filter.off.smudge", "echo wrong"]).unwrap();
+        output(&repo, &["config", "--add", "filter.off.smudge", ""]).unwrap();
+        // The working tree's attributes are not the commit's.
+        std::fs::write(repo.join(".gitattributes"), "*.md filter=smudged\n").unwrap();
+        for required in ["false", "true"] {
+            output(&repo, &["config", "filter.smudged.required", required]).unwrap();
+            let dest = dest.join(required);
+            std::fs::create_dir(&dest).unwrap();
+            check_out(&repo, "HEAD", &dest).unwrap();
+            let read = |path: &str| std::fs::read_to_string(dest.join(path)).unwrap();
+            assert_eq!((read("a.txt"), read("z.txt")), ("smudged\n".into(), "smudged\n".into()), "{required}");
+            for path in ["plain.md", "q.log", "r.off"] {
+                assert_eq!(read(path), "raw\n", "{path}, {required}");
+            }
+            assert!(repo.join("started-in").is_file() && !dest.join("started-in").exists(), "{required}");
+        }
+    }
+
+    #[test]
+    fn a_checkout_is_whole_and_leaves_the_repository_alone_whatever_its_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let (repo, dest) = (ScratchDir::new(), ScratchDir::new());
+        committed(&repo, &[("a/kept.txt", ""), ("b/out.txt", "")]);
+        output(&repo, &["sparse-checkout", "set", "--cone", "--sparse-index", "a"]).unwrap();
+        output(&repo, &["config", "core.splitIndex", "true"]).unwrap();
+        let hook = repo.join(".git/hooks/post-index-change");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\ntouch \"$(git rev-parse --git-dir)/hook-ran\"\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let held = || {
+            let entries = std::fs::read_dir(repo.join(".git")).unwrap();
+            let mut names: Vec<OsString> = entries.map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            (names, std::fs::read(repo.join(".git/index")).unwrap())
+        };
+        let before = held();
+        check_out(&repo, "HEAD", &dest).unwrap();
+        assert!(dest.join("a/kept.txt").is_file() && dest.join("b/out.txt").is_file());
+        assert!(held() == before, "the checkout wrote to the repository");
+        assert!(!repo.join("b").exists());
     }
 
     #[test]

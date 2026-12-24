@@ -161,7 +161,7 @@
           }
         },
         "mutation": {
-          "description": "For each language whose mutation tool the surviving-mutants check ran (python: mutmut, rust: cargo-mutants, go: gremlins), what it made of the mutants of the changed functions, over all its runs. A run the budget kept from starting, or whose results its stop lost, gives an entry with budget_reached true and nothing counted; a language with nothing to mutate, whose tool made no mutant, or whose run failed has none, so the object is empty when no tool ran.",
+          "description": "For each language whose mutation tool the surviving-mutants check ran (python: mutmut, rust: cargo-mutants, go: gremlins), what it made of the mutants of the changed functions, over all its runs. A run the budget kept from starting, or whose results its stop lost, gives an entry with budget_reached true and nothing counted; a language with nothing to mutate, whose tool made no mutant, or whose run failed has none, so the object is empty when no tool ran, as when timings.skipped names the check.",
           "type": "object",
           "propertyNames": {"enum": ["python", "rust", "go"]},
           "additionalProperties": {
@@ -172,7 +172,7 @@
               "survived": {"description": "The mutants the tests did not catch.", "type": "integer", "minimum": 0},
               "untested": {"description": "The mutants on code no test runs, which the tool does not try (mutmut's no tests, gremlins' NOT COVERED); cargo-mutants tells none.", "type": "integer", "minimum": 0},
               "budget_reached": {"description": "Whether the budget stopped a run of the tool, or left too little time to start one, so that the counts are of the mutants it got to.", "type": "boolean"},
-              "untried": {"description": "The mutants the tool made and did not try: those the budget kept it from trying and, for mutmut, those it skipped; null where that is not known: gremlins never says, nor does a tool the budget kept from starting.", "type": ["integer", "null"], "minimum": 0},
+              "untried": {"description": "The mutants the tool made and did not try: those the budget kept it from trying and, for mutmut, those it skipped or its type check refused; null where that is not known: gremlins never says, nor does a tool the budget kept from starting.", "type": ["integer", "null"], "minimum": 0},
               "score": {"description": "killed / (killed + survived); null when neither is more than 0, which is not a score of 0.", "type": ["number", "null"], "minimum": 0, "maximum": 1}
             }
           }
@@ -182,7 +182,7 @@
           "type": "object",
           "required": ["lines_added", "lines_removed", "files", "test_files", "tests_added", "tests_edited"],
           "properties": {
-            "lines_added": {"description": "The lines the change adds, as git diff --numstat from the base counts them over the files the gate sees, a file git neither tracks nor ignores counted as added, a binary file as none.", "type": "integer", "minimum": 0},
+            "lines_added": {"description": "The lines the change adds, as git diff --numstat from the base counts them over the files the gate sees, a file git neither tracks nor ignores counted as added, a binary file as none, but a Python, Rust or Go file by its lines even where git diffs it as binary.", "type": "integer", "minimum": 0},
             "lines_removed": {"description": "The lines the change removes, counted as lines_added.", "type": "integer", "minimum": 0},
             "files": {"description": "The files the change adds, edits, renames or deletes.", "type": "integer", "minimum": 0},
             "test_files": {"description": "Those of files that their language's settings place among the tests on either side, or that test-files.support names.", "type": "integer", "minimum": 0},
@@ -201,13 +201,13 @@
       }
     },
     "timings": {
-      "description": "How long the gate took to judge the change, and each step of it, in seconds to the millisecond: numbers for a program that measures the gate, which differ on every run and which the quality file does not show. Absent from a report of a gate before 0.21.0.",
+      "description": "How long the gate took to judge the change, and each step of it, in seconds to the millisecond: numbers for a program that measures the gate, which differ on every run and which the quality file does not show, but for skipped. Absent from a report of a gate before 0.21.0.",
       "type": "object",
       "required": ["seconds", "steps"],
       "properties": {
         "seconds": {"description": "The whole judgement, the steps and the work between them included.", "type": "number", "minimum": 0},
         "steps": {
-          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read, nor never-ran and slow-tests when no JUnit report was read or a command's tests could not be judged, nor advisories or licenses unless gate.toml turns them on. The check of lock files left out of step is no step: what it finds are failed conditions, and its time counts in seconds alone.",
+          "description": "Each step the gate ran, in the order it ran them: a [[test]] command that --tests or --coverage replaced did not run, nor a linter with no file to read, nor never-ran and slow-tests when no JUnit report was read or a command's tests could not be judged, nor advisories or licenses unless gate.toml turns them on, nor the checks that skipped names. The check of lock files left out of step is no step: what it finds are failed conditions, and its time counts in seconds alone.",
           "type": "array",
           "items": {
             "type": "object",
@@ -237,6 +237,15 @@
                 }
               }
             }
+          }
+        },
+        "skipped": {
+          "description": "The checks the gate did not run because it had already failed when their turn came: flaky-tests, surviving-mutants, passes-at-base and misses-change, whose findings fail nothing. Absent when the gate ran them, and from a report of a gate that never skipped them.",
+          "type": "object",
+          "required": ["checks", "reason"],
+          "properties": {
+            "checks": {"description": "Their names, as a finding's check names them.", "type": "array", "items": {"type": "string"}, "minItems": 1},
+            "reason": {"description": "Why, in words that may change in any release.", "type": "string"}
           }
         }
       }

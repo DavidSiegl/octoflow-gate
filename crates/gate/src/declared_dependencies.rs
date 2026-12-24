@@ -14,7 +14,7 @@ use toml::Spanned;
 
 use crate::change::Change;
 use crate::copies::{finding, in_working_tree_copy, sort_by_place, OnCopy, ScratchCopy};
-use crate::paths::normpath;
+use crate::paths::{file_at, normpath};
 use crate::report::Finding;
 use crate::sources::Sources;
 use crate::text;
@@ -40,8 +40,10 @@ const DEPTRY: &str = "deptry";
 ///   a package the project's `pyproject.toml` does not declare, as deptry says: one not installed in the change's
 ///   Python, or installed only as another package's dependency. An import of a dev dependency is none.
 /// - `not-run`, on a manifest whose project or crate could not be judged, saying why: the change adds or edits it and
-///   its working tree's side does not read as a manifest, or deptry or cargo-machete is missing, fails or gives no
-///   report the check can read; or, on no file, a copy of the working tree that could not be made.
+///   its working tree's side cannot be stat'ed or does not read as a manifest; it is a `pyproject.toml` that cannot be
+///   stat'ed, which the change leaves alone, and what the change adds turns on it ([`python_projects`]); or deptry or
+///   cargo-machete is missing, fails or gives no report the check can read; or, on no file, a copy of the working tree
+///   that could not be made.
 ///
 /// A Python project is the directory of a `pyproject.toml` with a `[project]` table, judged when the change adds a
 /// dependency to it or a line to its Python code, each file belonging to the nearest such project above it; a crate is
@@ -54,11 +56,11 @@ const DEPTRY: &str = "deptry";
 pub fn declared_dependencies(sources: &Sources) -> Result<Vec<Finding>, Unjudged> {
     let change = sources.change;
     let mut out = vec![];
-    let pyprojects = judged_manifests(sources, PYPROJECT, &pyproject_dependencies)?;
-    out.extend(pyprojects.not_run);
-    let projects = python_projects(sources, pyprojects.manifests, &pyprojects.unreadable);
+    let mut pyprojects = judged_manifests(sources, PYPROJECT, &pyproject_dependencies)?;
+    let projects = python_projects(sources, pyprojects.manifests, &mut pyprojects.unread);
     let cargo_tomls = judged_manifests(sources, CARGO_TOML, &cargo_dependencies)?;
-    out.extend(cargo_tomls.not_run);
+    let unread = pyprojects.unread.iter().chain(&cargo_tomls.unread);
+    out.extend(unread.filter(|u| u.is_finding).map(|u| not_run(&u.path, &u.why)));
     let crates: Vec<Manifest> = cargo_tomls.manifests.into_iter().filter(|c| !c.added.is_empty()).collect();
     let mut runs: Vec<OnCopy> = vec![];
     if !projects.is_empty() {
@@ -164,11 +166,22 @@ type Declared = dyn Fn(&[u8]) -> Result<Option<Vec<(String, usize)>>, String>;
 struct ManifestsRead {
     /// Each that declares a project or a crate, with the dependencies the change adds to it, in path order.
     manifests: Vec<Manifest>,
-    /// The path of each whose working tree's side does not read as a manifest, in path order: whatever it declares,
-    /// the files below it are its own, not a project's around it.
-    unreadable: Vec<OsString>,
-    /// The `not-run` finding on each of `unreadable` the change adds or edits.
-    not_run: Vec<Finding>,
+    /// Each whose working tree's side cannot be stat'ed or does not read as a manifest: whatever it declares, the files
+    /// below it are its own, not a project's around it.
+    unread: Vec<UnreadManifest>,
+}
+
+/// A manifest whose dependencies are not known.
+struct UnreadManifest {
+    /// Its path from the tree's top.
+    path: OsString,
+    /// A clause saying what kept it from being read.
+    why: String,
+    /// Whether its stat failed, rather than the reading of what it holds.
+    unstatable: bool,
+    /// Whether it is a `not-run` finding: one the change leaves alone is no more the change's to fix than any other
+    /// file the tree holds, unless it cannot be stat'ed and [`python_projects`] finds that a judgement turns on it.
+    is_finding: bool,
 }
 
 /// The manifests named `name` in the working tree of `sources`' change, outside settings' `test-files.support`, each
@@ -184,18 +197,23 @@ fn judged_manifests(sources: &Sources, name: &[u8], declared: &Declared) -> Resu
     // The base path of each of the change's files the working tree holds: None for one it adds.
     let before: HashMap<&OsStr, Option<&OsStr>> =
         change.files.iter().filter_map(|f| Some((f.after.as_deref()?, f.before.as_deref()))).collect();
-    let mut read = ManifestsRead { manifests: vec![], unreadable: vec![], not_run: vec![] };
+    let mut read = ManifestsRead { manifests: vec![], unread: vec![] };
+    let mut unread = |path: &OsString, why: String, unstatable: bool| {
+        let is_finding = before.contains_key(path.as_os_str());
+        read.unread.push(UnreadManifest { path: path.clone(), why, unstatable, is_finding });
+    };
+    // `now` holds only regular files, so not a link that cannot be followed.
+    for path in change.judged.iter().filter(|path| named(path)) {
+        if let Err(unstatable) = file_at(&change.root, Path::new(path)) {
+            unread(path, format!("cannot stat {unstatable}"), true);
+        }
+    }
     for (path, bytes) in now.iter().filter(|(path, _)| named(path)) {
         let head = match declared(bytes) {
             Ok(Some(head)) => head,
             Ok(None) => continue,
             Err(why) => {
-                read.unreadable.push(path.clone());
-                // One the change leaves alone is no more the change's to fix than any other file the tree holds.
-                if before.contains_key(path.as_os_str()) {
-                    let why = format!("it does not read as a manifest: {}", text::one_line(&why));
-                    read.not_run.push(not_run(path, &why));
-                }
+                unread(path, format!("it does not read as a manifest: {}", text::one_line(&why)), false);
                 continue;
             }
         };
@@ -263,22 +281,35 @@ struct PythonProject {
     /// Each of the project's files of Python code (sources::PythonChange::is_code) the change adds lines to, by its
     /// path from the tree's top, with those lines.
     added_code: BTreeMap<OsString, BTreeSet<u32>>,
-    /// The directory of each other project, or unreadable pyproject.toml, below this one's, from this one's: their
+    /// The directory of each other project, or unread pyproject.toml, below this one's, from this one's: their
     /// files are theirs, so deptry leaves them out of this one's.
     nested: Vec<PathBuf>,
 }
 
 /// The projects of `manifests` the check judges: those the change adds a dependency to or a line of Python code. Each
-/// file of code belongs to the nearest project above it, of `manifests` or of the pyproject.toml files at `unreadable`,
-/// which judge none of theirs, so that a `pyproject.toml` with no `[project]`, as one of tools' settings alone, takes
-/// no file from the project around it, and one that does not read gives none to it.
-fn python_projects(sources: &Sources, manifests: Vec<Manifest>, unreadable: &[OsString]) -> Vec<PythonProject> {
+/// file of code belongs to the nearest project above it, of `manifests` or of the pyproject.toml files `unread`, which
+/// judge none of theirs, so that a `pyproject.toml` with no `[project]`, as one of tools' settings alone, takes no file
+/// from the project around it, and one that does not read gives none to it.
+///
+/// Makes each of `unread` that cannot be stat'ed a finding where a judgement turns on it: the change adds lines to code
+/// that belongs to it, which no project then judges, or a dependency to the project right around it, whose code may be
+/// all that uses the dependency.
+fn python_projects(sources: &Sources, manifests: Vec<Manifest>, unread: &mut [UnreadManifest]) -> Vec<PythonProject> {
     let dir = |path: &OsStr| Path::new(path).parent().unwrap_or(Path::new("")).to_path_buf();
-    // Every project's directory, with its place in `manifests`; None for an unreadable one's.
-    let boundaries: Vec<(PathBuf, Option<usize>)> = (manifests.iter().enumerate())
-        .map(|(k, m)| (m.dir().to_path_buf(), Some(k)))
-        .chain(unreadable.iter().map(|path| (dir(path), None)))
+    /// Whose a directory's files are, by its place in `manifests` or `unread`.
+    #[derive(Clone, Copy)]
+    enum Owner {
+        Project(usize),
+        Unread(usize),
+    }
+    let boundaries: Vec<(PathBuf, Owner)> = (manifests.iter().enumerate())
+        .map(|(k, m)| (m.dir().to_path_buf(), Owner::Project(k)))
+        .chain(unread.iter().enumerate().map(|(k, u)| (dir(&u.path), Owner::Unread(k))))
         .collect();
+    let owner = |path: &Path| {
+        let around = boundaries.iter().filter(|(dir, _)| path.starts_with(dir));
+        around.max_by_key(|(dir, _)| dir.as_os_str().len()).map(|(_, owner)| *owner)
+    };
     let mut projects: Vec<PythonProject> = manifests
         .into_iter()
         .map(|manifest| {
@@ -294,11 +325,17 @@ fn python_projects(sources: &Sources, manifests: Vec<Manifest>, unreadable: &[Os
     let code =
         (sources.change.changed.iter()).filter(|(path, lines)| !lines.is_empty() && sources.python.is_code(path));
     for (path, lines) in code {
-        let nearest = (boundaries.iter())
-            .filter(|(dir, _)| Path::new(path).starts_with(dir))
-            .max_by_key(|(dir, _)| dir.as_os_str().len());
-        if let Some((_, Some(k))) = nearest {
-            projects[*k].added_code.insert(path.clone(), lines.clone());
+        match owner(Path::new(path)) {
+            Some(Owner::Project(k)) => {
+                projects[k].added_code.insert(path.clone(), lines.clone());
+            }
+            Some(Owner::Unread(k)) => unread[k].is_finding |= unread[k].unstatable,
+            None => {}
+        }
+    }
+    for unstatable in unread.iter_mut().filter(|u| u.unstatable) {
+        if let Some(Owner::Project(k)) = dir(&unstatable.path).parent().and_then(owner) {
+            unstatable.is_finding |= !projects[k].manifest.added.is_empty();
         }
     }
     projects.retain(|p| !p.manifest.added.is_empty() || !p.added_code.is_empty());

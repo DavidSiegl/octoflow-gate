@@ -1,6 +1,6 @@
 [package]
 name = "gate"
-version = "0.31.0"
+version = "0.32.0"
 description = "The quality gate as one binary (docs/quality-gate.md)"
 edition.workspace = true
 publish.workspace = true
@@ -14,6 +14,7 @@ lang-python = { path = "../lang-python" }
 lang-go = { path = "../lang-go" }
 lang-rust = { path = "../lang-rust" }
 model = { path = "../model" }
+granit-parser = { version = "3.1.1", default-features = false, features = ["std"] }
 libc = "0.2.191"
 quick-xml = "0.42.0"
 pulldown-cmark = { version = "0.13.4", default-features = false }
@@ -24,4 +25,5 @@ sha2 = "0.11.1"
 toml = { version = "1.2.1", features = ["preserve_order"] }
 
 [dev-dependencies]
+jsonschema = { version = "0.61.1", default-features = false }
 proptest = "1.12.0"

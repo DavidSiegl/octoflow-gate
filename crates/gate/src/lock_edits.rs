@@ -8,7 +8,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::change::Change;
-use crate::sources::{regular_file, regular_files_at_base};
+use crate::paths::regular_file;
+use crate::sources::regular_files_at_base;
 use crate::text;
 use crate::Unjudged;
 

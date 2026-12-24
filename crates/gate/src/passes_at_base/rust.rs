@@ -279,6 +279,18 @@ mod tests {
         std::fs::write(path, "").unwrap();
     }
 
+    /// The target `args` select of calc, a package at the top that is its whole workspace.
+    fn target(args: &[&str]) -> Target {
+        Target {
+            package: "".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            locked: false,
+            name: "calc".into(),
+            members: vec!["calc".into()],
+            build_dir: "target".into(),
+        }
+    }
+
     #[test]
     fn the_changed_tests_of_one_cargo_target_are_one_group_and_a_stopped_cargo_metadata_runs_none() {
         let tree = ScratchDir::new();
@@ -296,7 +308,7 @@ mod tests {
         let tests = [test("src/a.rs", "one"), test("src/b.rs", "two")];
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let (found, groups) = group_by_target(CrateLayout::of(&tree, &budget, CopyOf::Base).unwrap(), &tests, &budget);
-        let lib = Target { package: "".into(), args: vec!["--lib".into()], locked: false, others: vec![] };
+        let lib = target(&["--lib"]);
         let there = |name: &str| RustTest::new(name.into(), false, []);
         assert_eq!((found, groups), (vec![], vec![(lib, vec![(0, there("a::one")), (1, there("b::two"))])]));
         let spent = Budget::ending_in(1, Duration::ZERO);
@@ -311,8 +323,7 @@ mod tests {
         let dir = ScratchDir::new();
         let missing = dir.join("missing");
         let run = Run { tree: &missing, target_dir: &dir, config: &dir, store: &dir };
-        let target =
-            Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
+        let target = target(&["--test", "calc"]);
         let budget = Budget::ending_in(60, Duration::from_secs(60));
         let Ran::NotRun(found) = run_target(&run, &target, &[&RustTest::new("adds".into(), false, [])], &budget) else {
             panic!("the run started")
@@ -331,8 +342,7 @@ mod tests {
     fn a_budget_spent_before_a_target_is_built_stops_the_runs() {
         let dir = ScratchDir::new();
         let run = Run { tree: &dir, target_dir: &dir, config: &dir, store: &dir };
-        let target =
-            Target { package: "".into(), args: vec!["--test".into(), "calc".into()], locked: false, others: vec![] };
+        let target = target(&["--test", "calc"]);
         let budget = Budget::ending_in(1, Duration::ZERO);
         let Ran::Stopped(found) = run_target(&run, &target, &[&RustTest::new("adds".into(), false, [])], &budget)
         else {

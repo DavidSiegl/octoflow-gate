@@ -1,9 +1,45 @@
 //! Paths as Python's os.path resolves them, which the gate's judgement of paths rests on: `realpath`, which never
-//! fails, `abspath`, `normpath` and `relpath`.
+//! fails, `abspath`, `normpath` and `relpath`; and whether a file is at one ([`file_at`]).
 
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+
+/// A path that may name a file or not, as its stat failed. Shown as "`path`: error", for a message to open with what
+/// could not be done, as "cannot stat ".
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Unstatable {
+    /// The path, relative to the directory [`file_at`] was given.
+    pub path: PathBuf,
+    /// The error, as the system words it.
+    pub why: String,
+}
+
+impl std::fmt::Display for Unstatable {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "`{}`: {}", crate::text::shown_path(self.path.as_os_str()), self.why)
+    }
+}
+
+/// Whether a file is at `path`, relative to `root`, following symbolic links: false when nothing is there, a dangling
+/// link and a path below a file included, or something other than a file is. Errs when its stat fails otherwise, as for
+/// a loop of links (ELOOP), an I/O error, or a directory above it without search permission.
+///
+/// A lookup of a configuration or a manifest asks this rather than `Path::is_file`, which takes a file that cannot
+/// be stat'ed for one that is not there, so that another, or none, decides unseen.
+pub(crate) fn file_at(root: &Path, path: &Path) -> Result<bool, Unstatable> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::metadata(root.join(path)) {
+        Ok(found) => Ok(found.is_file()),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(false),
+        Err(e) => Err(Unstatable { path: path.to_path_buf(), why: e.to_string() }),
+    }
+}
+
+/// Whether `path` is a regular file, not a symlink to one.
+pub(crate) fn regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
 
 /// `path`, made absolute from the current directory, with every symbolic link resolved and `.` and `..` taken out,
 /// as Python's `os.path.realpath` gives it: a link is followed whether or not its target exists, a component that
@@ -118,6 +154,26 @@ pub fn rel_path(path: &Path, start: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::scratch::ScratchDir;
+
+    #[test]
+    fn a_file_that_cannot_be_stat_ed_is_told_from_one_that_is_not_there() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::scratch::ScratchDir::new();
+        std::fs::write(dir.join("file"), "").unwrap();
+        for (target, link) in [("file", "to-file"), ("nowhere", "dangling"), ("loop", "loop")] {
+            symlink(target, dir.join(link)).unwrap();
+        }
+        let at = |path: &str| file_at(&dir, Path::new(path));
+        assert_eq!([at("file"), at("to-file")], [Ok(true), Ok(true)]);
+        // Nothing, a link to nothing, a directory, and a path below a file.
+        for path in ["none", "none/x", "dangling", "", "file/x"] {
+            assert_eq!(at(path), Ok(false), "{path}");
+        }
+        let eloop = std::fs::metadata(dir.join("loop")).unwrap_err().to_string();
+        let failed = at("loop").unwrap_err();
+        assert_eq!(failed, Unstatable { path: "loop".into(), why: eloop.clone() });
+        assert_eq!(failed.to_string(), format!("`loop`: {eloop}"));
+    }
 
     #[test]
     fn rel_path_climbs_and_descends() {

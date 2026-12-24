@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use model::Platform;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
 
@@ -117,8 +118,12 @@ pub struct TestCommand {
     pub junit: Vec<String>,
     pub coverage: Vec<String>,
     /// True when its JUnit reports are pytest's, every one of them, as gate.toml's `pytest = true` says: of the
-    /// commands' cases, only theirs judge the tree's Python tests (changed_cases::changed_cases).
+    /// commands' cases, only theirs judge the tree's Python tests, and none of theirs judges a Rust or Go test
+    /// (changed_cases::changed_cases).
     pub runs_pytest: bool,
+    /// The platform its tests are built for, by which never-ran judges a platform constraint: the one gate.toml's
+    /// `platform` names, or without the key the gate's own; None where that is one the gate has no name for.
+    pub platform: Option<Platform>,
 }
 
 impl Default for Settings {
@@ -482,6 +487,7 @@ struct TestEntry {
     coverage: Vec<String>,
     #[serde(default, rename = "pytest")]
     runs_pytest: bool,
+    platform: Option<String>,
 }
 
 impl TestEntry {
@@ -503,8 +509,17 @@ impl TestEntry {
                 ));
             }
         }
-        let TestEntry { name, command, junit, coverage, runs_pytest } = self;
-        Ok(TestCommand { name, command, junit, coverage, runs_pytest })
+        let platform = match &self.platform {
+            None => Platform::here(),
+            Some(named) => Some(Platform::named(named).ok_or_else(|| {
+                format!(
+                    "`{key}.platform` must be a GOOS and a GOARCH the gate knows, as 'linux/386', not {}",
+                    py_repr(named)
+                )
+            })?),
+        };
+        let TestEntry { name, command, junit, coverage, runs_pytest, platform: _ } = self;
+        Ok(TestCommand { name, command, junit, coverage, runs_pytest, platform })
     }
 }
 
@@ -569,6 +584,16 @@ mod tests {
     }
 
     #[test]
+    fn a_test_command_s_platform_is_the_gate_s_own_unless_gate_toml_names_it() {
+        let platform = |key: &str| {
+            let settings = read(&format!("[[test]]\nname = \"t\"\ncommand = [\"t\"]\n{key}")).unwrap();
+            settings.test_commands[0].platform
+        };
+        assert_eq!(platform(""), Platform::here());
+        assert_eq!(platform("platform = \"plan9/386\"\n"), Platform::named("plan9/386"));
+    }
+
+    #[test]
     fn the_test_reach_budget_is_120_seconds_unless_gate_toml_sets_it() {
         assert_eq!(read("").unwrap().test_reach_budget, 120);
         assert_eq!(read("[budgets]\ntest-reach = 45\n").unwrap().test_reach_budget, 45);
@@ -603,6 +628,10 @@ mod tests {
             ("[linters]\nclippy = [\"**/*.rs\"]\n", "<path>: `linters.clippy` must take in the Cargo.toml"),
             ("[linters]\ngolangci-lint = [\"**/*.go\"]\n", "<path>: `linters.golangci-lint` must take in the go.mod"),
             ("[[test]]\nname = \"t\"\n", "missing field `command`"),
+            (
+                "[[test]]\nname = \"t\"\ncommand = [\"t\"]\nplatform = \"linux/x86\"\n",
+                "`test[0].platform` must be a GOOS and a GOARCH the gate knows, as 'linux/386', not 'linux/x86'",
+            ),
             ("[advisories]\n", "missing field `database`"),
             ("[layers]\n\"a/**\" = []\n", "<path>: `layers.a/**` must name the globs of the files it may not import"),
             ("[layers]\n\"a/**\" = \"b/**\"\n", ""),

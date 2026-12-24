@@ -7,7 +7,7 @@ mod common;
 use checks::integrity::{edits_code, weakened_tests};
 use checks::{ChangedFile, Finding};
 use common::{added, among_tests, changed, deleted, edited};
-use model::WeakeningKind;
+use model::{Platform, WeakeningKind};
 
 const LIB: &str = "\
 pub fn add(a: i32, b: i32) -> i32 {
@@ -581,6 +581,17 @@ fn a_question_mark_moved_past_an_assertion_hides_no_changed_expected_value() {
 }
 
 #[test]
+fn an_assertion_moved_past_an_edited_one_does_not_hide_the_edit_and_is_no_change_itself() {
+    let test = |body: &str| format!("use tiny::{{add, name}};\n\n#[test]\nfn adds() {{\n{body}}}\n");
+    let base = test("    assert_eq!(add(1, 2), 3);\n    assert_eq!(name(), \"k\");\n");
+    let swapped = test("    assert_eq!(name(), \"k\");\n    assert_eq!(add(1, 2), 3);\n");
+    let lib = edit(LIB, "    a + b\n", "    a + b + 1\n");
+    let found = |it: &str| wheres(&check(&[edited(LIB_PATH, LIB, &lib), edited(IT_PATH, &base, it)]));
+    assert_eq!(found(&edit(&swapped, "2), 3)", "2), 4)")), vec![at(IT_PATH, Some(6), "expected-value-changed")]);
+    assert_eq!(found(&swapped), vec![]);
+}
+
+#[test]
 fn a_changed_expected_panic_message_is_found_whichever_way_it_is_spelt() {
     let test = |attribute: &str| {
         format!("use tiny::add;\n\n#[test]\n{attribute}\nfn overflows() {{\n    add(i32::MAX, 1);\n}}\n")
@@ -844,20 +855,26 @@ fn platforms_and_their_combinations_are_platform_only() {
 }
 
 #[test]
-fn a_platform_only_cfg_holds_here_where_the_gate_s_target_os_is_one_it_keeps() {
-    let os = std::env::consts::OS;
-    let other = if os == "windows" { "linux" } else { "windows" };
-    for (attribute, holds) in [
-        (format!("#[cfg(target_os = \"{os}\")]"), true),
-        (format!("#[cfg(not(target_os = \"{other}\"))]"), true),
-        (format!("#[cfg(all(test, target_os = \"{os}\"))]"), true),
-        (format!("#[cfg(target_os = \"{other}\")]"), false),
-        (format!("#[cfg(not(target_os = \"{os}\"))]"), false),
-        (format!("#[cfg(target_os = \"{os}\")] #[cfg(target_os = \"{other}\")]"), false),
+fn a_platform_only_cfg_keeps_a_test_on_the_platforms_whose_target_os_it_holds_on() {
+    for (attribute, platform, kept) in [
+        ("#[cfg(target_os = \"linux\")]", "linux/amd64", true),
+        ("#[cfg(target_os = \"linux\")]", "linux/386", true),
+        ("#[cfg(target_os = \"linux\")]", "windows/amd64", false),
+        ("#[cfg(target_os = \"macos\")]", "darwin/arm64", true),
+        ("#[cfg(target_os = \"wasi\")]", "wasip1/wasm", true),
+        ("#[cfg(target_family = \"wasm\")]", "js/wasm", true),
+        ("#[cfg(not(target_os = \"windows\"))]", "linux/amd64", true),
+        ("#[cfg(not(target_os = \"linux\"))]", "linux/amd64", false),
+        ("#[cfg(all(test, target_os = \"linux\"))]", "linux/amd64", true),
+        ("#[cfg(unix)] #[cfg(target_os = \"linux\")]", "linux/amd64", true),
+        ("#[cfg(unix)] #[cfg(target_os = \"linux\")]", "darwin/arm64", false),
+        ("#[cfg(target_os = \"linux\")] #[cfg(target_os = \"windows\")]", "linux/amd64", false),
     ] {
-        let kinds = weakenings(&attribute);
-        let holds_here = matches!(kinds.as_deref(), Some([WeakeningKind::PlatformOnly { holds_here: true }]));
-        assert_eq!(holds_here, holds, "{attribute}: {kinds:?}");
+        let kinds = weakenings(attribute);
+        let Some([WeakeningKind::PlatformOnly { kept_on }]) = kinds.as_deref() else {
+            panic!("{attribute}: {kinds:?}")
+        };
+        assert_eq!(kept_on.contains(Platform::named(platform).unwrap()), kept, "{attribute} on {platform}");
     }
 }
 

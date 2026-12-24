@@ -5,7 +5,7 @@ use common::Repo;
 
 mod common;
 
-/// A finding of the check: its path, line (0 for none), own rule without the check's name, and severity.
+/// A finding of the check: its path ("" for none), line (0 for none), own rule without the check's name, and severity.
 type Found = (String, u32, String, String);
 
 /// The check's findings on the change from HEAD to the working tree of `repo`, every file in it tracked, in the
@@ -16,18 +16,28 @@ fn findings(repo: &Repo) -> (Vec<Found>, String) {
 
 /// [`findings`], the gate given `args` too.
 fn findings_given(repo: &Repo, args: &[&str]) -> (Vec<Found>, String) {
+    findings_in(&report_given(repo, args))
+}
+
+/// The gate's quality.json on the change from HEAD to the working tree of `repo`, every file in it tracked, the gate
+/// given `args` too.
+fn report_given(repo: &Repo, args: &[&str]) -> serde_json::Value {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
     command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]).args(args);
     let done = command.env("CARGO_NET_OFFLINE", "true").output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
-    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap()
+}
+
+/// The check's findings in `report`, a quality.json, as [`findings`] gives them.
+fn findings_in(report: &serde_json::Value) -> (Vec<Found>, String) {
     let (mut out, mut said) = (vec![], String::new());
     for f in report["findings"].as_array().unwrap() {
         let Some(rule) = f["rule"].as_str().unwrap().strip_prefix("never-ran ") else { continue };
         let line = u32::try_from(f["line"].as_u64().unwrap_or(0)).unwrap();
-        out.push((f["path"].as_str().unwrap().into(), line, rule.into(), f["severity"].as_str().unwrap().into()));
+        out.push((f["path"].as_str().unwrap_or("").into(), line, rule.into(), f["severity"].as_str().unwrap().into()));
         said.push_str(&format!("{}\n", f["message"].as_str().unwrap()));
     }
     (out, said)
@@ -491,22 +501,68 @@ fn a_pytest_command_s_cases_judge_python_tests_whatever_its_files_are_named() {
     assert_eq!(found, [at("tests/check_new.py", 1, "unreported", "error")], "{said}");
 }
 
-#[test]
-fn cases_of_a_command_not_marked_pytest_s_judge_no_python_test() {
-    // A nextest-shaped report of the library calc's test `adds`, beside a changed helper whose module is calc too.
-    let report = r#"<testsuites><testsuite><testcase classname=\"calc\" name=\"adds\"/></testsuite></testsuites>"#;
+/// A repository whose gate.toml runs no linter and has one `[[test]]` command, `keys` its last lines, that writes a
+/// JUnit report `junit.xml` of `cases`, `<testcase>` elements; and a `tests/calc.py` of one helper.
+fn one_command_repo(cases: &str, keys: &str) -> Repo {
+    let report = format!("<testsuites><testsuite>{cases}</testsuite></testsuites>").replace('"', "\\\"");
     let gate_toml = format!(
-        "[linters]\nruff = []\nmypy = []\n\n[[test]]\nname = \"nextest\"\n\
-         command = [\"sh\", \"-c\", \"printf '{report}' > junit.xml\"]\njunit = [\"junit.xml\"]\n"
+        "[linters]\nruff = []\nmypy = []\nruff-format = []\ngitleaks = []\n\n[[test]]\nname = \"tests\"\n\
+         command = [\"sh\", \"-c\", \"printf '{report}' > junit.xml\"]\njunit = [\"junit.xml\"]\n{keys}"
     );
-    let repo = Repo::with(&[
+    Repo::with(&[
         ("gate.toml", gate_toml.as_bytes()),
         (".gitignore", b"junit.xml\n"),
         ("tests/calc.py", b"def helper():\n    return 1\n"),
-    ]);
-    repo.put("tests/calc.py", b"def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper() == 1\n");
+    ])
+}
+
+/// `tests/calc.py` of [`one_command_repo`] with a test added.
+const TESTED_HELPER: &[u8] = b"def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper() == 1\n";
+
+/// A report's case of the library calc's test `adds`, as nextest names it, which could be of a `calc.py` too.
+const NEXTEST_CASE: &str = r#"<testcase classname="calc" name="adds"/>"#;
+
+#[test]
+fn python_tests_changed_where_no_command_is_marked_pytest_s_are_a_warning_that_names_the_key() {
+    // The command's cases judge no Python test, whatever they are named; nor does a report without a case.
+    for cases in [NEXTEST_CASE, ""] {
+        let repo = one_command_repo(cases, "");
+        repo.put("tests/calc.py", TESTED_HELPER);
+        let report = report_given(&repo, &[]);
+        let (found, said) = findings_in(&report);
+        assert_eq!(found, [at("", 0, "not-run", "warning")], "{said}");
+        assert!(said.contains("Add the key") && said.contains("`tests/calc.py`"), "{said}");
+        // It is to weigh: the gate passes.
+        assert_eq!(report["gate"], "OK", "{report}");
+    }
+}
+
+#[test]
+fn a_command_marked_pytest_s_that_names_no_junit_report_is_a_warning_that_asks_for_one() {
+    // The first command's report has never-ran judge the change; the marked one writes none that could.
+    let marked = "\n[[test]]\nname = \"unit\"\ncommand = [\"true\"]\npytest = true\n";
+    let repo = one_command_repo(NEXTEST_CASE, marked);
+    repo.put("tests/calc.py", TESTED_HELPER);
     let (found, said) = findings(&repo);
-    assert_eq!(found, [], "{said}");
+    assert_eq!(found, [at("", 0, "not-run", "warning")], "{said}");
+    assert!(said.contains("`unit`") && said.contains("`junit`") && !said.contains("Add the key"), "{said}");
+}
+
+#[test]
+fn no_warning_names_the_pytest_key_where_it_would_change_nothing() {
+    // One command is marked, though its report holds no case.
+    let marked = one_command_repo("", "pytest = true\n");
+    marked.put("tests/calc.py", TESTED_HELPER);
+    assert_eq!(findings(&marked).0, []);
+    // The change touches a test file, but no test in it.
+    let untested = one_command_repo(NEXTEST_CASE, "");
+    untested.put("tests/calc.py", b"def helper():\n    return 2\n");
+    assert_eq!(findings(&untested).0, []);
+    // The reports `--tests` names replace the commands, and the key says nothing of them.
+    let given = one_command_repo(NEXTEST_CASE, "");
+    given.put("tests/calc.py", TESTED_HELPER);
+    let args = one_case_report(&given, "other.thing", "adds");
+    assert_eq!(findings_given(&given, &[&args[0], &args[1]]).0, []);
 }
 
 #[test]
@@ -526,6 +582,133 @@ fn a_pytest_command_s_cases_of_a_rust_or_go_path_are_not_pytest_s() {
     assert_eq!(found, [], "{said}");
 }
 
+/// The findings on the change of a repository of `files` that adds `changed` (path, text), judged by two reports:
+/// pytest's, of the case `pytest_case`, and one of `own_case`, a `<testcase>` or "", of the project's own runner. First
+/// as two `[[test]]` commands write them, pytest's marked `pytest = true`, then as `--tests` names them, pytest's by its
+/// suite's name.
+fn findings_beside_pytest(
+    files: &[(&str, &str)],
+    changed: (&str, &str),
+    pytest_case: &str,
+    own_case: &str,
+) -> [(Vec<Found>, String); 2] {
+    let linters = "[linters]\nclippy = []\ngolangci-lint = []\n";
+    let command = |name: &str, cases: &str| {
+        let report = format!("<testsuites><testsuite>{cases}</testsuite></testsuites>").replace('"', "\\\"");
+        format!(
+            "\n[[test]]\nname = \"{name}\"\ncommand = [\"sh\", \"-c\", \"printf '{report}' > {name}.xml\"]\n\
+             junit = [\"{name}.xml\"]\n"
+        )
+    };
+    let repo_with = |gate_toml: String| {
+        let mut all = vec![("gate.toml", gate_toml.as_bytes()), (".gitignore", &b"*.xml\ntarget/\n"[..])];
+        all.extend(files.iter().map(|(path, text)| (*path, text.as_bytes())));
+        let repo = Repo::with(&all);
+        repo.put(changed.0, changed.1.as_bytes());
+        repo
+    };
+    let by_commands =
+        repo_with(format!("{linters}{}pytest = true\n{}", command("unit", pytest_case), command("own", own_case)));
+    let by_tests = repo_with(linters.into());
+    let [pytest_report, own_report] = [("pytest", pytest_case), ("calc", own_case)].map(|(suite, cases)| {
+        let report = by_tests.outside.join(format!("{suite}.xml"));
+        let suites = format!("<testsuites><testsuite name=\"{suite}\">{cases}</testsuite></testsuites>");
+        std::fs::write(&report, suites).unwrap();
+        report.to_str().unwrap().to_string()
+    });
+    [findings(&by_commands), findings_given(&by_tests, &["--tests", &pytest_report, "--tests", &own_report])]
+}
+
+#[test]
+fn a_pytest_case_named_as_a_go_test_neither_runs_it_nor_has_its_module_judged() {
+    let files = [("go.mod", "module calc\n\ngo 1.22\n"), ("calc.go", "package calc\n")];
+    let test = "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Log(1)\n}\n";
+    let unreported = [at("calc_test.go", 5, "unreported", "error")];
+    let same_name = r#"<testcase classname="calc" name="TestAdd"/>"#;
+    let in_module = r#"<testcase classname="calc.test_x" name="test_y"/>"#;
+    // Of a class of a calc.py, which opens as a Go test of the package `calc` does.
+    let in_class = r#"<testcase classname="calc.TestAdd" name="test_y"/>"#;
+    let other = r#"<testcase classname="calc" name="TestOther"/>"#;
+    let unbuilt = "<testcase classname=\"\" name=\"TestMain\"><failure message=\"Failed\">\
+                   FAIL&#x9;calc [build failed]</failure></testcase>";
+    for (pytest_case, own_case, expected) in [
+        (same_name, other, &unreported[..]),
+        // The module's own runner ran the test.
+        (in_module, same_name, &[]),
+        // No case is of the module's own, so its tests are not judged.
+        (in_module, "", &[]),
+        (in_class, unbuilt, &[]),
+    ] {
+        for (found, said) in findings_beside_pytest(&files, ("calc_test.go", test), pytest_case, own_case) {
+            assert_eq!(found, expected, "{pytest_case} beside {own_case}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_go_module_named_pytest_has_its_tests_judged_by_gotestsum_s_report() {
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\ngolangci-lint = []\n"),
+        (".gitignore", b"junit.xml\n"),
+        ("go.mod", b"module pytest\n\ngo 1.22\n"),
+        ("calc.go", b"package calc\n"),
+    ]);
+    let test = |name: &str| format!("func {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n");
+    let ran = format!("package calc\n\nimport \"testing\"\n\n{}", test("TestAdd"));
+    repo.put("calc_test.go", ran.as_bytes());
+    // gotestsum names the suite of the root package after it, `pytest`.
+    let [flag, report] = report_of(&repo, "gotestsum".as_ref(), &["--junitfile=junit.xml", "./..."], "junit.xml");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+    // Added after the run, so no case is the test.
+    repo.put("calc_test.go", format!("{ran}\n{}", test("TestLost")).as_bytes());
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("calc_test.go", 9, "unreported", "error")], "{said}");
+}
+
+#[test]
+fn a_go_module_named_pytest_has_its_tests_judged_by_go_junit_report_s_report() {
+    let repo = Repo::with(&[
+        ("gate.toml", b"[linters]\ngolangci-lint = []\n"),
+        ("go.mod", b"module pytest\n\ngo 1.22\n"),
+        ("calc.go", b"package calc\n"),
+    ]);
+    let test = |name: &str| format!("func {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n");
+    let tests = format!("package calc\n\nimport \"testing\"\n\n{}\n{}", test("TestAdd"), test("TestLost"));
+    repo.put("calc_test.go", tests.as_bytes());
+    // go-junit-report names the host on its suites, as pytest does, and gives them no `go.version`.
+    let suite = |package: &str, cases: &str| {
+        format!("<testsuite name=\"{package}\" id=\"0\" hostname=\"ci\">{cases}</testsuite>")
+    };
+    let skipped = "<testcase name=\"TestOff\" classname=\"pytest\"><skipped message=\"off\"/></testcase>";
+    let sub = suite("pytest/sub", "<testcase name=\"TestSub\" classname=\"pytest/sub\"/>");
+    let report = repo.outside.join("junit.xml");
+    // A test that failed ran too.
+    for outcome in ["", "<failure message=\"Failed\"/>"] {
+        let ran = format!("<testcase name=\"TestAdd\" classname=\"pytest\">{outcome}</testcase>");
+        let root = suite("pytest", &format!("{skipped}{ran}"));
+        std::fs::write(&report, format!("<testsuites>{root}{sub}</testsuites>")).unwrap();
+        let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+        assert_eq!(found, [at("calc_test.go", 9, "unreported", "error")], "{outcome}: {said}");
+    }
+}
+
+#[test]
+fn a_pytest_case_named_as_a_rust_test_does_not_run_it() {
+    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", "")];
+    let test = "#[cfg(test)]\n#[test]\nfn test_add() {\n    assert_eq!(1 + 2, 3);\n}\n";
+    let unreported = [at("src/lib.rs", 3, "unreported", "error")];
+    let same_name = r#"<testcase classname="calc" name="test_add"/>"#;
+    let other = r#"<testcase classname="calc" name="other"/>"#;
+    // The second is of the crate's own runner having run the test.
+    for (pytest_case, own_case, expected) in [(same_name, other, &unreported[..]), (other, same_name, &[])] {
+        for (found, said) in findings_beside_pytest(&files, ("src/lib.rs", test), pytest_case, own_case) {
+            assert_eq!(found, expected, "{pytest_case} beside {own_case}: {said}");
+        }
+    }
+}
+
 /// The gate's own `GOOS`, as go names the platform the gate was built for.
 fn host_goos() -> &'static str {
     match std::env::consts::OS {
@@ -534,45 +717,134 @@ fn host_goos() -> &'static str {
     }
 }
 
-/// A Go module whose `[[test]]` command writes a report of a test of its package `other` alone, changed by four tests
-/// of `sub/` that never ran: one in a file named for the gate's own `GOOS`, one in a file named for windows, and one
-/// in a file of each of them by a `//go:build` line. Returns the repository and those files, in that order.
-fn go_repo_of_platform_tests() -> (Repo, [String; 4]) {
-    let host = host_goos();
-    let report = concat!(
-        r#"<testsuites><testsuite><testcase classname=\"example.com/calc/other\" name=\"TestOther\"/>"#,
-        "</testsuite></testsuites>"
-    );
-    let gate_toml = format!(
-        "[linters]\ngolangci-lint = []\n\n[[test]]\nname = \"go\"\n\
-         command = [\"sh\", \"-c\", \"printf '{report}' > junit.xml\"]\njunit = [\"junit.xml\"]\n"
-    );
+#[test]
+fn a_go_test_is_not_judged_by_the_platform_of_a_crate_of_its_module_s_name() {
+    let go_case = r#"<testcase classname="calc/other" name="TestOther"/>"#;
+    let crate_cases = r#"<testcase classname="calc" name="tests::adds"/><testcase classname="calc" name="adds"/>"#;
+    let commands = [(go_case, "platform = \"linux/386\""), (crate_cases, "platform = \"linux/amd64\"")];
+    let repo = go_repo(&commands, &[("sub/calc_amd64_test.go", "", "TestArch")]);
+    repo.put("go.mod", b"module calc\n\ngo 1.22\n");
+    assert_eq!(only_rule(&repo), "skipped");
+}
+
+#[test]
+fn a_crate_s_cases_named_as_go_tests_have_it_judged_where_no_go_case_could_be_so_named() {
+    let test = |name: &str| format!("#[test]\nfn {name}() {{\n    assert_eq!(1 + 1, 2);\n}}\n");
+    let changed = [("tests/more.rs", &test("fresh")[..])];
+    let repo = Repo::calc_package(&[("src/lib.rs", ""), ("tests/it.rs", &test("TestOther"))], &changed);
+    let expected = [at("tests/more.rs", 2, "unreported", "error")];
+    // The binary id of a target but the library is no import path; the library's is one, but for nextest's suites.
+    for (suites, class) in [("", "calc::it"), (" name=\"nextest-run\"", "calc")] {
+        let case = format!("<testcase classname=\"{class}\" name=\"TestOther\"/>");
+        let report = repo.outside.join("junit.xml");
+        std::fs::write(&report, format!("<testsuites{suites}><testsuite>{case}</testsuite></testsuites>")).unwrap();
+        let (found, said) = findings_given(&repo, &["--tests", report.to_str().unwrap()]);
+        assert_eq!(found, expected, "{class}{suites}: {said}");
+    }
+}
+
+#[test]
+fn a_go_benchmark_s_case_has_its_module_judged() {
+    let benchmark = r#"<testcase classname="example.com/calc" name="BenchmarkAdd"/>"#;
+    let repo = go_repo(&[(benchmark, "")], &[("sub/calc_test.go", "", "TestNew")]);
+    assert_eq!(only_rule(&repo), "unreported");
+}
+
+/// The gate's own `GOARCH`; None on an arch these tests do not map, where the gate may know no platform of its own.
+fn host_goarch() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("amd64"),
+        "aarch64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// The case of a test of the package `other` of [`go_repo`]'s module, by which the module's other tests are judged.
+const OTHER_GO_CASE: &str = r#"<testcase classname="example.com/calc/other" name="TestOther"/>"#;
+
+/// A Go module `example.com/calc` changed by the test files `tests`, each its path, the lines above its `package`
+/// clause and the name of the one test it holds. Each of `commands`, the cases of the report it writes and its further
+/// gate.toml lines, is a `[[test]]` command.
+fn go_repo(commands: &[(&str, &str)], tests: &[(&str, &str, &str)]) -> Repo {
+    let mut gate_toml = "[linters]\ngolangci-lint = []\nclippy = []\nrustfmt = []\n".to_string();
+    for (k, (cases, keys)) in commands.iter().enumerate() {
+        let report = format!("<testsuites><testsuite>{cases}</testsuite></testsuites>").replace('"', "\\\"");
+        gate_toml.push_str(&format!(
+            "\n[[test]]\nname = \"go{k}\"\ncommand = [\"sh\", \"-c\", \"printf '{report}' > junit{k}.xml\"]\n\
+             junit = [\"junit{k}.xml\"]\n{keys}\n"
+        ));
+    }
     let repo = Repo::with(&[
         ("gate.toml", gate_toml.as_bytes()),
-        (".gitignore", b"junit.xml\n"),
+        (".gitignore", b"junit*.xml\n"),
         ("go.mod", b"module example.com/calc\n\ngo 1.22\n"),
         ("sub/calc.go", b"package calc\n"),
         ("other/other.go", b"package other\n"),
     ]);
-    let test = |header: &str, name: &str| {
-        format!("{header}package calc\n\nimport \"testing\"\n\nfunc {name}(t *testing.T) {{\n\tt.Log(1)\n}}\n")
-    };
-    let files = [
-        (format!("sub/calc_{host}_test.go"), test("", "TestHere")),
-        ("sub/calc_windows_test.go".to_string(), test("", "TestThere")),
-        ("sub/tagged_here_test.go".to_string(), test(&format!("//go:build {host}\n\n"), "TestTaggedHere")),
-        ("sub/tagged_there_test.go".to_string(), test("//go:build windows\n\n", "TestTaggedThere")),
-    ];
-    for (path, text) in &files {
-        repo.put(path, text.as_bytes());
+    for (path, header, name) in tests {
+        let body = "(t *testing.T) {\n\tt.Log(1)\n}\n";
+        repo.put(path, format!("{header}package calc\n\nimport \"testing\"\n\nfunc {name}{body}").as_bytes());
     }
-    (repo, files.map(|(path, _)| path))
+    repo
+}
+
+/// [`go_repo`] of one command without further keys, whose report has [`OTHER_GO_CASE`] alone, changed by four tests of
+/// `sub/` that never ran: one in a file named for the gate's own `GOOS`, one in a file named for windows, and one in a
+/// file of each of them by a `//go:build` line. Returns the repository and those files, in that order.
+fn go_repo_of_platform_tests() -> (Repo, [String; 4]) {
+    let host = host_goos();
+    let (named_here, tag_here) = (format!("sub/calc_{host}_test.go"), format!("//go:build {host}\n\n"));
+    let files = [
+        (&named_here[..], "", "TestHere"),
+        ("sub/calc_windows_test.go", "", "TestThere"),
+        ("sub/tagged_here_test.go", &tag_here[..], "TestTaggedHere"),
+        ("sub/tagged_there_test.go", "//go:build windows\n\n", "TestTaggedThere"),
+    ];
+    (go_repo(&[(OTHER_GO_CASE, "")], &files), files.map(|(path, _, _)| path.to_string()))
+}
+
+/// The rule of the check's one finding on the change of `repo`, a [`go_repo`].
+fn only_rule(repo: &Repo) -> String {
+    let (found, said) = findings(repo);
+    let [(_, _, rule, _)] = &found[..] else { panic!("{found:?}: {said}") };
+    rule.clone()
+}
+
+#[test]
+fn a_command_s_platform_key_replaces_the_gate_s_platform_for_a_go_constraint() {
+    let Some(arch) = host_goarch() else { return };
+    let named = format!("sub/calc_{arch}_test.go");
+    let tagged = format!("//go:build {arch}\n\n");
+    let own = format!("platform = \"{}/{arch}\"", host_goos());
+    for test in [(&named[..], "", "TestArch"), ("sub/tagged_test.go", &tagged[..], "TestArch")] {
+        for (keys, rule) in [("", "unreported"), ("platform = \"linux/386\"", "skipped"), (&own[..], "unreported")] {
+            assert_eq!(only_rule(&go_repo(&[(OTHER_GO_CASE, keys)], &[test])), rule, "{test:?} under {keys:?}");
+        }
+    }
+}
+
+#[test]
+fn a_go_test_is_turned_off_only_where_no_command_of_its_module_has_a_platform_it_is_kept_on() {
+    let (on_386, on_amd64) = ("platform = \"linux/386\"", "platform = \"linux/amd64\"");
+    let on_darwin = "platform = \"darwin/amd64\"";
+    let nextest_case = r#"<testcase classname="calc" name="tests::adds"/>"#;
+    let amd64 = ("sub/calc_amd64_test.go", "", "TestArch");
+    // Its name leaves it out on darwin and its constraint on 386: no one platform keeps it on.
+    let linux_amd64 = ("sub/calc_linux_test.go", "//go:build amd64\n\n", "TestArch");
+    for (commands, test, rule) in [
+        ([(OTHER_GO_CASE, on_386), (OTHER_GO_CASE, on_amd64)], amd64, "unreported"),
+        ([(OTHER_GO_CASE, on_386), (nextest_case, on_amd64)], amd64, "skipped"),
+        ([(OTHER_GO_CASE, on_386), (OTHER_GO_CASE, on_darwin)], linux_amd64, "skipped"),
+        ([(OTHER_GO_CASE, on_386), (OTHER_GO_CASE, on_amd64)], linux_amd64, "unreported"),
+    ] {
+        assert_eq!(only_rule(&go_repo(&commands, &[test])), rule, "{test:?} under {commands:?}");
+    }
 }
 
 #[test]
 fn a_go_platform_constraint_the_gate_s_platform_meets_turns_off_no_test_its_own_commands_run() {
-    // On an arch lang-go does not map to a GOARCH, nothing holds here, which its own unit tests check.
-    if !matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+    // Where the gate knows no platform of its own, no constraint is met.
+    if host_goarch().is_none() {
         return;
     }
     let (repo, [name_here, name_there, tag_here, tag_there]) = go_repo_of_platform_tests();
@@ -594,8 +866,7 @@ fn a_go_platform_constraint_the_gate_s_platform_meets_turns_off_no_test_its_own_
 #[test]
 fn under_tests_any_go_platform_constraint_turns_a_test_off() {
     let (repo, files) = go_repo_of_platform_tests();
-    let report = "<testsuites><testsuite><testcase classname=\"example.com/calc/other\" name=\"TestOther\"/>\
-                  </testsuite></testsuites>";
+    let report = format!("<testsuites><testsuite>{OTHER_GO_CASE}</testsuite></testsuites>");
     let path = repo.outside.join("junit.xml");
     std::fs::write(&path, report).unwrap();
     let (found, said) = findings_given(&repo, &["--tests", path.to_str().unwrap()]);
@@ -639,6 +910,49 @@ fn a_rust_platform_cfg_the_gate_s_platform_meets_turns_off_no_test_its_own_comma
     std::fs::write(&given, report).unwrap();
     let (found, said) = findings_given(&repo, &["--tests", given.to_str().unwrap()]);
     assert_eq!(found, [at(path, here, "skipped", "warning"), at(path, there, "skipped", "warning")], "{said}");
+}
+
+#[test]
+fn a_command_s_platform_key_replaces_the_gate_s_platform_for_a_rust_cfg() {
+    let report = r#"<testsuites><testsuite><testcase classname="calc" name="adds"/></testsuite></testsuites>"#;
+    // Of a Go module of the crate's name, whose platform is none of the crate's.
+    let go_report = concat!(
+        r#"<testsuites><testsuite><testcase classname="calc" name="TestAdd"/>"#,
+        r#"<testcase classname="calc" name="BenchmarkAdd"/></testsuite></testsuites>"#
+    );
+    let gate_toml = |goos: &str| {
+        format!(
+            "[linters]\nclippy = []\nrustfmt = []\n\n[[test]]\nname = \"nextest\"\n\
+             command = [\"sh\", \"-c\", \"printf '{}' > junit.xml\"]\njunit = [\"junit.xml\"]\n\
+             platform = \"{goos}/amd64\"\n\n[[test]]\nname = \"go\"\n\
+             command = [\"sh\", \"-c\", \"printf '{}' > junit-go.xml\"]\njunit = [\"junit-go.xml\"]\n\
+             platform = \"freebsd/amd64\"\n",
+            report.replace('"', "\\\""),
+            go_report.replace('"', "\\\"")
+        )
+    };
+    let repo = Repo::with(&[
+        (".gitignore", b"junit*.xml\ntarget/\n"),
+        ("Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", b"pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n"),
+    ]);
+    let path = "tests/platform.rs";
+    let oses = ["freebsd", "linux", "macos", "windows"];
+    let tests = oses.map(|os| {
+        format!("#[cfg(target_os = \"{os}\")]\n#[test]\nfn on_{os}() {{\n    assert_eq!(calc::add(1, 2), 3);\n}}\n")
+    });
+    repo.put(path, tests.join("\n").as_bytes());
+    // GOOS values, each with the target_os of the one test it keeps on.
+    for (goos, kept) in [("linux", "linux"), ("darwin", "macos"), ("windows", "windows")] {
+        repo.put("gate.toml", gate_toml(goos).as_bytes());
+        let (mut found, said) = findings(&repo);
+        found.sort();
+        let expected = oses.map(|os| {
+            let (rule, severity) = if os == kept { ("unreported", "error") } else { ("skipped", "warning") };
+            at(path, line_of(&repo, path, &format!("fn on_{os}")), rule, severity)
+        });
+        assert_eq!(found, expected, "{goos}: {said}");
+    }
 }
 
 #[test]
@@ -713,6 +1027,164 @@ fn a_python_test_ran_in_a_class_that_may_inherit_it() {
         let [flag, report] = one_case_report(&repo, "tests.b.test_y.TestMemory", "test_get");
         let (found, said) = findings_given(&repo, &[&flag, &report]);
         assert!(!found.contains(&at("tests/contract.py", 2, "unreported", "error")), "{subclass}: {found:?} {said}");
+    }
+}
+
+/// The findings on a change that adds tests/other.py, whose `TestOther` has a `test_get` at line 2, and `files`, when
+/// the one case reported is `test_get` of the `TestMemory` in tests/test_memory.py.
+fn found_when_only_test_memory_ran(files: &[(&str, &str)]) -> (Vec<Found>, String) {
+    let repo = Repo::with(&[("gate.toml", b"[linters]\nruff = []\nmypy = []\n"), ("calc.py", b"")]);
+    repo.put("tests/other.py", b"class TestOther:\n    def test_get(self):\n        assert self.get()\n");
+    for (path, source) in files {
+        repo.put(path, source.as_bytes());
+    }
+    let [flag, report] = one_case_report(&repo, "tests.test_memory.TestMemory", "test_get");
+    findings_given(&repo, &[&flag, &report])
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_that_names_its_base_by_another_name() {
+    for (binding, base) in [
+        ("from tests.other import TestOther as Base", "Base"),
+        ("from .other import TestOther as Base", "Base"),
+        ("import tests.other as o", "o.TestOther"),
+        ("from tests import other as o\n\nBase = o.TestOther", "Base"),
+        // pytest puts the directory of a test file with no package around it on sys.path.
+        ("from other import TestOther as Base", "Base"),
+    ] {
+        let memory = format!("{binding}\n\n\nclass TestMemory({base}):\n    pass\n");
+        let (found, said) = found_when_only_test_memory_ran(&[("tests/test_memory.py", &memory)]);
+        assert_eq!(found, [], "{binding}: {said}");
+    }
+}
+
+/// Asserts that tests/other.py's test ran for each of `trees`, (a name for the case, files), where the case of
+/// [`found_when_only_test_memory_ran`] is its run or may be.
+fn assert_ran_in_test_memory(trees: &[(&str, &[(&str, &str)])]) {
+    for (shape, files) in trees {
+        let (found, said) = found_when_only_test_memory_ran(files);
+        assert!(!found.contains(&at("tests/other.py", 2, "unreported", "error")), "{shape}: {found:?} {said}");
+    }
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_is_computed() {
+    assert_ran_in_test_memory(&[
+        (
+            "a method of the base called",
+            &[(
+                "tests/test_memory.py",
+                "from tests.other import TestOther\n\n\nclass TestMemory(TestOther.configured('m')):\n    pass\n",
+            )],
+        ),
+        (
+            "a star import bound again",
+            &[(
+                "tests/test_memory.py",
+                "from tests.other import *\n\nTestOther = deco(TestOther)\n\n\nclass TestMemory(TestOther):\n    pass\n",
+            )],
+        ),
+        (
+            "a factory's",
+            &[(
+                "tests/test_memory.py",
+                "TestOther = make_base()\n\n\nclass TestMemory(TestOther):\n    pass\n",
+            )],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_is_bound_nearer_than_the_module() {
+    let plain = ("tests/plain.py", "class TestOther:\n    pass\n");
+    assert_ran_in_test_memory(&[
+        (
+            "an alias in the function",
+            &[(
+                "tests/test_memory.py",
+                "def made():\n    from tests.other import TestOther as Base\n\n    class TestMemory(Base):\n        \
+                 pass\n\n    return TestMemory\n\n\nTestMemory = made()\n",
+            )],
+        ),
+        (
+            "an import in the function over the module's",
+            &[
+                plain,
+                (
+                    "tests/test_memory.py",
+                    "from tests.plain import TestOther\n\n\ndef made():\n    from tests.other import TestOther\n\n    \
+                     class TestMemory(TestOther):\n        pass\n\n    return TestMemory\n\n\nTestMemory = made()\n",
+                ),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_s_module_can_be_two() {
+    let class = "\n\n\nclass TestMemory(impl.TestOther):\n    pass\n";
+    let plain = "class TestOther:\n    pass\n";
+    let unresolved =
+        format!("try:\n    import tests.fast as impl\nexcept ImportError:\n    import other as impl{class}");
+    let taken = format!("if F:\n    import tests.fast as impl\nelse:\n    from tests.registry import impl{class}");
+    assert_ran_in_test_memory(&[
+        (
+            "a helper beside the test file and one at the top",
+            &[
+                ("other.py", plain),
+                ("tests/test_memory.py", "from other import TestOther\n\n\nclass TestMemory(TestOther):\n    pass\n"),
+            ],
+        ),
+        ("an unresolved import beside one", &[("tests/fast.py", plain), ("tests/test_memory.py", &unresolved)]),
+        (
+            "a from import beside a module's",
+            &[
+                ("tests/fast.py", plain),
+                ("tests/registry.py", "from tests import other as impl\n"),
+                ("tests/test_memory.py", &taken),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_ran_in_a_class_whose_base_is_reached_through_a_package() {
+    let memory = |imports: &str, base: &str| format!("{imports}\n\n\nclass TestMemory({base}):\n    pass\n");
+    let own = memory("import tests.util", "tests.Base");
+    let submodule = memory("import tests as t\nimport tests.registry", "t.registry.Base");
+    assert_ran_in_test_memory(&[
+        (
+            "a name of the package beside an import of its submodule",
+            &[
+                ("tests/__init__.py", "from .other import TestOther as Base\n"),
+                ("tests/util.py", "X = 1\n"),
+                ("tests/test_memory.py", &own),
+            ],
+        ),
+        (
+            "a submodule as an attribute of the package",
+            &[
+                ("tests/__init__.py", ""),
+                ("tests/registry.py", "from tests.other import TestOther as Base\n"),
+                ("tests/test_memory.py", &submodule),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_python_test_did_not_run_in_a_class_whose_base_is_another_module_s() {
+    for (base, plain) in [("TestPlain", "TestPlain"), ("TestOther", "TestOther")] {
+        let plain = format!("class {plain}:\n    pass\n");
+        for (binding, written) in [
+            (format!("from tests.plain import {base} as Base"), "Base".to_string()),
+            ("import tests.plain as p".to_string(), format!("p.{base}")),
+        ] {
+            let memory = format!("{binding}\n\n\nclass TestMemory({written}):\n    pass\n");
+            let files = [("tests/plain.py", &plain[..]), ("tests/test_memory.py", &memory)];
+            let (found, said) = found_when_only_test_memory_ran(&files);
+            assert_eq!(found, [at("tests/other.py", 2, "unreported", "error")], "{binding}: {said}");
+        }
     }
 }
 
@@ -832,5 +1304,99 @@ fn a_rust_test_beside_a_module_of_its_name_did_not_run_by_the_module_s_cases() {
         let [flag, report] = one_case_report(&repo, "calc", "tests::parse::other");
         let (found, said) = findings_given(&repo, &[&flag, &report]);
         assert_eq!(found, [at("src/lib.rs", line, "unreported", "error")], "{said}");
+    }
+}
+
+/// Runs `program` with `args` in `repo`, whatever it exits with, and returns the `--tests` arguments that hand the
+/// gate the JUnit report the run left at `report`, a path from the repository's top.
+fn report_of(repo: &Repo, program: &std::path::Path, args: &[&str], report: &str) -> [String; 2] {
+    let mut command = std::process::Command::new(program);
+    // The profile of the nextest run that runs this test, which the repository's own nextest lacks.
+    command.current_dir(&repo.repo).args(args).env_remove("NEXTEST_PROFILE");
+    let done = command.output().unwrap();
+    let report = repo.repo.join(report);
+    assert!(report.is_file(), "{}", String::from_utf8_lossy(&done.stderr));
+    ["--tests".into(), report.to_str().unwrap().into()]
+}
+
+#[test]
+fn a_report_whose_suite_is_pytest_s_judges_python_tests_whatever_its_files_are_named() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        (".gitignore", b"junit.xml\n__pycache__/\n"),
+        ("pytest.ini", b"[pytest]\npython_files = check_*.py\n"),
+        ("tests/check_old.py", b"def test_old():\n    assert True\n"),
+    ]);
+    repo.put("tests/check_new.py", b"def test_new():\n    assert True\n");
+    // pytest runs only the unchanged file, so the changed one, which its python_files collects, never ran.
+    let args =
+        ["-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider", "--junitxml=junit.xml", "tests/check_old.py"];
+    let [flag, report] = report_of(&repo, &common::python(), &args, "junit.xml");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("tests/check_new.py", 1, "unreported", "error")], "{said}");
+}
+
+#[test]
+fn a_report_of_pytest_s_under_a_junit_prefix_of_its_suite_s_name_judges_python_tests() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        (".gitignore", b"junit.xml\n__pycache__/\n"),
+        ("tests/test_calc.py", b"def test_add():\n    assert True\n"),
+        ("tests/test_off.py", b"import pytest\n\npytest.skip(\"off\", allow_module_level=True)\n"),
+    ]);
+    // No run below holds test_new. Of a module skipped whole, the case's classname is the prefix alone, `pytest`.
+    repo.put("tests/test_calc.py", b"def test_add():\n    assert True\n\n\ndef test_new():\n    assert True\n");
+    let args = ["-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider", "--junitxml=junit.xml"];
+    for ran in [&["tests/test_off.py", "tests/test_calc.py::test_add"][..], &["tests/test_off.py"]] {
+        let args = [&args[..], &["--junit-prefix=pytest"], ran].concat();
+        let [flag, report] = report_of(&repo, &common::python(), &args, "junit.xml");
+        let (found, said) = findings_given(&repo, &[&flag, &report]);
+        assert_eq!(found, [at("tests/test_calc.py", 5, "unreported", "error")], "{ran:?}: {said}");
+    }
+}
+
+#[test]
+fn a_nextest_report_s_cases_judge_no_python_test() {
+    let repo = Repo::calc_package(
+        &[
+            ("gate.toml", "[linters]\nclippy = []\nruff = []\nmypy = []\nruff-format = []\n"),
+            (".config/nextest.toml", "[profile.default.junit]\npath = \"junit.xml\"\n"),
+            (".gitignore", "target/\n"),
+            ("src/lib.rs", "#[test]\nfn adds() {\n    assert_eq!(1 + 2, 3);\n}\n"),
+            ("tests/calc.py", "def helper():\n    return 1\n"),
+        ],
+        &[("tests/calc.py", "def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper() == 1\n")],
+    );
+    let args = ["nextest", "run", "--offline"];
+    // Its one case, `calc.adds`, opens with the module path of the changed tests/calc.py.
+    let [flag, report] = report_of(&repo, "cargo".as_ref(), &args, "target/nextest/default/junit.xml");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_report_whose_suite_names_no_known_runner_is_pytest_s_by_its_cases_file_names() {
+    let repo = Repo::with(&[
+        common::NO_PYTHON_LINTERS,
+        ("tests/test_calc.py", b"def test_add():\n    assert True\n"),
+        ("tests/check_old.py", b"def test_old():\n    assert True\n"),
+    ]);
+    repo.put("tests/check_new.py", b"def test_new():\n    assert True\n");
+    let unreported = at("tests/check_new.py", 1, "unreported", "error");
+    // pytest's root element under a junit_suite_name, and nextest's under a report-name of the project's own.
+    for (root, suite) in [("pytest tests", "unit"), ("ci", "calc")] {
+        let judged_by = |class: &str| {
+            let report = repo.outside.join("junit.xml");
+            let case = format!("<testcase classname=\"{class}\" name=\"test_it\"/>");
+            let suites =
+                format!("<testsuites name=\"{root}\"><testsuite name=\"{suite}\">{case}</testsuite></testsuites>");
+            std::fs::write(&report, suites).unwrap();
+            findings_given(&repo, &["--tests", report.to_str().unwrap()])
+        };
+        let (found, said) = judged_by("tests.test_calc");
+        assert_eq!(found, std::slice::from_ref(&unreported), "{root}: {said}");
+        // Neither pytest's default names nor the change holds the file, so the guess does not take the case.
+        let (found, said) = judged_by("tests.check_old");
+        assert_eq!(found, [], "{root}: {said}");
     }
 }

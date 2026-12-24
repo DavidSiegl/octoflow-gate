@@ -45,10 +45,10 @@ fn coverage(repo: &Repo, hits: &[(u32, u32)]) -> PathBuf {
     repo.repo.join("coverage.xml")
 }
 
-/// Runs `gate --base base --tests results.xml --coverage coverage --out <outside>/quality.md` in `repo` with the
-/// linters' stubs, and a stub of uv that finds every lock file in step; gives back the finished process and the
-/// quality file and quality.json it wrote.
-fn golden_run(repo: &Repo, base: &str, coverage: &Path) -> (Output, [String; 2]) {
+/// Runs `gate --base base --tests results.xml --coverage coverage --out <outside>/quality.md --sarif
+/// <outside>/quality.sarif` in `repo` with the linters' stubs, and a stub of uv that finds every lock file in step;
+/// gives back the finished process and the quality file, quality.json and SARIF file it wrote.
+fn golden_run(repo: &Repo, base: &str, coverage: &Path) -> (Output, [String; 3]) {
     // The failing change edits a uv.lock that is no lock file, to show the edit noted; what the real uv would say of
     // it depends on its version, which a golden report must not.
     repo.stub("uv", "exit 0");
@@ -56,28 +56,33 @@ fn golden_run(repo: &Repo, base: &str, coverage: &Path) -> (Output, [String; 2])
     let mut gate = repo.gate_command(base);
     gate.args(["--python".as_ref(), common::python().as_os_str()]);
     gate.args(["--tests".as_ref(), "results.xml".as_ref(), "--coverage".as_ref(), coverage.as_os_str()]);
-    let done = gate.arg("--out").arg(&out).env("PATH", repo.stub_linters()).output().unwrap();
-    let written = [out, repo.outside.join("quality.json")].map(|p| std::fs::read_to_string(p).unwrap());
+    let sarif = repo.outside.join("quality.sarif");
+    gate.arg("--out").arg(&out).arg("--sarif").arg(&sarif);
+    let done = gate.env("PATH", repo.stub_linters()).output().unwrap();
+    let written = [out, repo.outside.join("quality.json"), sarif].map(|p| std::fs::read_to_string(p).unwrap());
     (done, written)
 }
 
-/// quality.json's timings, the last of its fields, as a report that was not timed writes them: a run's differ each
-/// time.
-const UNTIMED: &str = "  \"timings\": {\n    \"seconds\": 0.0,\n    \"steps\": []\n  }\n}\n";
-
-/// `json`, quality.json as the gate wrote it, with its timings as [`UNTIMED`] writes them, and the timings it had.
+/// `json`, quality.json as the gate wrote it, with its timings, the last of its fields, as a report that was not timed
+/// writes them, 0 seconds and no steps, since a run's differ each time; and the timings it had. What the timings hold
+/// after the steps, the checks the gate skipped, is kept.
 fn untimed(json: &str) -> (String, serde_json::Value) {
     let (kept, timings) = json.rsplit_once("  \"timings\": ").unwrap_or_else(|| panic!("{json}"));
+    // The steps' own closing bracket: those of lists inside a step or after the steps are indented further.
+    let after_steps = timings.split_once("\n    ]").unwrap_or_else(|| panic!("{json}")).1;
+    let shown = format!("{kept}  \"timings\": {{\n    \"seconds\": 0.0,\n    \"steps\": []{after_steps}");
     let timings = timings.strip_suffix("\n}\n").unwrap_or_else(|| panic!("{json}"));
-    (format!("{kept}{UNTIMED}"), serde_json::from_str(timings).unwrap())
+    (shown, serde_json::from_str(timings).unwrap())
 }
 
-/// Passes when `written`, the quality file and quality.json, are tests/golden/<name>.txt and .json, with each sha of
-/// `shas` written as its name there, the JSON's gate_version as `<version>` and its timings as [`UNTIMED`].
-fn assert_golden(name: &str, written: [String; 2], shas: &[(String, &str)]) {
+/// Passes when `written`, the quality file, quality.json and the SARIF file, are tests/golden/<name>.txt, .json and
+/// .sarif, with each sha of `shas` written as its name there, the gate's version as `<version>` and quality.json's
+/// timings as [`untimed`] gives them.
+fn assert_golden(name: &str, written: [String; 3], shas: &[(String, &str)]) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden");
-    let [file, json] = written;
-    for (text, ext) in [file, untimed(&json).0].into_iter().zip(["txt", "json"]) {
+    let [file, json, sarif] = written;
+    let sarif = common::unversioned_sarif(&sarif);
+    for (text, ext) in [file, untimed(&json).0, sarif].into_iter().zip(["txt", "json", "sarif"]) {
         let version = format!("\"gate_version\": \"{GATE_VERSION}\"");
         let mut text = text.replace(&version, "\"gate_version\": \"<version>\"");
         for (sha, shown) in shas {
@@ -98,16 +103,13 @@ fn the_file_of_a_passing_change_is_golden() {
     let (done, written) = golden_run(&repo, "HEAD", &coverage(&repo, &[(4, 1)]));
     assert_eq!(done.status.code(), Some(0), "{}", String::from_utf8_lossy(&done.stderr));
     assert_eq!(done.stdout, b"");
-    let (out, json) = (repo.outside.join("quality.md"), repo.outside.join("quality.json"));
-    let said = format!("GATE: OK, in {} and {}\n", out.display(), json.display());
+    let [out, json, sarif] = ["quality.md", "quality.json", "quality.sarif"].map(|name| repo.outside.join(name));
+    let said = format!("GATE: OK, in {}, {} and {}\n", out.display(), json.display(), sarif.display());
     assert_eq!(String::from_utf8_lossy(&done.stderr), said);
     let head = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
     assert_golden("gate_ok", written, &[(head, "<head>")]);
 }
 
-/// The golden files hold no finding worded by pytest, whose words are the host's: flaky-tests has one finding to
-/// weigh, of the test the change skips, which is taken out of both files before they are held to the golden ones, and
-/// so is misses-change's `not-run` finding on that test, which golden_reports.rs's report of the same name lacks.
 #[test]
 fn the_file_of_a_failing_change_is_golden() {
     let repo = repo();
@@ -130,24 +132,9 @@ fn the_file_of_a_failing_change_is_golden() {
     let found = "f.py:2:1: F401 `os` imported but unused\n\
                  f.py:4:7: B023 Function definition does not bind loop variable `x`\nFound 2 errors.\n";
     repo.says("ruff", found.as_bytes());
-    let (done, [file, json]) = golden_run(&repo, &base, &coverage(&repo, &hits));
+    let (done, written) = golden_run(&repo, &base, &coverage(&repo, &hits));
     assert_eq!(done.status.code(), Some(1), "{}", String::from_utf8_lossy(&done.stderr));
-
-    let skipped = "`tests/test_f.py:5` warning flaky-tests not-rerun: `test_one` ";
-    let unjudged = "`tests/test_f.py:5` warning misses-change not-run: ";
-    let (before, rest) = file.split_once(&format!("4. {skipped}")).unwrap_or_else(|| panic!("{file}"));
-    let rest = rest.split_once('\n').unwrap().1;
-    let rest = rest.strip_prefix(&format!("5. {unjudged}")).unwrap_or_else(|| panic!("{file}"));
-    let file = format!("{before}{}", rest.split_once('\n').unwrap().1);
-    let (findings, rest) = json.split_once("\n  ],\n  \"findings_total\": 5,").unwrap_or_else(|| panic!("{json}"));
-    let blocks: Vec<&str> = findings.split(",\n    {\n").collect();
-    let taken_out = |block: &str| {
-        block.contains("\"rule\": \"flaky-tests not-rerun\"") || block.contains("\"rule\": \"misses-change not-run\"")
-    };
-    assert_eq!(blocks.iter().filter(|block| taken_out(block)).count(), 2, "{findings}");
-    let kept: Vec<&str> = blocks.into_iter().filter(|block| !taken_out(block)).collect();
-    let json = format!("{}\n  ],\n  \"findings_total\": 3,{rest}", kept.join(",\n    {\n"));
-    assert_golden("gate_error", [file, json], &[(base, "<base>"), (head, "<head>")]);
+    assert_golden("gate_error", written, &[(base, "<base>"), (head, "<head>")]);
 }
 
 /// quality.json times each step the gate ran: here gate.toml's one `[[test]]` command, ruff, mypy and ruff's formatter
@@ -205,6 +192,113 @@ fn quality_json_times_each_step_the_gate_ran() {
     let spent: Vec<&serde_json::Value> = steps.iter().filter_map(|s| s.get("budget")).collect();
     let none_run = serde_json::json!({"seconds": 60, "reached": false, "languages": {}});
     assert_eq!(spent, [&none_run, &none_run, &none_run]);
+}
+
+/// The checks that fail nothing and may take minutes, which a gate that has failed already skips.
+const SKIPPED_ONCE_FAILED: [&str; 4] = ["flaky-tests", "surviving-mutants", "passes-at-base", "misses-change"];
+
+/// Runs the gate in `repo` with `args`, the linters' stubs and a Python that logs its runs; gives back its exit status,
+/// the quality file, quality.json's timings, and whether it ran that Python, as flaky-tests does for a changed test.
+fn logged_run(repo: &Repo, args: &[&str]) -> (Option<i32>, String, serde_json::Value, bool) {
+    let (python, log) = common::logging_python(repo);
+    let out = repo.outside.join("quality.md");
+    let mut gate = repo.gate_command("HEAD");
+    gate.arg("--python").arg(python).args(args).arg("--out").arg(&out).env("PATH", repo.stub_linters());
+    let done = gate.output().unwrap();
+    let file = std::fs::read_to_string(out).unwrap_or_else(|e| panic!("{e}: {done:?}"));
+    let (_, timings) = untimed(&std::fs::read_to_string(repo.outside.join("quality.json")).unwrap());
+    (done.status.code(), file, timings, log.exists())
+}
+
+/// A repository whose change adds a line of code and test_new, and whose results.xml lists that test, failed with
+/// `failure` when it is given.
+fn repo_with_a_changed_test(failure: Option<&str>) -> Repo {
+    let repo = repo();
+    repo.put("f.py", b"line1 = 1\nline2 = 2\nline3 = 3\nnew4 = 4\n");
+    repo.put("tests/test_f.py", b"import f\n\n\ndef test_new():\n    assert f.new4 == 4\n");
+    let failure = failure.map(|message| format!("<failure message=\"{message}\"/>")).unwrap_or_default();
+    let case = format!("<testcase classname=\"tests.test_f\" name=\"test_new\">{failure}</testcase>");
+    let report = format!("<testsuites><testsuite name=\"pytest\">{case}</testsuite></testsuites>");
+    repo.put("results.xml", report.as_bytes());
+    repo
+}
+
+/// Passes when the gate, run in `repo` with `args`, fails on a first condition that opens with `condition`, runs none
+/// of [`SKIPPED_ONCE_FAILED`], and says in both files that it skipped them and why.
+fn assert_skips(repo: &Repo, args: &[&str], condition: &str) {
+    let (exit, file, timings, ran_python) = logged_run(repo, args);
+    assert_eq!(exit, Some(1), "{file}");
+    let first = file.lines().find(|line| line.starts_with("- ")).unwrap();
+    assert!(first.starts_with(&format!("- {condition}")), "{file}");
+    assert!(!ran_python, "a check ran the project's Python: {file}");
+    let steps = timings["steps"].as_array().unwrap();
+    assert!(!steps.iter().any(|s| SKIPPED_ONCE_FAILED.iter().any(|c| s["name"] == *c)), "{timings}");
+    assert_eq!(timings["skipped"]["checks"], serde_json::json!(SKIPPED_ONCE_FAILED), "{timings}");
+    let reason = timings["skipped"]["reason"].as_str().unwrap();
+    assert!(reason.contains("already failed"), "{reason}");
+    let said = "The gate skipped `flaky-tests`, `surviving-mutants`, `passes-at-base` and `misses-change`: ";
+    assert!(file.contains(&format!("\n{said}{reason}\n")), "{file}");
+    assert!(!SKIPPED_ONCE_FAILED.iter().any(|check| file.contains(&format!("warning {check}"))), "{file}");
+}
+
+#[test]
+fn a_linter_s_finding_skips_the_checks_that_fail_nothing_and_take_minutes() {
+    let repo = repo_with_a_changed_test(None);
+    repo.says("ruff", b"f.py:4:1: B023 Function definition does not bind loop variable `x`\nFound 1 error.\n");
+    assert_skips(&repo, &["--tests", "results.xml"], "1 findings on lines the change added");
+}
+
+#[test]
+fn a_failing_test_skips_the_checks_that_fail_nothing_and_take_minutes() {
+    let repo = repo_with_a_changed_test(Some("3 != 2"));
+    assert_skips(&repo, &["--tests", "results.xml"], "1 tests fail");
+}
+
+#[test]
+fn tests_that_could_not_be_judged_skip_the_checks_that_fail_nothing_and_take_minutes() {
+    let repo = repo_with_a_changed_test(None);
+    repo.put("gate.toml", b"[[test]]\nname = \"unit\"\njunit = [\"no.xml\"]\ncommand = [\"true\"]\n");
+    assert_skips(&repo, &[], "The test command `unit` wrote no `no.xml`");
+}
+
+#[test]
+fn a_failing_check_s_finding_skips_the_checks_that_fail_nothing_and_take_minutes() {
+    let repo = repo_with_a_changed_test(None);
+    let turned_off = b"import f\nimport pytest\n\n\n@pytest.mark.skip\ndef test_new():\n    assert f.new4 == 4\n";
+    repo.put("tests/test_f.py", turned_off);
+    assert_skips(&repo, &["--tests", "results.xml"], "1 findings of the `test-integrity` check");
+}
+
+/// Such a rule fails the gate by a condition of its own, without a finding.
+#[test]
+fn a_layers_rule_that_can_forbid_nothing_skips_the_checks_that_fail_nothing_and_take_minutes() {
+    let repo = repo_with_a_changed_test(None);
+    repo.put("gate.toml", b"[layers]\n\"f.py\" = [\"gone/**\"]\n");
+    let condition = "The `[layers]` rule `\"f.py\" = [\"gone/**\"]` names `gone/**`, which matches no Python";
+    assert_skips(&repo, &["--tests", "results.xml"], condition);
+}
+
+#[test]
+fn new_code_covered_too_little_skips_the_checks_that_fail_nothing_and_take_minutes() {
+    let repo = repo_with_a_changed_test(None);
+    let lines: String = (1..=24).map(|k| format!("line{k} = {k}\n")).collect();
+    repo.put("f.py", format!("{lines}new4 = 4\n").as_bytes());
+    coverage(&repo, &(1..=25).map(|n| (n, 0)).collect::<Vec<_>>());
+    assert_skips(&repo, &["--tests", "results.xml", "--coverage", "coverage.xml"], "Coverage of new code is 0.0%");
+}
+
+#[test]
+fn a_gate_heading_for_ok_runs_every_check_and_says_nothing_of_skipping() {
+    let repo = repo_with_a_changed_test(None);
+    let (exit, file, timings, ran_python) = logged_run(&repo, &["--tests", "results.xml"]);
+    assert_eq!(exit, Some(0), "{file}");
+    assert!(ran_python, "flaky-tests did not run the project's Python");
+    let steps = timings["steps"].as_array().unwrap();
+    for check in SKIPPED_ONCE_FAILED {
+        assert!(steps.iter().any(|s| s["name"] == check), "{check}: {timings}");
+    }
+    assert_eq!(timings.get("skipped"), None);
+    assert!(!file.contains("skipped"), "{file}");
 }
 
 #[test]
@@ -335,8 +429,37 @@ fn a_change_it_cannot_judge_gets_an_unjudged_report_and_exits_2() {
     }
 }
 
-/// Without --out the unjudged quality file goes to standard output, as a judged one does, and quality.json only
-/// where --json names it.
+#[test]
+fn the_help_and_the_docs_name_the_sarif_flag() {
+    let help = Command::new(env!("CARGO_BIN_EXE_gate")).arg("--help").output().unwrap();
+    assert!(String::from_utf8(help.stdout).unwrap().contains("\n  --sarif FILE  "));
+    for doc in ["docs/usage.md", "docs/quality-gate.md"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(doc);
+        assert!(std::fs::read_to_string(path).unwrap().contains("--sarif FILE"), "{doc}");
+    }
+}
+
+/// --sarif adds its file and changes neither of the others; without it no SARIF file is written.
+#[test]
+fn a_sarif_file_is_written_only_when_asked_for_and_changes_no_other() {
+    let repo = repo();
+    repo.put("f.py", b"line1 = 1\nline2 = 2\nline3 = 3\nnew4 = 4\n");
+    let out = repo.outside.join("q.md");
+    let run = |args: &[&OsStr]| {
+        let done = repo.gate("HEAD", &[&[OsStr::new("--out"), out.as_os_str()][..], args].concat());
+        assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
+        let json = std::fs::read_to_string(repo.outside.join("q.json")).unwrap();
+        (std::fs::read_to_string(&out).unwrap(), untimed(&json).0)
+    };
+    let sarif = repo.outside.join("q.sarif");
+    let without = run(&[]);
+    assert!(!sarif.exists());
+    assert_eq!(run(&[OsStr::new("--sarif"), sarif.as_os_str()]), without);
+    assert!(sarif.exists());
+}
+
+/// Without --out the unjudged quality file goes to standard output, as a judged one does, and quality.json and the
+/// SARIF file only where --json and --sarif name them.
 #[test]
 fn an_unjudged_report_goes_where_a_judged_one_would() {
     let repo = repo();
@@ -344,12 +467,31 @@ fn an_unjudged_report_goes_where_a_judged_one_would() {
     assert_eq!(done.status.code(), Some(2));
     let reason = reason_said(&done);
     assert_eq!(String::from_utf8_lossy(&done.stdout), format!("GATE: UNJUDGED\n\n{reason}\n"));
+    let sarif = repo.outside.join("only.sarif");
+    let done = repo.gate("no-such-rev", &[OsStr::new("--sarif"), sarif.as_os_str()]);
+    assert_eq!(done.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&done.stdout), format!("GATE: UNJUDGED\n\n{reason}\n"));
+    let report = gate::UnjudgedReport { reason: reason.clone() };
+    assert_eq!(std::fs::read_to_string(&sarif).unwrap(), report.sarif());
+    std::fs::remove_file(&sarif).unwrap();
     let json = repo.outside.join("only.json");
     let done = repo.gate("no-such-rev", &[OsStr::new("--json"), json.as_os_str()]);
     assert_eq!(done.status.code(), Some(2));
     assert_eq!(String::from_utf8_lossy(&done.stdout), format!("GATE: UNJUDGED\n\n{reason}\n"));
     assert_unjudged_json(&std::fs::read_to_string(&json).unwrap(), &reason);
     assert_eq!(std::fs::read_dir(&repo.outside).unwrap().count(), 1, "only.json alone is written");
+}
+
+/// A gate.toml whose test command names a platform the gate does not know is refused, by the key's name.
+#[test]
+fn a_test_command_s_unknown_platform_is_refused_and_exits_2() {
+    let repo = repo();
+    let gate_toml = "[[test]]\nname = \"go\"\ncommand = [\"true\"]\nplatform = \"linux/x86\"\n";
+    repo.put("gate.toml", gate_toml.as_bytes());
+    let done = repo.gate("HEAD", &[]);
+    assert_eq!(done.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&done.stderr);
+    assert!(err.contains("`test[0].platform` must be a GOOS and a GOARCH the gate knows"), "{err}");
 }
 
 /// Bad arguments, and a report that cannot be written, judged or unjudged, leave no report: neither file, nothing

@@ -160,7 +160,7 @@ fn code_that_does_not_compile_fails_the_gate_naming_the_type_checker_s_first_err
         ),
         "{out}"
     );
-    assert!(out.contains("## Issues on changed lines\n\nNone.\n"), "{out}");
+    assert!(out.contains("## Issues\n\nNone.\n"), "{out}");
 }
 
 #[test]
@@ -229,6 +229,21 @@ fn a_configuration_golangci_lint_cannot_read_fails_naming_it() {
     assert_eq!(exit_code, 1, "{out}");
     assert!(out.contains("- `golangci-lint` failed with exit status 3 in `calc/go.mod`: "), "{out}");
     assert!(out.contains("can't load config"), "{out}");
+}
+
+/// A configuration golangci-lint would be given, but which no one can read, is not passed over for the one above it.
+#[test]
+fn a_golangci_configuration_that_is_a_loop_of_links_fails_the_gate_and_the_one_above_decides_nothing() {
+    let repo = module_repo();
+    repo.commit(&[(".golangci.yml", b"version: \"2\"\nlinters:\n  default: none\n")], "no linter above");
+    std::os::unix::fs::symlink(".golangci.yml", repo.repo.join("calc/.golangci.yml")).unwrap();
+    repo.put("calc/calc.go", format!("{CALC}{CLEAN}").as_bytes());
+    let (exit_code, out) = gate(&repo, None);
+    assert_eq!(exit_code, 1, "{out}");
+    let said =
+        "- `golangci-lint` cannot be run on the module of `calc/go.mod`, since its settings may depend on a file \
+                it cannot stat: `calc/.golangci.yml`: Too many levels of symbolic links";
+    assert!(out.contains(said), "{out}");
 }
 
 #[test]

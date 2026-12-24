@@ -9,6 +9,7 @@ use std::path::Path;
 use model::{zero, Binding, Function, Item, Lines, Sleep, SourceFile, Unreadable};
 use tree_sitter::{Node, Parser, Tree};
 
+mod bases;
 mod binds;
 mod classes;
 mod code_tokens;
@@ -25,6 +26,7 @@ pub use classes::{classes, Class};
 pub use code_tokens::code_tokens;
 pub use docs::{definitions, doc_comments, re_exports};
 pub use imports::imports;
+pub use testing::module_names;
 pub use units::{header_ends_outside, units, Statement, Unit};
 
 use syntax::{children, declaration_digest, decorated, digest, end_line, fields, line, line_of, named, Text};
@@ -183,6 +185,12 @@ pub fn comments(source: &[u8]) -> Option<Vec<(u32, String)>> {
         todo.extend(children(node).into_iter().rev());
     }
     Some(out)
+}
+
+/// The lines, from 1 and in order, that say a tool generated the Python source `source`, by a `#` comment
+/// ([`parse_tree::generated_markers`]).
+pub fn generated_markers(source: &[u8]) -> Vec<u32> {
+    parse_tree::generated_markers(source, "comment", &["#"], |text| tree_of(text).ok())
 }
 
 /// The tree of the Python source `text`, as [`tree_of`] gives it. Errs when it does not parse, as [`read`] says.

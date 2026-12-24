@@ -153,3 +153,21 @@ fn gitleaks_missing_from_path_is_a_failed_condition() {
     assert_eq!(exit_code, 1, "{out}");
     assert!(out.contains("- `gitleaks` is not installed: it is not on PATH.\n"), "{out}");
 }
+
+#[test]
+fn a_configuration_that_cannot_be_stat_ed_is_a_failed_condition_and_the_default_rules_do_not_decide() {
+    for config in [".gitleaks.toml", ".gitleaksignore"] {
+        let repo = Repo::with(&[("notes.txt", b"a note\n")]);
+        std::os::unix::fs::symlink(config, repo.repo.join(config)).unwrap();
+        repo.commit(&[], "a loop");
+        repo.put("notes.txt", &notes_with_key());
+        let (exit_code, out) = gate(&repo, None);
+        assert_eq!(exit_code, 1, "{out}");
+        let condition = format!(
+            "- `gitleaks` did not run: could not stat its configuration `{config}`: Too many levels of symbolic links \
+             (os error 40).\n"
+        );
+        assert!(out.contains(&condition), "{out}");
+        assert!(!out.contains("gitleaks aws-access-token"), "{out}");
+    }
+}

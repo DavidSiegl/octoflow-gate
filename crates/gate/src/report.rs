@@ -1,7 +1,7 @@
 //! The gate's report on one change and its two renderings: the quality file, Markdown for the people and agents who
 //! answer it, and quality.json, the same report as data for a program, as schema/quality-v2.json describes it
 //! (docs/quality-gate.md, "The report as a contract"); and the report on a change the gate could not judge, written
-//! the same two ways.
+//! the same two ways. sarif.rs gives both reports a third rendering.
 
 use std::ffi::OsString;
 
@@ -60,8 +60,8 @@ impl Verdict {
     }
 }
 
-/// What the gate found about one change, written two ways from this one value by [`QualityReport::markdown`] and
-/// [`QualityReport::json`]. The verdict is ERROR when a condition failed, else OK.
+/// What the gate found about one change, written from this one value by [`QualityReport::markdown`],
+/// [`QualityReport::json`] and [`QualityReport::sarif`]. The verdict is ERROR when a condition failed, else OK.
 #[derive(Clone, Debug, Default)]
 pub struct QualityReport {
     /// The full sha of HEAD of the work tree whose working tree was judged.
@@ -70,7 +70,7 @@ pub struct QualityReport {
     pub base: String,
     /// The failed conditions, each a sentence; none means the gate is OK.
     pub conditions: Vec<String>,
-    /// The findings that fail the gate. Both renderings list them before [`QualityReport::to_weigh`], and the quality
+    /// The findings that fail the gate. Each rendering lists them before [`QualityReport::to_weigh`], and the quality
     /// file numbers the two as one list.
     pub issues: Vec<Finding>,
     /// The findings to weigh, which do not fail the gate.
@@ -94,7 +94,8 @@ pub struct QualityReport {
     pub config_notes: Vec<(String, String)>,
     /// The files the change edits that a tool takes its configuration from, as config_edits::tool_config gives them.
     pub tool_config: Vec<ToolConfig>,
-    /// How long the judgement and each of its steps took; quality.json alone gives it.
+    /// How long the judgement and each of its steps took, which quality.json alone gives, and the checks the gate
+    /// skipped, which the quality file does too.
     pub timings: Timings,
     /// The lock files the change edits whose packages it alters, as lock_edits::lock_edits gives them.
     pub lock_edits: Vec<LockEdit>,
@@ -123,6 +124,10 @@ impl QualityReport {
     /// wording may change in any release; a program reads [`QualityReport::json`] instead.
     pub fn markdown(&self) -> String {
         let mut out = vec![format!("GATE: {}", self.verdict().word()), String::new(), self.intro()];
+        if let Some(skipped) = &self.timings.skipped {
+            let named: Vec<String> = skipped.checks.iter().map(|check| format!("`{check}`")).collect();
+            out.extend([String::new(), format!("The gate skipped {}: {}", series(&named, None), skipped.reason)]);
+        }
         if !self.conditions.is_empty() {
             out.extend([String::new(), QUALITY_FAILED_CONDITIONS.into(), String::new()]);
             out.extend(self.conditions.iter().map(|c| one_line(&format!("- {c}"))));
@@ -338,7 +343,8 @@ impl ConfigItem {
 }
 
 /// The report on a change the gate could not judge: why, and nothing else, as the gate exits 2 for it. Written as
-/// [`UnjudgedReport::markdown`] and [`UnjudgedReport::json`] say, to where a judged [`QualityReport`] would go.
+/// [`UnjudgedReport::markdown`], [`UnjudgedReport::json`] and [`UnjudgedReport::sarif`] say, to where a judged
+/// [`QualityReport`] would go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnjudgedReport {
     /// Why the change could not be judged: a sentence, such as `no-such-rev names no commit in /repo`, which the
@@ -468,16 +474,13 @@ struct JsonSuppression<'a> {
 // The sections of the quality file after its first, each as lines that start with a blank one.
 
 fn issues_section(issues: &[Finding], elsewhere: usize) -> Vec<String> {
-    let mut out = vec![String::new(), "## Issues on changed lines".into(), String::new()];
+    let mut out = vec![String::new(), "## Issues".into(), String::new()];
     if issues.is_empty() {
         out.push("None.".into());
     }
     out.extend(issues.iter().take(QUALITY_FINDINGS_LIMIT).enumerate().map(|(k, f)| numbered(k + 1, f)));
     if let Some(more) = issues.len().checked_sub(QUALITY_FINDINGS_LIMIT).filter(|&more| more > 0) {
-        out.extend([
-            String::new(),
-            format!("{more} more issues on changed lines are not listed; fix the ones above first."),
-        ]);
+        out.extend([String::new(), format!("{more} more issues are not listed; fix the ones above first.")]);
     }
     if elsewhere > 0 {
         out.extend([

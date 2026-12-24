@@ -128,7 +128,8 @@ fn each_unjudged(tests: &Tests, why: &str) -> Vec<Finding> {
 /// [`python_reach`]'s findings on `tests`, run under coverage in `copy`, within `budget` for all the runs, and judged
 /// by `code`: once for each pytest configuration the changed test files take there, one after another while the
 /// budget lasts, with each run's TMPDIR, JUnit report and data file in the copy's scratch directory, and the copy's
-/// code ahead of an editable install's (pytest::copy_python_path).
+/// code ahead of an editable install's (pytest::copy_python_path). Each test whose configuration cannot be told is a
+/// `not-run` finding.
 fn run_findings(
     python: &PythonChange,
     copy: &ScratchCopy,
@@ -142,12 +143,9 @@ fn run_findings(
         return each_unjudged(tests, &format!("{}; it was not run under coverage", failed("make", &scratch, &e)));
     }
     let files: BTreeSet<OsString> = tests.keys().map(|(path, _)| path.clone()).collect();
-    let groups = match pytest::groups(&python.change.python, tree, tmp, &files) {
-        Ok(groups) => groups,
-        Err(e) => {
-            let why = format!("could not write an empty pytest configuration for the runs under coverage: {e}");
-            return each_unjudged(tests, &why);
-        }
+    let grouping = match pytest::groups(&python.change.python, tree, tmp, &files) {
+        Ok(grouping) => grouping,
+        Err(why) => return each_unjudged(tests, &why),
     };
     let python_path = pytest::copy_python_path(tree, &[]);
     // No bytecode: a test that imports through a tracked link out of the tree would write it there.
@@ -165,7 +163,11 @@ fn run_findings(
     let run = Run { tree, tmp, env: &env, spans: &in_copy, paths: &paths, code, budget };
     // As budget::run_in_turn runs projects, but each test of a group the budget leaves unrun is a finding of its own.
     let (mut out, mut stopped) = (vec![], false);
-    for (n, group) in groups.iter().enumerate() {
+    for unplaced in &grouping.unplaced {
+        let own = tests.iter().filter(|((path, _), _)| unplaced.paths.contains(path));
+        out.extend(own.map(|((path, name), line)| unjudged(path, *line, name, &unplaced.why)));
+    }
+    for (n, group) in grouping.groups.iter().enumerate() {
         let own = group.own(tests);
         if stopped {
             let unrun =

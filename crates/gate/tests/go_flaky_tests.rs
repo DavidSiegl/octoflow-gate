@@ -29,7 +29,7 @@ type Found = (Option<String>, Option<u32>, String, String);
 fn findings(repo: &Repo) -> Vec<Found> {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let done = repo.gate_command("HEAD").arg("--json").arg(&json).output().unwrap();
+    let done = repo.every_check_command("HEAD").arg("--json").arg(&json).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
     let mut out = vec![];
@@ -88,7 +88,7 @@ fn the_reruns_time_leaves_out_building_the_package() {
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let done = repo.gate_command("HEAD").env("PATH", path).arg("--json").arg(&json).output().unwrap();
+    let done = repo.every_check_command("HEAD").env("PATH", path).arg("--json").arg(&json).output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
     let found: Vec<&serde_json::Value> = report["findings"]
@@ -139,7 +139,7 @@ fn python_and_go_tests_are_rerun_in_one_copy() {
     let tmp = tmp.canonicalize().unwrap();
     repo.git(&["add", "-A"]);
     let json = repo.outside.join("quality.json");
-    let mut command = repo.gate_command("HEAD");
+    let mut command = repo.every_check_command("HEAD");
     command.arg("--python").arg(common::python()).arg("--json").arg(&json).env("TMPDIR", &tmp);
     let done = command.output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));

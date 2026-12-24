@@ -304,9 +304,11 @@ dependencies = [
 
 [[package]]
 name = "gate"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "checks",
+ "granit-parser",
+ "jsonschema",
  "lang-go",
  "lang-python",
  "lang-rust",
@@ -346,6 +348,15 @@ dependencies = [
  "libc",
  "r-efi 6.0.0",
  "rand_core",
+]
+
+[[package]]
+name = "granit-parser"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
+dependencies = [
+ "smallvec",
 ]
 
 [[package]]

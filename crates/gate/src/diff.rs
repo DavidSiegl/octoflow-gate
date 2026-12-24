@@ -4,13 +4,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::iter::Peekable;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::LazyLock;
 
 use regex::bytes::Regex;
 
 use crate::git::UntrackedAdded;
-use crate::Unjudged;
+use crate::{text, Unjudged};
 
 /// Line numbers, from 1, by a file's path relative to the tree's top. Which tree, and which lines, each producer
 /// says; a file with no lines maps to an empty set, which differs from its absence.
@@ -20,17 +21,151 @@ pub type ChangedLines = BTreeMap<OsString, BTreeSet<u32>>;
 /// default, whatever `diff.ignoreSubmodules` or a `.gitmodules` says.
 const SUBMODULES_KEPT: &str = "--ignore-submodules=untracked";
 
+/// The most files one `git diff` is given by name, so that a change to a large vendored tree does not put more on a
+/// command line than the system allows (E2BIG).
+const MOST_NAMED: usize = 500;
+
 /// `git diff -U0` from `base` to the files of `tree`, those git tracks and those it neither tracks nor ignores, in
 /// the one shape [`changed_lines`] parses, whatever the user's git config. With `pathspecs`, git's, only the files
 /// they match: a rename from a file they leave out is an added file. Only git's `\n` ends a line of it, so nothing
-/// inside an added line can pass for a header. Errs as [`UntrackedAdded::output`] does.
-pub fn change_diff(tree: &UntrackedAdded, base: &str, pathspecs: &[&str]) -> Result<Vec<u8>, Unjudged> {
-    let mut args = vec![
-        "-c",
-        "core.quotePath=false",
-        "diff",
-        "-U0",
-        "-M",
+/// inside an added line can pass for a header.
+///
+/// A file git diffs as binary, by its contents or by a `.gitattributes` that marks it `-diff` or `binary`, has no hunk,
+/// but for one `is_source` holds of, asked of its path on each side: that one's lines are diffed all the same, in a
+/// second entry after every file's first. Errs as [`UntrackedAdded::output`] does.
+pub fn change_diff(
+    tree: &UntrackedAdded,
+    base: &str,
+    pathspecs: &[&str],
+    is_source: impl Fn(&OsStr) -> bool,
+) -> Result<Vec<u8>, Unjudged> {
+    let mut diff = diff_output(tree, &["-U0", "-M"], base, pathspecs)?;
+    let binary = binary_files(tree, base, pathspecs)?;
+    let in_place: Vec<OsString> = binary.in_place.into_iter().filter(|path| is_source(path)).collect();
+    for paths in in_place.chunks(MOST_NAMED) {
+        let named: Vec<OsString> = paths.iter().map(|path| literal_pathspec(path)).collect();
+        let shown = diff_output(tree, &["-U0", "--text", "--no-renames"], base, &named)?;
+        diff.extend(entries_of(&shown, &paths.iter().map(OsString::as_os_str).collect()));
+    }
+    for file in binary.renamed.iter().filter(|file| is_source(&file.before) || is_source(&file.after)) {
+        // The base's object against the one file: git pairs nothing itself, so not another file than above.
+        diff.extend(diff_output(tree, &["-U0", "--text"], &file.object, &[literal_pathspec(&file.after)])?);
+    }
+    Ok(diff)
+}
+
+/// The files of a change that git diffs as binary.
+#[derive(Default)]
+struct BinaryFiles {
+    /// Those edited, added or deleted, by their one path.
+    in_place: Vec<OsString>,
+    renamed: Vec<BinaryRename>,
+}
+
+/// A file git diffs as binary that the change renames.
+struct BinaryRename {
+    /// Its path at the base.
+    before: OsString,
+    /// Its path in the working tree.
+    after: OsString,
+    /// The full id of its contents at the base. git is given this for them and never `<commit>:<before>`: it reads a
+    /// path there for revision syntax, such as `..`, first.
+    object: OsString,
+}
+
+/// The files, of those [`change_diff`] diffs, that git diffs as binary. Errs as [`UntrackedAdded::output`] does, and
+/// when git counts the lines of a rename it does not list.
+fn binary_files(tree: &UntrackedAdded, base: &str, pathspecs: &[&str]) -> Result<BinaryFiles, Unjudged> {
+    let listed = diff_output(tree, &["--raw", "--no-abbrev", "--numstat", "-z", "-M"], base, pathspecs)?;
+    let name = |field: &[u8]| OsString::from_vec(field.to_vec());
+    // git gives every file first as --raw words it, then every one as --numstat does.
+    let mut fields = listed.split(|&b| b == 0).peekable();
+    let objects = renamed_objects(&mut fields);
+    let mut out = BinaryFiles::default();
+    for (before, after) in binary_in_numstat(fields) {
+        let Some(before) = before else {
+            out.in_place.push(name(after));
+            continue;
+        };
+        let Some(object) = objects.get(after) else {
+            let after = text::shown_path(OsStr::from_bytes(after));
+            return Err(Unjudged(format!("git diff --raw lists no rename to {after}")));
+        };
+        out.renamed.push(BinaryRename { before: name(before), after: name(after), object: name(object) });
+    }
+    Ok(out)
+}
+
+/// The full id of the contents at the base of each file renamed, by its new path. `fields` are the NUL-ended fields of
+/// a `git diff --raw --no-abbrev -z -M`; this takes that list off their front and leaves what follows it.
+fn renamed_objects<'l>(fields: &mut Peekable<impl Iterator<Item = &'l [u8]>>) -> BTreeMap<&'l [u8], &'l [u8]> {
+    let mut objects = BTreeMap::new();
+    // Each file is `:<mode> <mode> <object> <object> <letter>` and, in the next field, its path, two fields for a
+    // rename's old and new ones; a rename's letter is `R`, with how alike the two are after it.
+    while let Some(entry) = fields.next_if(|field| field.starts_with(b":")) {
+        let mut words = entry.split(|&b| b == b' ').skip(2);
+        let (object, letter) = (words.next(), words.nth(1));
+        // The path, a rename's old one.
+        fields.next();
+        if letter.is_some_and(|letter| letter.starts_with(b"R")) {
+            objects.extend(fields.next().zip(object));
+        }
+    }
+    objects
+}
+
+/// The paths of each file that `fields`, the NUL-ended fields of a `git diff --numstat -z -M`, count as binary, in
+/// git's order: its path at the base, None unless the change renames it, and its path in the working tree, or its one
+/// path where it is only on one side.
+fn binary_in_numstat<'l>(mut fields: impl Iterator<Item = &'l [u8]>) -> Vec<(Option<&'l [u8]>, &'l [u8])> {
+    let mut out = vec![];
+    // Each file is `<added>\t<removed>\t<path>`, both counts `-` for a binary one; a rename's path is empty there, its
+    // old and new ones the next two fields. A path can itself hold a tab. The list ends with an empty field.
+    while let Some(entry) = fields.next() {
+        let Some(path) = entry.splitn(3, |&b| b == b'\t').nth(2) else { continue };
+        let paths = if path.is_empty() { fields.next().map(Some).zip(fields.next()) } else { Some((None, path)) };
+        out.extend(paths.filter(|_| entry.starts_with(b"-\t-\t")));
+    }
+    out
+}
+
+/// The entries of `diff`, a `git diff -U0 --no-renames`, for the files at `paths` alone.
+fn entries_of(diff: &[u8], paths: &BTreeSet<&OsStr>) -> Vec<u8> {
+    let mut out = vec![];
+    let mut wanted = false;
+    for line in diff.split_inclusive(|&b| b == b'\n') {
+        // A line of a file opens with `+`, `-` or `\`, so only an entry's own header opens with this.
+        if let Some(names) = line.strip_prefix(b"diff --git ") {
+            let path = diff_git_path(names.strip_suffix(b"\n").unwrap_or(names));
+            wanted = path.is_some_and(|path| paths.contains(path.as_os_str()));
+        }
+        if wanted {
+            out.extend_from_slice(line);
+        }
+    }
+    out
+}
+
+/// The git pathspec of the file at `path`, from the tree's top, whatever characters its name holds. It matches every
+/// file under a directory at that path too, as one the change puts in the file's place, or the file in its.
+fn literal_pathspec(path: &OsStr) -> OsString {
+    let mut spec = OsString::from(":(top,literal)");
+    spec.push(path);
+    spec
+}
+
+/// What `git diff options` prints from `base`, a commit, to the files of `tree` that `pathspecs` match, all of them
+/// when there are none, or from `base`, a blob's full id, to the one file `pathspecs` name, with every setting of the
+/// user's or the change's that would alter its lines or names overridden. Errs as [`UntrackedAdded::output`] does.
+fn diff_output<S: AsRef<OsStr>>(
+    tree: &UntrackedAdded,
+    options: &[&str],
+    base: impl AsRef<OsStr>,
+    pathspecs: &[S],
+) -> Result<Vec<u8>, Unjudged> {
+    let mut args = vec!["-c", "core.quotePath=false", "diff"];
+    args.extend_from_slice(options);
+    args.extend([
         "--no-color",
         "--no-ext-diff",
         // Each has a git config key, and the last a key in `.gitmodules` too, which the change itself may set: hunks
@@ -42,10 +177,10 @@ pub fn change_diff(tree: &UntrackedAdded, base: &str, pathspecs: &[&str]) -> Res
         SUBMODULES_KEPT,
         "--src-prefix=a/",
         "--dst-prefix=b/",
-        base,
-        "--",
-    ];
-    args.extend_from_slice(pathspecs);
+    ]);
+    let mut args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+    args.extend([base.as_ref(), OsStr::new("--")]);
+    args.extend(pathspecs.iter().map(AsRef::as_ref));
     tree.output(&args)
 }
 
@@ -109,8 +244,8 @@ pub fn removed_lines(diff: &[u8]) -> ChangedLines {
     hunk_positions(diff, |hunk| hunk.old.collect())
 }
 
-/// How many lines a `git diff -U0` adds and removes over all its files, deleted and binary ones included, the latter
-/// adding and removing none, as `git diff --numstat` counts them.
+/// How many lines a `git diff -U0` adds and removes over all its files, deleted ones included, as `git diff --numstat`
+/// counts them; a file it shows no hunk of, as a binary one, adds and removes none.
 pub fn line_counts(diff: &[u8]) -> (usize, usize) {
     // Inside a hunk each line opens with `+`, `-`, ` ` or `\`, so only a hunk's own header opens with `@@`.
     let hunks = diff.split(|&b| b == b'\n').filter(|line| line.starts_with(b"@@")).filter_map(Hunk::parse);
@@ -257,6 +392,8 @@ pub fn unquote(name: &[u8]) -> OsString {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::git;
     use crate::scratch::ScratchDir;
@@ -324,7 +461,7 @@ mod tests {
         std::fs::write(dir.join("a.shown"), "1\ntwo\n").unwrap();
         git(&["update-index", "--cacheinfo", &format!("160000,{base},sub")]);
         let tree = UntrackedAdded::new(&dir).unwrap();
-        let read = || changed_lines(&change_diff(&tree, &base, &[]).unwrap());
+        let read = || changed_lines(&change_diff(&tree, &base, &[], |_| false).unwrap());
 
         let wanted = lines(&[("a.shown", &[2]), ("near", &[1, 5]), ("sub", &[1])]);
         assert_eq!(read(), wanted);
@@ -341,6 +478,124 @@ mod tests {
             assert_eq!(read(), wanted, "under {key}={value}");
             assert_eq!(paths(), ["a.shown", "near", "sub"], "under {key}={value}");
             git(&["config", "--unset", key]);
+        }
+    }
+
+    #[test]
+    fn a_file_diffed_as_binary_shows_its_lines_only_where_it_is_source() {
+        let dir = ScratchDir::new();
+        let git = |args: &[&str]| git::output(&dir, args).unwrap();
+        let write = |name: &OsStr, contents: &[u8]| std::fs::write(dir.join(name), contents).unwrap();
+        let odd = OsStr::from_bytes(b"[a]*\xff.src");
+        let lines_of = |n: std::ops::Range<u32>| n.map(|k| format!("line {k}\n")).collect::<String>();
+        git(&["init", "--quiet"]);
+        write(".gitattributes".as_ref(), b"*.src -diff\n*.txt binary\n");
+        write(odd, b"1\n2\n");
+        write("gone.src".as_ref(), b"1\n2\n3\n");
+        write("dropped.src".as_ref(), b"x\ny\n");
+        write("old.src".as_ref(), lines_of(0..9).as_bytes());
+        write("note.txt".as_ref(), b"1\n");
+        write("nul.src".as_ref(), b"1\n\0\n");
+        git(&["add", "-A"]);
+        let committer = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        git(&[&committer[..], &["commit", "--quiet", "-m", "base"]].concat());
+        write(odd, b"1\ntwo\n");
+        std::fs::remove_file(dir.join("gone.src")).unwrap();
+        std::fs::remove_file(dir.join("old.src")).unwrap();
+        write("new.src".as_ref(), (lines_of(0..9) + "more\n").as_bytes());
+        write("note.txt".as_ref(), b"1\n2\n");
+        write("nul.src".as_ref(), b"1\n\0\n@@ -1 +1,9 @@\n");
+        // What gone.src held, so its rename.
+        write("moved.src".as_ref(), b"1\n2\n3\n");
+        std::fs::remove_file(dir.join("dropped.src")).unwrap();
+        write("a.src".as_ref(), b"a\n");
+
+        let tree = UntrackedAdded::new(&dir).unwrap();
+        let read = |is_source: fn(&OsStr) -> bool| change_diff(&tree, "HEAD", &[], is_source).unwrap();
+        let diff = read(|path| path.as_bytes().ends_with(b".src"));
+        let mut wanted =
+            lines(&[("a.src", &[1]), ("moved.src", &[]), ("new.src", &[10]), ("note.txt", &[]), ("nul.src", &[3])]);
+        wanted.insert(odd.to_owned(), BTreeSet::from([2]));
+        assert_eq!(changed_lines(&diff), wanted);
+        assert_eq!(removed_lines(&diff)[odd], BTreeSet::from([2]));
+        assert_eq!(line_counts(&diff), (4, 3));
+        assert_eq!(line_counts(&read(|_| false)), (0, 0));
+    }
+
+    /// A repository whose base holds `base` and whose working tree holds `now` in its place, (path, contents), every
+    /// `.src` file diffed as binary; and the diff of the two, `.src` files taken for source.
+    fn binary_source_diff(base: &[(&str, &str)], now: &[(&str, &str)]) -> Vec<u8> {
+        let dir = ScratchDir::new();
+        let git = |args: &[&str]| git::output(&dir, args).unwrap();
+        let put = |files: &[(&str, &str)]| {
+            for (path, contents) in files {
+                std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(path), contents).unwrap();
+            }
+        };
+        git(&["init", "--quiet"]);
+        put(&[(".gitattributes", "*.src -diff\n")]);
+        put(base);
+        git(&["add", "-A"]);
+        let committer = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        git(&[&committer[..], &["commit", "--quiet", "-m", "base"]].concat());
+        for (path, _) in base {
+            std::fs::remove_file(dir.join(path)).unwrap();
+            // Its directory too, once empty, so that a file can take its name.
+            if let Some(parent) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+                if std::fs::read_dir(dir.join(parent)).unwrap().next().is_none() {
+                    std::fs::remove_dir(dir.join(parent)).unwrap();
+                }
+            }
+        }
+        put(now);
+        let tree = UntrackedAdded::new(&dir).unwrap();
+        change_diff(&tree, "HEAD", &[], |path| path.as_bytes().ends_with(b".src")).unwrap()
+    }
+
+    #[test]
+    fn a_name_ending_in_a_tab_hides_no_binary_file_after_it() {
+        let now = [("a\t", "1\n"), ("b.src", "1\n"), ("c.src", "1\n"), ("d\t.src", "1\n"), ("e.src", "1\n")];
+        let diff = binary_source_diff(&[], &now);
+        assert_eq!(changed_lines(&diff), lines(&now.map(|(path, _)| (path, &[1][..]))));
+    }
+
+    #[test]
+    fn a_binary_source_file_and_a_directory_of_its_name_share_no_line() {
+        let ten: String = (0..10).map(|n| format!("line {n}\n")).collect();
+        let more = format!("{ten}more\n");
+
+        // A file that becomes a directory: deleted, then moved into it, beside a file moved there unedited.
+        for script in ["x\n", &ten] {
+            let base = [("cli.src", script), ("sub/kept.txt", "k 1\nk 2\nk 3\n")];
+            let now =
+                [("cli.src/main.src", more.as_str()), ("cli.src/kept.txt", "k 1\nk 2\nk 3\n"), ("cli.src/new", "n\n")];
+            let diff = binary_source_diff(&base, &now);
+            let (main, removed): (BTreeSet<u32>, usize) =
+                if script == ten { ([11].into(), 0) } else { ((1..12).collect(), 1) };
+            let mut wanted = lines(&[("cli.src/kept.txt", &[]), ("cli.src/new", &[1])]);
+            wanted.insert("cli.src/main.src".into(), main.clone());
+            assert_eq!(changed_lines(&diff), wanted);
+            assert_eq!(line_counts(&diff), (main.len() + 1, removed));
+        }
+
+        // A directory that becomes a file, which another file is renamed to.
+        let base = [("cli.src/gone.txt", "g\n"), ("old \"1\".src", ten.as_str())];
+        let diff = binary_source_diff(&base, &[("cli.src", &more)]);
+        assert_eq!(changed_lines(&diff), lines(&[("cli.src", &[11])]));
+        assert_eq!(line_counts(&diff), (1, 1));
+    }
+
+    #[test]
+    fn a_renamed_binary_source_file_s_old_name_is_never_read_as_a_revision() {
+        let ten: String = (0..10).map(|n| format!("line {n}\n")).collect();
+        let more = format!("{ten}more\n");
+        // A range of the directory `d` with itself, a commit without a parent `y`, and an option.
+        for old in ["d..HEAD:d", "x^-y.src", "--stat"] {
+            let base = [("d/kept", "k\n"), (old, ten.as_str())];
+            let diff = binary_source_diff(&base, &[("d/kept", "k\n"), ("new.src", &more)]);
+            assert_eq!(changed_lines(&diff), lines(&[("new.src", &[11])]), "{old}");
+            assert_eq!(line_counts(&diff), (1, 0), "{old}");
         }
     }
 }

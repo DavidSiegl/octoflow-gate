@@ -7,6 +7,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use checks::{ChangedFile, Finding, Side};
 use regex::bytes::Regex;
@@ -15,10 +16,11 @@ use crate::budget::{run_in_turn, Budget, Turn, BUDGET_REACHED};
 use crate::change::MUTMUT_STATE;
 use crate::copies::{finding, remove_entry, ScratchCopy};
 use crate::git::shell_quote_bytes;
+use crate::languages::GO_MANIFEST;
 use crate::metrics::MutantCounts;
-use crate::paths::rel_path;
-use crate::process::{run_with, Extras, Finished};
-use crate::sources::{project_dir, GoChange, GO_MANIFEST};
+use crate::paths::{file_at, rel_path, Unstatable};
+use crate::process::{run, run_with, Extras, Finished};
+use crate::sources::{project_dir, GoChange};
 use crate::text;
 
 use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, Tally, STOP_GRACE, SURVIVOR_EXAMPLES};
@@ -32,13 +34,35 @@ const LANGUAGE: &str = "Go";
 /// only under `--confirm-kills`, which the gate never passes but a module's .gremlins.yaml can set) was KILLED, then
 /// passed every test on a rerun: it counts as surviving, since the module asked for kills to be confirmed and its tests
 /// failed to confirm this one. One NOT COVERED is on a line no test runs, so gremlins did not try it, and could not
-/// have found it caught. NOT VIABLE, which does not build, and SKIPPED, outside the lines the gate gave it, were not
-/// tried, nor was 0.8's ERRORED, one whose tests could not be run or ended without a verdict (a crash, a signal,
-/// `--test-memory-limit`, and from 0.9.1 a build tool killed by a signal).
+/// have found it caught. NOT VIABLE, which does not build, and SKIPPED, outside the lines the gate gave it or, from
+/// 0.8, under a `//nomutant:` directive, were not tried, nor was 0.8's ERRORED, one whose tests could not be run or
+/// ended without a verdict (a crash, a signal, `--test-memory-limit`, and from 0.9.1 a build tool killed by a signal).
 const SURVIVED: [&str; 2] = ["LIVED", "FLAKY"];
 const TRIED: [&str; 5] = ["LIVED", "FLAKY", "KILLED", "TIMED OUT", "RUN TIMED OUT"];
 const NOT_COVERED: &str = "NOT COVERED";
 const ERRORED: &str = "ERRORED";
+const SKIPPED: &str = "SKIPPED";
+
+/// The statuses gremlins exits with once it has finished, every mutant's line printed (internal/report/report.go
+/// `assess`): 0; 10 and 11 for a threshold missed, in 0.9 also one a module's .gremlins.yaml sets for a package, which
+/// no flag overrides; 12 for a mutant in a status of `--fail-on`; and, from 0.8, 19 for a run with no mutant KILLED or
+/// LIVED, but with one at least TIMED OUT, RUN TIMED OUT, ERRORED, NOT VIABLE or FLAKY.
+const FINISHED: [i32; 5] = [0, 10, 11, 12, 19];
+
+/// Flags gremlins 0.6 does not have, `--compile-allowance` from 0.9 and the others from 0.8, that pin a key a module's
+/// .gremlins.yaml, or for `mutant` gremlins' environment, could set, each with the value that leaves it off, or at
+/// gremlins' default. A coverage profile the module names would stand in for the first run of its tests, so that tests
+/// that fail without any mutant would count every one as caught. gremlins refuses a flag it does not know, so a run is
+/// given those its help defines ([`pins_in`]). The module can still set any key neither here nor among the flags
+/// [`Gremlins::unleash`] always gives.
+const LATER_PINS: [&str; 6] = [
+    "--fail-on=",
+    "--timeout-min=0s",
+    "--timeout-max=0s",
+    "--mutant=",
+    "--coverage-profile=",
+    "--compile-allowance=0s",
+];
 
 /// How many times as long as the module's tests took in gremlins' first run of them, with their coverage, a mutant's
 /// tests may run before gremlins counts them timed out (its `--timeout-coefficient`; 3 by default up to 0.8, 5 from
@@ -123,11 +147,15 @@ fn unchanged_declarations(go: &GoChange, file: &ChangedFile) -> Vec<bool> {
 /// survived is a `survived` finding at its `func` line, with how many of the mutants tried of it they were and the
 /// first [`SURVIVOR_EXAMPLES`] of them; one with mutants on lines no test runs an `untested` one, with how many; and
 /// one with mutants whose tests gremlins could not run (ERRORED) a `not-run` one at its `func` line, with how many and
-/// the first [`SURVIVOR_EXAMPLES`] of them. A function gremlins makes no mutant of gives nothing. The budget running
-/// out is a `budget-reached` finding; a function whose file lies under no go.mod in the copy, as where the change
-/// deletes it, a `not-mutated` one; a run that cannot be made or fails, and mutmut's state that cannot be removed, a
-/// `not-run` one saying why. A run the deadline stops is a `budget-reached` finding beside what the mutants it had
-/// tried showed, and each module after it a `not-run` one.
+/// the first [`SURVIVOR_EXAMPLES`] of them. One the module's configuration keeps from being mutated by its
+/// `exclude-files` is a `not-mutated` one ([`hidden_functions`]); any other gremlins makes no mutant of gives nothing.
+/// The budget running out is a `budget-reached` finding; a function whose file lies under no go.mod in the copy, as
+/// where the change deletes it, or under one that cannot be stat'ed, a `not-mutated` one; a run that cannot be made or
+/// fails, and mutmut's state that cannot be removed, a `not-run` one saying why. A run the deadline stops is a
+/// `budget-reached` finding beside what the mutants it had tried showed, and each module after it a `not-run` one.
+///
+/// What `exclude-files` hides is asked once every module's mutants were tried, so that it costs only the budget they
+/// left. Those runs try no mutant and count nothing.
 ///
 /// Each run adds to `tally` what gremlins made of its mutants ([`run_findings`]), and a run the budget kept from
 /// starting, or a module it left unreached, the counts of one cut short.
@@ -142,15 +170,16 @@ pub(super) fn go_mutants(
     let mut out = vec![];
     let mut modules: BTreeMap<PathBuf, Vec<&Edited>> = BTreeMap::new();
     for f in functions {
-        match project_dir(&f.path, GO_MANIFEST, |manifest| tree.join(manifest).is_file()) {
-            Some(module) => modules.entry(module.to_path_buf()).or_default().push(f),
-            None => out.push(finding(
-                Some(&f.path),
-                Some(f.line),
-                "not-mutated",
-                format!("`{}` was not mutation-tested: no go.mod lies above its file.", f.name),
-            )),
-        }
+        let why = match project_dir(tree, &f.path, GO_MANIFEST) {
+            Ok(Some(module)) => {
+                modules.entry(module.to_path_buf()).or_default().push(f);
+                continue;
+            }
+            Ok(None) => "no go.mod lies above its file".to_string(),
+            Err(unstatable) => format!("its module cannot be told, since the gate cannot stat {unstatable}"),
+        };
+        let message = format!("`{}` was not mutation-tested: {why}.", f.name);
+        out.push(finding(Some(&f.path), Some(f.line), "not-mutated", message));
     }
     // mutmut, run in the copy before gremlins, leaves its state there: copies of its source paths and tests, which
     // gremlins' `./...` would take for more of a module's packages, whose tests may fail there.
@@ -158,17 +187,19 @@ pub(super) fn go_mutants(
         out.push(not_run(&format!("could not remove mutmut's state, `{MUTMUT_STATE}/`, from the copy: {e}"), LANGUAGE));
         return out;
     }
+    let mut excluding = vec![];
     out.extend(run_in_turn(
         modules.iter().enumerate(),
         |(n, (module, mine))| {
-            let run = Run { tree, scratch: &copy.scratch.join(format!("gremlins-{n}")), base };
-            run_module(&run, module, mine, budget, tally)
+            let run = Run { tree, scratch: copy.scratch.join(format!("gremlins-{n}")), base };
+            run_module(&run, module, mine, budget, tally, &mut excluding)
         },
         |(_, (later, _))| {
             tally.add("go", MutantCounts::cut_short());
             not_reached("gremlins", &format!("the module at `{}`", dir_name(later.as_os_str())), LANGUAGE)
         },
     ));
+    out.extend(run_in_turn(&excluding, |module| hidden_functions(module, tree, budget), Excluding::not_reached));
     out
 }
 
@@ -201,86 +232,310 @@ struct Run<'a> {
     /// The copy of the working tree, in which gremlins makes its own copies to mutate.
     tree: &'a Path,
     /// A directory the run makes for the diff it reads and the git that gives it, outside the copy.
-    scratch: &'a Path,
+    scratch: PathBuf,
     /// The change's base, as gremlins' `--diff` names it.
     base: &'a str,
 }
 
-/// The findings of one run of gremlins in the module at `module`, a directory from the tree's top, on `functions`, as
-/// `run` says, within `budget`: [`Turn::Stopped`] when the deadline stopped it, or was too near to start it; adds its
-/// counts to `tally`, as [`go_mutants`] says.
-fn run_module(run: &Run, module: &Path, functions: &[&Edited], budget: &Budget, tally: &Tally) -> Turn {
-    let place = format!("the module at `{}`", dir_name(module.as_os_str()));
-    let Some(left) = budget.before_soft_stop(STOP_GRACE) else {
-        tally.add("go", MutantCounts::cut_short());
-        let message = format!(
-            "budget reached before gremlins started on {place}: the {} seconds of `--mutation-budget` left too little \
-             to run and stop it, so its mutants were not tried.",
-            budget.seconds()
-        );
-        return Turn::Stopped(vec![finding(None, None, BUDGET_REACHED, message)]);
+/// `module`, a Go module's directory from the tree's top, as findings name it.
+fn place_of(module: &Path) -> String {
+    format!("the module at `{}`", dir_name(module.as_os_str()))
+}
+
+/// The turn of a module, named as `place`, that `budget` left too little time to run gremlins on and stop it: adds the
+/// counts of a run cut short to `tally`.
+fn too_late(place: &str, budget: &Budget, tally: &Tally) -> Turn {
+    tally.add("go", MutantCounts::cut_short());
+    let message = format!(
+        "budget reached before gremlins started on {place}: the {} seconds of `--mutation-budget` left too little \
+         to run and stop it, so its mutants were not tried.",
+        budget.seconds()
+    );
+    Turn::Stopped(vec![finding(None, None, BUDGET_REACHED, message)])
+}
+
+/// Those of [`LATER_PINS`] that the gremlins on PATH has a flag for, as its help says, asked in `dir`, the directory in
+/// the copy of the module named as `place`. Its version would not tell: one built with `go install` calls itself `dev`.
+/// Errs with the module's turn when gremlins cannot say, or not within `budget`, whose cut-short run goes to `tally`.
+fn later_pins(dir: &Path, place: &str, budget: &Budget, tally: &Tally) -> Result<Vec<&'static str>, Turn> {
+    let failed = |problem: String| Err(Turn::Finished(vec![not_run(&problem, LANGUAGE)]));
+    let Some(left) = budget.before_soft_stop(STOP_GRACE) else { return Err(too_late(place, budget, tally)) };
+    match run(&["gremlins", "unleash", "--help"].map(OsStr::new), dir, left) {
+        Err(e) => failed(format!("could not start gremlins: {e}")),
+        Ok(help) if help.stopped => Err(too_late(place, budget, tally)),
+        Ok(help) if help.status != 0 => failed(format!(
+            "`gremlins unleash --help`, which lists the flags it has, failed in {place} with exit status {}: {}",
+            help.status,
+            help.said()
+        )),
+        Ok(help) => Ok(pins_in(&help.stdout)),
+    }
+}
+
+/// Those of [`LATER_PINS`] whose flag `help`, what `gremlins unleash --help` prints, defines: on a line of its own that
+/// begins with the flag, after its shorthand if it has one. A flag named elsewhere, as 0.9's exit statuses name
+/// `--mutant`, is not defined there.
+fn pins_in(help: &[u8]) -> Vec<&'static str> {
+    static DEFINED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m-u)^ +(?:-[A-Za-z], )?(--[a-z0-9-]+)").expect("a valid regex"));
+    let defined: BTreeSet<&[u8]> =
+        DEFINED.captures_iter(help).filter_map(|m| m.get(1)).map(|flag| flag.as_bytes()).collect();
+    let flag = |pin: &'static str| pin.split('=').next().unwrap_or(pin).as_bytes();
+    LATER_PINS.into_iter().filter(|pin| defined.contains(flag(pin))).collect()
+}
+
+/// The findings of gremlins on the module at `module`, a directory from the tree's top, on `functions`, as `run` says,
+/// within `budget`: [`Turn::Stopped`] when the deadline stopped it, or was too near to start it; adds its counts to
+/// `tally`, as [`go_mutants`] says. Where the run finished and printed no mutant of some of `functions`, and the
+/// module's configuration may be why, adds the module to `excluding`. gremlins is not run, a `not-run` finding, where the
+/// configuration it would take cannot be told ([`configuration`]), since it passes over such a file without a word.
+fn run_module<'a>(
+    run: &Run<'a>,
+    module: &'a Path,
+    functions: &[&'a Edited],
+    budget: &Budget,
+    tally: &Tally,
+    excluding: &mut Vec<Excluding<'a>>,
+) -> Turn {
+    let (dir, place) = (run.tree.join(module), place_of(module));
+    let configuration = match configuration(run.tree, module) {
+        Ok(configuration) => configuration,
+        Err(unstatable) => {
+            let problem = format!("could not run gremlins in {place}: cannot stat {unstatable}");
+            return Turn::Finished(vec![not_run(&problem, LANGUAGE)]);
+        }
     };
-    let path = match git_for_gremlins(run.scratch, &diff_of(module, functions)) {
+    // Read before gremlins runs the module's tests here, which may put anything in its place, a named pipe too.
+    let mentions = configuration.map(|name| (name, mentions_exclude_files(&dir.join(name))));
+    let later_pins = match later_pins(&dir, &place, budget, tally) {
+        Ok(pins) => pins,
+        Err(turn) => return turn,
+    };
+    let path = match git_for_gremlins(&run.scratch, &diff_of(module, functions)) {
         Ok(path) => path,
         Err(e) => {
             let problem = format!("could not write the change's diff for gremlins: {e}");
             return Turn::Finished(vec![not_run(&problem, LANGUAGE)]);
         }
     };
-    if let Err(e) = mark_repository(&run.tree.join(module)) {
+    if let Err(e) = mark_repository(&dir) {
         let problem = format!("could not mark {place} in the copy as a git repository for gremlins: {e}");
         return Turn::Finished(vec![not_run(&problem, LANGUAGE)]);
     }
-    // gremlins also takes these from a .gremlins.yaml in the module, which could silence the lines the gate reads, or
-    // from 0.9 send them to stderr with `output: -`, set a run-wide threshold whose exit would read as a failure, or
-    // narrow the timeout's coefficient: the command line pins them, no JSON report and every status printed, 0.6 to 0.8
-    // printing every one for a letter they do not know (`e` up to 0.7, `f` up to 0.8). The keys it cannot pin, those
-    // without a flag in gremlins 0.6 or at all, are issue #262's. --coverpkg and --integration measure
-    // coverage and try each mutant with the whole module's tests, not those of the mutant's package alone, so that a
-    // mutant only another package's tests catch counts as caught.
-    let timeout = TIMEOUT_COEFFICIENT.to_string();
-    let argv = [
-        "gremlins",
-        "unleash",
-        "--silent=false",
-        "--output-statuses",
-        "lctkvsref",
-        "--output=",
-        "--threshold-efficacy",
-        "0",
-        "--threshold-mcover",
-        "0",
-        "--timeout-coefficient",
-        &timeout,
-        "--diff",
-        run.base,
-        "--coverpkg",
-        "./...",
-        "--integration",
-    ]
-    .map(OsStr::new);
-    // gremlins colours its output only on a terminal, which a process the gate starts has none of; NO_COLOR makes
-    // sure.
-    // gremlins times each mutant's tests by how long its first run of the module's tests took, which the go tool's
-    // test cache can make a few milliseconds: then every mutant times out and counts as caught. -count=1 runs them.
-    let mut goflags = std::env::var_os("GOFLAGS").unwrap_or_default();
-    goflags.push(" -count=1");
-    let env = [("PATH", path.as_os_str()), ("NO_COLOR", OsStr::new("1")), ("GOFLAGS", goflags.as_os_str())];
-    let extras = Extras { env: &env, soft_stop: Some(STOP_GRACE), ..Extras::default() };
-    match run_with(&argv, &run.tree.join(module), left, &extras) {
-        Ok(done) => {
-            let (found, counts) = run_findings(&done, module, functions, &place, budget.seconds());
-            if let Some(counts) = counts {
-                tally.add("go", counts);
-            }
-            if done.stopped {
-                Turn::Stopped(found)
-            } else {
-                Turn::Finished(found)
-            }
-        }
-        Err(e) => Turn::Finished(vec![not_run(&format!("could not start gremlins: {e}"), LANGUAGE)]),
+    let gremlins = Gremlins { dir, base: run.base, later_pins, path };
+    let Some(left) = budget.before_soft_stop(STOP_GRACE) else { return too_late(&place, budget, tally) };
+    let done = match gremlins.unleash(&TRYING, left) {
+        Ok(done) => done,
+        Err(e) => return Turn::Finished(vec![not_run(&format!("could not start gremlins: {e}"), LANGUAGE)]),
+    };
+    let (mut found, counts) = run_findings(&done, run.tree, module, functions, budget.seconds());
+    if let Some(counts) = counts {
+        tally.add("go", counts);
     }
+    if done.stopped {
+        return Turn::Stopped(found);
+    }
+    if failure(&done, run.tree, module).is_some() {
+        return Turn::Finished(found);
+    }
+    let printed = printed_mutants(&done.stdout, module);
+    let unmutated: Vec<&Edited> = functions.iter().copied().filter(|f| mutants_of(f, &printed).is_empty()).collect();
+    if unmutated.is_empty() {
+        return Turn::Finished(found);
+    }
+    match mentions {
+        Some((configuration, Ok(true))) => excluding.push(Excluding { gremlins, module, configuration, unmutated }),
+        None | Some((_, Ok(false))) => {}
+        Some((_, Err(e))) => {
+            let message = format!(
+                "could not read gremlins' configuration in {place}: {e}; so which changed functions its \
+                 `exclude-files` hides is not known."
+            );
+            found.push(finding(None, None, "not-run", message));
+        }
+    }
+    Turn::Finished(found)
+}
+
+/// What a run of gremlins is for, as the flags that say it: trying the mutants, whatever a module's `dry-run` says; or
+/// listing those it would try had the module set no `exclude-files`, without trying them.
+const TRYING: [&str; 1] = ["--dry-run=false"];
+const LISTING_WITH_EXCLUDED: [&str; 2] = ["--dry-run=true", "--exclude-files="];
+
+/// gremlins on one module, as each of its runs there is started.
+struct Gremlins<'a> {
+    /// The module's directory in the copy.
+    dir: PathBuf,
+    /// The change's base, as gremlins' `--diff` names it.
+    base: &'a str,
+    /// Those of [`LATER_PINS`] it has a flag for.
+    later_pins: Vec<&'static str>,
+    /// The PATH that finds the git which gives it the edited functions as the diff ([`git_for_gremlins`]).
+    path: OsString,
+}
+
+impl Gremlins<'_> {
+    /// Runs gremlins for `purpose`, [`TRYING`] or [`LISTING_WITH_EXCLUDED`], and stops it with SIGINT after `left`.
+    /// Errs when it cannot be started.
+    fn unleash(&self, purpose: &[&str], left: Duration) -> std::io::Result<Finished> {
+        // gremlins also takes these from a .gremlins.yaml in the module, which could silence the lines the gate reads,
+        // or from 0.9 send them to stderr with `output: -`, set a run-wide threshold, narrow the timeout's
+        // coefficient, or try no mutant at all (`dry-run`): the command line pins them, no JSON report and every status
+        // printed, 0.6 to 0.8 printing every one for a letter they do not know (`e` up to 0.7, `f` up to 0.8), and
+        // LATER_PINS those gremlins 0.6 has no flag for. No flag reaches 0.9's `unleash.threshold.packages` and
+        // `unleash.threshold.min-mutants`: a package below its threshold only changes the exit status (FINISHED), and a
+        // key gremlins refuses the run for is named in its error, which the finding quotes. `exclude-files` stays the
+        // module's to set, so the run that tries the mutants does not pin it: what it hides is a finding
+        // (hidden_functions). --coverpkg and --integration measure coverage and try each mutant with the whole module's
+        // tests, not those of the mutant's package alone, so that a mutant only another package's tests catch counts as
+        // caught.
+        let timeout = TIMEOUT_COEFFICIENT.to_string();
+        let mut argv = vec![
+            "gremlins",
+            "unleash",
+            "--silent=false",
+            "--output-statuses",
+            "lctkvsref",
+            "--output=",
+            "--threshold-efficacy",
+            "0",
+            "--threshold-mcover",
+            "0",
+            "--timeout-coefficient",
+            &timeout,
+            "--diff",
+            self.base,
+            "--coverpkg",
+            "./...",
+            "--integration",
+        ];
+        argv.extend(purpose);
+        argv.extend(&self.later_pins);
+        let argv: Vec<&OsStr> = argv.into_iter().map(OsStr::new).collect();
+        // gremlins colours its output only on a terminal, which a process the gate starts has none of; NO_COLOR makes
+        // sure.
+        // gremlins times each mutant's tests by how long its first run of the module's tests took, which the go tool's
+        // test cache can make a few milliseconds: then every mutant times out and counts as caught. -count=1 runs them.
+        let mut goflags = std::env::var_os("GOFLAGS").unwrap_or_default();
+        goflags.push(" -count=1");
+        let env = [("PATH", self.path.as_os_str()), ("NO_COLOR", OsStr::new("1")), ("GOFLAGS", goflags.as_os_str())];
+        run_with(&argv, &self.dir, left, &Extras { env: &env, soft_stop: Some(STOP_GRACE), ..Extras::default() })
+    }
+}
+
+/// A module whose `exclude-files` may hide some of its edited functions.
+struct Excluding<'a> {
+    /// gremlins on it, which has tried its mutants.
+    gremlins: Gremlins<'a>,
+    /// Its directory from the tree's top.
+    module: &'a Path,
+    /// The one of [`CONFIGURATION_NAMES`] it is configured by, which mentions the key.
+    configuration: &'static str,
+    /// Its edited functions gremlins printed no mutant of; never empty.
+    unmutated: Vec<&'a Edited>,
+}
+
+impl Excluding<'_> {
+    /// What the key hides, as findings name it.
+    fn mutants_hidden(&self) -> String {
+        format!("the mutants that `exclude-files` in the `{}` of {} hides", self.configuration, place_of(self.module))
+    }
+
+    /// The `not-run` finding that the budget ran out before this module's turn to have them listed.
+    fn not_reached(&self) -> Finding {
+        let message = format!(
+            "the budget ran out before gremlins listed {}, so which changed functions the key hides is not known.",
+            self.mutants_hidden()
+        );
+        finding(None, None, "not-run", message)
+    }
+}
+
+/// A `not-mutated` finding, at its `func` line, for each of the unmutated functions of `excluding`, a module of `tree`,
+/// that its `exclude-files` keeps from being mutated.
+///
+/// gremlins does not say what the key hides, so another run lists the mutants it would try without it: a function
+/// with one there is hidden by the key, while one without has nothing to mutate, or skips it by a `//nomutant:`
+/// directive. That run costs the module's tests once more, for their coverage.
+///
+/// [`Turn::Stopped`] when `budget` ran out before that run ended, with a `budget-reached` finding beside those of the
+/// functions it had listed; a `not-run` finding alone when it could not be made or failed.
+fn hidden_functions(excluding: &Excluding, tree: &Path, budget: &Budget) -> Turn {
+    let Excluding { gremlins, module, configuration, unmutated } = excluding;
+    let unknown = |problem: String| {
+        let message = format!(
+            "{problem}; that was a dry run without the `exclude-files` of its `{configuration}`, so which changed \
+             functions the key hides is not known."
+        );
+        Turn::Finished(vec![finding(None, None, "not-run", message)])
+    };
+    let listed = match budget.before_soft_stop(STOP_GRACE).map(|left| gremlins.unleash(&LISTING_WITH_EXCLUDED, left)) {
+        Some(Ok(done)) => Some(done),
+        Some(Err(e)) => return unknown(format!("could not start gremlins in {}: {e}", place_of(module))),
+        None => None,
+    };
+    if let Some(problem) = listed.as_ref().and_then(|done| failure(done, tree, module)) {
+        return unknown(problem);
+    }
+    let mutants = listed.as_ref().map(|done| printed_mutants(&done.stdout, module)).unwrap_or_default();
+    let hidden = unmutated.iter().filter(|f| mutants_of(f, &mutants).iter().any(|m| m.status != SKIPPED));
+    let mut out: Vec<Finding> = hidden
+        .map(|f| {
+            let message = format!(
+                "`{}` was not mutation-tested: `exclude-files` in its module's `{configuration}` matches its file.",
+                f.name
+            );
+            finding(Some(&f.path), Some(f.line), "not-mutated", message)
+        })
+        .collect();
+    if listed.is_some_and(|done| !done.stopped) {
+        return Turn::Finished(out);
+    }
+    let message = format!(
+        "budget reached before gremlins had listed {}: the {} seconds of `--mutation-budget` ran out, so the key may \
+         hide more changed functions.",
+        excluding.mutants_hidden(),
+        budget.seconds()
+    );
+    out.push(finding(None, None, BUDGET_REACHED, message));
+    Turn::Stopped(out)
+}
+
+/// The names of the file gremlins takes a module's configuration from, in the order it looks for them, the first that is
+/// there being the one it reads (viper 1.21.0's `SupportedExts` and `searchInPath`, as gremlins 0.8.0 and 0.9.2 set it up).
+const CONFIGURATION_NAMES: [&str; 13] = [
+    ".gremlins.json",
+    ".gremlins.toml",
+    ".gremlins.yaml",
+    ".gremlins.yml",
+    ".gremlins.properties",
+    ".gremlins.props",
+    ".gremlins.prop",
+    ".gremlins.hcl",
+    ".gremlins.tfvars",
+    ".gremlins.dotenv",
+    ".gremlins.env",
+    ".gremlins.ini",
+    ".gremlins",
+];
+
+/// The one of [`CONFIGURATION_NAMES`] that gremlins reads in `module`, a directory from the top of `tree`; None when it
+/// has none. Errs when a file that gremlins would read before any it has cannot be stat'ed.
+fn configuration(tree: &Path, module: &Path) -> Result<Option<&'static str>, Unstatable> {
+    for name in CONFIGURATION_NAMES {
+        if file_at(tree, &module.join(name))? {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the gremlins configuration at `path` mentions `exclude-files`. Any mention counts, in either case as
+/// gremlins reads its keys, a comment's too: it costs a run that finds nothing hidden. A key spelled with escapes is
+/// missed. Errs when the file cannot be read.
+fn mentions_exclude_files(path: &Path) -> std::io::Result<bool> {
+    static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i-u)exclude-files").expect("a valid regex"));
+    Ok(KEY.is_match(&std::fs::read(path)?))
 }
 
 /// Writes into `scratch`, a directory it makes, `diff` and, beside it, an executable `git` that prints it when asked
@@ -325,10 +580,28 @@ fn mark_repository(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The findings of a finished run of gremlins, `done`, in the module at `module` (named as `place` in them), on
+/// How `done`, a run of gremlins in the module at `module`, a directory from `tree`, failed, as a clause; None when it
+/// finished or the deadline stopped it.
+///
+/// It failed when it exited with none of [`FINISHED`], as it does when a test fails before any mutant, since gremlins
+/// first runs the module's tests for their coverage, or when it refuses a key of the module's .gremlins.yaml. The
+/// clause quotes gremlins' `ERROR:` line, with the module's files named from its directory: the copy's path says
+/// nothing to a reader, and is long enough to push the key out of the quote.
+fn failure(done: &Finished, tree: &Path, module: &Path) -> Option<String> {
+    if done.stopped || FINISHED.contains(&done.status) {
+        return None;
+    }
+    let dir = text::lossless(tree.join(module).join("").as_os_str().as_bytes());
+    let stderr = text::lossless(&done.stderr).replace(&dir, "");
+    let error = stderr.split('\n').find_map(|line| line.strip_prefix("ERROR: ")).map(text::shortened);
+    let said = error.unwrap_or_else(|| done.said());
+    Some(format!("gremlins failed in {}, exiting with status {}: {said}", place_of(module), done.status))
+}
+
+/// The findings of a finished run of gremlins, `done`, in the module at `module`, a directory from `tree`, on
 /// `functions`, under a budget of `budget` seconds: those of the mutants it printed ([`printed_mutants`],
 /// [`function_findings`]), and a `budget-reached` one when the deadline stopped it. A `not-run` finding alone when it
-/// failed, as it does when a test fails before any mutant: gremlins first runs the module's tests for their coverage.
+/// failed ([`failure`]).
 ///
 /// gremlins writes its JSON report only when it finishes, so the gate reads the line it prints for each mutant, which a
 /// stopped run has printed for those it tried.
@@ -338,18 +611,15 @@ fn mark_repository(dir: &Path) -> std::io::Result<()> {
 /// it.
 fn run_findings(
     done: &Finished,
+    tree: &Path,
     module: &Path,
     functions: &[&Edited],
-    place: &str,
     budget: u64,
 ) -> (Vec<Finding>, Option<MutantCounts>) {
-    if done.status != 0 && !done.stopped {
-        let stderr = text::lossless(&done.stderr);
-        let error = stderr.split('\n').find_map(|line| line.strip_prefix("ERROR: ")).map(text::shortened);
-        let said = error.unwrap_or_else(|| done.said());
-        let problem = format!("gremlins failed in {place}, exiting with status {}: {said}", done.status);
+    if let Some(problem) = failure(done, tree, module) {
         return (vec![not_run(&problem, LANGUAGE)], None);
     }
+    let place = place_of(module);
     let mutants = printed_mutants(&done.stdout, module);
     let mut out = function_findings(functions, &mutants);
     // A run that printed no mutant and was not stopped found nothing to mutate, as cargo-mutants writing no outcomes
@@ -420,6 +690,11 @@ fn printed_mutants(stdout: &[u8], module: &Path) -> Vec<Mutant> {
     out
 }
 
+/// Those of `mutants` on the lines of `f`, in their order.
+fn mutants_of<'a>(f: &Edited, mutants: &'a [Mutant]) -> Vec<&'a Mutant> {
+    mutants.iter().filter(|m| m.path == f.path && f.line <= m.line && m.line <= f.last).collect()
+}
+
 /// For each of `functions`, in their order, a `survived` finding when `mutants` hold mutants of it, on its lines,
 /// that survived its tests, with how many of those tried and the first [`SURVIVOR_EXAMPLES`] of them ([`examples`]);
 /// an `untested` one when they hold mutants of it on lines no test runs, with how many; and a `not-run` one when they
@@ -428,8 +703,7 @@ fn printed_mutants(stdout: &[u8], module: &Path) -> Vec<Mutant> {
 fn function_findings(functions: &[&Edited], mutants: &[Mutant]) -> Vec<Finding> {
     let mut out = vec![];
     for f in functions {
-        let mine: Vec<&Mutant> =
-            mutants.iter().filter(|m| m.path == f.path && f.line <= m.line && m.line <= f.last).collect();
+        let mine = mutants_of(f, mutants);
         let with = |statuses: &[&str]| -> Vec<&Mutant> {
             mine.iter().copied().filter(|m| statuses.contains(&m.status.as_str())).collect()
         };
@@ -694,8 +968,7 @@ mod tests {
     #[test]
     fn a_run_that_fails_is_not_run_and_one_stopped_counts_what_it_tried() {
         let big = edited("m/calc.go", "Big", 11, 15);
-        let place = "the module at `m`";
-        let found = |done: &Finished| run_findings(done, Path::new("m"), &[&big], place, 30).0;
+        let found = |done: &Finished| run_findings(done, Path::new("/copy"), Path::new("m"), &[&big], 30).0;
         let failed = done(
             1,
             false,
@@ -732,9 +1005,27 @@ mod tests {
     }
 
     #[test]
+    fn a_run_whose_mutants_reached_no_verdict_is_judged_as_one_that_exits_0() {
+        let big = edited("m/calc.go", "Big", 11, 15);
+        let judged = |exit_code, printed: &[u8]| {
+            run_findings(&done(exit_code, false, printed, b""), Path::new("/copy"), Path::new("m"), &[&big], 30)
+        };
+        let printed = b"    TIMED OUT X at calc.go:12:3\nRUN TIMED OUT X at calc.go:12:9\n\
+                        \x20  NOT VIABLE X at calc.go:12:5\n      ERRORED X at calc.go:13:2\n\
+                        \x20       FLAKY X at calc.go:13:11\n";
+        let (found, counts) = judged(19, printed);
+        let rules: Vec<&str> = found.iter().map(|f| f.rule.as_str()).collect();
+        assert_eq!(rules, ["survived", "not-run"], "{found:?}");
+        assert_eq!(counts, Some(MutantCounts { killed: 2, survived: 1, ..MutantCounts::default() }));
+        assert_eq!((found, counts), judged(0, printed));
+        // gremlins 0.8's and 0.9's other statuses of its own still say the run failed.
+        assert!(judged(20, printed).0[0].message.starts_with("gremlins failed in the module at `m`, exiting with"));
+    }
+
+    #[test]
     fn a_run_counts_the_mutants_it_printed_and_never_knows_those_it_left_untried() {
         let big = edited("m/calc.go", "Big", 11, 15);
-        let counts = |done: &Finished| run_findings(done, Path::new("m"), &[&big], "the module at `m`", 30).1;
+        let counts = |done: &Finished| run_findings(done, Path::new("/copy"), Path::new("m"), &[&big], 30).1;
         let lines = b"   LIVED CONDITIONALS_BOUNDARY at calc.go:13:11\n  KILLED X at calc.go:12:1\n\
                         TIMED OUT X at calc.go:12:3\nNOT COVERED X at calc.go:14:1\nNOT VIABLE X at calc.go:14:2\n";
         let printed = MutantCounts { killed: 2, survived: 1, untested: 1, ..MutantCounts::default() };

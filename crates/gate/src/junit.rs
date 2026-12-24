@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::xml;
+use model::Platform;
+
+use crate::xml::{self, Element};
 use crate::Unjudged;
 
 /// What became of one test case.
@@ -36,14 +38,42 @@ pub struct Case {
 /// What the gate knows of what wrote a JUnit report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Writer {
-    /// Nothing: a report `--tests` names, or one of the gate's own runs.
+    /// Nothing: no command of gate.toml's wrote it, and its suites name no runner the gate knows, as pytest's under a
+    /// `junit_suite_name` of the project's own.
     Unknown,
-    /// The gate.toml `[[test]]` command that names it; `runs_pytest` is that command's
-    /// settings::TestCommand::runs_pytest.
-    Command { runs_pytest: bool },
+    /// pytest, by its suite's name, unless a package of another runner's bears it; of a report `--tests` names, or one
+    /// of the gate's own runs.
+    Pytest,
+    /// cargo-nextest, by its suites' name; of the same reports as `Pytest`.
+    Nextest,
+    /// The gate.toml `[[test]]` command that names it, whatever its suites are named; `runs_pytest` is that command's
+    /// settings::TestCommand::runs_pytest, `platform` its settings::TestCommand::platform.
+    Command { runs_pytest: bool, platform: Option<Platform> },
 }
 
-/// Each test case of the JUnit report at `report`, in the report's order, its writer [`Writer::Unknown`].
+impl Writer {
+    /// Whether the cases of its reports are pytest's; None when the gate cannot tell.
+    pub fn is_pytest(self) -> Option<bool> {
+        match self {
+            Writer::Unknown => None,
+            Writer::Pytest => Some(true),
+            Writer::Nextest => Some(false),
+            Writer::Command { runs_pytest, .. } => Some(runs_pytest),
+        }
+    }
+
+    /// The platform the tests of its reports were built for; None when the gate cannot tell, as for a report `--tests`
+    /// names, which may come from any.
+    pub fn platform(self) -> Option<Platform> {
+        match self {
+            Writer::Command { platform, .. } => platform,
+            Writer::Unknown | Writer::Pytest | Writer::Nextest => None,
+        }
+    }
+}
+
+/// Each test case of the JUnit report at `report`, in the report's order, its writer the one the report's
+/// suites name: never a [`Writer::Command`], which only the caller that ran the command knows.
 ///
 /// What failed is a failure's or an error's message, else, when the message is blank, its text. A message that the
 /// text opens with gives way to the text, which says more: cargo-nextest's message is only a panic's first line,
@@ -59,7 +89,7 @@ pub fn junit_outcomes(report: &Path) -> Result<Vec<Case>, Unjudged> {
     let shown = || crate::text::shown_path(report.as_os_str());
     let doc = xml::parse_file(report).map_err(|e| Unjudged(format!("cannot read the test report {}: {e}", shown())))?;
     let mut out = vec![];
-    for case in doc.descendants("testcase") {
+    for (case, writer) in cases_with_writers(&doc) {
         let name = format!("{}.{}", case.get("classname").unwrap_or(""), case.get("name").unwrap_or(""));
         let name = name.trim_matches('.').to_string();
         let seconds: Option<f64> = case.get("time").and_then(|t| t.trim().parse().ok());
@@ -73,9 +103,52 @@ pub fn junit_outcomes(report: &Path) -> Result<Vec<Case>, Unjudged> {
         } else {
             (Outcome::Passed, String::new())
         };
-        out.push(Case { name, outcome, detail, time, writer: Writer::Unknown });
+        out.push(Case { name, outcome, detail, time, writer });
     }
     Ok(out)
+}
+
+/// Every `testcase` of the JUnit report `doc`, in document order, each with the runner that the outermost of the
+/// elements around it to name one names: a report holds pytest's suite beside another runner's when a CI merged theirs,
+/// and nextest names a suite after its binary, so a crate `pytest` has one of pytest's name inside nextest's own.
+fn cases_with_writers(doc: &Element) -> Vec<(&Element, Writer)> {
+    let mut out = vec![];
+    let mut stack = vec![(doc, Writer::Unknown)];
+    while let Some((element, around)) = stack.pop() {
+        let writer = if around == Writer::Unknown { writer_named_by(element) } else { around };
+        if element.name == "testcase" {
+            out.push((element, writer));
+        }
+        stack.extend(element.children.iter().rev().map(|child| (child, writer)));
+    }
+    out
+}
+
+/// The runner whose default name `element`, one of a JUnit report, bears: pytest names its one suite, by its
+/// `junit_suite_name`, and cargo-nextest the element around its suites, by its `report-name`. gotestsum's reports name
+/// packages alone, one of which can be `pytest` ([`is_a_package_s`]).
+fn writer_named_by(element: &Element) -> Writer {
+    match (element.name.as_str(), element.get("name")) {
+        ("testsuite", Some("pytest")) if !is_a_package_s(element) => Writer::Pytest,
+        ("testsuites", Some("nextest-run")) => Writer::Nextest,
+        _ => Writer::Unknown,
+    }
+}
+
+/// Whether `suite`, a `testsuite`, is named after a package, as gotestsum's, go-junit-report's and cargo-nextest's are:
+/// by gotestsum's `go.version` property, which the suite of a package that did not build has too, or by a case whose
+/// classname is the suite's name, as all three give each case of a Go package or a Rust library. pytest gives such a
+/// case, under a `--junit-prefix` of the suite's name, to a module it skipped whole or could not collect. So on a suite
+/// that names its host, as pytest's and go-junit-report's do, a case that was skipped or is an error tells nothing.
+fn is_a_package_s(suite: &Element) -> bool {
+    let properties = suite.child("properties").map_or(&[][..], |p| &p.children[..]);
+    let can_be_pytests = suite.get("hostname").is_some();
+    let tells_a_package = |case: &Element| {
+        let module_s = can_be_pytests && (case.child("skipped").is_some() || case.child("error").is_some());
+        case.name == "testcase" && case.get("classname") == suite.get("name") && !module_s
+    };
+    properties.iter().any(|property| property.get("name") == Some("go.version"))
+        || suite.children.iter().any(tells_a_package)
 }
 
 /// (binary id, the test's path in its target) of `case`, a test case of cargo-nextest's JUnit report as
@@ -184,6 +257,55 @@ mod tests {
         assert_eq!(failing_tests(&path).unwrap().len(), 2);
         std::fs::write(&path, "<testsuite>").unwrap();
         assert!(failing_tests(&path).unwrap_err().0.starts_with("cannot read the test report "));
+    }
+
+    #[test]
+    fn a_case_s_writer_is_the_runner_the_outermost_suite_names() {
+        let dir = ScratchDir::new();
+        let path = dir.join("junit.xml");
+        let writers = |report: &str| -> Vec<(String, Writer)> {
+            std::fs::write(&path, report).unwrap();
+            junit_outcomes(&path).unwrap().into_iter().map(|c| (c.name, c.writer)).collect()
+        };
+        // Merged by a CI: pytest's suite, one of pytest's under a name of the project's own, and nextest's whole report.
+        let merged = r#"<testsuites name="ci">
+            <testsuite name="pytest"><testcase name="a"/></testsuite>
+            <testsuite name="unit"><testcase name="b"/></testsuite>
+            <testsuites name="nextest-run"><testsuite name="calc"><testcase name="c"/></testsuite></testsuites>
+            <testsuite><testcase name="d"/></testsuite></testsuites>"#;
+        assert_eq!(
+            writers(merged),
+            [
+                ("a".into(), Writer::Pytest),
+                ("b".into(), Writer::Unknown),
+                ("c".into(), Writer::Nextest),
+                ("d".into(), Writer::Unknown),
+            ]
+        );
+        // The suite of a crate named pytest.
+        let crate_named_pytest = r#"<testsuites name="nextest-run"><testsuite name="pytest"><testcase name="a"/>
+            </testsuite></testsuites>"#;
+        assert_eq!(writers(crate_named_pytest), [("a".into(), Writer::Nextest)]);
+        // The packages named pytest of a nextest report under a report-name of the project's own, and of gotestsum's, one
+        // that ran and one that did not build, whose case names no package.
+        let package_named_pytest = r#"<testsuites name="ci"><testsuite name="pytest">
+            <testcase classname="pytest" name="a"/></testsuite></testsuites>"#;
+        assert_eq!(writers(package_named_pytest), [("pytest.a".into(), Writer::Unknown)]);
+        let gotestsum_s = |cases: &str| {
+            format!(
+                r#"<testsuites><testsuite name="pytest"><properties><property name="go.version" value="go1.27.4"/>
+                </properties>{cases}</testsuite></testsuites>"#
+            )
+        };
+        let ran = gotestsum_s(r#"<testcase classname="pytest" name="TestA"/>"#);
+        assert_eq!(writers(&ran), [("pytest.TestA".into(), Writer::Unknown)]);
+        let unbuilt = gotestsum_s(r#"<testcase classname="" name="TestMain"/>"#);
+        assert_eq!(writers(&unbuilt), [("TestMain".into(), Writer::Unknown)]);
+        // A report may have a suite as its root, as older pytests wrote it.
+        assert_eq!(
+            writers(r#"<testsuite name="pytest"><testcase name="a"/></testsuite>"#),
+            [("a".into(), Writer::Pytest)]
+        );
     }
 
     #[test]

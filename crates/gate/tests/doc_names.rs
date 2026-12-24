@@ -279,8 +279,8 @@ fn a_removed_definition_whose_code_another_removed_one_shares_is_named_by_no_new
 
 /// A repo of `rust_repo`'s crate and a Python package pkg with report.py `REPORT_PY`, whose README.md names Python's
 /// `report.markdown` and Rust's `calc::sum`; the change moves each function to a module of its own, pkg/render.py and
-/// crates/calc/src/ops.rs, and binds it again at its old path when `re_export`.
-fn moved_functions(re_export: bool) -> Repo {
+/// crates/calc/src/ops.rs, `python` and `rust`, statements that may bind it again, standing at its old path.
+fn moved_functions(python: &str, rust: &str) -> Repo {
     let repo = Repo::with(&[
         ("gate.toml", NO_LINTERS),
         ("README.md", b"# calc\n\nRender with `report.markdown`, sum with `calc::sum`.\n"),
@@ -295,25 +295,119 @@ fn moved_functions(re_export: bool) -> Repo {
     let sum = "pub fn sum(a: u32) -> u32 {\n    // `Calc::add` in an ordinary comment.\n    Calc.twice(a)\n}\n";
     edit(&repo, "crates/calc/src/lib.rs", sum, "");
     repo.put("crates/calc/src/ops.rs", format!("use crate::Calc;\n\n{sum}").as_bytes());
-    let (python, rust) = if re_export {
-        ("from .render import markdown\n", "mod ops;\n\npub use ops::sum;\n")
-    } else {
-        ("", "mod ops;\n")
-    };
     edit(&repo, "pkg/report.py", "class Report:", &format!("{python}\n\nclass Report:"));
-    edit(&repo, "crates/calc/src/lib.rs", "/// A calculator.", &format!("{rust}\n/// A calculator."));
+    edit(&repo, "crates/calc/src/lib.rs", "/// A calculator.", &format!("mod ops;\n{rust}\n/// A calculator."));
     repo
 }
 
 #[test]
 fn a_python_and_a_rust_function_moved_and_re_exported_at_their_old_path_are_no_finding() {
-    assert_eq!(findings(&moved_functions(true)), []);
+    for (python, rust) in [
+        ("from .render import markdown\n", "pub use ops::sum;\n"),
+        ("from .render import *\n", "pub use ops::*;\n"),
+        ("from . import render\nmarkdown = render.markdown\n", "pub extern crate sum;\n"),
+    ] {
+        assert_eq!(findings(&moved_functions(python, rust)), [], "{python}{rust}");
+    }
+}
+
+/// The names README.md is found to give code by that the working tree of `repo` no longer has.
+fn lost_in_readme(repo: &Repo) -> Vec<String> {
+    let found = findings(repo);
+    let in_readme = found.iter().filter(|(path, _, _)| path == "README.md");
+    in_readme.filter_map(|(_, _, m)| m.split('`').nth(1)).map(String::from).collect()
 }
 
 #[test]
-fn a_python_and_a_rust_function_moved_without_a_re_export_are_found() {
-    let found = findings(&moved_functions(false));
-    let in_readme: Vec<&str> =
-        found.iter().filter(|(path, _, _)| path == "README.md").filter_map(|(_, _, m)| m.split('`').nth(1)).collect();
-    assert_eq!(in_readme, ["report.markdown", "calc::sum"], "{found:?}");
+fn a_python_and_a_rust_function_moved_where_nothing_binds_them_again_are_found() {
+    for (python, rust) in [
+        ("", ""),
+        // Each reads a module that lacks the name.
+        ("from .empty import *\n", "mod empty {}\npub use empty::*;\n"),
+        ("from . import render\nmarkdown = render.missing\n", "extern crate sum;\n"),
+    ] {
+        let repo = moved_functions(python, rust);
+        repo.put("pkg/empty.py", b"");
+        assert_eq!(lost_in_readme(&repo), ["report.markdown", "calc::sum"], "{python}{rust}");
+    }
+}
+
+#[test]
+fn modules_whose_globs_read_each_other_are_judged() {
+    let repo = moved_functions("from .render import *\n", "pub use ops::*;\n");
+    edit(&repo, "pkg/render.py", "def markdown():", "from .report import *\n\n\ndef markdown():");
+    edit(&repo, "crates/calc/src/ops.rs", "use crate::Calc;", "pub use crate::*;");
+    assert_eq!(findings(&repo), []);
+    edit(&repo, "pkg/render.py", "def markdown():", "def md():");
+    edit(&repo, "crates/calc/src/ops.rs", "pub fn sum(", "pub fn total(");
+    assert_eq!(lost_in_readme(&repo), ["report.markdown", "calc::sum"]);
+}
+
+#[test]
+fn a_function_of_a_module_moved_behind_a_glob_is_found_only_where_the_module_has_no_visibility() {
+    let deeper = "mod deeper {\n    pub fn far() {}\n}\n";
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("README.md", b"# calc\n\nGo `calc::deeper::far`.\n"),
+        ("crates/calc/Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("crates/calc/src/lib.rs", format!("pub {deeper}").as_bytes()),
+    ]);
+    repo.put("crates/calc/src/lib.rs", b"mod ops;\n\npub use ops::*;\n");
+    repo.put("crates/calc/src/ops.rs", format!("pub {deeper}").as_bytes());
+    assert_eq!(findings(&repo), []);
+    repo.put("crates/calc/src/ops.rs", deeper.as_bytes());
+    assert_eq!(lost_in_readme(&repo), ["calc::deeper::far"]);
+}
+
+#[test]
+fn a_function_whose_name_only_an_import_of_a_library_binds_is_found() {
+    for (import, lost) in [
+        ("import markdown\n", &["report.markdown", "calc::sum"][..]),
+        ("from library import markdown\n", &["report.markdown", "calc::sum"]),
+        ("from .render import markdown\n", &["calc::sum"]),
+        // The package's own, as one that is compiled, though the tree has no file of it.
+        ("from ._native import markdown\n", &["calc::sum"]),
+    ] {
+        assert_eq!(lost_in_readme(&moved_functions(import, "")), lost, "{import}");
+    }
+}
+
+#[test]
+fn a_name_an_all_that_is_only_read_does_not_list_is_found() {
+    for reading in ["for n in __all__:\n    print(n)\n", "assert len(__all__) == 1\n"] {
+        let repo = moved_functions("from .render import *\n", "pub use ops::*;\n");
+        edit(&repo, "pkg/render.py", "def markdown():", "__all__ = ['html']\n\n\ndef markdown():");
+        let render = std::fs::read_to_string(repo.repo.join("pkg/render.py")).unwrap();
+        repo.put("pkg/render.py", format!("{render}\n\ndef html():\n    return 1\n\n\n{reading}").as_bytes());
+        assert_eq!(lost_in_readme(&repo), ["report.markdown"], "{reading}");
+    }
+}
+
+/// The names README.md is found to give code by that is gone, of a crate calc whose src/lib.rs holds `item` at the
+/// base, and after the change `kept` beside a glob of ops.rs, where `item` then is; README.md names `name`.
+fn lost_behind_a_glob(name: &str, item: &str, kept: &str) -> Vec<String> {
+    let repo = Repo::with(&[
+        ("gate.toml", NO_LINTERS),
+        ("README.md", format!("# calc\n\nSee `{name}`.\n").as_bytes()),
+        ("crates/calc/Cargo.toml", b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("crates/calc/src/lib.rs", item.as_bytes()),
+    ]);
+    repo.put("crates/calc/src/lib.rs", format!("mod ops;\n\npub use ops::*;\n\n{kept}").as_bytes());
+    repo.put("crates/calc/src/ops.rs", item.as_bytes());
+    repo.put("crates/calc/src/testing.rs", b"");
+    lost_in_readme(&repo)
+}
+
+#[test]
+fn a_name_moved_behind_a_glob_is_no_finding_beside_an_item_that_does_not_hide_it() {
+    let testing = "pub mod testing {\n    pub fn near() {}\n}\n";
+    let button = "pub struct Button;\n\nimpl Button {\n    pub fn click(&self) {}\n}\n";
+    for (name, item, kept) in [
+        ("calc::sum", "pub fn sum() {}\n", "#[cfg(test)]\nfn sum() {}\n"),
+        ("calc::testing::near", testing, "#[cfg(test)]\nmod testing;\n"),
+        ("calc::Button::click", button, "#[allow(non_snake_case)]\npub fn Button() {}\n"),
+    ] {
+        assert_eq!(lost_behind_a_glob(name, item, kept), [""; 0], "{kept}");
+    }
+    assert_eq!(lost_behind_a_glob("calc::testing::near", testing, "mod testing;\n"), ["calc::testing::near"]);
 }

@@ -1,7 +1,8 @@
 //! The gate's judgement of one change: what it reads of the change, and the report it gives on it, from the linters
 //! and the checks beside them, over Python, Rust and Go.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,6 @@ use crate::doc_names::doc_names;
 use crate::doc_references::doc_references;
 use crate::flaky_tests::flaky_tests;
 use crate::generated_edit::generated_edits;
-use crate::junit::Case;
 use crate::licenses::licenses;
 use crate::linters::{Linter, LINTERS};
 use crate::linters_at_base::new_since_base;
@@ -41,9 +41,9 @@ use crate::sources::Sources;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
 use crate::surviving_mutants::surviving_mutants;
 use crate::surviving_mutants::Mutmut;
-use crate::test_commands::test_results;
+use crate::test_commands::{test_results, TestResults};
 use crate::text::{self, series};
-use crate::timings::{Laps, Step, Timings};
+use crate::timings::{Laps, Skipped, Step, Timings};
 use crate::tool::JudgedFiles;
 use crate::untested_edit::untested_edit;
 use crate::{git, Unjudged};
@@ -85,7 +85,8 @@ pub struct Given {
 /// The gate is ERROR when the change adds or edits files under [`MUTMUT_STATE`], which is always mutmut's scratch
 /// state committed by accident; when there is such a linter finding; when a linter is missing, fails or prints
 /// nothing readable; when a file a linter reads and the change adds lines to holds a line end git does not count
-/// (suppressions::stray_line_ends); when the change leaves a lock file out of step with what it locks, or it cannot be
+/// (suppressions::stray_line_ends); when a Cargo.toml or go.mod above code the change edits cannot be stat'ed
+/// (Sources::unstatable_manifests); when the change leaves a lock file out of step with what it locks, or it cannot be
 /// checked (lock_files::stale_lock_files, checked before the tests run); when a check beside the linters
 /// ([`judge_checks`]) has a finding of severity "error", each of which is listed beside the linters' while the others
 /// are listed to weigh; when a test fails, or a test command's tests could not be judged; when the settings turn the
@@ -93,7 +94,8 @@ pub struct Given {
 /// after the other checks', or the licenses check on and it could not run (licenses::licenses), the packages it finds
 /// being listed to weigh after the advisories; or when the coverage reports put new code below the minimum
 /// (coverage::NewCoverage::condition), new code being the lines the change added but Rust test code's and a generated
-/// file's ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the linters.
+/// file's ([`lines_to_cover`]). The tests are those test_commands::test_results gives, run before the linters. Once
+/// the gate is ERROR, it skips [`SKIPPED_ONCE_FAILED`].
 /// Suppressions the change added are listed, not counted against it, and so is what its edit to the configuration
 /// loosens (loosened::config_loosenings). The report times the judgement and each test command, linter and check it
 /// ran (timings::Timings).
@@ -128,7 +130,7 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
 
     let sources = Sources::read(&change)?;
     let judged = JudgedFiles::new(change.judged.clone());
-    let mut conditions = mutmut_state_condition(&change.mutmut_state);
+    let mut conditions = [mutmut_state_condition(&change.mutmut_state), unstatable_conditions(&sources)].concat();
     let mut findings = vec![];
     let mut reads: Vec<(&Linter, Vec<OsString>)> = vec![];
     let mut steps = std::mem::take(&mut tests.steps);
@@ -165,27 +167,25 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         conditions.push(stray_line_end_condition(&path, n, end));
     }
     conditions.extend(stale_locks);
-    let budgets = Budgets::chosen(given, &change.settings);
-    let test_contexts = given.test_contexts.as_deref().map(crate::paths::abs_path);
-    let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
-    // A command whose tests could not be judged left its cases out of `cases`: its tests would be found unreported.
-    let cases = tests.cases.as_deref().filter(|_| tests.problems.is_empty());
-    let (mut to_weigh, metrics) =
-        judge_checks(&sources, cases, &mutmut, budgets, &mut conditions, &mut issues, &mut steps)?;
-    to_weigh.splice(0..0, since_base.warnings);
-    let edits = lock_edits(&locks);
-    to_weigh.extend(judge_lock_files(&change, &locks, &edits, &mut conditions, &mut steps));
-
-    let failing = tests.failing();
-    conditions.extend(tests.problems);
-    if let Some(failing) = failing.as_ref().filter(|failing| !failing.is_empty()) {
-        conditions.push(format!("{} tests fail; each is listed below.", failing.len()));
-    }
+    // The tests' failed conditions, which the report lists after the checks'.
+    let mut of_tests = tests.conditions();
     let coverage = match tests.coverage.is_empty() {
         true => None,
         false => Some(new_coverage(&tests.coverage, &root, &lines_to_cover(&sources))?),
     };
-    conditions.extend(coverage.as_ref().and_then(|c| c.condition()));
+    of_tests.extend(coverage.as_ref().and_then(|c| c.condition()));
+    let budgets = Budgets::chosen(given, &change.settings);
+    let test_contexts = given.test_contexts.as_deref().map(crate::paths::abs_path);
+    let mutmut = Mutmut { rules, test_contexts: test_contexts.as_deref() };
+    let already_failed = !conditions.is_empty() || !of_tests.is_empty();
+    let checked = judge_checks(&sources, &tests, &mutmut, budgets, already_failed, &mut steps)?;
+    conditions.extend(checked.conditions);
+    issues.extend(checked.issues);
+    let mut to_weigh = since_base.warnings;
+    to_weigh.extend(checked.to_weigh);
+    let edits = lock_edits(&locks);
+    to_weigh.extend(judge_lock_files(&change, &locks, &edits, &mut conditions, &mut steps));
+    conditions.extend(of_tests);
     let touched = touched_paths(&change.diff, changed);
 
     Ok(QualityReport {
@@ -195,9 +195,11 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         elsewhere,
         issues,
         to_weigh,
-        failing_tests: failing,
+        failing_tests: tests.failing(),
         coverage,
-        suppressions: added_suppressions(&root, changed)?,
+        suppressions: added_suppressions(&root, &sources.added_or_brought_into_effect()?, &|path| {
+            sources.before(path)
+        })?,
         edited_config: edited_config(&touched, &change.settings),
         tool_config: tool_config(&root, &touched, cargo_home_in(&root, &tool_env()).as_deref()),
         lock_edits: edits,
@@ -205,8 +207,8 @@ pub fn judge_change(cwd: &Path, base: &str, given: &Given) -> Result<QualityRepo
         rules_from,
         settings_from,
         config_notes: change.settings.build_config.clone(),
-        timings: Timings { seconds: start.elapsed(), steps },
-        metrics,
+        timings: Timings { seconds: start.elapsed(), steps, skipped: checked.skipped },
+        metrics: checked.metrics,
     })
 }
 
@@ -231,33 +233,56 @@ impl Budgets {
     }
 }
 
+/// The checks a gate that has failed skips: they fail nothing, so the change need not answer them to pass, and their
+/// tool runs may take minutes, to the end of a budget. In the order [`judge_checks`] runs them.
+const SKIPPED_ONCE_FAILED: [&str; 4] = ["flaky-tests", "surviving-mutants", "passes-at-base", "misses-change"];
+
+/// The environment variable that, set to anything, has the gate run [`SKIPPED_ONCE_FAILED`] though it has failed, so
+/// that their tests see what they find in a change that fails the gate too (lib.rs).
+const RUN_EVERY_CHECK_VARIABLE: &str = "GATE_TEST_RUN_EVERY_CHECK";
+
+/// What the checks beside the linters made of a change ([`judge_checks`]).
+struct Checked {
+    /// Their failed conditions: import-layers' on rules that can forbid nothing, then one for each check with findings
+    /// of severity "error", in the order the checks ran.
+    conditions: Vec<String>,
+    /// The findings of severity "error", which fail the gate, check by check.
+    issues: Vec<Finding>,
+    /// The other findings, check by check.
+    to_weigh: Vec<Finding>,
+    /// [`SKIPPED_ONCE_FAILED`], when the gate had failed before their turn; None when they ran.
+    skipped: Option<Skipped>,
+    /// The change's metrics, `mutation` empty when surviving-mutants was skipped.
+    metrics: Metrics,
+}
+
 /// Runs the checks beside the linters on `change`, in this order: test-integrity, test-sleeps, cognitive-complexity,
 /// dependency-cycles, import-layers, run only when the settings hold `[layers]` rules, duplicated-blocks,
-/// doc-references, doc-names, never-ran and slow-tests, both judging by `cases`, the cases of the JUnit reports read,
-/// and run only when they are given, flaky-tests, surviving-mutants, passes-at-base and misses-change, the last three's
-/// runs within the seconds `budgets` gives, mutmut set up as `mutmut` says, whose `test_contexts` misses-change reads
-/// too, vague-names, untested-edit, generated-edit and declared-dependencies. Appends to `conditions` import-layers'
-/// failed conditions on rules that can forbid nothing, then a failed condition for each check with findings of severity
-/// "error", in that order, to `issues` those findings, and to `steps` the time of each check that ran; returns the
-/// others, to weigh, and the change's metrics, from what surviving-mutants and duplicated-blocks found and from
-/// `sources` (metrics::Metrics). Errs as
-/// [`dependency_cycles`], [`import_layers`], [`duplicated_blocks`], [`doc_references`], [`doc_names`],
-/// [`changed_cases`] and [`declared_dependencies`] do, having appended nothing to `conditions` and `issues`.
+/// doc-references, doc-names, never-ran and slow-tests, both judging by the cases of `tests`, and run only when it
+/// holds some JUnit report's and no command's tests could not be judged, flaky-tests, surviving-mutants, passes-at-base
+/// and misses-change, the last three's runs within the seconds `budgets` gives, mutmut set up as `mutmut` says, whose
+/// `test_contexts` misses-change reads too, vague-names, untested-edit, generated-edit and declared-dependencies.
+/// Skips [`SKIPPED_ONCE_FAILED`] when the gate has failed before their turn: when `already_failed` says so, the
+/// linters, the tests or their coverage having failed it, or when a check run before them did. Appends to `steps` the
+/// time of each check that ran. Errs as [`dependency_cycles`], [`import_layers`], [`duplicated_blocks`],
+/// [`doc_references`], [`doc_names`], [`changed_cases`] and [`declared_dependencies`] do.
 fn judge_checks(
     sources: &Sources,
-    cases: Option<&[Case]>,
+    tests: &TestResults,
     mutmut: &Mutmut,
     budgets: Budgets,
-    conditions: &mut Vec<String>,
-    issues: &mut Vec<Finding>,
+    already_failed: bool,
     steps: &mut Vec<Step>,
-) -> Result<(Vec<Finding>, Metrics), Unjudged> {
+) -> Result<Checked, Unjudged> {
     let mut found = vec![];
+    // Whether the gate has failed by now; a Cell, as `ran` sets it while the checks between its calls read it.
+    let failed = Cell::new(already_failed);
     let mut laps = Laps::start();
     // Each check's findings, kept until all have run, and its step (timings::Step::seconds says what its time holds):
     // `findings` is evaluated before the call, so the lap ends after the check.
     let mut ran = |check: &str, findings: Vec<Finding>, budget| {
         steps.push(Step::check(check, laps.lap(), findings.len(), budget));
+        failed.set(failed.get() || findings.iter().any(fails));
         found.push(findings);
     };
     ran("test-integrity", weakened_tests(sources), None);
@@ -268,6 +293,7 @@ fn judge_checks(
     if !sources.change.settings.layers.is_empty() {
         let findings;
         (findings, dead_rules) = import_layers(sources)?;
+        failed.set(failed.get() || !dead_rules.is_empty());
         ran("import-layers", findings, None);
     }
     let copied = duplicated_blocks(sources)?;
@@ -275,27 +301,39 @@ fn judge_checks(
     ran("duplicated-blocks", copied.findings, None);
     ran("doc-references", doc_references(sources.change)?, None);
     ran("doc-names", doc_names(sources)?, None);
-    if let Some(cases) = cases {
+    // A command whose tests could not be judged left its cases out: its tests would be found unreported.
+    if let Some(cases) = tests.cases.as_deref().filter(|_| tests.problems.is_empty()) {
         // Matching the cases to the changed tests, which slow-tests shares, counts in never-ran's step.
-        let changed = changed_cases(sources, cases)?;
+        let changed = changed_cases(sources, cases, tests.by_commands)?;
         ran("never-ran", never_ran(sources, &changed), None);
         ran("slow-tests", slow_tests(&changed, sources.change.settings.changed_test_budget), None);
     }
-    ran("flaky-tests", named("flaky-tests", flaky_tests(sources)), None);
-    let (mutants, spent, mutation) = surviving_mutants(sources, mutmut, budgets.mutation);
-    ran("surviving-mutants", named("surviving-mutants", mutants), Some(spent));
-    let (at_base, spent) = passes_at_base(sources, budgets.base_run);
-    ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
-    let (missing, spent) = misses_change(sources, mutmut.test_contexts, budgets.test_reach);
-    ran("misses-change", named("misses-change", missing), Some(spent));
+    let mut skipped = None;
+    let mut mutation = BTreeMap::new();
+    if failed.get() && std::env::var_os(RUN_EVERY_CHECK_VARIABLE).is_none() {
+        skipped = Some(Skipped {
+            checks: SKIPPED_ONCE_FAILED.map(String::from).into(),
+            reason: "the gate had already failed when their turn came, and what they find fails nothing. They run \
+                     once nothing before them fails it."
+                .into(),
+        });
+    } else {
+        ran("flaky-tests", named("flaky-tests", flaky_tests(sources)), None);
+        let (mutants, spent, counts) = surviving_mutants(sources, mutmut, budgets.mutation);
+        mutation = counts;
+        ran("surviving-mutants", named("surviving-mutants", mutants), Some(spent));
+        let (at_base, spent) = passes_at_base(sources, budgets.base_run);
+        ran("passes-at-base", named("passes-at-base", at_base), Some(spent));
+        let (missing, spent) = misses_change(sources, mutmut.test_contexts, budgets.test_reach);
+        ran("misses-change", named("misses-change", missing), Some(spent));
+    }
     ran("vague-names", vague_names(sources), None);
     ran("untested-edit", untested_edit(sources), None);
     ran("generated-edit", generated_edits(sources), None);
     ran("declared-dependencies", named("declared-dependencies", declared_dependencies(sources)?), None);
-    conditions.extend(dead_rules);
-    let mut to_weigh = vec![];
+    let (mut conditions, mut issues, mut to_weigh) = (dead_rules, vec![], vec![]);
     for found in found {
-        let (errors, weighed): (Vec<Finding>, Vec<Finding>) = found.into_iter().partition(|f| f.severity == "error");
+        let (errors, weighed): (Vec<Finding>, Vec<Finding>) = found.into_iter().partition(fails);
         if let Some(first) = errors.first() {
             conditions.push(format!(
                 "{} findings of the `{}` check; each is listed below.",
@@ -307,7 +345,12 @@ fn judge_checks(
         to_weigh.extend(weighed);
     }
     let metrics = Metrics { complexity: complexity_sums(sources), mutation, size: Size::of(sources), duplication };
-    Ok((to_weigh, metrics))
+    Ok(Checked { conditions, issues, to_weigh, skipped, metrics })
+}
+
+/// Whether `finding`, of a check beside the linters, fails the gate rather than being one to weigh.
+fn fails(finding: &Finding) -> bool {
+    finding.severity == "error"
 }
 
 /// Runs the checks of the packages in `change`'s lock files, `locks`, whose edits are `edits`, each only when the
@@ -396,6 +439,15 @@ fn mutmut_state_condition(committed: &[OsString]) -> Vec<String> {
          part of a change; the gate judged none of them. Remove them from the change.",
         series(&named, Some(5))
     )]
+}
+
+/// A failed condition for each manifest above code the change edits that cannot be stat'ed
+/// ([`Sources::unstatable_manifests`]), naming it and the error.
+fn unstatable_conditions(sources: &Sources) -> Vec<String> {
+    let condition = |unstatable| {
+        format!("The project of code the change edits cannot be told, since the gate cannot stat {unstatable}.")
+    };
+    sources.unstatable_manifests().iter().map(condition).collect()
 }
 
 /// The linter `findings` on lines the change added, and the lineless ones on files it touched, `changed` being its

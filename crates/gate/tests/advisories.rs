@@ -258,13 +258,10 @@ fn osv_scanner_failing_or_missing_is_a_failed_condition() {
     assert_eq!(conditions.len(), 1, "{conditions:?}");
     assert!(conditions[0].starts_with("`osv-scanner` failed with exit status 127: "), "{conditions:?}");
 
-    // PATH holds only the stubs, git and the tar that copies the base, so osv-scanner is not on it.
-    let mut bin = PathBuf::new();
-    for tool in ["git", "tar"] {
-        let found = Command::new("sh").args(["-c", &format!("command -v {tool}")]).output().unwrap();
-        let found = PathBuf::from(String::from_utf8(found.stdout).unwrap().trim_end());
-        bin = repo.stub(tool, &format!("exec '{}' \"$@\"", found.display()));
-    }
+    // PATH holds only the stubs and git, so osv-scanner is not on it.
+    let git = Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
+    let git = PathBuf::from(String::from_utf8(git.stdout).unwrap().trim_end());
+    let bin = repo.stub("git", &format!("exec '{}' \"$@\"", git.display()));
     let done =
         repo.gate_command("HEAD").arg("--out").arg(repo.outside.join("quality.md")).env("PATH", &bin).output().unwrap();
     assert_eq!(done.status.code(), Some(1), "{}", String::from_utf8_lossy(&done.stderr));

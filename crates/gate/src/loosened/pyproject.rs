@@ -18,8 +18,9 @@ pub(super) fn parse(text: &str) -> Option<Table> {
 /// Each way the pyproject.toml `head` has ruff, mypy, pytest, coverage or mutmut judge more leniently than `base`
 /// does, as [`super::Loosened::Listed`] words it: ruff's, then mypy's global settings, then mypy's overrides, module
 /// by module, then pytest's, coverage's and mutmut's. A table left out reads as empty, as does the whole file on the
-/// side a change adds or deletes it, so a list of codes, globs or paths left out reads as empty too, ruff's `select`
-/// and pytest's `testpaths` included, while a mypy flag left out takes mypy's default, and coverage's `fail_under` 0.
+/// side a change adds or deletes it, so a list of codes, globs or paths left out reads as empty too, pytest's
+/// `testpaths` included, while a mypy flag left out takes mypy's default, and coverage's `fail_under` 0. Ruff's
+/// `select` alone is told apart from an empty one where the base leaves it out ([`ruff_loosened`]).
 /// A mypy flag is read as mypy reads it, under any of its spellings and from a boolean written as a string or a
 /// number ([`flag_at`]); any other value of a type the tool would refuse reads as left out, as the tool then fails on
 /// the file itself.
@@ -34,16 +35,26 @@ pub(super) fn loosened(base: &Table, head: &Table) -> Vec<String> {
     out
 }
 
-/// Ruff's settings: codes dropped from the rules it selects, and codes ignored, per-file ignores and excluded globs
-/// added. The keys that pick rules are read where ruff takes them from, `[tool.ruff.lint]` where it sets the key and
-/// else `[tool.ruff]`, and named at the placement the working tree sets them in, else the base's; ruff applies the
-/// excluded globs of both placements, so each placement's are compared on their own.
+/// Ruff's settings: codes dropped from the rules it selects, a `select` set where the base set none, and codes
+/// ignored, per-file ignores and excluded globs added. Such a `select` is listed whatever it holds, one that narrows
+/// nothing included, since telling which of ruff's default rules it leaves out would take ruff's own rule selection,
+/// prefixes and all. The keys that pick rules are read where ruff takes them from, `[tool.ruff.lint]` where it sets
+/// the key and else `[tool.ruff]`, and named at the placement the working tree sets them in, else the base's; ruff
+/// applies the excluded globs of both placements, so each placement's are compared on their own.
 fn ruff_loosened(base: &Table, head: &Table) -> Vec<String> {
+    [ruff_rules_loosened(base, head), ruff_excludes_loosened(base, head)].concat()
+}
+
+/// The part of [`ruff_loosened`] about the keys that pick rules, key by key.
+fn ruff_rules_loosened(base: &Table, head: &Table) -> Vec<String> {
     let mut out = vec![];
     for key in ["select", "extend-select", "ignore", "extend-ignore", "per-file-ignores", "extend-per-file-ignores"] {
         let ((base_at, was), (head_at, now)) = (ruff_rule_key(base, key), ruff_rule_key(head, key));
         let at = if now.is_some() { head_at } else { base_at };
         match key {
+            "select" if now.is_some_and(Value::is_array) && !was.is_some_and(Value::is_array) => {
+                out.push(format!("`{at}.select` is set, which replaces ruff's default rules"));
+            }
             "select" | "extend-select" => {
                 let (was, now) = (strings(was), strings(now));
                 out.extend(missing(&was, &now).map(|code| format!("`{at}.{key}` drops `{code}`")));
@@ -61,6 +72,12 @@ fn ruff_loosened(base: &Table, head: &Table) -> Vec<String> {
             }
         }
     }
+    out
+}
+
+/// The part of [`ruff_loosened`] about the globs of files ruff leaves out, placement by placement.
+fn ruff_excludes_loosened(base: &Table, head: &Table) -> Vec<String> {
+    let mut out = vec![];
     for at in ["tool.ruff", "tool.ruff.lint"] {
         let (was, now) = (table_at(base, at), table_at(head, at));
         for key in ["exclude", "extend-exclude"] {
@@ -573,6 +590,25 @@ mod tests {
         let base = "[tool.ruff.lint]\nselect = [\"E\"]\nignore = [\"E5\"]\n";
         let head = "[tool.ruff.lint]\nselect = [\"E501\"]\nignore = [\"E501\"]\n";
         assert_eq!(listed(base, head), ["`tool.ruff.lint.select` drops `E`", "`tool.ruff.lint.ignore` adds `E501`"]);
+    }
+
+    #[test]
+    fn a_ruff_select_added_where_there_was_none_is_listed_as_replacing_the_defaults() {
+        for at in ["tool.ruff", "tool.ruff.lint"] {
+            let replaced = [format!("`{at}.select` is set, which replaces ruff's default rules")];
+            let without = format!("[{at}]\nignore = [\"E501\"]\n");
+            // `ALL` narrows nothing, and is listed all the same.
+            for codes in ["[\"I\"]", "[]", "[\"ALL\"]"] {
+                let with = format!("{without}select = {codes}\n");
+                assert_eq!(listed(&without, &with), replaced, "{at} {codes}");
+                assert_eq!(listed("", &format!("[{at}]\nselect = {codes}\n")), replaced, "{at} {codes}, no table");
+            }
+            let grown = format!("[{at}]\nselect = [\"E\", \"F\"]\n");
+            assert!(listed(&format!("[{at}]\nselect = [\"E\"]\n"), &grown).is_empty(), "{at} grown");
+            // ruff refuses a `select` that is no list, so it reads as left out.
+            assert!(listed(&without, &format!("{without}select = 3\n")).is_empty(), "{at} refused");
+            assert!(listed(&without, &format!("{without}select = \"I\"\n")).is_empty(), "{at} refused");
+        }
     }
 
     #[test]

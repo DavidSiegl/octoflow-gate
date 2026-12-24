@@ -12,7 +12,8 @@ use model::{CodeToken, Import, ImportGraph};
 
 use crate::change::Change;
 use crate::glob::Globs;
-use crate::sources::{GoChange, Language, Sources, TreeFiles, GO, PYTHON, RUST};
+use crate::languages::{Language, GO, PYTHON, RUST};
+use crate::sources::{GoChange, Sources, TreeFiles};
 use crate::Unjudged;
 
 /// The test-integrity check's findings on `sources`: the golden files the change edits ([`changed_golden_files`]),
@@ -330,7 +331,7 @@ pub fn duplicated_blocks(sources: &Sources) -> Result<Copied, Unjudged> {
             continue;
         }
         let files: Vec<(OsString, Vec<CodeToken>)> = (sources.tree_sources(language, wanted)?.into_iter())
-            .filter(|(_, bytes)| !(language.generated)(bytes))
+            .filter(|(_, bytes)| !language.generated(bytes))
             .map(|(path, bytes)| (path, code_tokens(&bytes)))
             .collect();
         let copied = duplicates::copied_blocks(&files, &change.changed, change.settings.duplicates_min_tokens);

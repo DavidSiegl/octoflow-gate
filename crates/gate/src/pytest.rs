@@ -12,7 +12,7 @@ use std::time::Duration;
 use lang_python::Unit;
 use regex::Regex;
 
-use crate::paths::rel_path;
+use crate::paths::{file_at, rel_path, Unstatable};
 use crate::process::{run_with, Extras, Finished};
 use crate::report::Finding;
 use crate::sources::{python_test, PythonChange, UnreadFiles};
@@ -116,49 +116,87 @@ impl Group {
     }
 }
 
-/// How a finding about all of each of `groups`' tests names them, by their configuration, when there is more than
-/// one group; None for each when there is one, whose tests are all the changed tests.
-pub fn labels(groups: &[Group]) -> Vec<Option<String>> {
-    groups.iter().map(|group| (groups.len() > 1).then(|| group.label())).collect()
+/// Test files, or directories of them, whose pytest configuration cannot be told, as [`groups`] finds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unplaced {
+    /// A clause that names the file that may configure them, by its path in the copy, and says why it is not known to.
+    pub why: String,
+    /// The files and directories, by their paths in the copy.
+    pub paths: BTreeSet<OsString>,
+}
+
+/// Test files, or directories of them, by the pytest configuration they take, as [`groups`] finds them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Grouping {
+    /// Those whose configuration is known, in the order of their directories.
+    pub groups: Vec<Group>,
+    /// Those whose configuration is not, in the order of the files that may configure them.
+    pub unplaced: Vec<Unplaced>,
+}
+
+impl Grouping {
+    /// Each of `groups` with how a finding about all of its tests names them: by their configuration, or None when
+    /// they are all the changed tests, the group being the only one and nothing `unplaced`.
+    pub fn labelled(&self) -> Vec<(&Group, Option<String>)> {
+        let several = self.groups.len() + self.unplaced.len() > 1;
+        self.groups.iter().map(|group| (group, several.then(|| group.label()))).collect()
+    }
 }
 
 /// `paths`, test files or directories by their paths in `tree`, a copy of a tree, "" for its top, grouped by the
 /// configuration pytest takes for each, to run with `python`: the one [`inifile`] finds in the file's directory, or
 /// in the directory itself, else in the nearest directory above it that has one, up to `tree`'s top and never above
-/// it, as pytest 9's `locate_config` walks up from the paths it is given (its `_pytest/config/findpaths.py`). In the
-/// order of their directories. Paths with none share an empty pytest.ini that this writes in `tmp`, the private
-/// directory beside the copy, so that pytest, given it with `-c`, looks for none above the copy, where another
-/// account may write. Errs when that file cannot be written, or `tmp` has one already.
-pub fn groups(python: &Path, tree: &Path, tmp: &Path, paths: &BTreeSet<OsString>) -> std::io::Result<Vec<Group>> {
-    // Each directory read, by its path in the tree, and the configuration it holds.
-    let mut seen: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+/// it, as pytest 9's `locate_config` walks up from the paths it is given (its `_pytest/config/findpaths.py`). Those
+/// for which it would have to pass a file that cannot be stat'ed are `unplaced`, and the others grouped as without
+/// them. Paths with none share an empty pytest.ini that this writes in `tmp`, the private directory beside the copy, so
+/// that pytest, given it with `-c`, looks for none above the copy, where another account may write. Errs, a clause,
+/// when that file cannot be written, or `tmp` has one already.
+pub fn groups(python: &Path, tree: &Path, tmp: &Path, paths: &BTreeSet<OsString>) -> Result<Grouping, String> {
+    let mut read = HashMap::new();
     // The paths under each configuration, by its directory's path in the tree; those with none under "".
     let mut found: BTreeMap<OsString, (Option<PathBuf>, BTreeSet<OsString>)> = BTreeMap::new();
+    let mut unplaced: BTreeMap<Unstatable, BTreeSet<OsString>> = BTreeMap::new();
     for path in paths {
-        let mut place = Path::new(path);
-        if !tree.join(place).is_dir() {
-            place = place.parent().unwrap_or(Path::new(""));
-        }
-        let own = loop {
-            let own = seen.entry(place.to_path_buf()).or_insert_with(|| inifile(&tree.join(place))).clone();
-            match place.parent() {
-                Some(above) if own.is_none() => place = above,
-                _ => break own,
+        match nearest_inifile(tree, Path::new(path), &mut read) {
+            Ok(nearest) => {
+                let (place, own) = nearest.map(|(dir, own)| (dir.into(), Some(own))).unwrap_or_default();
+                found.entry(place).or_insert_with(|| (own, BTreeSet::new())).1.insert(path.clone());
             }
-        };
-        let key = if own.is_some() { place.as_os_str().to_os_string() } else { OsString::new() };
-        found.entry(key).or_insert_with(|| (own, BTreeSet::new())).1.insert(path.clone());
+            Err(unstatable) => {
+                unplaced.entry(unstatable).or_default().insert(path.clone());
+            }
+        }
     }
-    let mut out = vec![];
+    let mut out = Grouping::default();
     for (place, (own, members)) in found {
         let inifile = match own {
             Some(own) => own,
-            None => empty_ini(tmp)?,
+            None => empty_ini(tmp).map_err(|e| format!("could not write an empty pytest configuration: {e}"))?,
         };
         let setup = Setup { python: python.to_path_buf(), root: tree.join(place), inifile, top: tree.to_path_buf() };
-        out.push(Group { setup, paths: members });
+        out.groups.push(Group { setup, paths: members });
     }
+    let why = |unstatable: Unstatable| format!("cannot stat pytest's configuration {unstatable}");
+    out.unplaced = unplaced.into_iter().map(|(file, paths)| Unplaced { why: why(file), paths }).collect();
     Ok(out)
+}
+
+/// The configuration [`groups`] says pytest takes for `path`, a test file or directory of `tree`, with the directory
+/// that holds it, by its path in the tree; None when no directory up to the tree's top has one. `read` keeps what
+/// [`inifile`] gave for each directory asked about, by its path in the tree, from one call to the next. Errs, as
+/// [`inifile`] does, for a candidate that cannot be stat'ed and is nearer than any configuration.
+fn nearest_inifile<'p>(
+    tree: &Path,
+    path: &'p Path,
+    read: &mut HashMap<&'p Path, Result<Option<PathBuf>, Unstatable>>,
+) -> Result<Option<(&'p Path, PathBuf)>, Unstatable> {
+    let above_a_file = usize::from(!tree.join(path).is_dir());
+    for dir in path.ancestors().skip(above_a_file) {
+        if let Some(own) = read.entry(dir).or_insert_with(|| inifile(tree, dir)).clone()? {
+            return Ok(Some((dir, own)));
+        }
+    }
+    Ok(None)
 }
 
 /// The PYTHONPATH of a pytest run in the copy whose top is `tree`: the copy's import roots, its top and its src/ when
@@ -182,26 +220,26 @@ fn empty_ini(tmp: &Path) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// The file in the directory `dir` that pytest 9 takes its configuration from when run there: the first of
-/// pytest.toml, .pytest.toml, pytest.ini and .pytest.ini, a pyproject.toml with a `[tool.pytest]` table that is not
-/// empty, a tox.ini with a `[pytest]` section and a setup.cfg with `[tool:pytest]`, as pytest's `locate_config`
-/// orders them. None when it has none. A candidate that cannot be read or parsed is taken, so that pytest reports
-/// what is wrong with it.
-fn inifile(dir: &Path) -> Option<PathBuf> {
+/// The file in `dir`, a directory from the top of `tree`, that pytest 9 takes its configuration from when run there:
+/// the first of pytest.toml, .pytest.toml, pytest.ini and .pytest.ini, a pyproject.toml with a `[tool.pytest]` table
+/// that is not empty, a tox.ini with a `[pytest]` section and a setup.cfg with `[tool:pytest]`, as pytest's
+/// `locate_config` orders them. None when it has none. A candidate that cannot be read or parsed is taken, so that
+/// pytest reports what is wrong with it. Errs, as [`file_at`] does, for a candidate that cannot be stat'ed.
+fn inifile(tree: &Path, dir: &Path) -> Result<Option<PathBuf>, Unstatable> {
     /// An ini file's section lines, each `[name]` with its name captured.
     static SECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\[\s*([^]\n]*?)\s*]").expect("a regex"));
     for name in ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"] {
-        let path = dir.join(name);
-        if !path.is_file() {
+        if !file_at(tree, &dir.join(name))? {
             continue;
         }
+        let path = tree.join(dir).join(name);
         let section = match name {
             "pyproject.toml" => None,
             "tox.ini" => Some("pytest"),
             "setup.cfg" => Some("tool:pytest"),
-            _ => return Some(path),
+            _ => return Ok(Some(path)),
         };
-        let Ok(source) = std::fs::read_to_string(&path) else { return Some(path) };
+        let Ok(source) = std::fs::read_to_string(&path) else { return Ok(Some(path)) };
         let configures = match section {
             Some(section) => SECTION.captures_iter(&source).any(|found| &found[1] == section),
             None => match source.parse::<toml::Table>() {
@@ -211,10 +249,10 @@ fn inifile(dir: &Path) -> Option<PathBuf> {
             },
         };
         if configures {
-            return Some(path);
+            return Ok(Some(path));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Whether Python takes the TOML `value` for true: not an empty table, array or string, zero or false.
@@ -418,24 +456,24 @@ mod tests {
     #[test]
     fn the_configuration_is_the_first_file_pytest_would_take() {
         let dir = ScratchDir::new();
-        assert_eq!(inifile(&dir), None);
+        assert_eq!(inifile(&dir, Path::new("")).unwrap(), None);
         write(&dir, "setup.cfg", "[metadata]\nname = x\n");
         write(&dir, "tox.ini", "[tox]\n");
         write(&dir, "pyproject.toml", "[tool.pytest]\n[tool.ruff]\n");
-        assert_eq!(inifile(&dir), None);
+        assert_eq!(inifile(&dir, Path::new("")).unwrap(), None);
         write(&dir, "setup.cfg", "[metadata]\n[ tool:pytest ]\n");
-        assert_eq!(inifile(&dir), Some(dir.join("setup.cfg")));
+        assert_eq!(inifile(&dir, Path::new("")).unwrap(), Some(dir.join("setup.cfg")));
         write(&dir, "tox.ini", "[tox]\n[pytest]\n");
-        assert_eq!(inifile(&dir), Some(dir.join("tox.ini")));
+        assert_eq!(inifile(&dir, Path::new("")).unwrap(), Some(dir.join("tox.ini")));
         write(&dir, "pyproject.toml", "[tool.pytest.ini_options]\n");
-        assert_eq!(inifile(&dir), Some(dir.join("pyproject.toml")));
+        assert_eq!(inifile(&dir, Path::new("")).unwrap(), Some(dir.join("pyproject.toml")));
         write(&dir, "pyproject.toml", "[tool.ruff]\n");
-        assert_eq!(inifile(&dir), Some(dir.join("tox.ini")));
+        assert_eq!(inifile(&dir, Path::new("")).unwrap(), Some(dir.join("tox.ini")));
         // One that cannot be parsed is taken, for pytest to say what is wrong with it.
         write(&dir, "pyproject.toml", "[tool\n");
-        assert_eq!(inifile(&dir), Some(dir.join("pyproject.toml")));
+        assert_eq!(inifile(&dir, Path::new("")).unwrap(), Some(dir.join("pyproject.toml")));
         write(&dir, ".pytest.ini", "");
-        assert_eq!(inifile(&dir), Some(dir.join(".pytest.ini")));
+        assert_eq!(inifile(&dir, Path::new("")).unwrap(), Some(dir.join(".pytest.ini")));
     }
 
     #[test]
@@ -459,7 +497,7 @@ mod tests {
             for (name, contents) in files {
                 write(&dir, name, contents);
             }
-            assert_eq!(inifile(&dir), expected.map(|name| dir.join(name)), "{files:?}");
+            assert_eq!(inifile(&dir, Path::new("")).unwrap(), expected.map(|name| dir.join(name)), "{files:?}");
         }
     }
 
@@ -511,14 +549,43 @@ mod tests {
         write(&tree, "test_top.py", "");
         let paths: BTreeSet<OsString> = [OsString::from("test_top.py")].into();
         // No directory to write it in.
-        assert_eq!(groups(Path::new("py"), &tree, &tmp, &paths).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let why = |e: &str| Err(format!("could not write an empty pytest configuration: {e}"));
+        let written = || groups(Path::new("py"), &tree, &tmp, &paths).map(|_| ());
+        assert_eq!(written(), why("No such file or directory (os error 2)"));
         // One is there already, which may be another's.
         write(&tmp, "pytest.ini", "[pytest]\n");
-        assert_eq!(groups(Path::new("py"), &tree, &tmp, &paths).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(written(), why("File exists (os error 17)"));
         // A tree with a configuration of its own needs none written.
         write(&tree, "pytest.ini", "");
-        let found = groups(Path::new("py"), &tree, &tmp, &paths).unwrap();
+        let found = groups(Path::new("py"), &tree, &tmp, &paths).unwrap().groups;
         assert_eq!(found.iter().map(|g| g.setup.inifile.clone()).collect::<Vec<_>>(), [tree.join("pytest.ini")]);
+    }
+
+    #[test]
+    fn a_configuration_that_cannot_be_stat_ed_leaves_its_tests_alone_unplaced_unless_a_file_before_it_decides() {
+        let dir = ScratchDir::new();
+        let (tree, tmp) = (dir.join("tree"), dir.join("tmp"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        write(&tree, "pytest.ini", "");
+        for path in ["a/test_a.py", "a/deep/test_d.py", "test_top.py"] {
+            write(&tree, path, "");
+        }
+        std::os::unix::fs::symlink("tox.ini", tree.join("a/tox.ini")).unwrap();
+        let paths: BTreeSet<OsString> = ["a/test_a.py", "a/deep/test_d.py", "test_top.py"].map(OsString::from).into();
+        let found = || groups(Path::new("py"), &tree, &tmp, &paths).unwrap();
+        let eloop = std::fs::metadata(tree.join("a/tox.ini")).unwrap_err();
+        let unplaced = Unplaced {
+            why: format!("cannot stat pytest's configuration `a/tox.ini`: {eloop}"),
+            paths: ["a/deep/test_d.py", "a/test_a.py"].map(OsString::from).into(),
+        };
+        let grouping = found();
+        assert_eq!(grouping.unplaced, [unplaced]);
+        let labelled: Vec<_> = grouping.labelled().into_iter().map(|(g, label)| (g.paths.clone(), label)).collect();
+        let label = "the changed tests configured by pytest.ini".to_string();
+        assert_eq!(labelled, [([OsString::from("test_top.py")].into(), Some(label))]);
+        write(&tree, "a/pytest.ini", "");
+        let inifiles: Vec<PathBuf> = found().groups.into_iter().map(|g| g.setup.inifile).collect();
+        assert_eq!((inifiles, found().unplaced), (vec![tree.join("pytest.ini"), tree.join("a/pytest.ini")], vec![]));
     }
 
     #[test]
@@ -533,7 +600,8 @@ mod tests {
         }
         let paths: BTreeSet<OsString> =
             ["a/b/test_deep.py", "a/test_a.py", "test_top.py", "c/test_c.py"].map(OsString::from).into();
-        let found = groups(Path::new("py"), &tree, &tmp, &paths).unwrap();
+        let grouping = groups(Path::new("py"), &tree, &tmp, &paths).unwrap();
+        let found = &grouping.groups;
         let files = |g: &Group| -> Vec<String> { g.paths.iter().map(|p| text::shown_path(p)).collect() };
         let shown: Vec<(PathBuf, PathBuf, Vec<String>)> =
             found.iter().map(|g| (g.setup.root.clone(), g.setup.inifile.clone(), files(g))).collect();
@@ -545,13 +613,14 @@ mod tests {
             ]
         );
         assert_eq!(
-            labels(&found),
+            grouping.labelled().into_iter().map(|(_, label)| label).collect::<Vec<_>>(),
             [
                 Some("the changed tests with no pytest configuration".to_string()),
                 Some("the changed tests configured by a/pytest.ini".to_string()),
             ]
         );
-        assert_eq!(labels(&found[1..]), [None]);
+        let alone = Grouping { groups: vec![found[1].clone()], unplaced: vec![] };
+        assert_eq!(alone.labelled(), [(&found[1], None)]);
 
         // A group names its tests from its own directory, and its findings from the copy's top.
         let tests: Tests =
@@ -578,7 +647,7 @@ mod tests {
         write(&tree, "tests/unit/test_u.py", "");
         let inifiles = |paths: &[&str]| -> Vec<PathBuf> {
             let paths: BTreeSet<OsString> = paths.iter().map(OsString::from).collect();
-            groups(Path::new("py"), &tree, &tmp, &paths).unwrap().into_iter().map(|g| g.setup.inifile).collect()
+            groups(Path::new("py"), &tree, &tmp, &paths).unwrap().groups.into_iter().map(|g| g.setup.inifile).collect()
         };
         assert_eq!(inifiles(&["tests"]), [tree.join("tests/pytest.ini")]);
         assert_eq!(inifiles(&["tests/unit", "tests/unit/test_u.py"]), [tree.join("tests/pytest.ini")]);

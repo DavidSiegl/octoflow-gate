@@ -50,7 +50,7 @@ These fail the gate:
 | `import-layers` | imports the change adds between the project's Python or Rust modules that `gate.toml`'s `[layers]` rules forbid; off without rules | yes |
 | `doc-references` | links and backticked paths in the tree's Markdown that named a file the change renamed or deleted | yes |
 | `doc-names` | backticked names of functions, methods and types in doc comments, docstrings and Markdown that the change removed or renamed | no |
-| `never-ran` | tests the change adds or edits that no JUnit report lists; also ones that ran skipped, and projects whose tests the gate could not judge because it could not read their manifest | yes, but those after "also" only to weigh |
+| `never-ran` | tests the change adds or edits that no JUnit report lists; also ones that ran skipped, and projects whose tests the gate could not judge because it could not read their manifest, or, for Python, because no `[[test]]` command is marked `pytest = true` and names a `junit` report | yes, but those after "also" only to weigh |
 | `duplicated-blocks` | blocks of code the change adds that the tree already holds, or that it adds twice, names and literals aside | no |
 | `slow-tests` | tests the change adds or edits that ran longer than `gate.toml` allows, 5 seconds by default | no |
 | `flaky-tests` | tests the change adds or edits that pass in one order and fail in another | no |
@@ -72,43 +72,60 @@ The quality file also lists, without judging them, the suppressions the change a
 what its edits to `gate.toml` and to ruff's, mypy's, pytest's, coverage's and mutmut's settings in `pyproject.toml`
 loosen, and the packages it adds, removes or moves to another version in its lock files.
 
+Once the gate has failed, it skips `flaky-tests`, `surviving-mutants`, `passes-at-base` and `misses-change`, which can
+take minutes and fail nothing. A linter finding, a failing test, coverage below the minimum or a failing check run
+before them is enough. The quality file and `quality.json` say that they were skipped and why, and they run once nothing
+before them fails.
+
 [docs/quality-gate.md](quality-gate.md) says what each of these judges and why.
 
 ## Running it
 
 ```bash
 gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--out FILE] [--json FILE]
-     [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
+     [--sarif FILE] [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
      [--test-contexts COVERAGE] [--python PATH]
 ```
 
 `--base` names the commit the change is measured from. The change is the working tree of the git repository around
 the current directory. The gate writes the quality file to `--out`, or to standard output without it. It writes
 `quality.json` to `--json`, or beside `--out`'s file, its `.md` replaced by `.json` or `.json` added (`quality.md` gives
-`quality.json`). It writes each file whole or not at all. `gate --help` describes each option, and `gate --version`
-prints `gate <version>`.
+`quality.json`). With `--sarif` it also writes the findings as SARIF 2.1.0 there, for GitHub code scanning or an editor
+([the report as SARIF](quality-gate.md#the-report-as-sarif)). It writes each file whole or not at all. `gate --help`
+describes each option, and `gate --version` prints `gate <version>`.
 
 | Exit status | Means |
 |---|---|
 | 0 | `GATE: OK` |
 | 1 | `GATE: ERROR` |
-| 2 | it could not judge the change, and the report says `GATE: UNJUDGED` and why; or its arguments were wrong, or it could not write the report, and it wrote neither file |
-| 130 | Ctrl-C, SIGTERM or SIGHUP stopped it; it wrote neither file |
+| 2 | it could not judge the change, and the report says `GATE: UNJUDGED` and why; or its arguments were wrong, or it could not write the report, and it wrote no file |
+| 130 | Ctrl-C, SIGTERM or SIGHUP stopped it; it wrote no file |
 
 The gate runs the project's tests itself, with the `[[test]]` commands of its `gate.toml` (below), and reads the
 JUnit and coverage reports they write. A CI that already ran the tests passes their reports with `--tests` and
 `--coverage` instead, and the gate runs no test command.
+
+### Running it from a test
+
+A test that runs the gate, as this repository's own do, may itself run under cargo-nextest or cargo-llvm-cov, whose
+variables would reach the tools the gate starts:
+
+- Under cargo-nextest, which sets `NEXTEST`, no tool gets `NEXTEST` or a `NEXTEST_*` variable, one you set yourself
+  included. Where `NEXTEST` is not set, your `NEXTEST_*` settings reach the `[[test]]` commands.
+- cargo-llvm-cov is supported in its rustc wrapper mode only, its default. Under `cargo llvm-cov --no-rustc-wrapper`,
+  the binaries a tool builds may leave `default_*.profraw` files in the directories they run in. An environment
+  exported by `cargo llvm-cov show-env` is not supported either.
 
 ### Reading the report from a program
 
 Read `quality.json`, not the quality file, whose wording may change in any release. The JSON Schema
 [schema/quality-v2.json](../schema/quality-v2.json) describes it. It holds the verdict, the failed conditions, every
 finding with whether it fails the gate and a fingerprint that survives the finding moving, the failing tests, the
-coverage of new code, the suppressions added, the build configuration edited, how long each test command, linter
-and check took, and the change's metrics: its size, the cognitive complexity of the functions it changes before and
-after, what the mutation tools made of their mutants, and the lines it duplicates. The metrics judge nothing. For a
-change the gate could not judge, exit status 2, it holds only `schema_version`, `gate` `"UNJUDGED"`, `gate_version` and
-the `reason`. Releases before 0.29.0 write `schema_version` 1, which
+coverage of new code, the suppressions added, the build configuration edited, how long each test command, linter and
+check took, the checks a failed gate skipped, and the change's metrics: its size, the cognitive complexity of the
+functions it changes before and after, what the mutation tools made of their mutants, and the lines it duplicates. The
+metrics judge nothing. For a change the gate could not judge, exit status 2, it holds only `schema_version`, `gate`
+`"UNJUDGED"`, `gate_version` and the `reason`. Releases before 0.29.0 write `schema_version` 1, which
 [schema/quality-v1.json](../schema/quality-v1.json) describes, and no report on exit status 2.
 
 A change a reader could notice raises `schema_version`. A new optional field does not, and neither does new wording in
@@ -121,8 +138,9 @@ Pin a [release](https://github.com/DavidSiegl/octoflow-gate/releases) by its ver
 `v<version>` has four assets, a tarball and its sha256 for each machine:
 
 - `octoflow-gate-<version>.tar.gz` holds `gate`, a static binary for Linux x86_64, the JSON Schema in `schema/`, golden
-  quality files in both formats in `golden/`, and the README with every file it and these docs link to: the docs of
-  `docs/` they link, the licenses, and the two files of `ci/` named below.
+  quality files in each format in `golden/`, and the README with every file it and these docs link to: the docs of
+  `docs/` they link, the licenses, the two files of `ci/` named below, and the
+  [Stop hook for coding agents](agent-loop.md), `scripts/gate-stop-hook.sh`.
 - `octoflow-gate-<version>-aarch64.tar.gz`, from 0.30.0, holds the same with `gate` a static binary for Linux aarch64
   (arm64). Releases before 0.30.0 have none: on aarch64, an older release, or the x86_64 gate run under emulation, is
   fetched by the steps below with the plain tarball's name, not by ci/fetch-gate.sh, which asks for this one there.
@@ -224,7 +242,7 @@ Running the image:
 
 - The working directory is `/src`, so a checkout mounted there is the change. It must hold the `--base` commit, so a
   shallow clone needs that commit fetched first.
-- `--config`, `--out` and `--json` name paths inside the container, so keep them under `/src`.
+- `--config`, `--out`, `--json` and `--sarif` name paths inside the container, so keep them under `/src`.
 - The files the gate writes belong to the container's user: root, unless `docker run --user` names another.
 - Another user needs a writable `HOME` and `CARGO_HOME`, and, for a Python other than 3.14, a writable
   `UV_PYTHON_INSTALL_DIR` (`-e HOME=/tmp -e CARGO_HOME=/tmp/cargo -e UV_PYTHON_INSTALL_DIR=/tmp/uv-python`). It

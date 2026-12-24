@@ -4,6 +4,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A new empty directory of the gate's own, mode 0700, named `gate-<pid>-<n>` for the gate's process, for a check to
 /// run a tool in. It is removed, with all it holds, by [`ScratchDirectory::remove`], when dropped, a panic's unwinding
@@ -20,16 +21,19 @@ pub(crate) struct ScratchDirectory {
 /// The paths of the [`ScratchDirectory`]s this process holds now.
 static HELD: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]);
 
+/// The `<n>` of the next `gate-<pid>-<n>` this process tries to make, whatever the parent: each try takes one, a try
+/// that finds its name taken included.
+static NEXT_NUMBER: AtomicU32 = AtomicU32::new(0);
+
 impl ScratchDirectory {
     /// Makes the directory in `parent`, first removing those there that gates no longer running left. Errs when it
     /// cannot be made or locked, having removed what it made.
     pub(crate) fn new(parent: &Path) -> std::io::Result<ScratchDirectory> {
         use std::os::unix::fs::DirBuilderExt;
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static MADE: AtomicU32 = AtomicU32::new(0);
         remove_abandoned(parent);
         loop {
-            let path = parent.join(format!("gate-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::SeqCst)));
+            let n = NEXT_NUMBER.fetch_add(1, Ordering::SeqCst);
+            let path = parent.join(format!("gate-{}-{n}", std::process::id()));
             match std::fs::DirBuilder::new().mode(0o700).create(&path) {
                 // Left by an earlier gate of the same process id that still runs, or ran in another pid namespace.
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -168,9 +172,13 @@ mod tests {
 
     #[test]
     fn a_scratch_directory_passes_over_those_an_earlier_gate_of_the_process_id_left() {
-        // nextest runs each test in a process of its own, so this one's scratch directories are numbered from 0.
+        // Under cargo test the other tests' threads take numbers too, so NEXT_NUMBER may move on before `new` reads it:
+        // more names are left than all the tests of this binary take, for `new` to start at one of them.
+        const LEFT: u32 = 64;
         let parent = ScratchDir::new();
-        let left: Vec<PathBuf> = (0..8).map(|n| parent.join(format!("gate-{}-{n}", std::process::id()))).collect();
+        let next = NEXT_NUMBER.load(Ordering::SeqCst);
+        let left: Vec<PathBuf> =
+            (next..next + LEFT).map(|n| parent.join(format!("gate-{}-{n}", std::process::id()))).collect();
         for dir in &left {
             std::fs::create_dir_all(dir).unwrap();
         }

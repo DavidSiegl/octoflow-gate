@@ -415,18 +415,7 @@ fn rust_cases<'s, 'c>(
             Some(beside) => builds.runs(&dir, &beside, &names, cases),
             None => Told::ByNames { among: cases.to_vec(), why: None },
         };
-        let (of_it, own, by_names) = match told {
-            Told::ByBuild(runs) => (runs.clone(), runs, None),
-            Told::ByNames { among, why } => {
-                let runs = |name| {
-                    let test = RustTest::new(name, t.sets_at.is_some(), items.test_names());
-                    test.cases(among.iter().copied(), |case: &Case| &case.name)
-                };
-                let of_it: Vec<&Case> = names.into_iter().flat_map(runs).collect();
-                let own = if whole_path { of_it.clone() } else { vec![] };
-                (of_it, own, why)
-            }
-        };
+        let (of_it, own, by_names) = told.runs(&t, names, whole_path, &items);
         let model = model_of(&sources.rust.files, &t.path, |m| m.line == t.line);
         out.push(TestCases { test: t, cases: of_it, own, platforms, model, by_names });
     }
@@ -521,6 +510,32 @@ enum Told<'c> {
         /// Why the build cannot tell its runs though the names leave a doubt, a clause; None where they leave none.
         why: Option<String>,
     },
+}
+
+impl<'c> Told<'c> {
+    /// The cases that can be runs of the test `t`, those of them that surely are, and why the build could not tell them
+    /// though the names leave a doubt, a clause. By names they are the cases of `names`, those the reports may name `t`
+    /// by, told from the runs of the other tests of `items`, the tree's; surely `t`'s when `names_sure`, as names from
+    /// its crate roots are and names that only end as its path are not.
+    fn runs(
+        self,
+        t: &ChangedTest,
+        names: HashSet<String>,
+        names_sure: bool,
+        items: &TreeItems,
+    ) -> (Vec<&'c Case>, Vec<&'c Case>, Option<String>) {
+        let (among, why) = match self {
+            Told::ByBuild(runs) => return (runs.clone(), runs, None),
+            Told::ByNames { among, why } => (among, why),
+        };
+        let runs_named = |name| {
+            let test = RustTest::new(name, t.sets_at.is_some(), items.test_names());
+            test.cases(among.iter().copied(), |case: &Case| &case.name)
+        };
+        let of_it: Vec<&Case> = names.into_iter().flat_map(runs_named).collect();
+        let own = if names_sure { of_it.clone() } else { vec![] };
+        (of_it, own, why)
+    }
 }
 
 /// The builds whose tests the reports hold, by the lists of the tests each has (built_tests), made when a test first

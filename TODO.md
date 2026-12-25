@@ -328,3 +328,7 @@ None.
   edits a macro and adds two tests of one target that use it has the second reported as missing the change, if it runs
   no other changed line (review 162, 2026-12-24, read from the code). Closes with the profiles a target's compilation
   wrote kept for each of its tests' runs.
+- **The gate passes gremlins a flag that 2.0 is to drop.** gremlins 0.10 calls `--threshold-mcover` deprecated for
+  `--threshold-mutant-coverage`: the old name works until 2.0, with a warning on standard error (its upgrading.md
+  at v0.10.0). Closes with `Gremlins::unleash` (`crates/gate/src/surviving_mutants/go.rs`) passing whichever of the two
+  `gremlins unleash --help` lists.

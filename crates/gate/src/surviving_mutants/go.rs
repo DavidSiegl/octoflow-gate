@@ -388,7 +388,7 @@ impl Gremlins<'_> {
         // module's to set, so the run that tries the mutants does not pin it: what it hides is a finding
         // (hidden_functions). --coverpkg and --integration measure coverage and try each mutant with the whole module's
         // tests, not those of the mutant's package alone, so that a mutant only another package's tests catch counts as
-        // caught.
+        // caught. Under --integration gremlins ignores `test-selection`, which 0.10 has on by default.
         let timeout = TIMEOUT_COEFFICIENT.to_string();
         let mut argv = vec![
             "gremlins",

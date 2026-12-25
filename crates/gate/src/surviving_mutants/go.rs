@@ -28,7 +28,7 @@ use super::{dir_name, edits, not_reached, not_run, unread_not_run, Edited, Tally
 /// This half's language, as its `not-run` findings name it.
 const LANGUAGE: &str = "Go";
 
-/// How each status gremlins 0.6 to 0.9 prints for a mutant counts: a mutant that LIVED survived its module's tests; a
+/// How each status gremlins 0.6 to 0.10 prints for a mutant counts: a mutant that LIVED survived its module's tests; a
 /// KILLED one did not, nor did one whose tests outlived gremlins' timeout, TIMED OUT, or from 0.9 RUN TIMED OUT, which
 /// tells a test binary that ran past its `-timeout` apart from a run stopped while it still built. A FLAKY one (0.9,
 /// only under `--confirm-kills`, which the gate never passes but a module's .gremlins.yaml can set) was KILLED, then
@@ -49,13 +49,16 @@ const SKIPPED: &str = "SKIPPED";
 /// LIVED, but with one at least TIMED OUT, RUN TIMED OUT, ERRORED, NOT VIABLE or FLAKY.
 const FINISHED: [i32; 5] = [0, 10, 11, 12, 19];
 
-/// Flags gremlins 0.6 does not have, `--compile-allowance` from 0.9 and the others from 0.8, that pin a key a module's
-/// .gremlins.yaml, or for `mutant` gremlins' environment, could set, each with the value that leaves it off, or at
-/// gremlins' default. A coverage profile the module names would stand in for the first run of its tests, so that tests
+/// Flags only some gremlins from 0.6 on have, that pin a key a module's .gremlins.yaml, or for `mutant` gremlins'
+/// environment, could set, each with the value that leaves it off, or at gremlins' default: `--threshold-mcover` up to
+/// 0.9, renamed `--threshold-mutant-coverage` in 0.10, which warns of the old name; `--compile-allowance` from 0.9; the
+/// others from 0.8. A coverage profile the module names would stand in for the first run of its tests, so that tests
 /// that fail without any mutant would count every one as caught. gremlins refuses a flag it does not know, so a run is
 /// given those its help defines ([`pins_in`]). The module can still set any key neither here nor among the flags
 /// [`Gremlins::unleash`] always gives.
-const LATER_PINS: [&str; 6] = [
+const VARYING_PINS: [&str; 8] = [
+    "--threshold-mcover=0",
+    "--threshold-mutant-coverage=0",
     "--fail-on=",
     "--timeout-min=0s",
     "--timeout-max=0s",
@@ -254,10 +257,11 @@ fn too_late(place: &str, budget: &Budget, tally: &Tally) -> Turn {
     Turn::Stopped(vec![finding(None, None, BUDGET_REACHED, message)])
 }
 
-/// Those of [`LATER_PINS`] that the gremlins on PATH has a flag for, as its help says, asked in `dir`, the directory in
-/// the copy of the module named as `place`. Its version would not tell: one built with `go install` calls itself `dev`.
-/// Errs with the module's turn when gremlins cannot say, or not within `budget`, whose cut-short run goes to `tally`.
-fn later_pins(dir: &Path, place: &str, budget: &Budget, tally: &Tally) -> Result<Vec<&'static str>, Turn> {
+/// Those of [`VARYING_PINS`] that the gremlins on PATH has a flag for, as its help says, asked in `dir`, the directory
+/// in the copy of the module named as `place`. Its version would not tell: one built with `go install` calls itself
+/// `dev`. Errs with the module's turn when gremlins cannot say, or not within `budget`, whose cut-short run goes to
+/// `tally`.
+fn varying_pins(dir: &Path, place: &str, budget: &Budget, tally: &Tally) -> Result<Vec<&'static str>, Turn> {
     let failed = |problem: String| Err(Turn::Finished(vec![not_run(&problem, LANGUAGE)]));
     let Some(left) = budget.before_soft_stop(STOP_GRACE) else { return Err(too_late(place, budget, tally)) };
     match run(&["gremlins", "unleash", "--help"].map(OsStr::new), dir, left) {
@@ -272,8 +276,8 @@ fn later_pins(dir: &Path, place: &str, budget: &Budget, tally: &Tally) -> Result
     }
 }
 
-/// Those of [`LATER_PINS`] whose flag `help`, what `gremlins unleash --help` prints, defines: on a line of its own that
-/// begins with the flag, after its shorthand if it has one. A flag named elsewhere, as 0.9's exit statuses name
+/// Those of [`VARYING_PINS`] whose flag `help`, what `gremlins unleash --help` prints, defines: on a line of its own
+/// that begins with the flag, after its shorthand if it has one. A flag named elsewhere, as 0.9's exit statuses name
 /// `--mutant`, is not defined there.
 fn pins_in(help: &[u8]) -> Vec<&'static str> {
     static DEFINED: LazyLock<Regex> =
@@ -281,7 +285,7 @@ fn pins_in(help: &[u8]) -> Vec<&'static str> {
     let defined: BTreeSet<&[u8]> =
         DEFINED.captures_iter(help).filter_map(|m| m.get(1)).map(|flag| flag.as_bytes()).collect();
     let flag = |pin: &'static str| pin.split('=').next().unwrap_or(pin).as_bytes();
-    LATER_PINS.into_iter().filter(|pin| defined.contains(flag(pin))).collect()
+    VARYING_PINS.into_iter().filter(|pin| defined.contains(flag(pin))).collect()
 }
 
 /// The findings of gremlins on the module at `module`, a directory from the tree's top, on `functions`, as `run` says,
@@ -307,7 +311,7 @@ fn run_module<'a>(
     };
     // Read before gremlins runs the module's tests here, which may put anything in its place, a named pipe too.
     let mentions = configuration.map(|name| (name, mentions_exclude_files(&dir.join(name))));
-    let later_pins = match later_pins(&dir, &place, budget, tally) {
+    let varying_pins = match varying_pins(&dir, &place, budget, tally) {
         Ok(pins) => pins,
         Err(turn) => return turn,
     };
@@ -322,7 +326,7 @@ fn run_module<'a>(
         let problem = format!("could not mark {place} in the copy as a git repository for gremlins: {e}");
         return Turn::Finished(vec![not_run(&problem, LANGUAGE)]);
     }
-    let gremlins = Gremlins { dir, base: run.base, later_pins, path };
+    let gremlins = Gremlins { dir, base: run.base, varying_pins, path };
     let Some(left) = budget.before_soft_stop(STOP_GRACE) else { return too_late(&place, budget, tally) };
     let done = match gremlins.unleash(&TRYING, left) {
         Ok(done) => done,
@@ -368,8 +372,8 @@ struct Gremlins<'a> {
     dir: PathBuf,
     /// The change's base, as gremlins' `--diff` names it.
     base: &'a str,
-    /// Those of [`LATER_PINS`] it has a flag for.
-    later_pins: Vec<&'static str>,
+    /// Those of [`VARYING_PINS`] it has a flag for.
+    varying_pins: Vec<&'static str>,
     /// The PATH that finds the git which gives it the edited functions as the diff ([`git_for_gremlins`]).
     path: OsString,
 }
@@ -382,7 +386,7 @@ impl Gremlins<'_> {
         // or from 0.9 send them to stderr with `output: -`, set a run-wide threshold, narrow the timeout's
         // coefficient, or try no mutant at all (`dry-run`): the command line pins them, no JSON report and every status
         // printed, 0.6 to 0.8 printing every one for a letter they do not know (`e` up to 0.7, `f` up to 0.8), and
-        // LATER_PINS those gremlins 0.6 has no flag for. No flag reaches 0.9's `unleash.threshold.packages` and
+        // VARYING_PINS those not every gremlins has a flag for. No flag reaches 0.9's `unleash.threshold.packages` and
         // `unleash.threshold.min-mutants`: a package below its threshold only changes the exit status (FINISHED), and a
         // key gremlins refuses the run for is named in its error, which the finding quotes. `exclude-files` stays the
         // module's to set, so the run that tries the mutants does not pin it: what it hides is a finding
@@ -399,8 +403,6 @@ impl Gremlins<'_> {
             "--output=",
             "--threshold-efficacy",
             "0",
-            "--threshold-mcover",
-            "0",
             "--timeout-coefficient",
             &timeout,
             "--diff",
@@ -410,7 +412,7 @@ impl Gremlins<'_> {
             "--integration",
         ];
         argv.extend(purpose);
-        argv.extend(&self.later_pins);
+        argv.extend(&self.varying_pins);
         let argv: Vec<&OsStr> = argv.into_iter().map(OsStr::new).collect();
         // gremlins colours its output only on a terminal, which a process the gate starts has none of; NO_COLOR makes
         // sure.
@@ -502,7 +504,8 @@ fn hidden_functions(excluding: &Excluding, tree: &Path, budget: &Budget) -> Turn
 }
 
 /// The names of the file gremlins takes a module's configuration from, in the order it looks for them, the first that is
-/// there being the one it reads (viper 1.21.0's `SupportedExts` and `searchInPath`, as gremlins 0.8.0 and 0.9.2 set it up).
+/// there being the one it reads (viper 1.21.0's `SupportedExts` and `searchInPath`, as gremlins 0.8.0 to 0.10.0 set it
+/// up).
 const CONFIGURATION_NAMES: [&str; 13] = [
     ".gremlins.json",
     ".gremlins.toml",
@@ -539,9 +542,9 @@ fn mentions_exclude_files(path: &Path) -> std::io::Result<bool> {
 }
 
 /// Writes into `scratch`, a directory it makes, `diff` and, beside it, an executable `git` that prints it when asked
-/// for a diff, a command with `diff` and `--merge-base` among its arguments as gremlins 0.6.0 to 0.9.2 give them
+/// for a diff, a command with `diff` and `--merge-base` among its arguments as gremlins 0.6.0 to 0.10.0 give them
 /// (internal/diff/parse.go, git.go from 0.9); prints nothing when asked for the files git does not track, a command
-/// with `ls-files` and `--others` as 0.8.0 to 0.9.2 give it, since the diff already holds every edited function,
+/// with `ls-files` and `--others` as 0.8.0 to 0.10.0 give it, since the diff already holds every edited function,
 /// tracked or not; and runs the git of the gate's PATH for anything else. Gives back the PATH that finds that `git`
 /// first. Errs when a file cannot be written.
 fn git_for_gremlins(scratch: &Path, diff: &[u8]) -> std::io::Result<OsString> {
@@ -586,7 +589,9 @@ fn mark_repository(dir: &Path) -> std::io::Result<()> {
 /// It failed when it exited with none of [`FINISHED`], as it does when a test fails before any mutant, since gremlins
 /// first runs the module's tests for their coverage, or when it refuses a key of the module's .gremlins.yaml. The
 /// clause quotes gremlins' `ERROR:` line, with the module's files named from its directory: the copy's path says
-/// nothing to a reader, and is long enough to push the key out of the quote.
+/// nothing to a reader, and is long enough to push the key out of the quote. Without such a line, as when gremlins is
+/// killed, it quotes what gremlins last said ([`Finished::said`]), but none of its `WARNING:` lines, such as that the
+/// module's configuration sets a key by a deprecated name, which are not why it failed.
 fn failure(done: &Finished, tree: &Path, module: &Path) -> Option<String> {
     if done.stopped || FINISHED.contains(&done.status) {
         return None;
@@ -594,7 +599,11 @@ fn failure(done: &Finished, tree: &Path, module: &Path) -> Option<String> {
     let dir = text::lossless(tree.join(module).join("").as_os_str().as_bytes());
     let stderr = text::lossless(&done.stderr).replace(&dir, "");
     let error = stderr.split('\n').find_map(|line| line.strip_prefix("ERROR: ")).map(text::shortened);
-    let said = error.unwrap_or_else(|| done.said());
+    let said = error.unwrap_or_else(|| {
+        let lines = done.stderr.split_inclusive(|b| *b == b'\n');
+        let stderr = lines.filter(|line| !line.starts_with(b"WARNING: ")).flatten().copied().collect();
+        Finished { status: done.status, stdout: done.stdout.clone(), stderr, stopped: done.stopped }.said()
+    });
     Some(format!("gremlins failed in {}, exiting with status {}: {said}", place_of(module), done.status))
 }
 

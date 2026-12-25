@@ -328,7 +328,8 @@ None.
   edits a macro and adds two tests of one target that use it has the second reported as missing the change, if it runs
   no other changed line (review 162, 2026-12-24, read from the code). Closes with the profiles a target's compilation
   wrote kept for each of its tests' runs.
-- **The gate passes gremlins a flag that 2.0 is to drop.** gremlins 0.10 calls `--threshold-mcover` deprecated for
-  `--threshold-mutant-coverage`: the old name works until 2.0, with a warning on standard error (its upgrading.md
-  at v0.10.0). Closes with `Gremlins::unleash` (`crates/gate/src/surviving_mutants/go.rs`) passing whichever of the two
-  `gremlins unleash --help` lists.
+- **A module could commit gremlins verdicts for the gate to reuse.** A `.gremlins.yaml` can set `unleash.cache-dir`, a
+  directory of stored verdicts that gremlins takes in place of running a mutant's tests, and the gate does not pin it.
+  Verdicts a change makes up there might then count its mutants as caught (review 162's audit, round 5, 2026-12-25; by
+  reading, not tried). surviving-mutants never fails the gate, so it would hide a finding to weigh. Closes with a try
+  of it and, if it holds, the key among `VARYING_PINS` (`crates/gate/src/surviving_mutants/go.rs`).

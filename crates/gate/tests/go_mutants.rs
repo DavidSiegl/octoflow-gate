@@ -68,15 +68,17 @@ fn gremlins_stub(repo: &Repo, script: &str) -> OsString {
     format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()).into()
 }
 
-/// Lines of `gremlins unleash --help` that define a flag the gate may pass or name one elsewhere: 0.6.0's, 0.8.0's and
-/// 0.9.2's, whose exit statuses begin with flags too.
-const HELP_0_6_0: &str = "  -d, --dry-run                     find mutations but do not executes tests\n";
+/// Lines of `gremlins unleash --help` that define a flag the gate may pass or name one elsewhere: 0.6.0's, 0.8.0's,
+/// 0.9.2's, whose exit statuses begin with flags too, and 0.10.0's.
+const HELP_0_6_0: &str = "  -d, --dry-run                     find mutations but do not executes tests\n\
+                          \x20     --threshold-mcover float      threshold for mutant-coverage percent\n";
 const HELP_0_8_0: &str = "  -d, --dry-run[=true|false]                   find mutations but do not executes tests\n\
                           \x20     --coverage-profile string                reuse a pre-computed coverage profile\n\
                           \x20     --fail-on string                         a comma-separated list of statuses\n\
                           \x20     --mutant string                          test only the mutant with this ID\n\
                           \x20     --timeout-min duration                   the floor under each mutant's timeout\n\
-                          \x20     --timeout-max duration                   the ceiling over each mutant's timeout\n";
+                          \x20     --timeout-max duration                   the ceiling over each mutant's timeout\n\
+                          \x20     --threshold-mcover float                 threshold for mutant-coverage percent\n";
 const HELP_0_9_2: &str = "   12  a mutant ended in a status listed in --fail-on\n\
                           \x20  13  --mutant: a mutant LIVED\n\
                           \x20 -d, --dry-run[=true|false]                   find mutations but do not executes tests\n\
@@ -85,7 +87,17 @@ const HELP_0_9_2: &str = "   12  a mutant ended in a status listed in --fail-on\
                           \x20     --mutant string                          test only the mutant with this ID\n\
                           \x20     --timeout-min duration                   the floor under each mutant's timeout\n\
                           \x20     --timeout-max duration                   the ceiling over each mutant's timeout\n\
-                          \x20     --compile-allowance duration             how long its tests may take to build\n";
+                          \x20     --compile-allowance duration             how long its tests may take to build\n\
+                          \x20     --threshold-mcover float                 threshold for mutant-coverage percent\n";
+const HELP_0_10_0: &str = "   11  mutator coverage is below --threshold-mutant-coverage\n\
+                           \x20 -d, --dry-run[=true|false]                   find mutations but do not executes tests\n\
+                           \x20     --coverage-profile string                reuse a pre-computed coverage profile\n\
+                           \x20     --fail-on string                         a comma-separated list of statuses\n\
+                           \x20     --mutant string                          test only the mutant with this ID\n\
+                           \x20     --timeout-min duration                   the floor under each mutant's timeout\n\
+                           \x20     --timeout-max duration                   the ceiling over each mutant's timeout\n\
+                           \x20     --compile-allowance duration             how long its tests may take to build\n\
+                           \x20     --threshold-mutant-coverage float        threshold for mutant-coverage percent\n";
 
 /// The sh script of a stub gremlins that prints `help` when asked for its flags, and otherwise runs `script`.
 fn answering_help(help: &str, script: &str) -> String {
@@ -400,7 +412,7 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
     let script = format!(
         "{{ pwd; printf '%s\\n' \"$@\"; echo \"color=$NO_COLOR token=${{JENKINS_TOKEN-unset}} goflags=$GOFLAGS\"; \
          test -f .git && echo \"git: $(wc -c < .git)\"; test -e .jj || echo 'jj: none'; \
-         git diff --merge-base \"${{12}}\"; git -C \"$PWD\" diff --relative --merge-base \"${{12}}\"; \
+         git diff --merge-base \"${{11}}\"; git -C \"$PWD\" diff --relative --merge-base \"${{11}}\"; \
          git -C \"$PWD\" ls-files -z --others --exclude-standard; echo \"ls-files: $?\"; \
          git --version; }} > '{0}'\n\
          echo '       LIVED CONDITIONALS_BOUNDARY at calc.go:15:11 [calc.go:Unchecked:CONDITIONALS_BOUNDARY#1]'\n\
@@ -436,8 +448,6 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
         "--output=",
         "--threshold-efficacy",
         "0",
-        "--threshold-mcover",
-        "0",
         "--timeout-coefficient",
         "10",
         "--diff",
@@ -446,17 +456,18 @@ fn gremlins_runs_in_the_copy_on_the_gate_s_diff_and_is_stopped_with_sigint() {
         "./...",
         "--integration",
         "--dry-run=false",
+        "--threshold-mcover=0",
     ];
-    assert_eq!(lines[1..18], argv);
-    assert!(lines[18].starts_with("color=1 token=unset goflags=") && lines[18].ends_with(" -count=1"), "{recorded}");
+    assert_eq!(lines[1..17], argv);
+    assert!(lines[17].starts_with("color=1 token=unset goflags=") && lines[17].ends_with(" -count=1"), "{recorded}");
     // An empty file .git, and none of the change's .jj, for which gremlins 0.9 would ask jj.
-    assert_eq!(lines[19..21], ["git: 0", "jj: none"], "{recorded}");
+    assert_eq!(lines[18..20], ["git: 0", "jj: none"], "{recorded}");
     let diff = "diff --git a/calc.go b/calc.go\n--- a/calc.go\n+++ b/calc.go\n@@ -0,0 +9,3 @@\n+\n+\n+\n\
                 @@ -0,0 +14,3 @@\n+\n+\n+\n@@ -0,0 +19,6 @@\n+\n+\n+\n+\n+\n+\n";
-    assert_eq!(lines[21..39].join("\n") + "\n", diff);
-    assert_eq!(lines[39..57].join("\n") + "\n", diff);
-    assert_eq!(lines[57], "ls-files: 0", "{recorded}");
-    assert!(lines[58].starts_with("git version "), "{recorded}");
+    assert_eq!(lines[20..38].join("\n") + "\n", diff);
+    assert_eq!(lines[38..56].join("\n") + "\n", diff);
+    assert_eq!(lines[56], "ls-files: 0", "{recorded}");
+    assert!(lines[57].starts_with("git version "), "{recorded}");
     assert_eq!(lines.last(), Some(&"interrupted"));
 }
 
@@ -544,9 +555,15 @@ fn a_run_that_misses_a_threshold_or_ends_in_a_fail_on_status_has_its_mutants_jud
 
 #[test]
 fn gremlins_is_given_a_value_for_each_flag_its_help_defines_and_no_other() {
+    let mcover = "--threshold-mcover=0";
     let since_0_8 = ["--fail-on=", "--timeout-min=0s", "--timeout-max=0s", "--mutant=", "--coverage-profile="];
     let since_0_9 = [&since_0_8[..], &["--compile-allowance=0s"]].concat();
-    for (help, wanted) in [(HELP_0_6_0, &[][..]), (HELP_0_8_0, &since_0_8), (HELP_0_9_2, &since_0_9)] {
+    for (help, wanted) in [
+        (HELP_0_6_0, vec![mcover]),
+        (HELP_0_8_0, [&[mcover], &since_0_8[..]].concat()),
+        (HELP_0_9_2, [&[mcover], &since_0_9[..]].concat()),
+        (HELP_0_10_0, [&["--threshold-mutant-coverage=0"], &since_0_9[..]].concat()),
+    ] {
         let repo = repo("");
         repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
         let record = repo.outside.join("record");
@@ -574,6 +591,18 @@ fn a_key_gremlins_refuses_the_run_for_is_named_however_long_the_path_of_the_modu
         module.trim_end_matches('/')
     );
     assert_eq!(found, [(None, None, "not-run".into(), message)]);
+}
+
+#[test]
+fn a_gremlins_that_is_killed_is_quoted_past_its_warnings_of_deprecated_names() {
+    let repo = repo("");
+    repo.put("calc.go", format!("{CALC}{ADDED}").as_bytes());
+    // As gremlins 0.10.0 says that the module's .gremlins.yaml sets a key by its old name.
+    let script = "echo 'WARNING: cache-dir is deprecated, use unleash.test-map-dir' >&2\n\
+                  echo 'Gathering coverage...' >&2\nkill -KILL $$";
+    let found = findings(&repo, None, &[("PATH", gremlins_stub(&repo, &answering_help(HELP_0_10_0, script)))]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].3.contains(": Gathering coverage...; "), "{found:?}");
 }
 
 #[test]

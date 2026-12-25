@@ -1177,9 +1177,10 @@ source](#reading-the-source)), so not a vendored, generated or symlinked one; bu
 function of its name with the same declaration, its receiver, parameters, results and body, whatever its comments and
 layout, as an edit to its comments or layout alone changes nothing to mutate; a signature edited alone is an edit.
 gremlins runs as `gremlins unleash --silent=false --output-statuses lctkvsref --output= --threshold-efficacy 0
---threshold-mcover 0 --timeout-coefficient 10 --diff <base> --coverpkg ./... --integration --dry-run=false`, and with
-those of `--fail-on= --timeout-min=0s --timeout-max=0s --mutant= --coverage-profile= --compile-allowance=0s` that
-`gremlins unleash --help` defines (none in 0.6, all but the last in 0.8, all from 0.9), with `-count=1` added to
+--timeout-coefficient 10 --diff <base> --coverpkg ./... --integration --dry-run=false`, and with those of
+`--threshold-mcover=0 --threshold-mutant-coverage=0 --fail-on= --timeout-min=0s --timeout-max=0s --mutant=
+--coverage-profile= --compile-allowance=0s` that `gremlins unleash --help` defines (the first up to 0.9 and the second,
+its new name, from 0.10; of the others none in 0.6, all but the last in 0.8, all from 0.9), with `-count=1` added to
 `GOFLAGS`, in the directory of the go.mod nearest above the functions' files, once per module, in the gate's copy of the
 working tree. It first runs the module's tests for their coverage of the whole module, then each mutant against all of
 the module's tests, so a mutant only another package's tests catch is caught, at the cost of the budget; and mutates

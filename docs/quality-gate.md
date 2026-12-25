@@ -862,9 +862,14 @@ the test says why, where no list can be had in that time, where it lacks a repor
 a build with other features does, or where no built test is written in the test and a reported one named below it is
 written in no module or other test of its name that the source shows. A test whose name a `macro_rules!` spells is
 written in that macro, and one a module takes in by `include!` in the included file. Such a case can pass for the
-test's, though a case the list places in a module or another test never does. One thing the list cannot tell: when two
-Cargo projects have packages of one name and only the other's test ran, its case is taken for this test's, as a JUnit
-report does not say which project a case is of.
+test's, though a case the list places in a module or another test never does.
+
+Two things the list cannot tell. When two Cargo projects have packages of one name and only the other's test ran, its
+case is taken for this test's, as a JUnit report does not say which project a case is of. And when the list is of a
+build with other features than the reported one, and a module or another test of the test's name gives it a case of the
+same name, the reported case is taken for that one's, and a test that ran is `unreported`. For tests run with other
+features than the default ones, a `[[test]]` command whose `list` key names those features avoids that, where `--tests`
+cannot.
 
 Which class a Python class inherits is told exactly only where the tree leaves no doubt of it: the class stands at
 module level, and its base is a name, as `Base` or `o.TestOther`, that imports lead from to one class. On the way each

@@ -17,8 +17,8 @@ use crate::text;
 /// The variable of the directories the dynamic linker looks for shared libraries in first.
 const LIBRARY_PATH: &str = if cfg!(target_os = "macos") { "DYLD_FALLBACK_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" };
 
-/// The tests of the test binaries one or more `cargo nextest list` runs built, but those whose binary does not say where
-/// they are written, as one with a test harness of its own.
+/// The tests of the test binaries one or more `cargo nextest list` runs built, but those whose binary does not say
+/// where they are written, as one with a test harness of its own.
 #[derive(Debug, Default)]
 pub struct BuiltTests {
     tests: Vec<BuiltTest>,
@@ -72,8 +72,8 @@ impl Stretch {
 
 impl BesideModule {
     /// The test written in `bytes` of `file`, its attributes among them. `of_its_name` are the modules and the tests of
-    /// the source that have its name, as one for each of two `cfg`s does, and those such a module holds; the test itself
-    /// may be among them. The files' paths are taken from `top`, an absolute path.
+    /// the source that have its name, as one for each of two `cfg`s does, and those such a module holds; the test
+    /// itself may be among them. The files' paths are taken from `top`, an absolute path.
     pub fn new(top: &Path, file: &OsStr, bytes: Range<usize>, of_its_name: &[&ItemPlace]) -> BesideModule {
         let stretch = |file: &OsStr, bytes: &Range<usize>| {
             let file = top.join(file);
@@ -101,8 +101,8 @@ struct NextestList {
 #[serde(rename_all = "kebab-case")]
 struct Build {
     target_directory: PathBuf,
-    /// Where Cargo keeps what it compiles, `target_directory` unless `build.build-dir` is set; None from a cargo-nextest
-    /// older than that setting.
+    /// Where Cargo keeps what it compiles, `target_directory` unless `build.build-dir` is set; None from a
+    /// cargo-nextest older than that setting.
     build_directory: Option<PathBuf>,
     /// The directories Cargo built into, each from `target_directory` for what it hands out and from `build_directory`
     /// for the rest.

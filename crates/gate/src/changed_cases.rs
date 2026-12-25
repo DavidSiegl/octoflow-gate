@@ -543,10 +543,10 @@ impl<'s> ReportedBuilds<'s> {
     }
 
     /// Those of `cases` that are runs of `test`, whose package is in the directory `package`, from the tree's top, and
-    /// which the reports may name by one of `names`. No list is made when names tell them: a case has one of `names`, or
-    /// none is named below one. Names must tell them though they leave a doubt when no list can be had; when it lacks a
-    /// case named below one of `names`, as it is then of another build than the reports are; and when the source does
-    /// not say whose such a case is.
+    /// which the reports may name by one of `names`. No list is made when names tell them: a case has one of `names`,
+    /// or none is named below one. Names must tell them though they leave a doubt when no list can be had; when it
+    /// lacks a case named below one of `names`, as it is then of another build than the reports are; and when the
+    /// source does not say whose such a case is.
     fn runs<'c>(
         &mut self,
         package: &Path,
@@ -569,13 +569,20 @@ impl<'s> ReportedBuilds<'s> {
         }
         let candidates = built.candidates(test);
         let named: HashSet<String> = candidates.tests.iter().map(|test| test.case()).collect();
-        let reported: Vec<&Case> = below.into_iter().filter(|case| named.contains(&case.name)).collect();
-        match reported.first() {
-            Some(case) if !candidates.by_place => {
+        let reported = |cases: &[&'c Case]| -> Vec<&'c Case> {
+            cases.iter().copied().filter(|case| named.contains(&case.name)).collect()
+        };
+        if candidates.by_place {
+            // A macro may name the runs it writes in the test anything, not only below the test's name.
+            return Told::ByBuild(reported(cases));
+        }
+        let unplaced = reported(&below);
+        match unplaced.first() {
+            Some(case) => {
                 let why = format!("the built `{}` is written neither in a test nor in a module of its name", case.name);
-                Told::ByNames { among: reported, why: Some(why) }
+                Told::ByNames { among: unplaced, why: Some(why) }
             }
-            _ => Told::ByBuild(reported),
+            None => Told::ByBuild(vec![]),
         }
     }
 

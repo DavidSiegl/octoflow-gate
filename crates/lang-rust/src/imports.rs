@@ -97,7 +97,8 @@ pub struct ItemPlace {
     pub path: String,
     /// The file it is written in; of a module that is a file of its own, that file.
     pub file: OsString,
-    /// The bytes of `file` it takes, from its first outer attribute to its end: all of them for a module that is a file.
+    /// The bytes of `file` it takes, from its first outer attribute to its end: all of them for a module that is a
+    /// file.
     pub bytes: Range<usize>,
 }
 

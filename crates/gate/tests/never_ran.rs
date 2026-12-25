@@ -992,9 +992,15 @@ fn a_python_test_that_runs_only_in_the_classes_that_inherit_it_ran() {
 
 /// A report of one passed case of `classname` and `name`, outside `repo`, and the `--tests` that names it.
 fn one_case_report(repo: &Repo, classname: &str, name: &str) -> [String; 2] {
+    cases_report(repo, classname, &[name])
+}
+
+/// As [`one_case_report`], of a passed case of `classname` for each of `names`.
+fn cases_report(repo: &Repo, classname: &str, names: &[&str]) -> [String; 2] {
     let report = repo.outside.join("junit.xml");
-    let case = format!("<testcase classname=\"{classname}\" name=\"{name}\"/>");
-    std::fs::write(&report, format!("<testsuites><testsuite>{case}</testsuite></testsuites>")).unwrap();
+    let case = |name: &&str| format!("<testcase classname=\"{classname}\" name=\"{name}\"/>");
+    let cases: String = names.iter().map(case).collect();
+    std::fs::write(&report, format!("<testsuites><testsuite>{cases}</testsuite></testsuites>")).unwrap();
     ["--tests".into(), report.to_str().unwrap().into()]
 }
 
@@ -1322,13 +1328,15 @@ const CALC_WITH_SETS: &str = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\ne
                               [dependencies]\nsets = { path = \"SETS\" }\n";
 
 /// A macro crate whose `#[sets::one]` turns a `#[test] fn adds` into a module `adds` of one test, `case_1`, as rstest
-/// does for a test of one parameter set.
+/// does for a test of one parameter set, and whose `#[sets::flat]` turns it into a test `adds_case_1` beside it.
 const SETS_RS: &str = "use proc_macro::TokenStream;\n\n#[proc_macro_attribute]\n\
                        pub fn one(_: TokenStream, _: TokenStream) -> TokenStream {\n    \
-                       \"mod adds { #[test] fn case_1() { assert_eq!(1 + 1, 2); } }\".parse().unwrap()\n}\n";
+                       \"mod adds { #[test] fn case_1() { assert_eq!(1 + 1, 2); } }\".parse().unwrap()\n}\n\n\
+                       #[proc_macro_attribute]\npub fn flat(_: TokenStream, _: TokenStream) -> TokenStream {\n    \
+                       \"#[test] fn adds_case_1() { assert_eq!(1 + 1, 2); }\".parse().unwrap()\n}\n";
 
-/// A test the build runs as `adds::case_1`, on lines 1 to 5, and one a `cfg` the gate does not read leaves out of it, on
-/// lines 1 to 6.
+/// A test the build runs as `adds::case_1`, on lines 1 to 5, and one a `cfg` the gate does not read leaves out of it,
+/// on lines 1 to 6.
 const RUN_IN_SETS: &str = "#[sets::one]\n#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
 const LEFT_OUT: &str = "#[cfg_attr(all(), cfg(windows))]\n#[rustfmt::skip]\n#[test]\nfn adds() {\n    \
                         assert_eq!(1 + 1, 2);\n}\n";
@@ -1415,6 +1423,16 @@ fn a_rust_test_and_a_module_of_its_name_are_told_apart_by_where_the_built_tests_
         let (found, said) = found_at_first_test(&repo, path, &[&flag, &report]);
         assert_eq!(found, expected, "{shape}: {said}");
     }
+}
+
+#[test]
+fn a_rust_test_ran_by_the_runs_a_macro_names_beside_it_though_a_module_has_its_name() {
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+    let source = format!("{}\nmod adds {{\n    #[test]\n    fn other() {{}}\n}}\n", RUN_IN_SETS.replace("one", "flat"));
+    repo.put("tests/it.rs", source.as_bytes());
+    let [flag, report] = cases_report(&repo, "calc::it", &["adds::other", "adds_case_1"]);
+    let (found, said) = found_at_first_test(&repo, "tests/it.rs", &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
 }
 
 #[test]

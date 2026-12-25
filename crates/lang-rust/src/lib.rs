@@ -17,7 +17,7 @@ mod syntax;
 
 pub use code_tokens::code_tokens;
 pub use docs::{definitions, doc_comments, generated_markers, re_exports};
-pub use imports::{could_import, imports, modules, test_fns, test_modules};
+pub use imports::{could_import, imports, module_places, modules, test_modules, test_places, ItemPlace};
 
 use syntax::{Fn, Holder, Items, Text};
 
@@ -121,7 +121,10 @@ fn model(items: &Items, top: Vec<model::Item>, among_tests: bool, n: u32, code_l
                 body: t.body.clone().unwrap_or_default(),
                 assertions: assertions(t, &items.bindings),
                 is_benchmark: false,
-                parametrized: t.attrs.iter().filter_map(|a| a.path.rsplit("::").next()).any(may_parametrize),
+                sets_at: {
+                    let mut names = t.attrs.iter().filter_map(|a| a.path.rsplit("::").next());
+                    names.any(may_parametrize).then(|| t.bytes.clone())
+                },
             })
             .collect(),
         test_groups: items

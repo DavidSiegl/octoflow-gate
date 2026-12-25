@@ -165,6 +165,7 @@ mod tests {
             coverage: coverage.iter().map(|s| s.to_string()).collect(),
             runs_pytest: false,
             platform: None,
+            list: None,
         }
     }
 

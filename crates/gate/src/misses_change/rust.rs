@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use crate::budget::{run_in_turn, Budget, Turn};
+use crate::built_tests::BuiltTests;
 use crate::cargo_targets::{write_nextest_config, CopyOf, CrateLayout, Target, Unplaced};
 use crate::changed_tests::{changed_tests, ChangedTest};
 use crate::copies::{failed, OnCopy, ScratchCopy};
@@ -13,7 +14,7 @@ use crate::diff::ChangedLines;
 use crate::junit::{junit_outcomes, nextest_path, Outcome};
 use crate::process::{run_with, Extras};
 use crate::report::Finding;
-use crate::rust_test::RustTest;
+use crate::rust_test::{told_by_build, RustTest};
 use crate::sources::RustChange;
 use crate::{text, Unjudged};
 
@@ -22,6 +23,11 @@ use super::{budget_reached, changed_code, judged, not_reached, unjudged, unread_
 
 /// The profile of the nextest configuration the runs take (cargo_targets::write_nextest_config).
 const NEXTEST_PROFILE: &str = "gate-reach";
+
+/// The script for `sh -c` that runs `cargo nextest list` with its arguments over the build `cargo llvm-cov nextest`
+/// makes in the target directory both are given, as CARGO_TARGET_DIR here, so that neither compiles what the other has.
+const LIST_UNDER_COVERAGE: &str =
+    r#"env=$(cargo llvm-cov show-env --export-prefix) && eval "$env" && exec cargo nextest list "$@""#;
 
 /// Rust's findings of the misses-change check on `rust`, in no order: those it gives before any run, and the runs on
 /// the check's copy of the working tree, None when there is no test to run there.
@@ -156,11 +162,34 @@ impl Run<'_> {
         let junit = self.store.join(NEXTEST_PROFILE).join("junit.xml");
         // cargo-llvm-cov targets this directory, not `--target-dir`.
         let target_dir = self.scratch.join("cargo-target");
+        // Before the listing: compiling the tests, which it does first, writes the profiles of the procedural macros
+        // they use, and nothing writes them again.
         if let Err(why) = remove_earlier_reports(&junit, &target_dir) {
             return Reach::NotRun(why);
         }
         let tree_build_dir = self.root.join(&target.build_dir);
         copy_dependencies(&tree_build_dir, &target.name, &target.members, &target_dir, self.budget);
+        let mut others: Vec<&OsStr> = vec![];
+        for other in target.members.iter().filter(|member| **member != target.name) {
+            others.extend([OsStr::new("--exclude-from-test"), OsStr::new(other)]);
+        }
+        let mut selection: Vec<&OsStr> = vec![];
+        if target.locked {
+            selection.push(OsStr::new("--locked"));
+        }
+        selection.push(OsStr::new("--config-file"));
+        selection.extend([self.config.as_os_str(), OsStr::new("--profile"), OsStr::new(NEXTEST_PROFILE)]);
+        selection.extend(target.args.iter().map(OsStr::new));
+        let dir = self.tree.join(&target.package);
+        let env = [("CARGO_TERM_COLOR", OsStr::new("never")), ("CARGO_LLVM_COV_TARGET_DIR", target_dir.as_os_str())];
+        let told = told_by_build(&[test], || {
+            let mut list = ["sh", "-c", LIST_UNDER_COVERAGE, "sh", "--message-format", "json"].map(OsStr::new).to_vec();
+            // Its package alone, as cargo-llvm-cov builds it with every other excluded.
+            list.extend([OsStr::new("--package"), OsStr::new(&target.name)]);
+            list.extend(&selection);
+            let env = [&env[..], &[("CARGO_TARGET_DIR", target_dir.as_os_str())]].concat();
+            BuiltTests::listed(&list, &dir, &env, self.budget)
+        });
         // --ignore-run-fail: a failing test still ran its lines, and cargo-llvm-cov writes its report all the same.
         // --no-clean: the runs share one build, which cargo-llvm-cov would otherwise remove before each.
         // --workspace, every other package left out of the test: the report covers the whole workspace, as a test can
@@ -171,25 +200,17 @@ impl Run<'_> {
             ["cargo", "llvm-cov", "nextest", "--ignore-run-fail", "--no-tests=pass", "--no-clean", "--workspace"]
                 .map(OsStr::new)
                 .to_vec();
-        for other in target.members.iter().filter(|member| **member != target.name) {
-            argv.extend([OsStr::new("--exclude-from-test"), OsStr::new(other)]);
-        }
-        if target.locked {
-            argv.push(OsStr::new("--locked"));
-        }
-        argv.push(OsStr::new("--config-file"));
-        argv.extend([self.config.as_os_str(), OsStr::new("--profile"), OsStr::new(NEXTEST_PROFILE)]);
-        argv.extend(target.args.iter().map(OsStr::new));
-        let filter = test.filter();
+        argv.extend(others);
+        argv.extend(selection);
+        let filter = told[0].filter();
         argv.extend([OsStr::new("-E"), OsStr::new(&filter), OsStr::new("--lcov"), OsStr::new("--output-path")]);
         argv.push(report.as_os_str());
-        let env = [("CARGO_TERM_COLOR", OsStr::new("never")), ("CARGO_LLVM_COV_TARGET_DIR", target_dir.as_os_str())];
         let extras = Extras { env: &env, ..Extras::default() };
         let left = self.budget.left();
         if left.is_zero() {
             return Reach::Stopped;
         }
-        let done = match run_with(&argv, &self.tree.join(&target.package), left, &extras) {
+        let done = match run_with(&argv, &dir, left, &extras) {
             Ok(done) => done,
             Err(e) => return Reach::NotRun(format!("could not start cargo llvm-cov in {}: {e}", target.label())),
         };
@@ -213,7 +234,7 @@ impl Run<'_> {
                 ))
             }
         };
-        let ran = test.cases(&cases, nextest_path).iter().any(|case| case.outcome != Outcome::Skipped);
+        let ran = told[0].cases(&cases, nextest_path).iter().any(|case| case.outcome != Outcome::Skipped);
         if !ran {
             return Reach::Unreported;
         }

@@ -199,9 +199,9 @@ fn plain() {}
     ]
     .map(|(path, source)| (path.into(), source.as_bytes().to_vec()))
     .to_vec();
-    let got: BTreeSet<String> = lang_rust::test_fns(&tree)
+    let got: BTreeSet<String> = lang_rust::test_places(&tree)
         .into_iter()
-        .map(|(root, path)| format!("{} {path}", root.to_string_lossy()))
+        .map(|test| format!("{} {}", test.root.to_string_lossy(), test.path))
         .collect();
     let expected = [
         "src/lib.rs a::one",
@@ -209,6 +209,34 @@ fn plain() {}
         "src/lib.rs b::match",
         "tests/it.rs shared::one",
         "tests/it.rs top",
+    ];
+    assert_eq!(got, paths(&expected));
+}
+
+#[test]
+fn the_module_places_are_those_of_files_and_inline_modules_from_each_crate_root() {
+    let tree: Vec<(OsString, Vec<u8>)> = [
+        ("src/lib.rs", "mod a;\n#[cfg(windows)]\nmod b {\n    mod r#match {}\n}\nitems! { mod unseen {} }\n"),
+        ("src/a.rs", "mod tests {}\n"),
+        ("tests/it.rs", "#[path = \"../src/a.rs\"]\nmod shared;\n"),
+    ]
+    .map(|(path, source)| (path.into(), source.as_bytes().to_vec()))
+    .to_vec();
+    let text = |m: &lang_rust::ItemPlace| {
+        let (_, source) = tree.iter().find(|(path, _)| *path == m.file).unwrap();
+        String::from_utf8(source[m.bytes.clone()].to_vec()).unwrap()
+    };
+    let got: BTreeSet<String> = lang_rust::module_places(&tree)
+        .into_iter()
+        .map(|m| format!("{} {}: {} {}", m.root.display(), m.path, m.file.display(), text(&m)))
+        .collect();
+    let expected = [
+        "src/lib.rs a: src/a.rs mod tests {}\n",
+        "src/lib.rs a::tests: src/a.rs mod tests {}",
+        "src/lib.rs b: src/lib.rs #[cfg(windows)]\nmod b {\n    mod r#match {}\n}",
+        "src/lib.rs b::match: src/lib.rs mod r#match {}",
+        "tests/it.rs shared: src/a.rs mod tests {}\n",
+        "tests/it.rs shared::tests: src/a.rs mod tests {}",
     ];
     assert_eq!(got, paths(&expected));
 }

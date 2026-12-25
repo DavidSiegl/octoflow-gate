@@ -322,3 +322,14 @@ None.
   `a_changed_test_with_a_decorator_too_deep_or_too_long_to_write_is_still_rerun` (`crates/gate/tests/python_files.rs`)
   gives each gate 300 seconds, and was once stopped at that, where alone it took 48 (reviews 129 and 151, 2026-12-22 and
   2026-12-23). Closes with both waits set by what a hung gate needs, not by a quiet machine's time.
+- **misses-change credits only the first test of a Rust target with the lines of a procedural macro.** A macro runs
+  while the target is compiled, which the first run does alone, and `remove_earlier_reports`
+  (`crates/gate/src/misses_change/rust.rs`) deletes the profile it wrote before the next test's run. So a change that
+  edits a macro and adds two tests of one target that use it has the second reported as missing the change, if it runs
+  no other changed line (review 162, 2026-12-24, read from the code). Closes with the profiles a target's compilation
+  wrote kept for each of its tests' runs.
+- **A module could commit gremlins verdicts for the gate to reuse.** A `.gremlins.yaml` can set `unleash.cache-dir`, a
+  directory of stored verdicts that gremlins takes in place of running a mutant's tests, and the gate does not pin it.
+  Verdicts a change makes up there might then count its mutants as caught (review 162's audit, round 5, 2026-12-25; by
+  reading, not tried). surviving-mutants never fails the gate, so it would hide a finding to weigh. Closes with a try
+  of it and, if it holds, the key among `VARYING_PINS` (`crates/gate/src/surviving_mutants/go.rs`).

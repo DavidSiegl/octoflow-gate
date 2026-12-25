@@ -33,7 +33,9 @@ use crate::text::{series, shown_path};
 /// - `not-run`: at each manifest of `changed`'s `unread_manifests`, whose project's tests are not judged, an "error"
 ///   for one that cannot be stat'ed and else a "warning"; and a "warning" of no path that names the files of
 ///   `changed`'s `unjudged_python`, whose tests are not judged either, and what gate.toml lacks to have them judged:
-///   the `pytest` key, or the `junit` report of a command that has the key.
+///   the `pytest` key, or the `junit` report of a command that has the key. Also a "warning" at each Rust test whose
+///   runs could be a module's of its name and were told from them by names alone (changed_cases::TestCases::by_names),
+///   beside what those names have the check find.
 ///
 /// Matching by names alone can take one test for another, which lets a test pass unreported, and can fail one that
 /// ran: docs/quality-gate.md, "Never ran", says when.
@@ -45,7 +47,7 @@ pub fn never_ran(sources: &Sources, changed: &ChangedCases) -> Vec<Finding> {
         (&changed.go, "its file does not build where the tests ran, or no test command runs its package"),
     ];
     for (tests, why) in languages {
-        for TestCases { test: t, cases: of_it, platforms, model, .. } in tests {
+        for TestCases { test: t, cases: of_it, platforms, model, by_names, .. } in tests {
             let off_on = |&platform: &Option<Platform>| {
                 let off = model.and_then(|(source, test)| turned_off(source, test, platform));
                 off.or_else(|| turned_off_by_name(&t.path, platform))
@@ -55,6 +57,14 @@ pub fn never_ran(sources: &Sources, changed: &ChangedCases) -> Vec<Finding> {
             let off = platforms.iter().map(off_on).collect::<Option<Vec<String>>>();
             let off = off.and_then(|each| each.into_iter().next());
             out.extend(judge(&t.path, t.line, &t.name, of_it, off.as_deref(), why));
+            if let Some(why) = by_names {
+                let message = format!(
+                    "`{}` and a module of its name can have cases of one name, and which of them ran was told by their \
+                     names alone, which can be wrong: {why}.",
+                    t.name
+                );
+                out.push(check_finding(&t.path, t.line, "not-run", "warning", message));
+            }
         }
     }
     for manifest in &changed.unread_manifests {

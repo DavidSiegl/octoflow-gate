@@ -26,7 +26,9 @@ fn report_given(repo: &Repo, args: &[&str]) -> serde_json::Value {
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
     command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]).args(args);
-    let done = command.env("CARGO_NET_OFFLINE", "true").output().unwrap();
+    // cargo-nextest gives the tests it runs a library path that a gate started elsewhere does not have.
+    command.env("CARGO_NET_OFFLINE", "true").env_remove("LD_LIBRARY_PATH");
+    let done = command.output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
     serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap()
 }
@@ -990,9 +992,15 @@ fn a_python_test_that_runs_only_in_the_classes_that_inherit_it_ran() {
 
 /// A report of one passed case of `classname` and `name`, outside `repo`, and the `--tests` that names it.
 fn one_case_report(repo: &Repo, classname: &str, name: &str) -> [String; 2] {
+    cases_report(repo, classname, &[name])
+}
+
+/// As [`one_case_report`], of a passed case of `classname` for each of `names`.
+fn cases_report(repo: &Repo, classname: &str, names: &[&str]) -> [String; 2] {
     let report = repo.outside.join("junit.xml");
-    let case = format!("<testcase classname=\"{classname}\" name=\"{name}\"/>");
-    std::fs::write(&report, format!("<testsuites><testsuite>{case}</testsuite></testsuites>")).unwrap();
+    let case = |name: &&str| format!("<testcase classname=\"{classname}\" name=\"{name}\"/>");
+    let cases: String = names.iter().map(case).collect();
+    std::fs::write(&report, format!("<testsuites><testsuite>{cases}</testsuite></testsuites>")).unwrap();
     ["--tests".into(), report.to_str().unwrap().into()]
 }
 
@@ -1222,9 +1230,10 @@ fn a_rust_test_ran_by_its_parameter_sets_beside_a_module_left_out() {
         repo.put("tests/it.rs", format!("{test}\n{module}").as_bytes());
         let [flag, report] = one_case_report(&repo, "calc::it", "adds::test_case_1_1_expects");
         let (found, said) = findings_given(&repo, &[&flag, &report]);
-        // The module's own test, which no case is.
+        // The module's own test, which no case is. The crate does not compile, as test_case is not there, so names
+        // alone tell, which a not-run warning says.
         assert!(
-            !found.iter().any(|(path, line, ..)| path == "tests/it.rs" && *line == 3),
+            !found.iter().any(|(path, line, rule, _)| path == "tests/it.rs" && *line == 3 && rule != "not-run"),
             "{module}: {found:?} {said}"
         );
     }
@@ -1265,7 +1274,8 @@ fn a_rust_test_of_a_file_a_macro_declares_ran_by_its_parameter_sets_though_a_mod
     repo.put("src/u.rs", unix);
     let [flag, report] = one_case_report(&repo, "calc", "sys::tests::parse::_1_expects");
     let (found, said) = findings_given(&repo, &[&flag, &report]);
-    assert_eq!(found, [], "{said}");
+    // The crate does not compile, as test_case and on_unix! are not there, so names alone tell, which the warning says.
+    assert_eq!(found, [at("src/u.rs", 5, "not-run", "warning")], "{said}");
 }
 
 #[test]
@@ -1293,6 +1303,7 @@ fn a_manifest_that_does_not_parse_is_named_only_for_a_project_with_a_changed_tes
 fn a_rust_test_beside_a_module_of_its_name_did_not_run_by_the_module_s_cases() {
     let manifest = b"[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     // An attribute the gate does not know could bring parameter sets, but not beside a module of the test's name.
+    // Only beside such an attribute is there a doubt that the build is asked about, which does not compile here.
     for (attributes, line) in [("#[test]", 4), ("#[test]\n    #[serial]", 5), ("#[rstest]\n    #[test]", 5)] {
         let repo =
             Repo::with(&[("gate.toml", b"[linters]\nclippy = []\n"), ("Cargo.toml", manifest), ("src/lib.rs", b"")]);
@@ -1303,8 +1314,267 @@ fn a_rust_test_beside_a_module_of_its_name_did_not_run_by_the_module_s_cases() {
         repo.put("src/lib.rs", tests.replace("ATTRIBUTES", attributes).as_bytes());
         let [flag, report] = one_case_report(&repo, "calc", "tests::parse::other");
         let (found, said) = findings_given(&repo, &[&flag, &report]);
-        assert_eq!(found, [at("src/lib.rs", line, "unreported", "error")], "{said}");
+        let mut expected = vec![at("src/lib.rs", line, "unreported", "error")];
+        if attributes != "#[test]" {
+            expected.push(at("src/lib.rs", line, "not-run", "warning"));
+            assert!(said.contains("exited with status 101: error: cannot find attribute"), "{said}");
+        }
+        assert_eq!(found, expected, "{said}");
     }
+}
+
+/// The manifest of a package `calc` with a dependency on [`SETS_RS`]'s.
+const CALC_WITH_SETS: &str = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                              [dependencies]\nsets = { path = \"SETS\" }\n";
+
+/// A macro crate whose `#[sets::one]` turns a `#[test] fn adds` into a module `adds` of one test, `case_1`, as rstest
+/// does for a test of one parameter set, and whose `#[sets::flat]` turns it into a test `adds_case_1` beside it.
+const SETS_RS: &str = "use proc_macro::TokenStream;\n\n#[proc_macro_attribute]\n\
+                       pub fn one(_: TokenStream, _: TokenStream) -> TokenStream {\n    \
+                       \"mod adds { #[test] fn case_1() { assert_eq!(1 + 1, 2); } }\".parse().unwrap()\n}\n\n\
+                       #[proc_macro_attribute]\npub fn flat(_: TokenStream, _: TokenStream) -> TokenStream {\n    \
+                       \"#[test] fn adds_case_1() { assert_eq!(1 + 1, 2); }\".parse().unwrap()\n}\n";
+
+/// A test the build runs as `adds::case_1`, on lines 1 to 5, and one a `cfg` the gate does not read leaves out of it,
+/// on lines 1 to 6.
+const RUN_IN_SETS: &str = "#[sets::one]\n#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
+const LEFT_OUT: &str = "#[cfg_attr(all(), cfg(windows))]\n#[rustfmt::skip]\n#[test]\nfn adds() {\n    \
+                        assert_eq!(1 + 1, 2);\n}\n";
+
+/// A repository whose base holds `gate_toml`, a package `calc` that can use [`SETS_RS`]'s macro in each directory of
+/// `packages`, and the files `more`.
+fn repo_with_sets(gate_toml: &str, packages: &[&str], more: &[(&str, &str)]) -> Repo {
+    let sets = "[package]\nname = \"sets\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nproc-macro = true\n";
+    let repo = Repo::with(&[
+        ("gate.toml", gate_toml.as_bytes()),
+        (".gitignore", b"target/\nCargo.lock\n"),
+        ("sets/Cargo.toml", sets.as_bytes()),
+        ("sets/src/lib.rs", SETS_RS.as_bytes()),
+    ]);
+    let macros = repo.repo.join("sets");
+    let manifest = CALC_WITH_SETS.replace("SETS", macros.to_str().unwrap());
+    let mut files = vec![];
+    for package in packages {
+        files.push((format!("{package}Cargo.toml"), manifest.clone()));
+        files.push((format!("{package}src/lib.rs"), String::new()));
+    }
+    files.extend(more.iter().map(|(path, source)| (path.to_string(), source.to_string())));
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(path, source)| (path.as_str(), source.as_bytes())).collect();
+    repo.commit(&files, "packages");
+    repo
+}
+
+/// The `never-ran` findings at `path` on the test it opens with, whose first six lines hold its fn.
+fn found_at_first_test(repo: &Repo, path: &str, args: &[&str]) -> (Vec<(String, String)>, String) {
+    let (found, said) = findings_given(repo, args);
+    let of_it = found.into_iter().filter(|(at, line, ..)| at == path && *line <= 6);
+    (of_it.map(|(_, _, rule, severity)| (rule, severity)).collect(), said)
+}
+
+#[test]
+fn a_rust_test_and_a_module_of_its_name_are_told_apart_by_where_the_built_tests_are_written() {
+    const ITEMS: &str = "macro_rules! items { ($($t:tt)*) => { $($t)* } }\n";
+    let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
+    let in_macro = "mod adds {\n    items! {\n        #[test]\n        fn case_1() {}\n    }\n}\n";
+    // Its `other` is written in the `macro_rules!`, not in the module.
+    let beside_template = "macro_rules! other { () => { #[test] #[ignore] fn other() {} } }\n\
+                           mod adds {\n    #[test]\n    fn case_1() {}\n    other!();\n}\n";
+    let unreported = vec![("unreported".to_string(), "error".to_string())];
+    // Under `#[rustfmt::skip]`, a module can start where the test ends.
+    let one_line = format!("{} mod adds {{ #[test] fn case_1() {{}} }}\n", LEFT_OUT.trim_end());
+    let it = |source: String| vec![("tests/it.rs", source)];
+    // Each: the change's files, the one whose first test is judged, and what is found of it.
+    for (shape, files, path, expected) in [
+        ("a module left out", it(format!("{RUN_IN_SETS}\n#[cfg(windows)]\n{module}")), "tests/it.rs", vec![]),
+        ("the test left out", it(format!("{LEFT_OUT}\n{module}")), "tests/it.rs", unreported.clone()),
+        ("a module on the test's last line", it(one_line), "tests/it.rs", unreported.clone()),
+        ("tests a macro makes", it(format!("{LEFT_OUT}\n{ITEMS}\n{in_macro}")), "tests/it.rs", unreported.clone()),
+        (
+            "a built test no report holds",
+            it(format!("{LEFT_OUT}\n{beside_template}")),
+            "tests/it.rs",
+            unreported.clone(),
+        ),
+        (
+            "a macro's module",
+            it(format!("{LEFT_OUT}\n#[sets::one]\nmod adds {{}}\n")),
+            "tests/it.rs",
+            unreported.clone(),
+        ),
+        (
+            "another test of its name",
+            it(format!("{LEFT_OUT}\n{RUN_IN_SETS}\n#[cfg(windows)]\nmod adds {{}}\n")),
+            "tests/it.rs",
+            unreported.clone(),
+        ),
+        (
+            "another test's module",
+            vec![("tests/it.rs", "mod common;\n".to_string()), ("tests/common.rs", format!("{LEFT_OUT}\n{module}"))],
+            "tests/common.rs",
+            unreported.clone(),
+        ),
+    ] {
+        let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+        for (path, source) in &files {
+            repo.put(path, source.as_bytes());
+        }
+        let case = if path == "tests/common.rs" { "common::adds::case_1" } else { "adds::case_1" };
+        let [flag, report] = one_case_report(&repo, "calc::it", case);
+        let (found, said) = found_at_first_test(&repo, path, &[&flag, &report]);
+        assert_eq!(found, expected, "{shape}: {said}");
+    }
+}
+
+#[test]
+fn a_rust_test_ran_by_the_runs_a_macro_names_beside_it_though_a_module_has_its_name() {
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+    let source = format!("{}\nmod adds {{\n    #[test]\n    fn other() {{}}\n}}\n", RUN_IN_SETS.replace("one", "flat"));
+    repo.put("tests/it.rs", source.as_bytes());
+    let [flag, report] = cases_report(&repo, "calc::it", &["adds::other", "adds_case_1"]);
+    let (found, said) = found_at_first_test(&repo, "tests/it.rs", &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_rust_test_ran_though_a_package_of_its_package_s_name_has_a_module_of_its_name() {
+    let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &["v1/", "v2/"], &[("v2/tests/it.rs", module)]);
+    repo.put("v1/tests/it.rs", RUN_IN_SETS.as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc::it", "adds::case_1");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_rust_test_of_a_file_a_macro_declares_did_not_run_by_the_cases_of_a_module_beside_it() {
+    let lib = "macro_rules! items { ($($t:tt)*) => { $($t)* } }\nitems! { mod unix; }\n";
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[("src/unix.rs", "")]);
+    repo.commit(&[("src/lib.rs", lib.as_bytes())], "a module a macro declares");
+    let module = "mod adds {\n    #[test]\n    fn other() {}\n}\n";
+    repo.put("src/unix.rs", format!("#[cfg(test)]\nmod tests {{\n{LEFT_OUT}\n{module}}}\n").as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc", "unix::tests::adds::other");
+    let (found, said) = found_at_first_test(&repo, "src/unix.rs", &[&flag, &report]);
+    assert_eq!(found, [("unreported".to_string(), "error".to_string())], "{said}");
+}
+
+#[test]
+fn a_list_of_another_build_than_the_reported_leaves_a_rust_test_to_be_told_by_names() {
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+    repo.put("tests/it.rs", format!("{RUN_IN_SETS}\n#[cfg(windows)]\nmod adds {{}}\n").as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc::it", "adds::case_2");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("tests/it.rs", 3, "not-run", "warning")], "{said}");
+    assert!(said.contains("the list of the built tests lacks the reported `calc::it.adds::case_2`"), "{said}");
+}
+
+#[test]
+fn a_built_test_written_neither_in_the_test_nor_in_a_module_of_its_name_leaves_it_to_be_told_by_names() {
+    // rustc takes a name a macro_rules! spells to be written in that macro.
+    let template = "macro_rules! in_sets { ($n:ident) => { mod $n { #[test] fn case_1() {} } } }\nin_sets!(adds);\n";
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+    repo.put("tests/it.rs", format!("{LEFT_OUT}\n{template}\n#[cfg(windows)]\nmod adds {{}}\n").as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc::it", "adds::case_1");
+    let (found, said) = findings_given(&repo, &[&flag, &report]);
+    assert_eq!(found, [at("tests/it.rs", 4, "not-run", "warning")], "{said}");
+    assert!(
+        said.contains("`calc::it.adds::case_1` is written neither in a test nor in a module of its name"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_rust_test_of_a_procedural_macro_crate_is_told_from_a_module_of_its_name() {
+    // Its test binary links the standard library as a shared one, which only the library path leads to.
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+    let manifest = std::fs::read_to_string(repo.repo.join("Cargo.toml")).unwrap();
+    repo.commit(&[("Cargo.toml", format!("{manifest}\n[lib]\nproc-macro = true\n").as_bytes())], "macros");
+    let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
+    repo.put("src/lib.rs", format!("#[cfg(test)]\nmod tests {{\n{LEFT_OUT}\n{module}}}\n").as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc", "tests::adds::case_1");
+    let (found, said) = found_at_first_test(&repo, "src/lib.rs", &[&flag, &report]);
+    assert_eq!(found, [("unreported".to_string(), "error".to_string())], "{said}");
+}
+
+#[test]
+fn a_test_binary_that_needs_a_library_a_build_script_makes_is_listed_from_a_build_directory_of_its_own() {
+    let repo = repo_with_sets("[linters]\nclippy = []\n", &[""], &[]);
+    let build = "use std::process::Command;\n\nfn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+                 std::fs::write(format!(\"{out}/seven.c\"), \"int seven(void) { return 7; }\").unwrap();\n    \
+                 let (lib, source) = (format!(\"{out}/libseven.so\"), format!(\"{out}/seven.c\"));\n    \
+                 let cc = Command::new(\"cc\").args([\"-shared\", \"-fPIC\", \"-o\", &lib, &source]).status();\n    \
+                 assert!(cc.unwrap().success());\n    \
+                 println!(\"cargo:rustc-link-search=native={out}\\ncargo:rustc-link-lib=dylib=seven\");\n}\n";
+    let lib = "extern \"C\" {\n    fn seven() -> i32;\n}\n\npub fn lucky() -> i32 {\n    unsafe { seven() }\n}\n";
+    let config = "[build]\nbuild-dir = \"target/compiled\"\n";
+    let files = [("build.rs", build), ("src/lib.rs", lib), (".cargo/config.toml", config)];
+    repo.commit(&files.map(|(path, source)| (path, source.as_bytes())), "a library of the build's");
+    let module = "mod adds {\n    #[test]\n    fn case_1() {\n        assert_eq!(calc::lucky(), 7);\n    }\n}\n";
+    repo.put("tests/it.rs", format!("{LEFT_OUT}\n{module}").as_bytes());
+    let [flag, report] = one_case_report(&repo, "calc::it", "adds::case_1");
+    let (found, said) = found_at_first_test(&repo, "tests/it.rs", &[&flag, &report]);
+    assert_eq!(found, [("unreported".to_string(), "error".to_string())], "{said}");
+}
+
+/// A gate.toml `[[test]]` command named `name` that reports the passing case `case` of `calc::it` in
+/// `target/<name>.xml`, `more` being its other keys.
+fn reporting(name: &str, case: &str, more: &str) -> String {
+    let report = format!("<testsuite><testcase classname='calc::it' name='{case}'/></testsuite>");
+    format!(
+        "\n[[test]]\nname = \"{name}\"\ncommand = [\"sh\", \"-c\", \"mkdir -p target && echo \\\"{report}\\\" > \
+         target/{name}.xml\"]\njunit = [\"target/{name}.xml\"]\n{more}"
+    )
+}
+
+/// The `list` key of a command that ran the tests of the package whose Cargo.toml is `manifest`.
+fn list_key(manifest: &str) -> String {
+    let argv = ["cargo", "nextest", "list", "--manifest-path", manifest, "--message-format", "json"];
+    format!("list = {argv:?}\n")
+}
+
+/// The rules never-ran gives [`found_at_first_test`] of `tests/it.rs`, which holds `source`, under `gate_toml`, sorted.
+fn rules_by_commands(gate_toml: &str, source: &str) -> (Vec<String>, String) {
+    let repo = repo_with_sets(gate_toml, &[""], &[]);
+    repo.put("tests/it.rs", source.as_bytes());
+    let (found, said) = found_at_first_test(&repo, "tests/it.rs", &[]);
+    let mut rules: Vec<String> = found.into_iter().map(|(rule, _)| rule).collect();
+    rules.sort_unstable();
+    (rules, said)
+}
+
+const NO_CLIPPY: &str = "[linters]\nclippy = []\n";
+
+#[test]
+fn a_test_command_s_list_key_tells_a_rust_test_from_a_module_and_its_lack_is_a_warning() {
+    let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
+    let ran = format!("{RUN_IN_SETS}\n#[cfg(windows)]\n{module}");
+    let with_list = format!("{NO_CLIPPY}{}", reporting("nextest", "adds::case_1", &list_key("Cargo.toml")));
+    let (rules, said) = rules_by_commands(&with_list, &ran);
+    assert_eq!(rules, Vec::<String>::new(), "{said}");
+    let (rules, said) = rules_by_commands(&with_list, &format!("{LEFT_OUT}\n{module}"));
+    assert_eq!(rules, ["unreported"], "{said}");
+    let (rules, said) = rules_by_commands(&format!("{NO_CLIPPY}{}", reporting("nextest", "adds::case_1", "")), &ran);
+    assert_eq!(rules, ["not-run", "unreported"], "{said}");
+    assert!(said.contains("no `[[test]]` command of gate.toml has a `list` key"), "{said}");
+}
+
+#[test]
+fn the_lists_of_several_test_commands_tell_a_rust_test_from_the_module_of_another_s_package() {
+    let commands = ["v1", "v2"].map(|v| reporting(v, "adds::case_1", &list_key(&format!("{v}/Cargo.toml"))));
+    let module = "mod adds {\n    #[test]\n    fn case_1() {}\n}\n";
+    let gate_toml = format!("{NO_CLIPPY}{}", commands.concat());
+    let repo = repo_with_sets(&gate_toml, &["v1/", "v2/"], &[("v2/tests/it.rs", module)]);
+    repo.put("v1/tests/it.rs", RUN_IN_SETS.as_bytes());
+    let (found, said) = findings_given(&repo, &[]);
+    assert_eq!(found, [], "{said}");
+}
+
+#[test]
+fn a_list_not_made_within_the_budget_is_stopped_and_leaves_a_rust_test_to_be_told_by_names() {
+    let slow = reporting("nextest", "adds::case_2", "list = [\"sleep\", \"600\"]\n");
+    let gate_toml = format!("{NO_CLIPPY}\n[budgets]\ntest-list = 1\n{slow}");
+    let (rules, said) = rules_by_commands(&gate_toml, &format!("{RUN_IN_SETS}\n#[cfg(windows)]\nmod adds {{}}\n"));
+    assert_eq!(rules, ["not-run"], "{said}");
+    assert!(said.contains("`sleep 600` was stopped at 1 seconds"), "{said}");
 }
 
 /// Runs `program` with `args` in `repo`, whatever it exits with, and returns the `--tests` arguments that hand the

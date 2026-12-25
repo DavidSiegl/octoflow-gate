@@ -82,6 +82,8 @@ pub struct Settings {
     /// The seconds a test the change adds or edits may run, in its longest case, before the slow-tests check weighs
     /// it; at least 1.
     pub changed_test_budget: u64,
+    /// The seconds never-ran may take to list the tests of the Rust builds the reports are of (`budgets.test-list`).
+    pub test_list_budget: u64,
     /// gate.toml's `[[test]]` entries, in its order; none when it has none.
     pub test_commands: Vec<TestCommand>,
     /// The judged project's Python, which `--python` replaces: a path, absolute or relative to the tree's top level,
@@ -124,6 +126,10 @@ pub struct TestCommand {
     /// The platform its tests are built for, by which never-ran judges a platform constraint: the one gate.toml's
     /// `platform` names, or without the key the gate's own; None where that is one the gate has no name for.
     pub platform: Option<Platform>,
+    /// The argv, run as `command` is, that writes the JSON of `cargo nextest list --message-format json` for the build
+    /// whose tests `command` ran, by which a Rust test's runs are told from those of a module of its name
+    /// (changed_cases::changed_cases): gate.toml's `list`; None without the key, else never empty.
+    pub list: Option<Vec<String>>,
 }
 
 impl Default for Settings {
@@ -162,6 +168,7 @@ impl Default for Settings {
             base_run_budget: 120,
             test_reach_budget: 120,
             changed_test_budget: 5,
+            test_list_budget: 120,
             test_commands: vec![],
             python: None,
             advisories: None,
@@ -237,6 +244,7 @@ impl Settings {
         settings.test_reach_budget = budget("budgets.test-reach", budgets.test_reach, settings.test_reach_budget)?;
         settings.changed_test_budget =
             budget("budgets.changed-test", budgets.changed_test, settings.changed_test_budget)?;
+        settings.test_list_budget = budget("budgets.test-list", budgets.test_list, settings.test_list_budget)?;
         settings.advisories = file.advisories.map(|a| a.database);
         settings.licenses = file.licenses.map(|l| allow_list(l.allow)).transpose().map_err(invalid)?;
         for (k, test) in file.test.unwrap_or_default().into_iter().enumerate() {
@@ -474,6 +482,8 @@ struct Budgets {
     test_reach: Option<i64>,
     #[serde(rename = "changed-test")]
     changed_test: Option<i64>,
+    #[serde(rename = "test-list")]
+    test_list: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -488,6 +498,7 @@ struct TestEntry {
     #[serde(default, rename = "pytest")]
     runs_pytest: bool,
     platform: Option<String>,
+    list: Option<Vec<String>>,
 }
 
 impl TestEntry {
@@ -499,6 +510,9 @@ impl TestEntry {
         }
         if self.command.is_empty() {
             return Err(format!("`{key}.command` must be a non-empty list of strings"));
+        }
+        if self.list.as_ref().is_some_and(Vec::is_empty) {
+            return Err(format!("`{key}.list` must be a non-empty list of strings"));
         }
         for (r, paths) in [("junit", &self.junit), ("coverage", &self.coverage)] {
             // The gate removes each before the command runs, so one outside the tree would be a file of anyone's.
@@ -518,8 +532,8 @@ impl TestEntry {
                 )
             })?),
         };
-        let TestEntry { name, command, junit, coverage, runs_pytest, platform: _ } = self;
-        Ok(TestCommand { name, command, junit, coverage, runs_pytest, platform })
+        let TestEntry { name, command, junit, coverage, runs_pytest, platform: _, list } = self;
+        Ok(TestCommand { name, command, junit, coverage, runs_pytest, platform, list })
     }
 }
 
@@ -594,6 +608,12 @@ mod tests {
     }
 
     #[test]
+    fn the_test_list_budget_is_120_seconds_unless_gate_toml_sets_it() {
+        assert_eq!(read("").unwrap().test_list_budget, 120);
+        assert_eq!(read("[budgets]\ntest-list = 45\n").unwrap().test_list_budget, 45);
+    }
+
+    #[test]
     fn the_test_reach_budget_is_120_seconds_unless_gate_toml_sets_it() {
         assert_eq!(read("").unwrap().test_reach_budget, 120);
         assert_eq!(read("[budgets]\ntest-reach = 45\n").unwrap().test_reach_budget, 45);
@@ -628,6 +648,10 @@ mod tests {
             ("[linters]\nclippy = [\"**/*.rs\"]\n", "<path>: `linters.clippy` must take in the Cargo.toml"),
             ("[linters]\ngolangci-lint = [\"**/*.go\"]\n", "<path>: `linters.golangci-lint` must take in the go.mod"),
             ("[[test]]\nname = \"t\"\n", "missing field `command`"),
+            (
+                "[[test]]\nname = \"t\"\ncommand = [\"t\"]\nlist = []\n",
+                "`test[0].list` must be a non-empty list of strings",
+            ),
             (
                 "[[test]]\nname = \"t\"\ncommand = [\"t\"]\nplatform = \"linux/x86\"\n",
                 "`test[0].platform` must be a GOOS and a GOARCH the gate knows, as 'linux/386', not 'linux/x86'",

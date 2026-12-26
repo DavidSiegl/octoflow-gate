@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::junit::{junit_outcomes, Case, Outcome, Writer};
+use crate::junit::{junit_outcomes, Case, JunitPrefix, Outcome, Writer};
 use crate::process;
 use crate::settings::TestCommand;
 use crate::timings::Step;
@@ -46,30 +46,53 @@ impl TestResults {
     }
 }
 
+/// A JUnit report of the tree's tests given on the command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GivenReport {
+    /// Absolute or relative to the current directory.
+    pub path: PathBuf,
+    /// `--prefixed-tests`' PREFIX, which also says that every case of the report is pytest's; None for `--tests`, whose
+    /// report is known by its suites' names.
+    pub prefix: Option<JunitPrefix>,
+}
+
+impl GivenReport {
+    /// The report's cases; errs when it cannot be read.
+    fn cases(&self) -> Result<Vec<Case>, Unjudged> {
+        let mut cases = junit_outcomes(&crate::paths::abs_path(&self.path))?;
+        if self.prefix.is_some() {
+            for case in &mut cases {
+                case.writer = Writer::Pytest;
+                case.prefix = self.prefix.clone();
+            }
+        }
+        Ok(cases)
+    }
+}
+
 /// What the gate judges of the tests of the work tree at `root`.
 ///
-/// `tests` and `coverage`, JUnit and coverage reports given on the command line, paths absolute or relative to the
-/// current directory, replace `commands` when either is given: a CI that already ran the tests then reads their
-/// reports. Otherwise [`run_test_commands`] runs `commands`. Errs when one of `tests` cannot be read, or as
+/// `tests` and `coverage`, JUnit and coverage reports given on the command line, the latter's paths absolute or
+/// relative to the current directory, replace `commands` when either is given: a CI that already ran the tests then
+/// reads their reports. Otherwise [`run_test_commands`] runs `commands`. Errs when one of `tests` cannot be read, or as
 /// [`run_test_commands`] does.
 pub fn test_results(
     root: &Path,
     commands: &[TestCommand],
-    tests: &[PathBuf],
+    tests: &[GivenReport],
     coverage: &[PathBuf],
 ) -> Result<TestResults, Unjudged> {
     if !tests.is_empty() || !coverage.is_empty() || commands.is_empty() {
-        let absolute = |p: &PathBuf| crate::paths::abs_path(p);
         let cases = if tests.is_empty() {
             None
         } else {
             let mut cases = vec![];
             for report in tests {
-                cases.extend(junit_outcomes(&absolute(report))?);
+                cases.extend(report.cases()?);
             }
             Some(cases)
         };
-        let coverage = coverage.iter().map(absolute).collect();
+        let coverage = coverage.iter().map(|p| crate::paths::abs_path(p)).collect();
         return Ok(TestResults { cases, coverage, ..Default::default() });
     }
     run_test_commands(root, commands)
@@ -132,7 +155,7 @@ fn run_test_command(root: &Path, command: &TestCommand) -> Result<Vec<Case>, Str
     for report in &command.junit {
         let cases = junit_outcomes(&root.join(report))
             .map_err(|_| format!("left `{report}`, which gate.toml names as its report, unreadable as JUnit"))?;
-        found.extend(cases.into_iter().map(|case| Case { writer, ..case }));
+        found.extend(cases.into_iter().map(|case| Case { writer, prefix: command.junit_prefix.clone(), ..case }));
     }
     if status != 0 && !found.iter().any(|case| case.outcome == Outcome::Failed) {
         return Err(format!("exited {status}, but its JUnit reports list no failing test"));
@@ -164,6 +187,7 @@ mod tests {
             junit: junit.iter().map(|s| s.to_string()).collect(),
             coverage: coverage.iter().map(|s| s.to_string()).collect(),
             runs_pytest: false,
+            junit_prefix: None,
             platform: None,
             list: None,
         }

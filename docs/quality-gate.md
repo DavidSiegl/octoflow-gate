@@ -887,9 +887,15 @@ about an inherited test in either direction:
   parameter, what a function returns, an assignment to several names, as `Base, SIZE = o.TestOther, 1`, or by `:=`, or
   an attribute of a class or of an assigned name, as `r.Base` after `r = tests.registry`.
 
-And it reports a Python test that ran as `unreported` when the cases of a report known to be pytest's, by its command's
-`pytest` key or its suite's name, open with more than the test's path in the tree: a `--junit-prefix`, or, under a
-rootdir above the tree, the directories from there down to it (issue #276).
+The cases of a pytest run can open with more than the test's path in the tree: a `--junit-prefix`, as `unit` in
+`unit.tests.test_new`, or, under a rootdir above the tree, the directories from there down to its top, as `repo` in
+`repo.tests.test_new`. never-ran and slow-tests know such a case only once the prefix is stated, as the `junit-prefix`
+of the `[[test]]` command, or by `--prefixed-tests PREFIX=XML` in place of `--tests XML`, all of whose cases are then
+pytest's, whatever its suites are named; a run with both joins them, `unit.repo`. The gate takes exactly that off each
+name, once, and matches the rest as any other. A case that does not open with the prefix is no test's of the tree, as
+that of a file beside the tree. Unstated, the prefix leaves a test that ran `unreported`: the gate never guesses one, as
+the names of another file's tests, in a directory git ignores, say, look the same, and would pass for a test that never
+ran.
 
 A Cargo.toml or go.mod of a changed test's project that cannot be read, or a Cargo.toml parsed, leaves that project's
 tests unjudged, and is a `not-run` finding to weigh at the manifest. One that cannot be stat'ed, for a reason other than
@@ -1609,8 +1615,9 @@ numbered as one list, issues first, at most 50 in all, then a count:
   `[licenses]` removed; `[advisories]` removed; a `layers` rule removed, or a glob dropped from its list; a `[[test]]`
   removed, matched by `name`, a report path dropped from its `junit` or `coverage`, or its `pytest` changed, as from
   true to false its cases no longer judge Python tests and from false to true no longer Rust or Go tests, or its
-  `platform` changed, as a test only the former one keeps on is then no longer `unreported`, or its `list` removed; and
-  a `build-config` entry removed.
+  `platform` changed, as a test only the former one keeps on is then no longer `unreported`, or its `list` removed, or
+  its `junit-prefix` changed, as cases that were no test's can then be taken for a changed test's; and a `build-config`
+  entry removed.
   For an edit to the top-level `pyproject.toml`, the one whose rules judge the change, it lists likewise what the edit
   loosens in ruff's, mypy's, pytest's, coverage's and mutmut's settings (`crates/gate/src/loosened/pyproject.rs`). A
   list of codes, globs or paths left out reads as empty, pytest's `testpaths` included, not as the tool's default, while
@@ -2061,7 +2068,7 @@ trailing `/**` for all below.
 | `budgets.test-list` | 120 | seconds never-ran may take to build and list the Rust tests, where a [test and a module share a name](#never-ran), a whole number, at least 1 |
 | `licenses.allow` | none, the check off | the SPDX ids of the licenses [the licenses check](#licenses) takes, at least one, as `["MIT", "Apache-2.0"]` |
 | `advisories.database` | none, the check off | where [the advisories check](#advisories) takes OSV's database from: `"download"` over the network, or `"local"`, the copy osv-scanner holds |
-| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), `platform`, the `GOOS` and `GOARCH` its tests are built for, as `"linux/386"`, the gate's own by default, by which [never ran](#never-ran) judges a test left out on other platforms (one the gate does not know is refused), `list`, an argv list run as `command` is, that prints the JSON of `cargo nextest list --message-format json` for the build the command ran, by which [never ran](#never-ran) tells a Rust test's parameter sets from the tests of a module of its name, and `pytest`, `true` when its JUnit reports are all pytest's, `false` by default: of the commands' cases, only such a command's judge the Python tests never-ran and slow-tests weigh, and they judge no Rust or Go test, so a command that runs pytest, through a script or not, must say so, and one that runs another runner too is split in two; where none says so and names a `junit` report, a change to Python tests gets a `never-ran not-run` warning. Whether a report `--tests` names is pytest's goes by its suites' names, as [never ran](#never-ran) describes. The gate runs them, as [running the tests](#running-the-tests) says |
+| `[[test]]` | none | the commands that run the tests: `name`, `command` (an argv list), `junit` and `coverage` (the reports it writes, JUnit and Cobertura, LCOV or a Go coverage profile, paths inside the tree from its top level), `platform`, the `GOOS` and `GOARCH` its tests are built for, as `"linux/386"`, the gate's own by default, by which [never ran](#never-ran) judges a test left out on other platforms (one the gate does not know is refused), `list`, an argv list run as `command` is, that prints the JSON of `cargo nextest list --message-format json` for the build the command ran, by which [never ran](#never-ran) tells a Rust test's parameter sets from the tests of a module of its name, and `pytest`, `true` when its JUnit reports are all pytest's, `false` by default: of the commands' cases, only such a command's judge the Python tests never-ran and slow-tests weigh, and they judge no Rust or Go test, so a command that runs pytest, through a script or not, must say so, and one that runs another runner too is split in two; where none says so and names a `junit` report, a change to Python tests gets a `never-ran not-run` warning; `junit-prefix`, only beside `pytest = true`, what its cases' classnames open with before a test's path in the tree, as `"unit"` for `--junit-prefix=unit` ([never ran](#never-ran)). Whether a report `--tests` names is pytest's goes by its suites' names, as [never ran](#never-ran) describes. The gate runs them, as [running the tests](#running-the-tests) says |
 
 The linters' rules stay in their own files, as below. A CI that passes `main`'s `gate.toml` with `--config`, with
 `main`'s `pyproject.toml` beside it when `main` has one, judges a change by the settings and the rules of `main`, so a
@@ -2109,9 +2116,9 @@ judged is a failed condition of its own, naming the command, and none of its rep
   that did not compile.
 
 A coverage report a command wrote that cannot be read stops the gate, which exits 2, as one `--coverage` names does.
-`--tests` or `--coverage`, given at all, replace every command: a CI that has already run the tests passes their
-reports, and no command runs. Ctrl-C, SIGTERM or SIGHUP during a command kills its process group, and the gate exits
-130.
+`--tests`, `--prefixed-tests` or `--coverage`, given at all, replace every command: a CI that has already run the tests
+passes their reports, and no command runs. Ctrl-C, SIGTERM or SIGHUP during a command kills its process group, and the
+gate exits 130.
 
 A CI that judges a change by `main`'s settings, as below, runs `main`'s commands, so a change cannot alter which
 commands judge it.

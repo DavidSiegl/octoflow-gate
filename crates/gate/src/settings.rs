@@ -9,6 +9,7 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
 
 use crate::glob::Globs;
+use crate::junit::JunitPrefix;
 use crate::paths::real_path;
 use crate::Unjudged;
 
@@ -123,6 +124,9 @@ pub struct TestCommand {
     /// commands' cases, only theirs judge the tree's Python tests, and none of theirs judges a Rust or Go test
     /// (changed_cases::changed_cases).
     pub runs_pytest: bool,
+    /// What its cases' names open with before a test's path in the tree, gate.toml's `junit-prefix`: of its cases, only
+    /// those that open with it are a test's of the tree. None without the key, and always unless `runs_pytest`.
+    pub junit_prefix: Option<JunitPrefix>,
     /// The platform its tests are built for, by which never-ran judges a platform constraint: the one gate.toml's
     /// `platform` names, or without the key the gate's own; None where that is one the gate has no name for.
     pub platform: Option<Platform>,
@@ -497,6 +501,8 @@ struct TestEntry {
     coverage: Vec<String>,
     #[serde(default, rename = "pytest")]
     runs_pytest: bool,
+    #[serde(rename = "junit-prefix")]
+    junit_prefix: Option<String>,
     platform: Option<String>,
     list: Option<Vec<String>>,
 }
@@ -532,8 +538,18 @@ impl TestEntry {
                 )
             })?),
         };
-        let TestEntry { name, command, junit, coverage, runs_pytest, platform: _, list } = self;
-        Ok(TestCommand { name, command, junit, coverage, runs_pytest, platform, list })
+        if self.junit_prefix.is_some() && !self.runs_pytest {
+            return Err(format!("`{key}.junit-prefix` is of pytest's reports, so it needs `pytest = true`"));
+        }
+        let junit_prefix = match &self.junit_prefix {
+            None => None,
+            Some(stated) => Some(
+                JunitPrefix::stated(stated)
+                    .ok_or_else(|| format!("`{key}.junit-prefix` must hold more than dots and spaces"))?,
+            ),
+        };
+        let TestEntry { name, command, junit, coverage, runs_pytest, junit_prefix: _, platform: _, list } = self;
+        Ok(TestCommand { name, command, junit, coverage, runs_pytest, junit_prefix, platform, list })
     }
 }
 
@@ -671,6 +687,14 @@ mod tests {
             ("[licenses]\nallow = [\"MIT\", \" \"]\n", "string, not \" \""),
             ("[licenses]\nallowed = [\"MIT\"]\n", "unknown field `allowed`"),
             ("[[test]]\nname = \"\"\ncommand = [\"x\"]\n", "<path>: `test[0].name` must be a non-empty string"),
+            (
+                "[[test]]\nname = \"t\"\ncommand = [\"x\"]\njunit-prefix = \"unit\"\n",
+                "<path>: `test[0].junit-prefix` is of pytest's reports, so it needs `pytest = true`",
+            ),
+            (
+                "[[test]]\nname = \"t\"\ncommand = [\"x\"]\npytest = true\njunit-prefix = \".\"\n",
+                "<path>: `test[0].junit-prefix` must hold more than dots and spaces",
+            ),
             ("[[test]]\nname = \"t\"\ncommand = []\n", "<path>: `test[0].command` must be a non-empty list"),
             (
                 "[[test]]\nname = \"t\"\ncommand = [\"x\"]\njunit = [\"a/../../j.xml\"]\n",

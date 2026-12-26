@@ -11,6 +11,7 @@ use std::fmt::Display;
 
 use crate::change::Change;
 use crate::glob::Globs;
+use crate::junit::JunitPrefix;
 use crate::lock_edits::{file_sides, FileSide};
 use crate::settings::{Settings, LINTER_NAMES, RULES_FILE, SETTINGS_FILE};
 use crate::Unjudged;
@@ -182,7 +183,9 @@ fn linters_loosened(base: &Settings, head: &Settings) -> Vec<String> {
 }
 
 /// `[[test]]` commands, matched by name, removed, dropping a report path, whose `pytest` key changed: either way some
-/// language's changed tests lose the command's cases (settings::TestCommand::runs_pytest); or whose platform changed
+/// language's changed tests lose the command's cases (settings::TestCommand::runs_pytest); or whose `junit-prefix`
+/// did while it stayed pytest's: a case that was no test's can then pass for the run of a changed one
+/// (settings::TestCommand::junit_prefix); or whose platform changed
 /// from a known one: a test only that one keeps on is no longer unreported (settings::TestCommand::platform); or whose
 /// `list` is gone: a module's tests can then pass for a Rust test of its name (settings::TestCommand::list).
 fn tests_loosened(base: &Settings, head: &Settings) -> Vec<String> {
@@ -199,6 +202,14 @@ fn tests_loosened(base: &Settings, head: &Settings) -> Vec<String> {
             (true, false) => out.push(format!("{named} sets `pytest` from true to false")),
             (false, true) => {
                 out.push(format!("{named} sets `pytest` from false to true, so its cases judge no Rust or Go test"))
+            }
+            (true, true) if test.junit_prefix != now.junit_prefix => {
+                let shown = |prefix: &Option<JunitPrefix>| prefix.as_ref().map_or("none".into(), |p| format!("`{p}`"));
+                out.push(format!(
+                    "{named} sets `junit-prefix` from {} to {}, so other cases count as runs of the Python tests",
+                    shown(&test.junit_prefix),
+                    shown(&now.junit_prefix)
+                ));
             }
             _ => {}
         }
@@ -380,6 +391,23 @@ mod tests {
             listed(head, base),
             ["`[[test]]` named `py` sets `pytest` from false to true, so its cases judge no Rust or Go test"]
         );
+    }
+
+    #[test]
+    fn a_test_command_s_junit_prefix_changed_is_listed_while_it_stays_pytest_s() {
+        let with = |keys: &str| format!("[[test]]\nname = \"py\"\ncommand = [\"pytest\"]\n{keys}");
+        let (plain, unit) = (with("pytest = true\n"), with("pytest = true\njunit-prefix = \"unit\"\n"));
+        let set = |was: &str, now: &str| {
+            [format!(
+                "`[[test]]` named `py` sets `junit-prefix` from {was} to {now}, so other cases count as runs of the \
+                 Python tests"
+            )]
+        };
+        assert_eq!(listed(&plain, &unit), set("none", "`unit`"));
+        assert_eq!(listed(&unit, &plain), set("`unit`", "none"));
+        // Its cases judged no Python test before.
+        assert_eq!(listed(&with(""), &unit).len(), 1);
+        assert!(listed(&unit, &with("pytest = true\njunit-prefix = \"unit.\"\n")).is_empty());
     }
 
     #[test]

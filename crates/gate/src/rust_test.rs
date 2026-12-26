@@ -144,6 +144,7 @@ mod tests {
             detail: String::new(),
             time: None,
             writer: Writer::Unknown,
+            prefix: None,
         });
         let of = |test: RustTest| -> Vec<&str> {
             test.cases(&cases, nextest_path).into_iter().map(|case: &Case| case.name.as_str()).collect()

@@ -82,9 +82,9 @@ before them fails.
 ## Running it
 
 ```bash
-gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--out FILE] [--json FILE]
-     [--sarif FILE] [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
-     [--test-contexts COVERAGE] [--python PATH]
+gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--prefixed-tests PREFIX=JUNIT]...
+     [--coverage XML]... [--out FILE] [--json FILE] [--sarif FILE] [--mutation-budget SECONDS]
+     [--base-run-budget SECONDS] [--test-reach-budget SECONDS] [--test-contexts COVERAGE] [--python PATH]
 ```
 
 `--base` names the commit the change is measured from. The change is the working tree of the git repository around
@@ -103,7 +103,9 @@ describes each option, and `gate --version` prints `gate <version>`.
 
 The gate runs the project's tests itself, with the `[[test]]` commands of its `gate.toml` (below), and reads the
 JUnit and coverage reports they write. A CI that already ran the tests passes their reports with `--tests` and
-`--coverage` instead, and the gate runs no test command.
+`--coverage` instead, and the gate runs no test command. A pytest report whose test names open with more than a test's
+path in the tree, as `--junit-prefix` has them, is passed with `--prefixed-tests PREFIX=XML`
+([never ran](quality-gate.md#never-ran)).
 
 ### Running it from a test
 

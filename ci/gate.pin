@@ -4,4 +4,4 @@
 # new release only after that release exists and has been checked (sha256sum -c on the downloaded tarball). The
 # release named here must read this commit's gate.toml, which scripts/gate checks, and be 0.7.0 or later: scripts/gate
 # runs no release before the first that ships `gate`, so a rollback below 0.7.0 is a revert of scripts/gate too.
-0.27.1 246208fe318304da3c6a451f15adbbdbeaf78bd527e4c2560a31ffd5b16db862
+0.33.0 39f7be6e7096c20d1ed0b761f489bbb57f0d3f95dcb369cc4dce3b71d65185ae

@@ -2,7 +2,7 @@
 
 Generated from the agent-estate template; `copier update` rewrites this file, so change the template, or an answer
 with `uvx copier update --trust --defaults -d <key>=<value>` (the `agent-estate:init-repo` skill), not the text
-here. CLAUDE.md imports it, and AGENTS.md points other tools at it.
+here. CLAUDE.md imports it, and AGENTS.md sends other tools to CLAUDE.md.
 
 ## Issue tracker
 
@@ -56,7 +56,9 @@ commit and deletes its branch: opening a pull request is handing it over. To kee
 or label it `no-automerge`. It merges whatever files the pull request changes, CI's, the gate's and its own
 configuration included; the header of `automerge.yml` is the rule, and names the `AUTOMERGE_TOKEN` secret it merges
 with. Never merge a pull request yourself. A pull request that falls behind `main` is brought up to date by
-auto-merge, which merges `main` into its branch, so pull before pushing more to one.
+auto-merge, which merges `main` into its branch, so pull before pushing more to one. Nothing bounds that: a pull
+request that others keep overtaking during its build is updated and built again each time. Tell the user when one is
+held up so; the header of `automerge.yml` says how to let it through.
 
 Every push to a pull request's branch builds it again, and so does a push of a branch with no
 pull request. So related changes go in one pull request, pushed once it is whole (the `trunk-based` skill,

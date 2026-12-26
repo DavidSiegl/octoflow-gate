@@ -11,10 +11,15 @@
 #
 # A pull request behind main is brought up to date instead (GitHub's update-branch merges
 # main into it), and CI's check of its new head decides, as for any push. The ci-cd ruleset
-# requires that check on a head up to date with main (init/github-rules.py), so of two pull
-# requests that passed at the same moment GitHub merges only the first and refuses the
-# second, which auto-merge then updates. A pull
+# requires that check on a head up to date with main (agent-estate's init/github-rules.py
+# sets it), so of two pull requests that passed at the same moment GitHub merges only the
+# first and refuses the second, which auto-merge then updates. A pull
 # request that conflicts with main fails the run and waits for a human.
+#
+# Nothing bounds those updates or orders the pull requests: one whose checks take longer than
+# main stands still is updated and checked again each time another merges first. Labelling
+# the others no-automerge until it has merged lets it through; one that passed while it was
+# labelled merges on a new result of its checks, or when this workflow's run for it is rerun.
 #
 # GitHub runs this from main's copy for status events, so a pull request cannot change
 # these rules for itself. It trusts a success only from Jenkins's GitHub App
@@ -117,7 +122,7 @@ jobs:
                  -f expected_head_sha="$SHA" >/dev/null; then
               echo "#$pr: $behind commits behind main; updated, and the checks of its new head decide"
             elif ! settled "$pr"; then
-              echo "::error::#$pr: $behind commits behind main, and updating it failed (a conflict waits for a human)"
+              echo "::error::#$pr: $behind commits behind main, and updating it failed, as the error above says; resolve a conflict with main by hand, else rerun this run"
               failed=1
             fi
           done

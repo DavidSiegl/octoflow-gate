@@ -1625,6 +1625,193 @@ fn a_report_of_pytest_s_under_a_junit_prefix_of_its_suite_s_name_judges_python_t
     }
 }
 
+/// A change whose tests pytest runs, and how.
+struct PytestRun<'a> {
+    /// What the repository holds, (path, text) each; git ignores `ignored/`.
+    files: &'a [(&'a str, &'a str)],
+    /// The test file the change adds, (path, text).
+    changed: (&'a str, &'a str),
+    /// Where pytest starts, from the repository's top, "." for the top.
+    dir: &'a str,
+    args: &'a [&'a str],
+}
+
+impl PytestRun<'_> {
+    const NO_LINTERS: &'static str = "[linters]\nruff = []\nmypy = []\nruff-format = []\n";
+
+    /// The repository with the change made.
+    fn repo(&self) -> Repo {
+        let mut files = vec![("gate.toml", Self::NO_LINTERS), (".gitignore", "junit.xml\n__pycache__/\nignored/\n")];
+        files.extend(self.files);
+        let repo = Repo::with(&files.iter().map(|(path, text)| (*path, text.as_bytes())).collect::<Vec<_>>());
+        repo.put(self.changed.0, self.changed.1.as_bytes());
+        repo
+    }
+
+    /// The program `env` and its arguments that run pytest, and the report it writes, from the repository's top.
+    fn command(&self) -> (Vec<String>, String) {
+        let python = common::python();
+        let pytest = ["-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider", "--junitxml=junit.xml"];
+        let argv = [&["-C", self.dir, python.to_str().unwrap()], &pytest[..], self.args].concat();
+        (argv.into_iter().map(String::from).collect(), format!("{}/junit.xml", self.dir))
+    }
+
+    /// The rules never-ran finds the changed file's tests by, the report given on the command line with `stated` as its
+    /// prefix, if any. Fails on a finding elsewhere.
+    fn found(&self, stated: Option<&str>) -> Vec<String> {
+        let repo = self.repo();
+        let (argv, report) = self.command();
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let [flag, path] = report_of(&repo, "env".as_ref(), &argv, &report);
+        self.rules(match stated {
+            Some(prefix) => findings_given(&repo, &["--prefixed-tests", &format!("{prefix}={path}")]),
+            None => findings_given(&repo, &[&flag, &path]),
+        })
+    }
+
+    /// [`PytestRun::found`], pytest run by a `[[test]]` command whose `junit-prefix` is `prefix`.
+    fn found_by_key(&self, prefix: &str) -> Vec<String> {
+        let repo = self.repo();
+        let (argv, report) = self.command();
+        let command = [vec!["env".to_string()], argv].concat();
+        let entry = format!(
+            "\n[[test]]\nname = \"unit\"\ncommand = {command:?}\njunit = [{report:?}]\npytest = true\n\
+             junit-prefix = {prefix:?}\n"
+        );
+        repo.put("gate.toml", format!("{}{entry}", Self::NO_LINTERS).as_bytes());
+        self.rules(findings(&repo))
+    }
+
+    fn rules(&self, (found, said): (Vec<Found>, String)) -> Vec<String> {
+        assert!(found.iter().all(|(path, ..)| path == self.changed.0), "{found:?}: {said}");
+        found.into_iter().map(|(_, _, rule, _)| rule).collect()
+    }
+
+    /// Fails unless the changed test, which the run passed, is known to have run once `prefix` is stated, by the key
+    /// and by the option, and only then.
+    fn is_known_by(&self, prefix: &str) {
+        assert_eq!(self.found_by_key(prefix), Vec::<String>::new());
+        assert_eq!(self.found(Some(prefix)), Vec::<String>::new());
+        assert_eq!(self.found(None), ["unreported"]);
+        assert_eq!(self.found(Some("other")), ["unreported"]);
+    }
+
+    /// Fails unless the changed test, which the run left out, is `unreported`, with a prefix stated and without one.
+    fn never_ran(&self) {
+        assert_eq!(self.found(None), ["unreported"]);
+        let args = [self.args, &["--junit-prefix=unit"]].concat();
+        assert_eq!(PytestRun { args: &args, ..*self }.found(Some("unit")), ["unreported"]);
+    }
+}
+
+const PASSES: &str = "def test_it():\n    assert True\n";
+const PASSES_IN_CLASS: &str = "class TestCalc:\n    def test_add(self):\n        assert True\n";
+/// Has `tests.py` be a test file, as Django projects do.
+const TESTS_PY: (&str, &str) = ("pytest.ini", "[pytest]\npython_files = tests.py test_*.py\n");
+
+#[test]
+fn a_python_test_run_under_a_junit_prefix_is_known_once_it_is_stated() {
+    let changed = ("tests/test_new.py", PASSES);
+    PytestRun { files: &[], changed, dir: ".", args: &["--junit-prefix=py3.12[x]"] }.is_known_by("py3.12[x]");
+}
+
+#[test]
+fn a_python_test_run_under_a_rootdir_above_the_tree_is_known_once_the_directories_between_are_stated() {
+    // The directory a Repo's tree is in is named `repo`.
+    PytestRun { files: &[], changed: ("tests/test_new.py", PASSES), dir: ".", args: &["--rootdir=.."] }
+        .is_known_by("repo");
+}
+
+#[test]
+fn a_python_test_run_under_a_prefix_and_a_rootdir_below_the_top_is_known_once_the_prefix_is_stated() {
+    let changed = ("backend/tests/test_new.py", PASSES);
+    let files = [("backend/pytest.ini", "[pytest]\n")];
+    PytestRun { files: &files, changed, dir: "backend", args: &["--junit-prefix=unit"] }.is_known_by("unit");
+}
+
+#[test]
+fn a_python_test_run_under_a_prefix_named_as_its_file_is_known_once_it_is_stated() {
+    PytestRun { files: &[], changed: ("test_api.py", PASSES), dir: ".", args: &["--junit-prefix=test_api"] }
+        .is_known_by("test_api");
+}
+
+#[test]
+fn a_python_test_in_a_hidden_directory_run_under_a_prefix_is_known_once_it_is_stated() {
+    let changed = (".hidden/test_new.py", PASSES);
+    PytestRun { files: &[], changed, dir: ".", args: &["--junit-prefix=unit", ".hidden/test_new.py"] }
+        .is_known_by("unit");
+}
+
+#[test]
+fn a_case_without_the_stated_prefix_is_no_test_s() {
+    // As a file beside the tree has under a rootdir above both: its case reads as the changed test's own.
+    let run = PytestRun { files: &[], changed: ("tests/test_new.py", PASSES), dir: ".", args: &[] };
+    assert_eq!(run.found(Some("unit")), ["unreported"]);
+}
+
+#[test]
+fn a_module_skipped_whole_under_a_stated_prefix_named_as_a_module_is_skipped() {
+    let skipped = "import pytest\n\npytest.importorskip(\"no_such_module\")\n\n\ndef test_it():\n    pass\n";
+    let changed = ("tests/test_new.py", skipped);
+    // The gate does not judge a command of a pytest that ran no test, so one passes.
+    let files = [("unit.py", ""), ("tests/test_old.py", PASSES)];
+    let run = PytestRun { files: &files, changed, dir: ".", args: &["--junit-prefix=unit"] };
+    assert_eq!(run.found(Some("unit")), ["skipped"]);
+    assert_eq!(run.found_by_key("unit"), ["skipped"]);
+}
+
+#[test]
+fn a_file_git_ignores_does_not_run_the_test_of_its_path_s_end() {
+    let files = [("ignored/tests/test_new.py", PASSES)];
+    PytestRun { files: &files, changed: ("tests/test_new.py", PASSES), dir: ".", args: &["ignored"] }.never_ran();
+}
+
+#[test]
+fn a_file_git_ignores_does_not_run_the_test_of_its_path_s_end_in_a_hidden_directory() {
+    let path = "ignored/lib/.github/test_new.py";
+    let changed = (".github/test_new.py", PASSES);
+    PytestRun { files: &[(path, PASSES)], changed, dir: ".", args: &[path] }.never_ran();
+}
+
+#[test]
+fn a_module_skipped_whole_below_a_directory_named_as_a_module_is_not_another_directory_s() {
+    let skipped = "import pytest\n\npytest.skip(\"off\", allow_module_level=True)\n";
+    let files = [TESTS_PY, ("web/tests.py", PASSES), ("app/tests/test_new.py", skipped)];
+    PytestRun { files: &files, changed: ("other/tests/test_new.py", PASSES), dir: ".", args: &["app"] }.never_ran();
+}
+
+#[test]
+fn a_file_named_as_a_test_class_does_not_run_another_file_s_class_of_the_name() {
+    let files = [("pytest.ini", "[pytest]\npython_files = Test*.py\n"), ("tests/TestCalc.py", PASSES_IN_CLASS)];
+    let changed = ("tests/test_other.py", PASSES_IN_CLASS);
+    PytestRun { files: &files, changed, dir: ".", args: &[] }.never_ran();
+}
+
+#[test]
+fn a_doctest_of_a_test_does_not_run_it() {
+    let doctest = "def test_it():\n    \"\"\"\n    >>> 1\n    1\n    \"\"\"\n";
+    let changed = ("tests/check_new.py", doctest);
+    PytestRun { files: &[], changed, dir: ".", args: &["--doctest-modules"] }.never_ran();
+}
+
+#[test]
+fn a_file_run_from_a_rootdir_below_the_top_does_not_run_the_test_of_its_path_s_end() {
+    let files = [("backend/pytest.ini", "[pytest]\n"), ("backend/api/tests/test_new.py", PASSES)];
+    PytestRun { files: &files, changed: ("tests/test_new.py", PASSES), dir: "backend", args: &[] }.never_ran();
+}
+
+#[test]
+fn a_method_named_as_a_file_does_not_run_the_file_s_tests() {
+    let files = [("tests/test_calc.py", PASSES_IN_CLASS)];
+    PytestRun { files: &files, changed: ("test_add.py", PASSES), dir: ".", args: &["tests"] }.never_ran();
+}
+
+#[test]
+fn a_function_of_a_tests_py_named_as_a_file_does_not_run_the_file_s_tests() {
+    let files = [TESTS_PY, ("app/tests.py", PASSES)];
+    PytestRun { files: &files, changed: ("tests/test_it.py", PASSES), dir: ".", args: &["app"] }.never_ran();
+}
+
 #[test]
 fn a_nextest_report_s_cases_judge_no_python_test() {
     let repo = Repo::calc_package(

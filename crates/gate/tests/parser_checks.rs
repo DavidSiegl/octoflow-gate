@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gate::{
     added_sleeps, complexity_sums, dependency_cycles, duplicated_blocks, import_layers, judge_change, too_complex,
-    vague_names, weakened_tests, Change, Given, Settings, Size, Sources,
+    vague_names, weakened_tests, Change, Given, GivenReport, Settings, Size, Sources,
 };
 
 use common::Repo;
@@ -1262,7 +1262,7 @@ fn the_coverage_of_new_rust_code_leaves_out_the_lines_of_its_test_code() {
         repo.put("results.xml", b"<?xml version=\"1.0\"?><testsuites><testsuite name=\"t\"/></testsuites>");
         repo.put("lcov.info", lcov.as_bytes());
         let given = Given {
-            tests: vec![repo.repo.join("results.xml")],
+            tests: vec![GivenReport { path: repo.repo.join("results.xml"), prefix: None }],
             coverage: vec![repo.repo.join("lcov.info")],
             mutation_budget: Some(0),
             base_run_budget: Some(0),

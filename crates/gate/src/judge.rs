@@ -41,7 +41,7 @@ use crate::sources::Sources;
 use crate::suppressions::{added_suppressions, stray_line_end_condition, stray_line_ends};
 use crate::surviving_mutants::surviving_mutants;
 use crate::surviving_mutants::Mutmut;
-use crate::test_commands::{test_results, TestResults};
+use crate::test_commands::{test_results, GivenReport, TestResults};
 use crate::text::{self, series};
 use crate::timings::{Laps, Skipped, Step, Timings};
 use crate::tool::JudgedFiles;
@@ -53,9 +53,9 @@ use crate::{git, Unjudged};
 pub struct Given {
     /// `--config`: the gate.toml to judge by, as [`JudgedBy::for_tree`] takes it.
     pub settings: Option<PathBuf>,
-    /// `--tests`: JUnit reports of the tree's tests. With [`Given::coverage`], these replace gate.toml's `[[test]]`
-    /// commands when either is given (test_commands::test_results).
-    pub tests: Vec<PathBuf>,
+    /// `--tests` and `--prefixed-tests`: JUnit reports of the tree's tests. With [`Given::coverage`], these replace
+    /// gate.toml's `[[test]]` commands when either is given (test_commands::test_results).
+    pub tests: Vec<GivenReport>,
     /// `--coverage`: coverage reports of the tree's tests, as [`Given::tests`] says.
     pub coverage: Vec<PathBuf>,
     /// Seconds the surviving-mutants check's runs may take, in place of gate.toml's `budgets.mutation`.

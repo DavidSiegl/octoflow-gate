@@ -3,9 +3,9 @@
 //! init`, writes a starter gate.toml for that tree, as gate::init does.
 //!
 //! ```text
-//! gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--coverage XML]... [--out FILE] [--json FILE]
-//!      [--sarif FILE] [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
-//!      [--test-contexts COVERAGE] [--python PATH]
+//! gate --base REV [--config GATE_TOML] [--tests JUNIT]... [--prefixed-tests PREFIX=JUNIT]...
+//!      [--coverage XML]... [--out FILE] [--json FILE] [--sarif FILE] [--mutation-budget SECONDS]
+//!      [--base-run-budget SECONDS] [--test-reach-budget SECONDS] [--test-contexts COVERAGE] [--python PATH]
 //! gate init
 //! gate --version
 //! ```
@@ -24,7 +24,7 @@ use std::process::ExitCode;
 
 use gate::{
     catch_interrupt, exit_interrupted, init, interrupted, judge_change, py_strip, real_path, series, shown_path, Given,
-    Init, Unjudged, UnjudgedReport, Verdict, GATE_VERSION, RULES_FILE,
+    GivenReport, Init, JunitPrefix, Unjudged, UnjudgedReport, Verdict, GATE_VERSION, RULES_FILE,
 };
 
 #[cfg(test)]
@@ -33,9 +33,10 @@ mod scratch;
 /// The exit status for a change the gate could not judge, and for bad arguments.
 const EXIT_UNJUDGED: u8 = 2;
 
-const USAGE: &str = "usage: gate --base REV [--config FILE] [--coverage XML] [--tests XML] [--out FILE] [--json FILE]
-            [--sarif FILE] [--mutation-budget SECONDS] [--base-run-budget SECONDS] [--test-reach-budget SECONDS]
-            [--test-contexts COVERAGE] [--python PATH] [--help] [--version]
+const USAGE: &str =
+    "usage: gate --base REV [--config FILE] [--coverage XML] [--tests XML] [--prefixed-tests PREFIX=XML]
+            [--out FILE] [--json FILE] [--sarif FILE] [--mutation-budget SECONDS] [--base-run-budget SECONDS]
+            [--test-reach-budget SECONDS] [--test-contexts COVERAGE] [--python PATH] [--help] [--version]
        gate init";
 
 const HELP: &str = "
@@ -72,6 +73,11 @@ options:
                           gate.toml's [[test]] commands do not run: these reports are what is judged
   --tests XML             a JUnit report of the tree's tests; given more than once, a failing test in any of them
                           counts. With --tests or --coverage, gate.toml's [[test]] commands do not run
+  --prefixed-tests PREFIX=XML
+                          a report as --tests names, all of it pytest's, whose classnames open with PREFIX and a dot
+                          before a test's path in the tree: pytest's --junit-prefix, or the directories from a rootdir
+                          above the tree down to its top, joined by dots. A case without it is no test's of the tree.
+                          PREFIX ends at the first `=`
   --out FILE              write the quality file here instead of to standard output, and quality.json beside it,
                           its name FILE's with the .md made .json, or with .json added
   --json FILE             write quality.json, the report as data, here; with --out, instead of beside FILE
@@ -281,7 +287,10 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
                 given.settings = Some(config);
             }
             "--coverage" => given.coverage.push(value()?.into()),
-            "--tests" => given.tests.push(value()?.into()),
+            "--tests" => given.tests.push(GivenReport { path: value()?.into(), prefix: None }),
+            "--prefixed-tests" => {
+                given.tests.push(prefixed_report(&value()?).map_err(|e| format!("argument {name}: {e}"))?);
+            }
             "--out" => out = Some(PathBuf::from(value()?)),
             "--json" => json = Some(PathBuf::from(value()?)),
             "--sarif" => sarif = Some(PathBuf::from(value()?)),
@@ -319,6 +328,17 @@ fn split_inline(arg: OsString) -> (OsString, Option<OsString>) {
         }
         _ => (arg, None),
     }
+}
+
+/// The report `--prefixed-tests` names by `text`, `PREFIX=XML`; errs with why `text` names none.
+fn prefixed_report(text: &OsStr) -> Result<GivenReport, String> {
+    let shown = shown_path(text);
+    let bytes = text.as_bytes();
+    let at = bytes.iter().position(|&b| b == b'=').ok_or_else(|| format!("expected PREFIX=XML, not '{shown}'"))?;
+    let stated = std::str::from_utf8(&bytes[..at]).map_err(|_| format!("the prefix is not UTF-8: '{shown}'"))?;
+    let prefix = JunitPrefix::stated(stated)
+        .ok_or_else(|| format!("the prefix must hold more than dots and spaces: '{shown}'"))?;
+    Ok(GivenReport { path: OsStr::from_bytes(&bytes[at + 1..]).into(), prefix: Some(prefix) })
 }
 
 /// A time budget given on the command line, in whole seconds, at least 1; errs with why `text` is not one.
@@ -487,9 +507,16 @@ mod tests {
 
     #[test]
     fn reports_repeat_and_the_json_goes_beside_the_quality_file() {
-        let args = run(&["--base=m", "--tests", "a.xml", "--tests", "b.xml", "--coverage", "c.xml", "--out", "q.md"]);
+        let tests = ["--tests", "a.xml", "--prefixed-tests", "unit=b=1.xml", "--tests=c.xml"];
+        let args = run(&[&["--base=m", "--coverage", "c.xml", "--out", "q.md"], &tests[..]].concat());
         assert_eq!(args.base, "m");
-        assert_eq!(args.given.tests, [PathBuf::from("a.xml"), "b.xml".into()]);
+        let report = |path: &str, prefix| GivenReport { path: path.into(), prefix };
+        let expected = [report("a.xml", None), report("b=1.xml", JunitPrefix::stated("unit")), report("c.xml", None)];
+        assert_eq!(args.given.tests, expected);
+        for (wrong, why) in [("b.xml", "expected PREFIX=XML, not 'b.xml'"), ("=b.xml", "the prefix must hold more")] {
+            let err = parse(&["--base", "m", "--prefixed-tests", wrong]).unwrap_err();
+            assert!(err.starts_with(&format!("argument --prefixed-tests: {why}")), "{err}");
+        }
         assert_eq!(args.given.coverage, [PathBuf::from("c.xml")]);
         assert_eq!(args.json, Some("q.json".into()));
         assert_eq!(run(&["--base", "m", "--out", "q.txt"]).json, Some("q.txt.json".into()));

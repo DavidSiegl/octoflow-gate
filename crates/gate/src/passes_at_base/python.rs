@@ -471,6 +471,7 @@ mod tests {
             detail: String::new(),
             time: None,
             writer: Writer::Unknown,
+            prefix: None,
         };
         let cases = [
             case("t.py::test_a[1]", Outcome::Passed),

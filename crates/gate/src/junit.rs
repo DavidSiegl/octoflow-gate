@@ -33,6 +33,49 @@ pub struct Case {
     pub time: Option<Duration>,
     /// What wrote the report that held it.
     pub writer: Writer,
+    /// What the caller of the gate says the names of the report's cases open with before a test's path in the tree;
+    /// None when it says nothing.
+    pub prefix: Option<JunitPrefix>,
+}
+
+impl Case {
+    /// The name as pytest gives it to a test of the tree, opening with the test's path or its last parts: `name`
+    /// without [`Case::prefix`]. None when `name` does not open with the prefix, so that the case is no test's of the
+    /// tree, as that of a file beside it under a rootdir above both.
+    pub fn name_in_tree(&self) -> Option<&str> {
+        match &self.prefix {
+            Some(prefix) => prefix.removed_from(&self.name),
+            None => Some(&self.name),
+        }
+    }
+}
+
+/// What pytest's JUnit classnames open with before a test's path in the tree, dotted, as it is stated to the gate:
+/// `unit` for `--junit-prefix=unit`, or the directories from a rootdir above the tree down to its top. It is never
+/// worked out from the names, which do not tell a prefix from the directories of another file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JunitPrefix(String);
+
+impl JunitPrefix {
+    /// The prefix `text`, dots at either end aside, as [`Case::name`] has none; None when nothing but dots and
+    /// whitespace is in it.
+    pub fn stated(text: &str) -> Option<JunitPrefix> {
+        let prefix = text.trim_matches('.');
+        prefix.contains(|c: char| c != '.' && !c.is_whitespace()).then(|| JunitPrefix(prefix.to_string()))
+    }
+
+    /// `name`, a [`Case::name`], without the prefix and the dots after it, two before a hidden directory; None when it
+    /// does not open with the prefix as whole parts.
+    fn removed_from<'n>(&self, name: &'n str) -> Option<&'n str> {
+        let after = name.strip_prefix(self.0.as_str())?.strip_prefix('.')?;
+        Some(after.trim_start_matches('.'))
+    }
+}
+
+impl std::fmt::Display for JunitPrefix {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// What the gate knows of what wrote a JUnit report.
@@ -41,8 +84,8 @@ pub enum Writer {
     /// Nothing: no command of gate.toml's wrote it, and its suites name no runner the gate knows, as pytest's under a
     /// `junit_suite_name` of the project's own.
     Unknown,
-    /// pytest, by its suite's name, unless a package of another runner's bears it; of a report `--tests` names, or one
-    /// of the gate's own runs.
+    /// pytest, by its suite's name, unless a package of another runner's bears it, of a report `--tests` names or one
+    /// of the gate's own runs; or as `--prefixed-tests` says of the report it names, whatever its suites are named.
     Pytest,
     /// cargo-nextest, by its suites' name; of the same reports as `Pytest`.
     Nextest,
@@ -73,7 +116,8 @@ impl Writer {
 }
 
 /// Each test case of the JUnit report at `report`, in the report's order, its writer the one the report's
-/// suites name: never a [`Writer::Command`], which only the caller that ran the command knows.
+/// suites name: never a [`Writer::Command`], which only the caller that ran the command knows. Nor does it know of a
+/// prefix: [`Case::prefix`] is None.
 ///
 /// What failed is a failure's or an error's message, else, when the message is blank, its text. A message that the
 /// text opens with gives way to the text, which says more: cargo-nextest's message is only a panic's first line,
@@ -103,7 +147,7 @@ pub fn junit_outcomes(report: &Path) -> Result<Vec<Case>, Unjudged> {
         } else {
             (Outcome::Passed, String::new())
         };
-        out.push(Case { name, outcome, detail, time, writer });
+        out.push(Case { name, outcome, detail, time, writer, prefix: None });
     }
     Ok(out)
 }
@@ -212,6 +256,25 @@ mod tests {
         assert_eq!(nextest_case("calc::cli.tests::parses"), Some(("calc::cli", "tests::parses")));
         assert_eq!(nextest_case("calc.adds"), Some(("calc", "adds")));
         assert_eq!(nextest_case("adds"), None);
+    }
+
+    #[test]
+    fn a_stated_prefix_is_removed_as_whole_parts() {
+        let in_tree = |prefix: &str, name: &str| {
+            let prefix = JunitPrefix::stated(prefix).unwrap();
+            prefix.removed_from(name).map(str::to_string)
+        };
+        assert_eq!(in_tree("unit", "unit.tests.test_a.test_x"), Some("tests.test_a.test_x".into()));
+        assert_eq!(in_tree("a.b.", "a.b..tests.test_a"), Some("tests.test_a".into()));
+        assert_eq!(in_tree(".hidden", "hidden.tests.test_a"), Some("tests.test_a".into()));
+        // Once, though the tree holds a directory of its name.
+        assert_eq!(in_tree("unit", "unit..unit.test_a"), Some("unit.test_a".into()));
+        for name in ["units.test_a", "tests.unit.test_a", "unit"] {
+            assert_eq!(in_tree("unit", name), None, "{name}");
+        }
+        for nothing in ["", " ", "..", ". ."] {
+            assert_eq!(JunitPrefix::stated(nothing), None, "{nothing:?}");
+        }
     }
 
     #[test]

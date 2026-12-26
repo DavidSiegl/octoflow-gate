@@ -227,11 +227,10 @@ fn python_cases<'s, 'c>(
         return Ok(vec![]);
     }
     let changed_files: HashSet<&OsStr> = tests.keys().map(|(path, _)| path.as_os_str()).collect();
-    let pytest_cases = pytest_cases(sources, &changed_files, cases);
-    if pytest_cases.is_empty() {
+    let PytestCases { platforms, in_tree: pytest_cases } = pytest_cases(sources, &changed_files, cases);
+    if platforms.is_empty() {
         return Ok(vec![]);
     }
-    let platforms = platforms_of(pytest_cases.iter().map(|c| c.case));
     // Read once a test needs it.
     let mut python_tree: Option<PythonTree> = None;
     let mut out = vec![];
@@ -283,9 +282,18 @@ fn inheriting<'k>(classes: &'k [lang_python::Class], path: &OsStr, class: &str, 
     out
 }
 
-/// A case of pytest's, as [`pytest_cases`] gives it.
+/// The cases of pytest's among those of the reports, as [`pytest_cases`] tells them.
+struct PytestCases<'c> {
+    /// The platforms of all of them, as [`TestCases::platforms`] holds them; empty when there are none.
+    platforms: Vec<Option<Platform>>,
+    /// Those that can be a test's of the tree, in the reports' order: all but the ones that lack the prefix stated of
+    /// their report ([`Case::name_in_tree`]).
+    in_tree: Vec<PytestCase<'c>>,
+}
+
+/// One case of [`PytestCases::in_tree`].
 struct PytestCase<'c> {
-    /// Its test's dotted name, without parameters.
+    /// Its test's dotted name, without parameters and the prefix stated of its report.
     name: &'c str,
     /// The report's case: never-ran counts it as a run of its test, slow-tests weighs its time.
     case: &'c Case,
@@ -297,16 +305,17 @@ struct PytestCase<'c> {
 
 /// The cases of `cases` that are pytest's, by what wrote their report (junit::Writer), none of them holding a Rust or
 /// Go path (`::`, `/`), which no pytest case does: every other case of a `[[test]]` command gate.toml marks as pytest's
-/// or of a suite of pytest's name, none of another command's or of nextest's, and of a report whose writer is unknown,
-/// those that open with the last parts of the module path of a test file of `sources`' tree that pytest collects by its
-/// default names ([`module_ends`]). That guess takes no Python file, nor any file `test-files.python` names, as a
-/// helper under `tests/`: cargo-nextest's `calc.adds` would pass for a case of a `calc.py`. `changed_files` are the
-/// paths of the changed tests' files.
-fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &'c [Case]) -> Vec<PytestCase<'c>> {
+/// or of a suite of pytest's name, or of a report `--prefixed-tests` names, none of another command's or of nextest's,
+/// and of a report whose writer is unknown, those that open with the last parts of the module path of a test file of
+/// `sources`' tree that pytest collects by its default names ([`module_ends`]). That guess takes no Python file, nor
+/// any file `test-files.python` names, as a helper under `tests/`: cargo-nextest's `calc.adds` would pass for a case of
+/// a `calc.py`. `changed_files` are the paths of the changed tests' files.
+fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &'c [Case]) -> PytestCases<'c> {
     let module_ends = module_ends(sources, changed_files);
-    let mut out = vec![];
+    let (mut of_pytest, mut in_tree) = (vec![], vec![]);
     for case in cases {
-        let name = case.name.split('[').next().unwrap_or("");
+        let name_in_tree = case.name_in_tree();
+        let name = name_in_tree.unwrap_or(&case.name).split('[').next().unwrap_or("");
         // A marked command's script can write another runner's report beside pytest's.
         if name.contains("::") || name.contains('/') {
             continue;
@@ -325,9 +334,12 @@ fn pytest_cases<'c>(sources: &Sources, changed_files: &HashSet<&OsStr>, cases: &
             None if guessed => continue,
             None => false,
         };
-        out.push(PytestCase { name, case, of_two_files });
+        of_pytest.push(case);
+        if name_in_tree.is_some() {
+            in_tree.push(PytestCase { name, case, of_two_files });
+        }
     }
-    out
+    PytestCases { platforms: platforms_of(of_pytest.into_iter()), in_tree }
 }
 
 /// What the test files of a tree hold of one run of the last parts of their module paths, dotted, as `test_calc` or

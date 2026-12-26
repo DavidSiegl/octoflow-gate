@@ -36,10 +36,16 @@ fn judged_by_suite(suite: &str, repo: &Repo, cases: &[(&str, Option<&str>)]) -> 
     let report = repo.outside.join("junit.xml");
     std::fs::write(&report, format!("<testsuites><testsuite name=\"{suite}\">{cases}</testsuite></testsuites>"))
         .unwrap();
+    findings_by(repo, &["--tests", report.to_str().unwrap()])
+}
+
+/// The check's findings on the change from HEAD to the working tree of `repo`, the gate given `args` too, as
+/// [`findings`] gives them.
+fn findings_by(repo: &Repo, args: &[&str]) -> (Vec<Found>, String) {
     let json = repo.outside.join("quality.json");
     let mut command = repo.gate_command("HEAD");
-    command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]);
-    let done = command.arg("--tests").arg(&report).output().unwrap();
+    command.arg("--json").arg(&json).args(["--mutation-budget", "1", "--base-run-budget", "1"]).args(args);
+    let done = command.output().unwrap();
     assert!(matches!(done.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&done.stderr));
     let quality: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
     let (mut out, mut said) = (vec![], String::new());
@@ -494,4 +500,41 @@ fn a_file_that_may_bind_the_name_the_case_gives_it_blames_no_inherited_test() {
         let (found, said) = contract_findings(&files, &["test_memory.TestMemory.test_get"]);
         assert!(!blames_contract(&found), "{other}: {said}");
     }
+}
+
+/// The check's findings, under `changed-test = 1`, on the change of a repository of `files`, (path, text), that adds
+/// `tests/test_new.py`, of the one test `test_it`, judged by a report of pytest's for each of `reports`: its prefix, as
+/// both the `junit-prefix` of the `[[test]]` command that writes it and what its one case opens with, the case without
+/// it, and its time.
+fn findings_under_prefixes(files: &[(&str, &str)], reports: &[(&str, &str, &str)]) -> (Vec<Found>, String) {
+    let mut gate_toml = "[linters]\nruff = []\nmypy = []\n\n[budgets]\nchanged-test = 1\n".to_string();
+    for (prefix, class, time) in reports {
+        let case = format!("<testcase classname='{prefix}.{class}' name='test_it' time='{time}'/>");
+        gate_toml.push_str(&format!(
+            "\n[[test]]\nname = \"{prefix}\"\n\
+             command = [\"sh\", \"-c\", \"echo \\\"<testsuite>{case}</testsuite>\\\" > {prefix}.xml\"]\n\
+             junit = [\"{prefix}.xml\"]\npytest = true\njunit-prefix = \"{prefix}\"\n"
+        ));
+    }
+    let mut all = vec![("gate.toml", gate_toml.as_str()), (".gitignore", "*.xml\n")];
+    all.extend(files);
+    let repo = Repo::with(&all.iter().map(|(path, text)| (*path, text.as_bytes())).collect::<Vec<_>>());
+    repo.put("tests/test_new.py", b"def test_it():\n    assert True\n");
+    repo.git(&["add", "-A"]);
+    findings_by(&repo, &[])
+}
+
+#[test]
+fn a_slow_test_two_commands_run_under_prefixes_of_their_own_is_found() {
+    let reports = [("py312", "tests.test_new", "1.6"), ("py313", "tests.test_new", "1.7")];
+    let (found, said) = findings_under_prefixes(&[], &reports);
+    assert_eq!(found, [("tests/test_new.py".into(), 1, "warning".into())], "{said}");
+}
+
+#[test]
+fn a_test_whose_case_under_a_prefix_another_file_could_give_is_not_judged() {
+    // pytest ran in `a`, whose files' cases lack it.
+    let files = [("a/tests/test_new.py", "def test_it():\n    assert True\n")];
+    let (found, said) = findings_under_prefixes(&files, &[("unit", "tests.test_new", "1.6")]);
+    assert_eq!(found, [], "{said}");
 }
